@@ -4,6 +4,7 @@
 // 20230326: Version 4.00: START
 
 #include <Arduino.h>
+#include <Wire.h>
 #include <configuration.h>
 
 #if defined(ESP32)
@@ -179,33 +180,54 @@ void initDisplay()
     printfdeb("[INIT]...2.13\" E-Ink Panel -> %s\n", g_wp_panel_name);
 #endif
 
-#if ! (defined(BOARD_E290) || defined(BOARD_WIRELESS_PAPER) || defined(BOARD_E213)) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS) && !defined(BOARD_TRACKER) && !defined(BOARD_T5_EPAPER) && !defined(BOARD_T_DECK_PRO) && !defined(BOARD_T_CONNECT_PRO)
+#if MC_HAS_U8G2   // GRD-01: war dieselbe Aussage ohne die nRF52-Boards
 
     printlndeb("[INIT]...Auto detecting display:");
         
     int idtype = esp32_isSSD1306(0x3C);
 
-    // SSD1306 .... idtype 2   u8g2_1
-    // SH1106 ..... idtype 1   u8g2_2
+    // DISP-01: der Kommentar, der hier stand, war verkehrt herum
+    // ("SSD1306 .... idtype 2") und passte zur ebenso verkehrten Beschriftung
+    // in der Sonde. Richtig ist: 1 = 0,9" = SSD1306 = u8g2_1,
+    // 2 = 1,3" = SH1106 = u8g2_2. Die Zuordnung selbst lag doppelt im Baum und
+    // lief auseinander; sie steht jetzt einmal in mcSelectU8g2().
 
-    u8g2 = NULL;
+    u8g2 = mcSelectU8g2(idtype);
 
-    if(idtype < 0)
+    if(u8g2 == NULL)
     {
         bDisplayOff = true;
         return;
     }
 
-    if (idtype == 1)
-    {
-        u8g2 = &u8g2_1;
-    }
-    else
-    {
-        u8g2 = &u8g2_2;
-    }
+    #if defined(BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4) || defined(BOARD_STICK_V3)
+        // OLED auf dem zweiten I2C-Controller (Wire1, Pins des Displays),
+        // Wire bleibt den Sensoren; U8g2 ruft Wire1.begin() ohne Pins auf und
+        // uebernimmt die hier gesetzten. 400 kHz statt 100 kHz.
+        Wire1.setPins(SDA_PIN, SCL_PIN);
+        u8g2->setBusClock(400000);
+    #endif
+
+    #if defined(BOARD_TBEAM_V3)
+        // OLED auf demselben Wire-Bus wie PMU, RTC und BME280; der Sensorpfad
+        // faehrt 100 kHz. u8g2 wuerde fuer den SH1106 sonst vor jedem Transfer
+        // 400 kHz setzen (i2c_bus_clock_100kHz = 4). 100 kHz passend zum Rest
+        // des Busses; ein Bild kostet damit ~100 ms statt 570 ms mit
+        // Software-I2C (Feldmeldung T-Beam Supreme 4.35t, siehe den
+        // Konstruktor in loop_functions.cpp).
+        u8g2->setBusClock(100000);
+    #endif
 
     u8g2->begin();
+
+    #if defined(BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4) || defined(BOARD_STICK_V3)
+    {
+        // Boot-Diagnose: antwortet das Panel auf Wire1? (0 = ACK)
+        Wire1.beginTransmission(0x3C);
+        int ack = Wire1.endTransmission();
+        printfdeb("[INIT]...OLED on Wire1 SDA %d SCL %d: ack=%d clock=%lu\n", SDA_PIN, SCL_PIN, ack, (unsigned long)Wire1.getClock());
+    }
+    #endif
 
     u8g2->setContrast(meshcom_settings.node_contrast);
 
@@ -316,6 +338,7 @@ void startDisplay(char line1[20], char line2[20], char line3[20])
         return;
 
     u8g2->clearDisplay();
+    oledInvalidate();
     u8g2->firstPage();
 
     do

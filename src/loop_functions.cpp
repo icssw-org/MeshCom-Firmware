@@ -1,3 +1,5 @@
+#include "mc_text.h"
+#include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 #include "Arduino.h"
 
 #include <atomic>
@@ -7,14 +9,22 @@
 #endif
 
 #include "loop_functions.h"
-#include "mheard_functions.h"
+#include "ack_attribution.h"
+#include "txring_functions.h"
+#include "bp_notice_frame.h"
+#include "dedup_functions.h"
+#include "beacon_rate.h"
+#include "hey_policy.h"     // F6: gateway keeps its HG alive through trickle suppression
+#include "nbr_views.h"
 #include "command_functions.h"
+#include "ble_phone_drain.h"   // BLE-N1/N2: blePhonePush(), g_blePhoneStats
 
 #include "clock.h"
 
 #include "batt_functions.h"
 #include "udp_functions.h"
 #include "extudp_functions.h"
+#include "kiss_functions.h"
 #include "configuration.h"
 
 #include "TinyGPSPlus.h"
@@ -22,6 +32,18 @@
 #include "printfdeb_functions.h"
 
 #include "via_functions.h"
+#include "charset_filter.h"
+#include "msgid_counter.h"
+#include <counters_store.h>
+#include "setlog_lines.h"
+#include "dm_stats.h"
+#if defined(ENABLE_MSGSTORE)
+#include "msgstore_api.h"    // S3: store node (last-hop mailbox)
+#endif
+#include "mcp17_bits.h"
+#include "pos_tag_nan.h"
+#include "dm_text_escape.h"   // P14/P15: {ping}/{SET}-Ausnahme vom Klammer-Escape
+#include "nbr_matrix.h"   // nbrMatrix, nbrBuildReport(), nbrLog -- sendNbrReport() unten
 
 bool gpsDetected = false;
 bool gpsInitDone = false;
@@ -59,6 +81,7 @@ bool gpsInitDone = false;
 extern TinyGPSPlus gps;
 #endif
 
+
 bool bnextread=false;
 
 int ifalseping = 0;
@@ -92,6 +115,31 @@ bool bDEBUGCSV = false;
 bool bDEBUGEN = false;
 bool bDEBUGLNG = false;
 bool bLORADEBUG = false;
+bool bNBRDEBUG = false;   // --nbrdebug: [NBR]-Zeilen der Nachbarschaftsmatrix, getrennt von bLORADEBUG
+// --nbrrelay off|count|on (Stufe 2, docs/nbr-wichtigkeit-konzept.md Abschnitt 5): count rechnet
+// Bedarfs- und Allein-Maske je Relay und zaehlt, was abgebrochen werden koennte, ohne Wirkung;
+// on bricht Fall-B-Relays gegen gehoerte fremde Wiederholungen ab und staffelt den Backoff nach Fall.
+bool bNBRRELAY = false;   // count oder on: Masken rechnen, NEED/CANCEL?-Zeilen, Zaehler
+bool bNBRCANCEL = false;  // on: Abbruch und Backoff nach Fall wirklich anwenden
+// --nbrsym on|off (Stufe 2, Symmetrie-Annahme): default an, gespeichert invertiert
+// (node_sset4 0x2000 gesetzt heisst "aus") -- jeder bestehende Knoten startet damit
+// nach einem Firmware-Update ohne Migration mit sym an. Siehe nbr_matrix.h
+// NBR_SYM_MIN_SNR fuer die Schwelle. Bit seit 2026-09-25 auf 0x2000 (vorher
+// 0x0080, kollidierte mit upstream KISS/TCP), siehe settings_sanitize.h.
+bool bNBRSYM = true;
+// --nbrreport off|auto|on (Stufe 3, HN-Bericht): zwei Bits in node_sset4 --
+// 0x0100 "off" (nie senden), 0x0200 "on" (immer senden), keines von beiden
+// "auto" (Default fuer jeden bestehenden Knoten, keine Migration noetig):
+// Bericht nur, wenn weder bMESH noch bGATEWAY (siehe sendNbrReport()-Aufrufer
+// in esp32_main.cpp/nrf52_main.cpp). Modell wie --nbrrelay oben: EIN Bool je
+// Bit, jede Kommandozeile schreibt nur ihr eigenes.
+bool bNBRRPTOFF = false;   // 0x0100 gesetzt
+bool bNBRRPTON = false;    // 0x0200 gesetzt
+uint32_t stat_nbr_relay_a = 0;          // eingereihte Relays Fall A (Allein-Maske != 0)
+uint32_t stat_nbr_relay_b = 0;          // eingereihte Relays Fall B
+uint32_t stat_nbr_cancel = 0;           // abgebrochene Relays (nur on)
+uint32_t stat_nbr_cancel_possible = 0;  // Relays, deren Bedarf durch fremde Wiederholungen gedeckt war (count: je Slot einmal)
+uint32_t stat_nbr_refuse_alone = 0;     // gehoerte fremde Wiederholung, Abbruch wegen Allein-Maske verweigert (je Slot einmal)
 bool bBLEDEBUG = false;
 bool bWXDEBUG = false;
 bool bIODEBUG = false;
@@ -105,10 +153,17 @@ bool bDisplayVolt = false;
 bool bDisplayInfo = false;
 bool bDisplayVia = false;
 bool bDisplayCont = false;
+
+bool bDisplayLog = false;
+char LogCallsign[10] = {0};
+
 bool bDisplayRetx = false;
 unsigned long DisplayOffWait = 0;
 bool bDisplayTrack = false;
 bool bOneButton = false;
+bool bEnterDfu = false;   // --dfu: beim naechsten faelligen rebootAuto in den UF2-Bootloader statt Neustart
+// ALT-35: getrennt von bOneButton -- "Anzeige neu aufbauen", nicht "Taste gedrueckt".
+bool bDisplayDirty = false;
 bool bGPSON = false;
 bool bGPSAutosymbol = false;
 bool bGPSUBLOX = false;
@@ -154,6 +209,10 @@ bool bWEBSERVER = false;
 bool bWIFIAP = false;
 bool bEXTUDP = false;
 bool bNETCONSOLE = false;
+bool bKISS = false;
+bool bKISSTX = false;
+bool bKISSMETA = false;
+bool bKISSAUTH = false;
 
 bool bSHORTPATH = false;
 //bool bGPSDEBUG = false;
@@ -187,8 +246,6 @@ unsigned long previousWiFiMillis = 0;
 
 // Timer variables for persitence to SD
 unsigned long lastsavePOSPersistence = 0;
-unsigned long lastsaveMHEARDPersistence = 0;
-unsigned long lastsavePATHPersistence = 0;
 
 char cTimeSource[10];
 
@@ -342,32 +399,57 @@ int dzeile[maxdisplines] = {42, 52, 62, 0, 0, 0, 0};
 int dzeile[maxdisplines] = {8, 21, 31, 41, 51, 61, 0};
 #endif
 
-#if !defined(BOARD_E290) && !defined(WP_DISP) && !defined(BOARD_E213) && !defined(BOARD_TRACKER) && !defined(BOARD_HELTEC_T114) && !defined(BOARD_T_ECHO) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS) && !defined(BOARD_T5_EPAPER) && !defined(BOARD_T_DECK_PRO) && !defined(BOARD_T_CONNECT_PRO)
+#if MC_HAS_U8G2   // GRD-01: war die wortgleiche 11-Term-Liste
 
 #include <U8g2lib.h>
+#include "instrument.h"
 
 U8G2 *u8g2;
 
 #if defined(BOARD_HELTEC)
     U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2_1(U8G2_R0, 16, 15, 4);
     U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2_2(U8G2_R0, 16, 15, 4);
-#elif defined(BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4)
-    U8G2_SSD1306_128X64_NONAME_1_SW_I2C u8g2_1(U8G2_R0, 18, 17, 21);
-    U8G2_SH1106_128X64_NONAME_1_SW_I2C u8g2_2(U8G2_R0, 18, 17, 21);
-#elif defined(BOARD_STICK_V3)
-    U8G2_SSD1306_128X64_NONAME_1_SW_I2C u8g2_1(U8G2_R0, 18, 17, 21);
-    U8G2_SH1106_128X64_NONAME_1_SW_I2C u8g2_2(U8G2_R0, 18, 17, 21);
+#elif defined(BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4) || defined(BOARD_STICK_V3)
+    // Hardware-I2C auf Wire1 (SDA_PIN/SCL_PIN werden vor begin() mit
+    // Wire1.setPins() gesetzt, siehe esp32_functions.cpp) statt Software-
+    // Bitbanging mit 1-Seiten-Puffer: ein Bild kostete 579 ms auf dem
+    // Hauptschleifen-Task (gemessen DK5EN-93, [INSTR-FLUSH]), jetzt einige ms.
+    // Wire selbst haengt auf diesen Boards an den Sensoren (I2C_SDA/I2C_SCL).
+    U8G2_SSD1306_128X64_NONAME_F_2ND_HW_I2C u8g2_1(U8G2_R0, 21);
+    U8G2_SH1106_128X64_NONAME_F_2ND_HW_I2C u8g2_2(U8G2_R0, 21);
 #elif defined(BOARD_RAK4630)
     U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2_1(U8G2_R0);  //RESET CLOCK DATA
     U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2_2(U8G2_R0);  //RESET CLOCK DATA
 #elif defined(BOARD_TBEAM_V3)
-    U8G2_SSD1306_128X64_NONAME_1_SW_I2C u8g2_1(U8G2_R0, 18, 17, U8X8_PIN_NONE);
-    U8G2_SH1106_128X64_NONAME_1_SW_I2C u8g2_2(U8G2_R0, 18, 17, U8X8_PIN_NONE);
+    // Wie bei Heltec V3/V4 (TM-09): Software-Bitbanging mit 1-Seiten-Puffer
+    // kostete ein Bild ~570 ms auf dem Hauptschleifen-Task (Feldmeldung
+    // T-Beam Supreme, [INSTR-LOOP];gap;...;in;display_tick, 4x/min beim
+    // 15-s-Uhr-Refresh). Anders als dort liegt das OLED hier auf DEMSELBEN
+    // Bus wie PMU/RTC/Sensoren (SDA_PIN 17 / SCL_PIN 18), also Wire statt
+    // Wire1. Vollbild-Puffer (_F_) statt _1_: ein Transfer je Bild, und ein
+    // unveraendertes Bild kann uebersprungen werden (TM-10).
+    //
+    // Keine Pins an den Konstruktor: mit expliziten clock/data-Pins ruft u8g2
+    // in U8X8_MSG_GPIO_AND_DELAY_INIT (U8x8lib.cpp) pinMode(OUTPUT) auf genau
+    // den Pins, die der I2C-Controller seit Wire.begin(17, 18) im Setup schon
+    // besitzt, und haengt sie damit vom Peripheral ab; das anschliessende
+    // Wire.begin(17, 18) aus u8g2 ist auf dem laufenden Bus ein No-op. Der
+    // Controller startet die Init-Sequenz dann auf einem Bus, den er nicht
+    // mehr treibt: 4.35t blieb auf dem T-Beam Supreme in u8g2->begin()
+    // stehen (Feldmeldung, zwei Knoten, Bus davor mit ACK auf 0x3C). Ohne
+    // Pins bleibt u8g2 bei Wire.begin() ohne Argumente und fasst keine
+    // GPIOs an -- dasselbe Muster wie T-Beam v1.2 und RAK oben.
+    U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2_1(U8G2_R0);
+    U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2_2(U8G2_R0);
 #elif defined(BOARD_TBEAM_1W)
     DISPLAY_MODEL u8g2_1(U8G2_R0, U8X8_PIN_NONE);  //RESET CLOCK DATA
     DISPLAY_MODEL u8g2_2(U8G2_R0, U8X8_PIN_NONE);
 #else
-    U8G2_SSD1306_128X64_NONAME_1_HW_I2C u8g2_1(U8G2_R0);
+    // TM-22: Vollbild-Puffer (_F_) auch fuer den SSD1306, wie beim SH1106 --
+    // im Seitenmodus (_1_) kostete ein Bild 8 I2C-Transfers und jedes Bild
+    // musste komplett neu gezeichnet werden; mit dem Puffer im RAM kann
+    // sendDisplay1306() ein unveraendertes Bild ueberspringen (TM-10).
+    U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2_1(U8G2_R0);
     U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2_2(U8G2_R0);
 #endif
 #endif
@@ -383,44 +465,103 @@ int iWriteOwn=0;
 
 // RINGBUFFER for incoming UDP lora packets for lora TX
 unsigned char ringBuffer[MAX_RING][UDP_TX_BUF_SIZE+5] = {0};
-volatile int iWrite = 0;
-volatile int iRead = 0;
+ring_index_t iWrite{0};
+ring_index_t iRead{0};
 int iRetransmit=-1;
 
 // FIX: Per-slot retry counter for retransmit cap
 uint8_t retryCount[MAX_RING] = {0};
 
 // RINGBUFFER for incomming LoRa RX msg_id
-uint8_t ringBufferLoraRX[MAX_DEDUP_RING][5] = {0};
-std::atomic<uint8_t> loraWrite{0};   // counter for ringbuffer
+// ringBufferLoraRX/loraWrite liegen jetzt in dedup_functions.cpp.
 
 // RINGBUFFER RAW LoRa RX
-unsigned char ringbufferRAWLoraRX[MAX_LOG][UDP_TX_BUF_SIZE+5] = {0};
+// R1-04: der RAW-RX-Ringpuffer wird erst angelegt, wenn ihn jemand ANSIEHT.
+//
+// Er hat genau EINEN Leser -- die rxlog-Seite der Web-Oberflaeche
+// (web_functions.cpp) -- und kostete bisher MAX_LOG * (UDP_TX_BUF_SIZE+5)
+// Byte statisch auf JEDEM Knoten, auch auf denen ohne Webserver und auf denen,
+// die die Seite nie oeffnen. Das sind 5 200 B bei MAX_LOG 20 und 2 600 B bei
+// MAX_LOG 10.
+//
+// WARUM DAS OHNE SPERRE SICHER IST, und das ist hier die eigentliche Frage:
+// der Schreiber laeuft auf einem ANDEREN Task als der Anleger. charBuffer_aprs()
+// haengt an OnRxDone(), also am LORA-Task (16 kB, nicht am 1-kB-Timer-Task --
+// die Audit-Zeile sagt "timer task" und liegt damit falsch, siehe die Notiz in
+// docs/BACKLOG.md). Angelegt wird aus dem Web-Pfad.
+//
+// Die Regeln, die den Wettlauf ausschliessen:
+//   1. Der Zeiger geht GENAU EINMAL von NULL auf gueltig und wird NIE wieder
+//      NULL. Es gibt kein free(), also auch kein use-after-free.
+//   2. Der Puffer ist VOLLSTAENDIG genullt, BEVOR der Zeiger veroeffentlicht
+//      wird. Ein Schreiber sieht darum entweder NULL -- dann schreibt er nicht --
+//      oder einen fertigen Puffer. Einen halb initialisierten sieht er nie.
+//   3. Der Schreiber liest den Zeiger EINMAL in eine lokale Variable und
+//      benutzt nur diese. Ein zweites Lesen koennte sonst zwischen Pruefung
+//      und Benutzung einen anderen Wert sehen.
+// Ein einzelner ausgerichteter Zeigerschreibzugriff ist auf ARM und Xtensa
+// atomar; mehr Synchronisation braucht es fuer dieses Muster nicht.
+typedef unsigned char rawLogLine_t[UDP_TX_BUF_SIZE+5];
+rawLogLine_t *ringbufferRAWLoraRX = NULL;
+
+// Legt den Puffer beim ersten Aufruf an. Gibt false zurueck, wenn kein Speicher
+// da ist -- die rxlog-Seite zeigt dann eine Notiz statt Zeilen, der Knoten
+// funkt unveraendert weiter.
+bool rawLogEnsure(void)
+{
+    if(ringbufferRAWLoraRX != NULL)
+        return true;
+
+    rawLogLine_t *p = (rawLogLine_t *)calloc(MAX_LOG, sizeof(rawLogLine_t));
+    if(p == NULL)
+    {
+        Serial.printf("[RXLOG];alloc;failed;bytes;%u\n",
+                      (unsigned)(MAX_LOG * sizeof(rawLogLine_t)));
+        return false;
+    }
+
+    ringbufferRAWLoraRX = p;   // Veroeffentlichung, nachdem calloc() genullt hat
+    return true;
+}
 int RAWLoRaWrite=0;
 int RAWLoRaRead=0;
 
 // Flag set by app-layer auth failure to request BLE disconnection
 bool ble_disconnect_requested = false;
 
-// RINGBUFFER for outgoing UDP lora packets for lora TX
-uint8_t ringBufferUDPout[MAX_RING_UDP][UDP_TX_BUF_SIZE+20];
-int udpWrite=0;
-int udpRead=0;
+// Die drei Ausgangsringe -- UDP-Ausgang, BLE-Daten zum Telefon, BLE-Kommandos
+// zum Telefon -- sind Byte-Ringe (src/byte_fifo.h), keine Schlitzfelder mehr.
+// Vorher lagen sie als [MAX_RING][260], [MAX_RING][260] und [MAX_RING_UDP][256]
+// im statischen RAM, 15,2 kB auf der 20er-Klasse, davon im Dauerlauf 70 %
+// Luft. Die Erzeuger klemmen die Laenge wie bisher (UDP: UDP_TX_BUF_SIZE,
+// Telefon: UDP_TX_BUF_SIZE-4 bzw. 255 fuer 'D'-Frames, Kommandos: 245); der
+// Ring selbst nimmt jeden Frame bis 255 Byte.
+static uint8_t udpOutStore[RING_BYTES_UDP];
+byte_fifo_t udpOutRing = BYTE_FIFO_INIT(udpOutStore);
 
-// RINGBUFFER BLE to phone
-unsigned char BLEtoPhoneBuff[MAX_RING][MAX_MSG_LEN_PHONE+5] = {0};
-int toPhoneWrite=0;
-int toPhoneRead=0;
+static uint8_t phoneStore[RING_BYTES_PHONE];
+byte_fifo_t phoneRing = BYTE_FIFO_INIT(phoneStore);
 
-// RINGBUFFER BLE Commandos to phone
-unsigned char BLEComToPhoneBuff[MAX_RING][MAX_MSG_LEN_PHONE+5] = {0};
-int ComToPhoneWrite=0;
-int ComToPhoneRead=0;
+static uint8_t phoneComStore[RING_BYTES_PHONECOM];
+// Der BLE-Config-Burst nach dem Verbinden (config_cmds[] in esp32_main.cpp /
+// nrf52_main.cpp, --nodeset liefert SN und SN1) geht in EINEM
+// Schleifendurchlauf in diesen Ring und wird mit einem Frame je 300 ms
+// geleert. Passt er nicht ganz hinein, verdraengt bf_push() die ersten
+// ungelesenen Frames -- darunter das I-Register, und die App zeigt leere
+// Node-Settings. Obergrenze: 12 Frames zu je 245 Byte plus Laengenbyte.
+static_assert(RING_BYTES_PHONECOM >= 12 * (245 + 1),
+              "phoneComRing must hold the whole BLE config burst (12 x 246 B)");
+byte_fifo_t phoneComRing = BYTE_FIFO_INIT(phoneComStore);
+
+// BLE-N1/N2: counters of the node->phone path (sent, retried, dropped,
+// truncated, evicted, last MTU). Written by the producers below and by the
+// drain in phone_commands.cpp, shown by --info. See src/ble_phone_drain.h.
+BlePhoneStats g_blePhoneStats = {0, 0, 0, 0, 0, 0};
 
 bool hasMsgFromPhone = false;
 
 // LoRa RX/TX sequence control
-std::atomic<bool> is_receiving{false};  // flag to store we are receiving a lora packet.
+is_receiving_t is_receiving{false};  // flag to store we are receiving a lora packet.
 std::atomic<bool> tx_is_active{false};  // flag to store we are transmitting  a lora packet.
 
 int cad_attempt = 0;
@@ -428,12 +569,28 @@ unsigned long csma_timeout = CSMA_BASE_0;
 int rx_irq_defer_count = 0;
 
 // Channel utilization tracking (10s window)
-std::atomic<unsigned long> ch_util_rx_start{0};   // timestamp when RX started
-std::atomic<unsigned long> ch_util_tx_start{0};   // timestamp when TX started
-std::atomic<unsigned long> ch_util_rx_accum{0};   // accumulated RX airtime (ms) in current window
-std::atomic<unsigned long> ch_util_tx_accum{0};   // accumulated TX airtime (ms) in current window
+ch_util_rx_start_t ch_util_rx_start{0};   // timestamp when RX started
+ch_util_ulong_t ch_util_tx_start{0};   // timestamp when TX started
+ch_util_ulong_t ch_util_rx_accum{0};   // accumulated RX airtime (ms) in current window
+ch_util_ulong_t ch_util_tx_accum{0};   // accumulated TX airtime (ms) in current window
+
+// SL-05 -- Zaehler fuer die 5-Minuten-STAT-Zeile unter `--setlog on`.
+// std::atomic wie ch_util_*_accum daneben: geschrieben werden sie im LORA-Task
+// (OnRxDone/OnRxError, SL-01/SL-04) und in loop() (doTX, SL-03), gelesen und
+// per exchange(0) zurueckgesetzt in setlogFillStat().
+std::atomic<uint32_t> stat_newid{0};       // neue msg_id im Dedup-Ring
+std::atomic<uint32_t> stat_dup{0};         // erkannte Kopien
+std::atomic<uint32_t> stat_rx_err{0};      // RX-/CRC-Fehler
+std::atomic<uint32_t> stat_txn{0};         // eigene Sendungen
+std::atomic<uint32_t> stat_txfail{0};      // vom TX-Watchdog abgebrochen
+std::atomic<uint32_t> stat_util_rx_5m{0};  // RX-Luftzeit im 5-min-Fenster (ms)
+std::atomic<uint32_t> stat_util_tx_5m{0};  // TX-Luftzeit im 5-min-Fenster (ms)
+// Hochwasser von txRingDepth(); in addTxRingEntry() mitgefuehrt
+// (txring_functions.cpp), im STAT-Druck zurueckgesetzt.
+std::atomic<uint8_t> stat_ring_max{0};
 
 int isPhoneReady = 0;      // flag we receive from phone when itis ready to receive data
+bool bAckInfo = false;     // --ackinfo on: volatile session flag, reset on BLE disconnect, never in flash
 
 // APP Time OK
 bool bPhoneTimeValid = false;
@@ -456,7 +613,6 @@ double posinfo_last_direction = 0.0;
 unsigned int posinfo_last_rate = POSINFO_INTERVAL;  // seconds
 
 uint32_t posinfo_satcount = 0;
-int posinfo_hdop = 0;
 float fposinfo_hdop = 0.0;
 bool posinfo_fix = false;
 bool posinfo_shot=false;
@@ -469,8 +625,19 @@ int gps_refresh_track = 0;
 // Loop timers
 unsigned long posinfo_timer = 0;        // we check periodically to send GPS
 unsigned long posinfo_timer_min = 0;    // we check min. periodically to send GPS
+// Zeitpunkt des letzten selbst erzeugten Positions-Beacons und ob es ihn schon
+// gab -- Schranke fuer den Sofort-Pfad in sendPosition(), siehe beacon_rate.h.
+static unsigned long lastOwnPosTx = 0;
+static bool bHaveOwnPosTx = false;
+static unsigned long iShotSuppressed = 0;
+// Dasselbe fuer den Sofort-Pfad von sendHey() (FL-02) -- eigener Zeitstempel,
+// unabhaengig vom Positions-Pfad. Siehe sendHeyShot() unten und beacon_rate.h.
+static unsigned long lastOwnHeyTx = 0;
+static bool bHaveOwnHeyTx = false;
+static unsigned long iHeyShotSuppressed = 0;
 unsigned long heyinfo_timer = 0;        // we check periodically to send HEY
 int ncnt_hold = 0;
+unsigned long nbrsnap_timer = 0;        // --nbrdebug: 15-min-Takt fuer nbrLogSnapshot()
 
 // Priority Queue arrays
 uint8_t ringPriority[MAX_RING];                 // Prio 1-5 pro Slot
@@ -526,48 +693,35 @@ unsigned long getUnixClock()
  */
 void addBLEOutBuffer(uint8_t *buffer, uint16_t len)
 {
-    if (len > UDP_TX_BUF_SIZE)
-        len = UDP_TX_BUF_SIZE-4; // just for safety
-
-    //first two bytes are always the message length
-    memcpy(BLEtoPhoneBuff[toPhoneWrite] + 1, buffer, len);
-
+    // Das Laengenbyte im Ring ist ein uint8_t. Im Nicht-'D'-Zweig kommen noch 4 Byte
+    // Zeitstempel dazu, dort muss also len+4 hineinpassen; im 'D'-Zweig (JSON) wird
+    // len unveraendert abgelegt und darf die vollen 255 nutzen. Die Klemmung und
+    // der Push stehen in blePhonePush() (src/ble_phone_drain.h, host-getestet).
+    //
+    // CONC-15: addBLEOutBuffer() is reachable from OnRxDone (the FreeRTOS
+    // timer-service task on nRF52, priority 2, see C-01) while sendToPhone()
+    // drains the same ring from the Main Loop task. Der Byte-Ring sperrt
+    // jede Operation selbst (byte_fifo.cpp, BF_LOCK), ein eigener kritischer
+    // Abschnitt ist hier nicht mehr noetig.
+    //
+    // Frames ausser 'D' (JSON) bekommen 4 Byte Unix-Zeit angehaengt; der Ring
+    // nimmt beide Teile in einem Zug, ohne Zwischenpuffer. Verdraengte
+    // ungelesene Frames zaehlt g_blePhoneStats.evicted (BLE-N1).
+    int lost;
     if(buffer[0] != 'D')
     {
-        unsigned long unix_time = getUnixClock();
-        
-        //printfdeb("UNIX TME:%lu\n", unix_time);
-
-        uint8_t tbuffer[5];
-        tbuffer[0] = (unix_time >> 24) & 0xFF;
-        tbuffer[1] = (unix_time >> 16) & 0xFF;
-        tbuffer[2] = (unix_time >> 8) & 0xFF;
-        tbuffer[3] = (unix_time) & 0xFF;
-        memcpy(BLEtoPhoneBuff[toPhoneWrite] + len + 1, tbuffer, 4);
-
-        BLEtoPhoneBuff[toPhoneWrite][0] = len + 4;
+        uint8_t tbuffer[4];
+        blePhoneTimeTag((uint32_t)getUnixClock(), tbuffer);
+        lost = blePhonePush(&phoneRing, &g_blePhoneStats, buffer, &len, UDP_TX_BUF_SIZE - 4, tbuffer);
     }
     else
-        BLEtoPhoneBuff[toPhoneWrite][0] = len;
+        lost = blePhonePush(&phoneRing, &g_blePhoneStats, buffer, &len, UDP_TX_BUF_SIZE, NULL);
 
     if(bBLEDEBUG)
     {
-        printfdeb("<%02X>BLEtoPhone RingBuff added len=%i to element: %u\n", buffer[0], len, toPhoneWrite);
-        printBuffer(BLEtoPhoneBuff[toPhoneWrite], len + 1 + 4);
+        printfdeb("<%02X>BLEtoPhone RingBuff added len=%i unread=%u lost=%i\n", buffer[0], len, (unsigned)bf_unread(&phoneRing), lost);
+        printBuffer(buffer, len);
     }
-
-    //printfdeb("toPhone write:%i read:%i max:%i ", toPhoneWrite, toPhoneRead, MAX_RING);
-
-    addRingPointer(toPhoneWrite, toPhoneRead, MAX_RING, "phone");
-
-    //printfdeb("next write:%i read:%i max:%i\n", toPhoneWrite, toPhoneRead, MAX_RING);
-
-    /*
-    toPhoneWrite++;
-    //printfdeb("toPhoneWrite:%i\n", toPhoneWrite);
-    if (toPhoneWrite >= MAX_RING) // if the buffer is full we start at index 0 -> take care of overwriting!
-        toPhoneWrite = 0;
-    */
 }
 
 /** @brief Function adding config messages into outgoing BLE ringbuffer
@@ -579,29 +733,16 @@ void addBLEComToOutBuffer(uint8_t *buffer, uint16_t len)
         return;
 
     if (len > 245)
-    {
         printfdeb("[ERR]...BLE out-buffer to long <%i> <%-245.245s>\n", len, buffer);
-    }
 
-    //first two bytes are always the message length
-    BLEComToPhoneBuff[ComToPhoneWrite][0] = len;
-    memcpy(BLEComToPhoneBuff[ComToPhoneWrite] + 1, buffer, len);
+    // clamp to 245 - length byte and destination buffer both size to this
+    int lost = blePhonePush(&phoneComRing, &g_blePhoneStats, buffer, &len, 245, NULL);
 
     if(bBLEDEBUG)
     {
-        printfdeb("<%s> BLEComToPhone RingBuff added len=%i to element: %u\n", buffer, len, ComToPhoneWrite);
-    }
-
-    ComToPhoneWrite++;
-    
-    //printfdeb("toPhoneWrite:%i\n", toPhoneWrite);
-
-    if (ComToPhoneWrite >= MAX_RING) // if the buffer is full we start at index 0 -> take care of overwriting!
-    {
-        if(bBLEDEBUG)
-            printfdeb("[ERR]...BLEComToPhoneRingBuff overflow! Reset to 0 from %i\n", ComToPhoneWrite);
-
-        ComToPhoneWrite = 0;
+        printfdeb("<%s> BLEComToPhone RingBuff added len=%i unread=%u\n", buffer, len, (unsigned)bf_unread(&phoneComRing));
+        if(lost > 0)
+            printfdeb("[ERR]...BLEComToPhoneRingBuff overflow! %i unread frame(s) evicted\n", lost);
     }
 }
 
@@ -616,10 +757,10 @@ void addBLECommandBack(char text[UDP_TX_BUF_SIZE])
     aprsmsg.msg_len = 0;
     aprsmsg.payload_type = ':';
     aprsmsg.msg_id = millis();
-    aprsmsg.msg_destination_path="*";
-    aprsmsg.msg_destination_call="*";
-    aprsmsg.msg_source_path="response";
-    aprsmsg.msg_payload=text;
+    mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "*");
+    mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "*");
+    mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), "response");
+    mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), text);
 
     aprsmsg.msg_app_offline = true; // Rückmeldungen niemals annoucen
 
@@ -630,59 +771,8 @@ void addBLECommandBack(char text[UDP_TX_BUF_SIZE])
     addBLEOutBuffer(msg_buffer, aprsmsg.msg_len);
 }
 
-/**@brief Function adding messages into outgoing UDP ringbuffer
- * 
- */
-void addLoraRxBuffer(unsigned int msg_id, bool bserver)
-{
-    // RACE-03 fix: local copy for atomic index — write buffer content first,
-    // then atomically update index so readers see complete entries
-    uint8_t slot = loraWrite.load();
-
-    if(bLORADEBUG)
-        printfdeb("[MC-DBG] RX_DEDUP_ADD msg_id=%08X srv=%d slot=%d/%d\n",
-                      msg_id, bserver, slot, MAX_DEDUP_RING);
-
-    // byte 0-3 msg_id
-    ringBufferLoraRX[slot][3] = msg_id >> 24;
-    ringBufferLoraRX[slot][2] = msg_id >> 16;
-    ringBufferLoraRX[slot][1] = msg_id >> 8;
-    ringBufferLoraRX[slot][0] = msg_id;
-    ringBufferLoraRX[slot][4] = bserver ? 1 : 0;
-
-    uint8_t next = slot + 1;
-    if (next >= MAX_DEDUP_RING)
-        next = 0;
-    loraWrite.store(next);
-}
-
-int checkOwnRx(uint8_t compBuffer[4])
-{
-    for(int ilo=0; ilo<MAX_DEDUP_RING; ilo++)
-    {
-        if(memcmp(ringBufferLoraRX[ilo], compBuffer, 4) == 0)
-            return ilo;
-    }
-
-    return -1;
-}
-
-bool checkServerRx(uint8_t compBuffer[4])
-{
-    for(int ilo=0; ilo<MAX_DEDUP_RING; ilo++)
-    {
-        if(memcmp(ringBufferLoraRX[ilo], compBuffer, 4) == 0)
-        {
-            // MSG wurde von einem anderen GW gesendet
-            if(ringBufferLoraRX[ilo][4] == 1)
-                return true;
-
-            break;
-        }
-    }
-
-    return false;
-}
+// addLoraRxBuffer()/checkOwnRx()/checkServerRx() sind nach
+// dedup_functions.cpp gewandert (reine Verschiebung).
 
 int checkOwnTx(unsigned int msg_id)
 {
@@ -741,21 +831,69 @@ void insertOwnTx(unsigned int msg_id)
 #define PAGE_MAX 6
 #endif
 
-int pageLine[maxdisplines][3] = {0};
+int16_t pageLine[maxdisplines][3] = {0};
 char pageText[maxdisplines][25] = {0};
 char pageTextLong1[25] = {0};
 char pageTextLong2[200] = {0};
 int pageLineAnz=0;
 
 
-int pageLastLine[PAGE_MAX][maxdisplines][3] = {0};
+int16_t pageLastLine[PAGE_MAX][maxdisplines][3] = {0};
 char pageLastText[PAGE_MAX][maxdisplines][25] = {0};
+#if defined(HAS_LONG_PAGE_TEXT)
 char pageLastTextLong1[PAGE_MAX][25] = {0};
 char pageLastTextLong2[PAGE_MAX][200] = {0};
+#endif
 int pageLastLineAnz[PAGE_MAX] = {0};
 int pageLastPointer=0;
 int pagePointer=0;
 int pageHold=PAGE_MAX-1;
+
+// Bench-Harness: Bildaufbau-Zeit des OLED und Seitenzustand (--oledstat, --oledlog)
+bool bOledLog = false;
+uint32_t oled_last_frame_us = 0;
+uint32_t oled_frames = 0;
+uint32_t oled_skipped = 0;          // TM-10: Bilder, die unveraendert waren und nicht gesendet wurden
+uint32_t oled_last_crc = 0;         // TM-27: CRC32 des zuletzt gezeichneten Bildpuffers
+static bool oled_last_crc_valid = false;
+
+#if MC_HAS_U8G2   // GRD-01: war die wortgleiche 11-Term-Liste
+// CRC32 (IEEE, bitweise) ueber den U8g2-Bildpuffer: 1 KB fuer 128x64, ~50 us.
+static uint32_t oledBufferCrc(void)
+{
+    const uint8_t *p = u8g2->getBufferPtr();
+    size_t n = (size_t)u8g2->getBufferTileHeight() * (size_t)u8g2->getBufferTileWidth() * 8u;
+    uint32_t crc = 0xFFFFFFFFu;
+    for(size_t i = 0; i < n; i++)
+    {
+        crc ^= p[i];
+        for(int k = 0; k < 8; k++)
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+// TM-10: true, wenn der gerade gezeichnete Puffer dem zuletzt gesendeten Bild
+// entspricht -- nur im Vollbild-Modus (_F_), im Seitenmodus liegt nie das
+// ganze Bild im RAM und es wird immer gesendet. Merkt sich die CRC (TM-27).
+static bool oledFrameUnchanged(void)
+{
+    if(u8g2->getBufferTileHeight() * 8 < u8g2->getDisplayHeight())
+        return false;
+    uint32_t crc = oledBufferCrc();
+    bool same = oled_last_crc_valid && crc == oled_last_crc;
+    oled_last_crc = crc;
+    oled_last_crc_valid = true;
+    return same;
+}
+#endif
+
+// Nach jedem Zeichnen am Display vorbei an sendDisplay1306() (DisplayPong,
+// Track-Seite, clearDisplay beim Start) muss das naechste Bild wieder gesendet werden.
+void oledInvalidate(void)
+{
+    oled_last_crc_valid = false;
+}
 
 bool bSetDisplay = false;
 bool bShowHead = false;;
@@ -799,7 +937,14 @@ int esp32_isSSD1306(int address)
     #endif
 
     #if defined(BOARD_TBEAM_1W)
-        return 1;  //SH1106 aber stimmt 1 wirklich?
+        // DISP-01: der Zweifel im alten Kommentar ("SH1106 aber stimmt 1
+        // wirklich?") ist BERECHTIGT und bleibt offen. Unter dem jetzt
+        // geklaerten Vertrag heisst 1 = 0,9"/SSD1306. Ist das Panel dieses
+        // Boards tatsaechlich ein 1,3"/SH1106, muesste hier 2 stehen. Nicht
+        // blind geaendert: kein T-Beam 1W auf dieser Bench, und ein falscher
+        // Wert tauscht nur einen ungeprueften Zustand gegen einen anderen.
+        // Zu pruefen ist genau eins -- Panelgroesse des Boards.
+        return 1;
     #endif
 
     #if defined(BOARD_T3S3_V13)
@@ -852,14 +997,55 @@ int esp32_isSSD1306(int address)
     byte checkByte = buffer[0] & 0x03f;
     if(checkByte == 0x28 || checkByte == 0x16 || checkByte == 0x00)
     {
-        printlndeb("[INIT]...OLED Display is SSD1306");
+        // DISP-01, 2026-09-17: diese Zeile sagte "SSD1306" und war damit GENAU
+        // VERKEHRT. Der Test hier klassifiziert nach PANEL-GROESSE, nicht nach
+        // Controller: die Kommentare darueber ordnen 0x28/0x16/0x00 alle einem
+        // 1,3"-Panel zu, und 1,3"-OLEDs sind SH1106 (0,96" sind SSD1306). Der
+        // Kommentar "0x00 == T-BEAM 1.3\" 1106 !! sonst kommen artefakte" sagt
+        // es sogar ausdruecklich. Die falsche Beschriftung hat die Pruefzeile
+        // DISP-01 und einen spaeteren Leser in die entgegengesetzte Richtung
+        // geschickt -- beide hielten den ESP32-Zweig fuer verdreht, obwohl er
+        // richtig ist. Bench-belegt 2026-09-17 auf DK5EN-93 (Heltec V3,
+        // fest verdrahtet 1) und einem T-Beam (Sonde: 0x04 -> 1): beide
+        // bekommen u8g2_1 (SSD1306) und stellen sauber dar.
+        printlndeb("[INIT]...OLED panel is 1.3 inch -> SH1106");
         return 2;
     }
 
-    // cheched 0.9"
-    printlndeb("[INIT]...OLED Display is SH1106");
+    // 0,9"-Panel: SSD1306. Auch diese Zeile war verkehrt beschriftet.
+    printlndeb("[INIT]...OLED panel is 0.9 inch -> SSD1306");
     return 1;
 }
+
+// DISP-01: die Zuordnung "Sondenwert -> U8g2-Objekt" lag ZWEIMAL im Baum,
+// einmal in esp32_functions.cpp und einmal in nrf52_functions.cpp -- und die
+// beiden Kopien waren GEGENLAEUFIG. ESP32 bildete 1 auf u8g2_1 ab, nRF52 auf
+// u8g2_2, obwohl beide dieselbe Sonde aufrufen. Eine der beiden musste falsch
+// sein; auf der Bench ist ESP32 als richtig belegt (siehe esp32_isSSD1306()).
+//
+// Statt die nRF52-Kopie zu korrigieren und zwei Kopien zu behalten, gibt es
+// jetzt EINE Zuordnung. Ein kuenftiges Auseinanderlaufen ist damit nicht mehr
+// moeglich, und das war der eigentliche Defekt -- nicht der Zahlendreher.
+//
+//   1 = 0,9"-Panel = SSD1306 = u8g2_1
+//   2 = 1,3"-Panel = SH1106  = u8g2_2
+//   < 0 = kein Panel gefunden
+#if MC_HAS_U8G2   // GRD-01: u8g2_1/u8g2_2 gibt es nur auf Boards mit Panel
+U8G2 *mcSelectU8g2(int idtype)
+{
+    if(idtype < 0)
+        return NULL;
+
+    // Beide Objekte sind verschiedene U8g2-Unterklassen; der ternaere
+    // Ausdruck braucht daher den gemeinsamen Basistyp ausdruecklich.
+    return (idtype == 1) ? (U8G2 *)&u8g2_1 : (U8G2 *)&u8g2_2;
+}
+#else
+// Board ohne U8g2-Panel: die beiden Treiberobjekte existieren nicht, und
+// initDisplay() wird auf diesen Boards gar nicht erst aufgerufen. Die
+// Fassung hier haelt nur die Verlinkung zusammen.
+U8G2 *mcSelectU8g2(int idtype) { (void)idtype; return NULL; }
+#endif
 
 void E290DisplayUpdate()
 {
@@ -872,7 +1058,7 @@ void sendDisplay1306(bool bClear, bool bTransfer, int x, int y, char *text)
 {
     #if !defined (BOARD_T_DECK)  && !defined (BOARD_T_DECK_PLUS)
 
-    #if !defined (BOARD_E290) && !defined(WP_DISP) && !defined(BOARD_E213) && !defined (BOARD_TRACKER) && !defined(BOARD_HELTEC_T114) && !defined(BOARD_T_ECHO) && !defined(BOARD_T5_EPAPER) && !defined(BOARD_T_DECK_PRO) && !defined(BOARD_T_CONNECT_PRO)
+    #if MC_HAS_U8G2   // GRD-01: war die wortgleiche 11-Term-Liste
         if(u8g2 == NULL)
             return;
     #endif
@@ -1030,6 +1216,10 @@ void sendDisplay1306(bool bClear, bool bTransfer, int x, int y, char *text)
             ledcAttachPin(SCREEN_BL, 1);
         #endif
 
+        #if defined(HAS_TFT)
+        tftBacklight();   // #1182: dark on "#C" while bDisplayIsOff, even with no lines drawn
+        #endif
+
         if(pageLineAnz > 0)
         {
             int ianz=0;
@@ -1071,6 +1261,9 @@ void sendDisplay1306(bool bClear, bool bTransfer, int x, int y, char *text)
         #elif defined (BOARD_STICK_V3)
         // extra source
 
+        INSTR_T0(t_oled);                 // OLED frame push time -> [INSTR-FLUSH]
+        uint32_t t_oled_us = micros();
+        bool oled_skip = false;
         u8g2->firstPage();
         do
         {
@@ -1131,10 +1324,32 @@ void sendDisplay1306(bool bClear, bool bTransfer, int x, int y, char *text)
 
             }
 
+            if(oledFrameUnchanged())    // TM-10: Bild identisch -> Transfer sparen
+            {
+                oled_skip = true;
+                oled_skipped++;
+                if(bOledLog)
+                    Serial.printf("[OLED];skip;n;%lu;crc;%08lx;page;%d\n", (unsigned long)oled_skipped,
+                                  (unsigned long)oled_last_crc, pagePointer);
+                break;
+            }
         } while (u8g2->nextPage());
+        if(!oled_skip)
+        {
+            INSTR_FLUSH(t_oled);
+            oled_last_frame_us = micros() - t_oled_us;
+            oled_frames++;
+            if(bOledLog)
+                Serial.printf("[OLED];frame;us;%lu;n;%lu;page;%d;last;%d;lines;%d;crc;%08lx;skipped;%lu\n", (unsigned long)oled_last_frame_us,
+                              (unsigned long)oled_frames, pagePointer, pageLastPointer, pageLineAnz,
+                              (unsigned long)oled_last_crc, (unsigned long)oled_skipped);
+        }
 
         #else
         
+        INSTR_T0(t_oled);                 // OLED frame push time -> [INSTR-FLUSH]
+        uint32_t t_oled_us = micros();
+        bool oled_skip = false;
         u8g2->firstPage();
         do
         {
@@ -1171,7 +1386,26 @@ void sendDisplay1306(bool bClear, bool bTransfer, int x, int y, char *text)
 
             }
 
+            if(oledFrameUnchanged())    // TM-10: Bild identisch -> Transfer sparen
+            {
+                oled_skip = true;
+                oled_skipped++;
+                if(bOledLog)
+                    Serial.printf("[OLED];skip;n;%lu;crc;%08lx;page;%d\n", (unsigned long)oled_skipped,
+                                  (unsigned long)oled_last_crc, pagePointer);
+                break;
+            }
         } while (u8g2->nextPage());
+        if(!oled_skip)
+        {
+            INSTR_FLUSH(t_oled);
+            oled_last_frame_us = micros() - t_oled_us;
+            oled_frames++;
+            if(bOledLog)
+                Serial.printf("[OLED];frame;us;%lu;n;%lu;page;%d;last;%d;lines;%d;crc;%08lx;skipped;%lu\n", (unsigned long)oled_last_frame_us,
+                              (unsigned long)oled_frames, pagePointer, pageLastPointer, pageLineAnz,
+                              (unsigned long)oled_last_crc, (unsigned long)oled_skipped);
+        }
         
         #endif
 
@@ -1188,6 +1422,24 @@ void sendDisplay1306(bool bClear, bool bTransfer, int x, int y, char *text)
     }
 
     #endif
+}
+
+// Bench-Harness: Seitenzustand des OLED in einer Zeile
+void oledStat()
+{
+    Serial.printf("[OLEDSTAT];page;%d;last;%d;hold;%d;lines;%d;info;%d;track;%d;off;%d;isoff;%d;type;%d;frames;%lu;last_us;%lu;posdisp;%d;offwait_ms;%ld;u8g2;%d;crc;%08lx;skipped;%lu\n",
+                  pagePointer, pageLastPointer, pageHold,
+                  (pagePointer >= 0 && pagePointer < PAGE_MAX) ? pageLastLineAnz[pagePointer] : -1,
+                  bDisplayInfo ? 1 : 0, bDisplayTrack ? 1 : 0, bDisplayOff ? 1 : 0, bDisplayIsOff ? 1 : 0,
+                  iDisplayType, (unsigned long)oled_frames, (unsigned long)oled_last_frame_us,
+                  bPosDisplay ? 1 : 0,
+                  DisplayOffWait > 0 ? (long)((int32_t)(DisplayOffWait - millis())) : 0L,
+    #if MC_HAS_U8G2   // GRD-01: war die wortgleiche 11-Term-Liste
+                  u8g2 != NULL ? 1 : 0
+    #else
+                  -1
+    #endif
+                  , (unsigned long)oled_last_crc, (unsigned long)oled_skipped);
 }
 
 void sendDisplayHead(bool bInit)
@@ -1327,9 +1579,10 @@ void sendDisplayTrack()
     iDisplayType=9;
 
     // nur alle 15 sekunden
-    if(meshcom_settings.node_date_second == 0 || meshcom_settings.node_date_second == 15 || meshcom_settings.node_date_second == 30 || meshcom_settings.node_date_second == 45 || bOneButton)
+    if(meshcom_settings.node_date_second == 0 || meshcom_settings.node_date_second == 15 || meshcom_settings.node_date_second == 30 || meshcom_settings.node_date_second == 45 || bOneButton || bDisplayDirty)
     {
-        bOneButton = false;
+        bOneButton    = false;
+        bDisplayDirty = false;
 
         sendDisplayMainline();
 
@@ -1468,7 +1721,7 @@ void sendDisplayTime()
             pagePointer=PAGE_MAX-1;
     }
 
-    #if !defined (BOARD_E290) && !defined(WP_DISP) && !defined(BOARD_E213) && !defined (BOARD_TRACKER) && !defined(BOARD_HELTEC_T114) && !defined(BOARD_T_ECHO) && !defined(BOARD_T_DECK)  && !defined(BOARD_T_DECK_PLUS) && !defined(BOARD_T5_EPAPER) && !defined(BOARD_T_DECK_PRO) && !defined(BOARD_T_CONNECT_PRO)
+    #if MC_HAS_U8G2   // GRD-01: war die wortgleiche 11-Term-Liste
         if(u8g2 == NULL)
             return;
     #endif
@@ -1534,9 +1787,10 @@ void sendDisplayTime()
         snprintf(cstatus, sizeof(cstatus),  "%-4.4s%-1.1s ", SOURCE_VERSION, SOURCE_VERSION_SUB);
 
     // nur alle 15 sekunden
-    if(meshcom_settings.node_date_second == 0 || meshcom_settings.node_date_second == 15 || meshcom_settings.node_date_second == 30 || meshcom_settings.node_date_second == 45 || bOneButton)
+    if(meshcom_settings.node_date_second == 0 || meshcom_settings.node_date_second == 15 || meshcom_settings.node_date_second == 30 || meshcom_settings.node_date_second == 45 || bOneButton || bDisplayDirty)
     {
-        bOneButton = false;
+        bOneButton    = false;
+        bDisplayDirty = false;
 
         #ifdef BOARD_T_ECHO
         snprintf(msg_text, sizeof(msg_text), "%02i:%02i:%02i   %s", meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second, cbatt);
@@ -1911,7 +2165,7 @@ void mainStartTimeLoop()
                     {
                         epaper_display.clear();          // physischer Voll-Clear (weiss)
                         if(bDisplayTrack)
-                            bOneButton = true;           // Track-Seite sofort aufbauen
+                            bDisplayDirty = true;        // Track-Seite sofort aufbauen (kein Tastendruck)
                         else
                             sendDisplayHead(true);       // normale Info-Seite wiederherstellen
                     }
@@ -1963,7 +2217,7 @@ void mainStartTimeLoop()
                     // letzten Track-Render geaendert. Quelle eines Updates auf der GPS-losen WP:
                     // Phone-App/BLE (phone_commands.cpp), empfangenes Mesh-Pos-Paket bzw. manuelles
                     // --setlat/--setlon (command_functions.cpp) - oder, auf GPS-Modulen, ein Fix.
-                    // Die Track-Seite wird beim Einschalten (bOneButton aus dem Track-Transition-
+                    // Die Track-Seite wird beim Einschalten (bDisplayDirty aus dem Track-Transition-
                     // Handler weiter oben) und bei jedem echten Positionsupdate fuer ~10 s gezeigt
                     // und blendet danach AUTOMATISCH zurueck auf die Normalansicht (neueste
                     // Nachricht; ersatzweise Info-/Statusseite). Grund: auf der GPS-losen WP aendern
@@ -1984,7 +2238,7 @@ void mainStartTimeLoop()
                                      || (meshcom_settings.node_lat != wpTrackLat)
                                      || (meshcom_settings.node_lon != wpTrackLon);
 
-                    if(DisplayOffWait == 0 && (wpPosUpdated || bOneButton))
+                    if(DisplayOffWait == 0 && (wpPosUpdated || bOneButton || bDisplayDirty))
                     {
                         // echtes Positionsupdate (oder erstmaliger Aufbau): Track-/WX-Seite zeichnen
                         // und den 10s-Rueckblende-Timer (neu) starten.
@@ -1992,7 +2246,7 @@ void mainStartTimeLoop()
                         wpTrackLon     = meshcom_settings.node_lon;
                         wpTrackInit    = true;
                         wpTrackShownAt = millis();
-                        bOneButton     = true;   // erzwingt sofortigen Aufbau (umgeht das 15s-Raster in sendDisplayTrack)
+                        bDisplayDirty  = true;   // erzwingt sofortigen Aufbau (umgeht das 15s-Raster in sendDisplayTrack)
 
                         if(iDisplayChange > 10)
                             sendDisplayWX(); // Show WX
@@ -2083,16 +2337,24 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     char cdur[30];
     char cmsg[30];
 
-    if(aprsmsg.msg_payload.startsWith("{ping}") > 0)
+    if(mcStartsWith(aprsmsg.msg_payload, "{ping}") > 0)
     {
         return;
     }
     else
-    if(aprsmsg.msg_payload.startsWith("{pong}") > 0)
+    if(mcStartsWith(aprsmsg.msg_payload, "{pong}") > 0)
     {
-        printfdeb("[PONG] from:%s <%s> rssi:%i snr:%i\n", aprsmsg.msg_source_call.c_str(), aprsmsg.msg_payload.substring(14,17).c_str(), rssi, snr);
+        // R2-04: war msg_payload.substring(14,17). substring() KLEMMT, wenn die
+        // Zeichenkette kuerzer als 14 ist, und liefert "". Ein blankes
+        // `msg_payload + 14` tut das nicht -- die Wache oben prueft nur das
+        // Praefix "{pong}" (6 Zeichen), eine genau so lange Nutzlast wuerde also
+        // hinter dem Terminator weiterlesen. Innerhalb des Feldes, aber
+        // uninitialisiert: statt nichts stuende dort Muell. Die Klemmung bleibt.
+        const char *cPongId = (strlen(aprsmsg.msg_payload) > 14) ? aprsmsg.msg_payload + 14 : "";
 
-        snprintf(cmsg, sizeof(cmsg), "PONG %s", aprsmsg.msg_payload.substring(14,17).c_str());
+        printfdeb("[PONG] from:%s <%.3s> rssi:%i snr:%i\n", aprsmsg.msg_source_call, cPongId, rssi, snr);
+
+        snprintf(cmsg, sizeof(cmsg), "PONG %.3s", cPongId);
         snprintf(cset, sizeof(cset), "R:%i S:%i", rssi, snr);
 
         meshcom_settings.node_pingduration = millis() - meshcom_settings.node_pingduration;
@@ -2100,7 +2362,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
         fdur=fdur/1000;
         snprintf(cdur, sizeof(cdur), "D:%.3f s", fdur);
 
-        DisplayPong((char*)cmsg, (char*)aprsmsg.msg_source_call.c_str(), (char*)cset, (char*)cdur);
+        DisplayPong((char*)cmsg, (char*)aprsmsg.msg_source_call, (char*)cset, (char*)cdur);
 
         // text immer meshcom_settings.node_pingtime stehenlassen und Display immer ON
         DisplayOffWait = millis() + (meshcom_settings.node_pingtime * 1000);
@@ -2109,11 +2371,15 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
         return;
     }
     else
-    if(aprsmsg.msg_payload.startsWith("{MCP}") || aprsmsg.msg_payload.startsWith("{mcp}"))
+    if(mcStartsWith(aprsmsg.msg_payload, "{MCP}") || mcStartsWith(aprsmsg.msg_payload, "{mcp}"))
     {
         memset(cset, 0x00, sizeof(cset));
 
-        snprintf(cset, sizeof(cset), "%s", aprsmsg.msg_payload.c_str());
+        // R2-04: Praezision statt blankem %s. Gekuerzt wurde hier immer schon
+        // (snprintf ist auf sizeof(cset) begrenzt); mit fester Feldbreite
+        // sieht GCC es nun und verlangt, dass es dasteht. Gelesen werden
+        // ohnehin nur die Bytes 12..16 (cpasswd unten).
+        snprintf(cset, sizeof(cset), "%.*s", (int)sizeof(cset) - 1, aprsmsg.msg_payload);
         char cpasswd[6];
         memcpy(cpasswd, cset+5+2+2+3, 5);
 
@@ -2187,16 +2453,43 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
         return;
     }
     else
-    if(aprsmsg.msg_payload.startsWith("{SET}") > 0)
+    if(mcStartsWith(aprsmsg.msg_payload, "{SET}") > 0)
     {
         char cset[30];
-        snprintf(cset, sizeof(cset), "%s", aprsmsg.msg_payload.c_str());
-        sscanf(cset+5, "%d;%d;", &meshcom_settings.max_hop_text, &meshcom_settings.max_hop_pos);
+        // R2-04: Praezision statt blankem %s. Gekuerzt wurde hier immer schon
+        // (snprintf ist auf sizeof(cset) begrenzt); mit fester Feldbreite
+        // sieht GCC es nun und verlangt, dass es dasteht. Gelesen werden
+        // ohnehin nur die Bytes 12..16 (cpasswd unten).
+        snprintf(cset, sizeof(cset), "%.*s", (int)sizeof(cset) - 1, aprsmsg.msg_payload);
+
+        // Ohne Bereichspruefung landete ein Tippfehler wie {SET}44;2; direkt im
+        // Hop-Feld der ausgesendeten Pakete. Byte 5 einer ACK fuehrt max_hop in
+        // 7 Bit, der Weiterleitungspfad dekrementiert nur und begrenzt nicht
+        // nach oben -- ein solcher Knoten wuerde das Netz mit Paketen fluten,
+        // die 44 statt 4 Relaissprunge weit laufen.
+        //
+        // Wie bisher wird jedes Feld einzeln uebernommen, sobald sscanf es
+        // gelesen hat ({SET}4; setzt weiterhin nur max_hop_text). Neu ist
+        // ausschliesslich, dass Werte ausserhalb 0..MAX_HOP_LIMIT den
+        // bisherigen Wert stehen lassen, statt ihn zu ueberschreiben.
+        int iHopText = meshcom_settings.max_hop_text;
+        int iHopPos  = meshcom_settings.max_hop_pos;
+
+        int iParsed = sscanf(cset+5, "%d;%d;", &iHopText, &iHopPos);
+
+        if(iParsed >= 1 && iHopText >= 0 && iHopText <= MAX_HOP_LIMIT && iHopText != meshcom_settings.max_hop_text)
+        {
+            meshcom_settings.max_hop_text = iHopText;
+            save_settings();    // max_hop_text is persistent (max_hop_pos is not)
+        }
+
+        if(iParsed >= 2 && iHopPos >= 0 && iHopPos <= MAX_HOP_LIMIT)
+            meshcom_settings.max_hop_pos = iHopPos;
 
         return;
     }
     else
-    if(aprsmsg.msg_payload.startsWith("{CET}") > 0)
+    if(mcStartsWith(aprsmsg.msg_payload, "{CET}") > 0)
     {
         // CET Meldungen nur annehmen wenn nichr GPS, RTC oder Handyverbindung vorhanden ist
         if(!bRTCON && !posinfo_fix && !bNTPDateTimeValid) // !!!! erst aktivieren wenn PHone regelmässig zeit liefert  && !bPhoneTimeValid)
@@ -2209,13 +2502,13 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
             uint16_t Second=0;
 
             // {CET}2025-01-31 07:47:40
-            Year = (uint16_t)aprsmsg.msg_payload.substring(5, 9).toInt();
-            Month = (uint16_t)aprsmsg.msg_payload.substring(10, 12).toInt();
-            Day = (uint16_t)aprsmsg.msg_payload.substring(13, 15).toInt();
+            Year = (uint16_t)mcSliceToLong(aprsmsg.msg_payload, 5, 9);
+            Month = (uint16_t)mcSliceToLong(aprsmsg.msg_payload, 10, 12);
+            Day = (uint16_t)mcSliceToLong(aprsmsg.msg_payload, 13, 15);
 
-            Hour = (uint16_t)aprsmsg.msg_payload.substring(16, 18).toInt();
-            Minute = (uint16_t)aprsmsg.msg_payload.substring(19, 21).toInt();
-            Second = (uint16_t)aprsmsg.msg_payload.substring(22, 24).toInt();
+            Hour = (uint16_t)mcSliceToLong(aprsmsg.msg_payload, 16, 18);
+            Minute = (uint16_t)mcSliceToLong(aprsmsg.msg_payload, 19, 21);
+            Second = (uint16_t)mcSliceToLong(aprsmsg.msg_payload, 22, 24);
 
             if(Year > 2023)
             {
@@ -2227,7 +2520,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
         return;
     }
     else
-    if(aprsmsg.msg_destination_call.compareTo("100001") == 0 && !bSOFTSERREAD)
+    if(strcmp(aprsmsg.msg_destination_call, "100001") == 0 && !bSOFTSERREAD)
     {
         return;
     }
@@ -2294,20 +2587,20 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
 
     #elif defined (BOARD_T_DECK_PRO)
 
-        String strPath = "M * <" + aprsmsg.msg_source_call + ">";
+        String strPath = String("M * <") + aprsmsg.msg_source_call + ">";
         
         // DM
         if(CheckGroup(aprsmsg.msg_destination_call))
         {
-            strPath = "GM " + aprsmsg.msg_destination_call + " <" + aprsmsg.msg_source_call + ">";
+            strPath = String("GM ") + aprsmsg.msg_destination_call + " <" + aprsmsg.msg_source_call + ">";
         }
         else
-            if(aprsmsg.msg_destination_call != "*")
+            if(strcmp(aprsmsg.msg_destination_call, "*") != 0)
             {
-                strPath = "DM <" + aprsmsg.msg_source_call + ">";
+                strPath = String("DM <") + aprsmsg.msg_source_call + ">";
             }
 
-        String strAscii = utf8ascii(aprsmsg.msg_payload);
+        String strAscii = utf8ascii(String(aprsmsg.msg_payload));
 
         TDeck_pro_lora_disp(strPath, strAscii);
 
@@ -2329,16 +2622,16 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     epaper_display.setCursor(0, dzeile[1]);
     epaper_display.setFont(WP_FONT9);
 
-    String strPath = "M* <" + aprsmsg.msg_source_call + ">";
+    String strPath = String("M* <") + aprsmsg.msg_source_call + ">";
     // DM
     if(CheckGroup(aprsmsg.msg_destination_call))
     {
-        strPath = "GM" + aprsmsg.msg_destination_call + " <" + aprsmsg.msg_source_call + ">";
+        strPath = String("GM") + aprsmsg.msg_destination_call + " <" + aprsmsg.msg_source_call + ">";
     }
     else
-        if(aprsmsg.msg_destination_call != "*")
+        if(strcmp(aprsmsg.msg_destination_call, "*") != 0)
         {
-            strPath = "DM <" + aprsmsg.msg_source_call + ">";
+            strPath = String("DM <") + aprsmsg.msg_source_call + ">";
         }
 
     #ifdef BOARD_T_ECHO
@@ -2357,7 +2650,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
 
     String strAscii = "";//aprsmsg.msg_payload;
 
-    strAscii = utf8ascii(aprsmsg.msg_payload);
+    strAscii = utf8ascii(String(aprsmsg.msg_payload));
 
     #if defined(WP_DISP)
     // Nachrichtentext mit kompakter Schrift (enger Zeilenabstand 15 statt 22) -> bis zu 160
@@ -2386,16 +2679,16 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     sendDisplayMainline();
     sendDisplay1306(false, true, 0, dzeile[0], (char*)"#F");    // not fastmode for CET display
 
-    String strPath = "M* <" + aprsmsg.msg_source_call + ">";
+    String strPath = String("M* <") + aprsmsg.msg_source_call + ">";
     // DM
     if(CheckGroup(aprsmsg.msg_destination_call))
     {
-        strPath = "GM" + aprsmsg.msg_destination_call + " <" + aprsmsg.msg_source_call + ">";
+        strPath = String("GM") + aprsmsg.msg_destination_call + " <" + aprsmsg.msg_source_call + ">";
     }
     else
-        if(aprsmsg.msg_destination_call != "*")
+        if(strcmp(aprsmsg.msg_destination_call, "*") != 0)
         {
-            strPath = "DM <" + aprsmsg.msg_source_call + ">";
+            strPath = String("DM <") + aprsmsg.msg_source_call + ">";
         }
 
     #if defined(BOARD_T_CONNECT_PRO)
@@ -2411,7 +2704,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
 
     String strAscii = "";//aprsmsg.msg_payload;
 
-    strAscii = utf8ascii(aprsmsg.msg_payload);
+    strAscii = utf8ascii(String(aprsmsg.msg_payload));
 
     strncpy(pageLastTextLong1[pagePointer], strPath.c_str(), sizeof(pageLastTextLong1[pagePointer]) - 1);
     pageLastTextLong1[pagePointer][sizeof(pageLastTextLong1[pagePointer]) - 1] = '\0';
@@ -2442,15 +2735,15 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     // DM
     if(CheckGroup(aprsmsg.msg_destination_call))
     {
-        strPath = "GM" + aprsmsg.msg_destination_call + " <" + aprsmsg.msg_source_call + ">";
+        strPath = String("GM") + aprsmsg.msg_destination_call + " <" + aprsmsg.msg_source_call + ">";
     }
     else
-        if(aprsmsg.msg_destination_call != "*")
+        if(strcmp(aprsmsg.msg_destination_call, "*") != 0)
         {
-            strPath = "DM <" + aprsmsg.msg_source_call + ">";
+            strPath = String("DM <") + aprsmsg.msg_source_call + ">";
         }
 
-    if(aprsmsg.msg_source_path.length() < (20-5))
+    if(strlen(aprsmsg.msg_source_path) < (20-5))
         snprintf(msg_text, sizeof(msg_text), "%s <%i>", strPath.c_str(), rssi);
     else
         snprintf(msg_text, sizeof(msg_text), "%s", strPath.c_str());
@@ -2461,9 +2754,9 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     izeile++;
     bClear=false;
 
-    for(itxt=0; itxt<aprsmsg.msg_payload.length(); itxt++)
+    for(itxt=0; itxt<strlen(aprsmsg.msg_payload); itxt++)
     {
-        words[iwords][ipos]=aprsmsg.msg_payload.charAt(itxt);
+        words[iwords][ipos]=aprsmsg.msg_payload[itxt];
 
         if(words[iwords][ipos] == ' ')
         {
@@ -2486,7 +2779,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
             iwords++;
             if(iwords >= 100)
                 iwords=99;
-            words[iwords][0]=aprsmsg.msg_payload.charAt(itxt);
+            words[iwords][0]=aprsmsg.msg_payload[itxt];
             ipos=1;
         }
         else
@@ -2571,7 +2864,7 @@ void init_loop_function()
 {
     posinfo_last_direction = 0.0;
     posinfo_satcount = 0;
-    posinfo_hdop = 0;
+    fposinfo_hdop = 0.0;
     posinfo_fix = false;
 
     meshcom_settings.node_vbus = 0.0f;
@@ -2590,6 +2883,8 @@ void initAnalogPin()
             ANAGPIO = ANALOG_PIN;
             meshcom_settings.node_analog_pin = ANALOG_PIN;
             save_settings();
+
+            printfdeb("%s [ANALOG] GPIO not set, using board default GPIO %i (--analog gpio N to change)\n", getTimeString().c_str(), ANAGPIO);
         }
 
         pinMode(ANAGPIO, INPUT);
@@ -2605,6 +2900,7 @@ void initAnalogPin()
 
 void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
 {
+    (void)snr;
     //printfdeb("bPosDisplay:%i DisplayOffWait:%i bSetDisplay:%i pageHold:%i bDisplayTrack:%i bDisplayIsOff:%i\n", bPosDisplay, DisplayOffWait, bSetDisplay, pageHold, bDisplayTrack, bDisplayIsOff);
 
     if(!bPosDisplay)
@@ -2680,15 +2976,9 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     // immer deklarieren, nicht nur unter ENABLE_GPS. Sonst bricht ein E-Paper-Board
     // ohne GPS (z.B. Wireless Paper) die Kompilierung.
     float d_dir_to = 0;
-    #if defined(ENABLE_GPS)
     d_dir_to = gps.courseTo(meshcom_settings.node_lat, meshcom_settings.node_lon, lat, lon);
     dir_to = d_dir_to;
-
     dist_to = gps.distanceBetween(lat, lon, meshcom_settings.node_lat, meshcom_settings.node_lon)/1000.0;
-    #else
-    dir_to = 0;
-    dist_to = 0;
-    #endif
 
     sendDisplayMainline();
 
@@ -2697,17 +2987,17 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     #endif
 
     #if defined(BOARD_T_ECHO)
-    snprintf(msg_text, sizeof(msg_text), "%s", aprsmsg.msg_source_call.c_str());
+    snprintf(msg_text, sizeof(msg_text), "%s", aprsmsg.msg_source_call);
     msg_text[20]=0x00;
     sendDisplay1306(false, false, 3, dzeile[izeile], msg_text);
     izeile=izeile+1;
 
-    snprintf(msg_text, sizeof(msg_text), " <>%s", aprsmsg.msg_source_last.c_str());
+    snprintf(msg_text, sizeof(msg_text), " <>%s", aprsmsg.msg_source_last);
     msg_text[20]=0x00;
     sendDisplay1306(false, false, 3, dzeile[izeile], msg_text);
     izeile=izeile+1;
     #else
-    snprintf(msg_text, sizeof(msg_text), "%s<>%s", aprsmsg.msg_source_call.c_str(), aprsmsg.msg_source_last.c_str());
+    snprintf(msg_text, sizeof(msg_text), "%s<>%s", aprsmsg.msg_source_call, aprsmsg.msg_source_last);
     msg_text[20]=0x00;
     sendDisplay1306(false, false, 3, dzeile[izeile], msg_text);
     izeile=izeile+1;
@@ -2718,16 +3008,16 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     memset(scan_text, 0x00, sizeof(scan_text));
     ipt=0;
 
-    for(itxt=0; itxt<aprsmsg.msg_payload.length(); itxt++)
+    for(itxt=0; itxt<strlen(aprsmsg.msg_payload); itxt++)
     {
-        if((aprsmsg.msg_payload.charAt(itxt) == 'N' || aprsmsg.msg_payload.charAt(itxt) == 'S'))
+        if((aprsmsg.msg_payload[itxt] == 'N' || aprsmsg.msg_payload[itxt] == 'S'))
         {
             sscanf(scan_text, "%lf", &lat);
 
             #if defined(BOARD_T_ECHO)
-            snprintf(msg_text, sizeof(msg_text), "LAT: %s%c", scan_text, aprsmsg.msg_payload.charAt(itxt));
+            snprintf(msg_text, sizeof(msg_text), "LAT: %s%c", scan_text, aprsmsg.msg_payload[itxt]);
             #else
-            snprintf(msg_text, sizeof(msg_text), "LAT: %s%c%5ikm", scan_text, aprsmsg.msg_payload.charAt(itxt), dist_to);
+            snprintf(msg_text, sizeof(msg_text), "LAT: %s%c%5ikm", scan_text, aprsmsg.msg_payload[itxt], dist_to);
             #endif
             msg_text[20]=0x00;
             sendDisplay1306(false, false, 3, dzeile[izeile], msg_text);
@@ -2740,7 +3030,7 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
         {
             if(ipt < sizeof(scan_text)-1)
             {
-                scan_text[ipt]=aprsmsg.msg_payload.charAt(itxt);
+                scan_text[ipt]=aprsmsg.msg_payload[itxt];
                 ipt++;
             }
         }
@@ -2749,9 +3039,9 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     memset(scan_text, 0x00, sizeof(scan_text));
     ipt=0;
 
-    for(itxt=istarttext; itxt<aprsmsg.msg_payload.length(); itxt++)
+    for(itxt=istarttext; itxt<strlen(aprsmsg.msg_payload); itxt++)
     {
-        if((aprsmsg.msg_payload.charAt(itxt) == 'W' || aprsmsg.msg_payload.charAt(itxt) == 'E'))
+        if((aprsmsg.msg_payload[itxt] == 'W' || aprsmsg.msg_payload[itxt] == 'E'))
         {
             sscanf(scan_text, "%lf", &lon);
 
@@ -2765,9 +3055,9 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
             }
 
             #if defined(BOARD_T_ECHO)
-            snprintf(msg_text, sizeof(msg_text), "LON:%s%c", scan_text, aprsmsg.msg_payload.charAt(itxt));
+            snprintf(msg_text, sizeof(msg_text), "LON:%s%c", scan_text, aprsmsg.msg_payload[itxt]);
             #else
-            snprintf(msg_text, sizeof(msg_text), "LON:%s%c%5i%s", scan_text, aprsmsg.msg_payload.charAt(itxt), dir_to, cdir_to);
+            snprintf(msg_text, sizeof(msg_text), "LON:%s%c%5i%s", scan_text, aprsmsg.msg_payload[itxt], dir_to, cdir_to);
             #endif
             msg_text[20]=0x00;
             sendDisplay1306(false, false, 3, dzeile[izeile], msg_text);
@@ -2780,7 +3070,7 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
         {
             if(ipt < sizeof(scan_text)-1)
             {
-                scan_text[ipt]=aprsmsg.msg_payload.charAt(itxt);
+                scan_text[ipt]=aprsmsg.msg_payload[itxt];
                 ipt++;
             }
         }
@@ -2793,14 +3083,14 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     ipt=0;
 
     // check Batt
-    for(itxt=istarttext; itxt<aprsmsg.msg_payload.length(); itxt++)
+    for(itxt=istarttext; itxt<strlen(aprsmsg.msg_payload); itxt++)
     {
-        if(aprsmsg.msg_payload.charAt(itxt) == '/' && aprsmsg.msg_payload.charAt(itxt+1) == 'B' && aprsmsg.msg_payload.charAt(itxt+2) == '=')
+        if(aprsmsg.msg_payload[itxt] == '/' && aprsmsg.msg_payload[itxt+1] == 'B' && aprsmsg.msg_payload[itxt+2] == '=')
         {
-            for(unsigned int id=itxt+3;id<aprsmsg.msg_payload.length();id++)
+            for(unsigned int id=itxt+3;id<strlen(aprsmsg.msg_payload);id++)
             {
                 // ENDE
-                if(aprsmsg.msg_payload.charAt(id) == '/' || aprsmsg.msg_payload.charAt(id) == ' ' || id == aprsmsg.msg_payload.length())
+                if(aprsmsg.msg_payload[id] == '/' || aprsmsg.msg_payload[id] == ' ' || id == strlen(aprsmsg.msg_payload))
                 {
                     sscanf(scan_text, "%d", &bat);
                     break;
@@ -2808,7 +3098,7 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
 
                 if(ipt < sizeof(scan_text)-1)
                 {
-                    scan_text[ipt]=aprsmsg.msg_payload.charAt(id);
+                    scan_text[ipt]=aprsmsg.msg_payload[id];
                     ipt++;
                 }
             }
@@ -2840,14 +3130,14 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
 
     #endif
 
-    for(itxt=istarttext; itxt<aprsmsg.msg_payload.length(); itxt++)
+    for(itxt=istarttext; itxt<strlen(aprsmsg.msg_payload); itxt++)
     {
-        if(aprsmsg.msg_payload.charAt(itxt) == '/' && aprsmsg.msg_payload.charAt(itxt+1) == 'A' && aprsmsg.msg_payload.charAt(itxt+2) == '=')
+        if(aprsmsg.msg_payload[itxt] == '/' && aprsmsg.msg_payload[itxt+1] == 'A' && aprsmsg.msg_payload[itxt+2] == '=')
         {
-            for(unsigned int id=itxt+3;id<aprsmsg.msg_payload.length();id++)
+            for(unsigned int id=itxt+3;id<strlen(aprsmsg.msg_payload);id++)
             {
                 // ENDE
-                if(aprsmsg.msg_payload.charAt(id) == '/' || aprsmsg.msg_payload.charAt(id) == ' ' || id == aprsmsg.msg_payload.length())
+                if(aprsmsg.msg_payload[id] == '/' || aprsmsg.msg_payload[id] == ' ' || id == strlen(aprsmsg.msg_payload))
                 {
                     sscanf(scan_text, "%d", &alt);
 
@@ -2885,7 +3175,7 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
 
                 if(ipt < sizeof(scan_text)-1)
                 {
-                    scan_text[ipt]=aprsmsg.msg_payload.charAt(id);
+                    scan_text[ipt]=aprsmsg.msg_payload[id];
                     ipt++;
                 }
             }
@@ -2997,41 +3287,141 @@ String getTimeString()
     return (String)currTime;
 }
 
+// SL -- `HH:MM:SS [LOG] <body>` ohne die String-Allokation von
+// getTimeString(): die RX-Pfade drucken zwei bis vier solcher Zeilen je Frame.
+void setlogPrint(const char *body)
+{
+    char ts[10];
+    snprintf(ts, sizeof(ts), "%02i:%02i:%02i", meshcom_settings.node_date_hour,
+             meshcom_settings.node_date_minute, meshcom_settings.node_date_second);
+
+    printfdeb("%s [LOG] %s\n", ts, body);
+}
+
+// WQ-01 (2026-09-05): queue panel on the rxlog web page -- Kopie des zuletzt
+// abgeschlossenen 5-Minuten-STAT-Fensters. setlogFillStat() fuellt und
+// leert die Intervallzaehler in jedem Fall auf jedem Tick (siehe unten);
+// diese Kopie macht das Ergebnis danach lesbar, ohne den naechsten
+// Druckaufruf abzuwarten. stat_last_window_ms == 0 heisst "seit dem Boot
+// noch kein Fenster abgeschlossen".
+struct setlogStatFields stat_last_window = {0};
+uint32_t stat_last_window_ms = 0;
+
+// SL-05 -- Felder der STAT-Zeile fuellen. Die Intervallzaehler werden hier
+// geleert (exchange(0)); stat_drop_count[] wird nur gelesen, das Nullen bleibt
+// plattformseitig (ESP32 memset, nRF52 unter taskENTER_CRITICAL()).
+void setlogFillStat(struct setlogStatFields *f, uint32_t heap)
+{
+    if(f == NULL)
+        return;
+
+    uint32_t rx5 = stat_util_rx_5m.exchange(0);
+    uint32_t tx5 = stat_util_tx_5m.exchange(0);
+    uint32_t util = 100UL * (rx5 + tx5) / (uint32_t)(PRIO_STAT_INTERVAL_S * 1000UL);
+    if(util > 100)
+        util = 100;
+
+    f->util_pct       = (uint8_t)util;
+    f->rx_ms          = rx5;
+    f->tx_ms          = tx5;
+    f->newid          = stat_newid.exchange(0);
+    f->dup            = stat_dup.exchange(0);
+    f->err            = stat_rx_err.exchange(0);
+    f->txn            = stat_txn.exchange(0);
+    f->txfail         = stat_txfail.exchange(0);
+    f->ringmax        = stat_ring_max.exchange(0);
+    f->ring_size      = MAX_RING;
+    f->drop[0]        = stat_drop_count[1];
+    f->drop[1]        = stat_drop_count[2];
+    f->drop[2]        = stat_drop_count[3];
+    f->drop[3]        = stat_drop_count[4];
+    f->drop[4]        = stat_drop_count[5];
+    // MeshCom 5 (docs/meshcom5-campaign.md Welle 4): STAT-Zeile ist ein
+    // Monitor-Feld (Konsole 2323), kein Funk -- nbrNcnt(), nicht die auf
+    // NBR_NCNT_AIR_MAX gekappte Sendefassung.
+    f->mh             = (uint16_t)nbrNcnt(nbrMatrix, uptimeMin16());
+    f->heap           = heap;
+    f->trk_interval_s = trickle_interval_ms / 1000UL;
+    f->trk_consistent = trickle_consistent_count;
+    f->fw_major       = shortVERSION();
+    f->fw_sub         = shortSUBVERSION();
+    f->flash          = FLASH_VERSION;
+    f->up_s           = millis() / 1000UL;
+    f->t_ms           = millis();
+
+    // WQ-01 (2026-09-05): queue panel on the rxlog web page -- Kopie des
+    // fertigen Fensters fuer Leser, die nicht selbst drucken (Web-GUI).
+    stat_last_window = *f;
+    stat_last_window_ms = f->t_ms;
+
+    // 0.4: DM counters/RTT histogram as a second setlog line, same channel
+    // (setlogPrint -> printfdeb) and the same bDisplayLog gate as STAT.
+    if(bDisplayLog)
+    {
+        char dmbuf[200];
+        dmStatFormat(dmbuf, sizeof(dmbuf));
+        setlogPrint(dmbuf);
+
+#if defined(ENABLE_MSGSTORE)
+        if(msgstoreMode() != MSGSTORE_OFF)
+        {
+            msgstoreFormatLine(dmbuf, sizeof(dmbuf));   // S3: MBOX line, same gate
+            setlogPrint(dmbuf);
+        }
+#endif
+    }
+}
+
 void charBuffer_aprs(struct aprsMessage &aprsmsg)
 {
-    char internal_message[UDP_TX_BUF_SIZE];
+    // R2-04: war UDP_TX_BUF_SIZE (255). Quell- und Zielpfad sind je bis zu
+    // MC_PATH_LEN lang, dazu Zeitstempel, Kopfdaten und 60 Byte Nutzlast --
+    // zusammen mehr als 255. snprintf() hat das immer sauber gekuerzt, aber
+    // die Zeile ist eine DIAGNOSEausgabe: sie soll den Pfad zeigen, nicht ihn
+    // abschneiden. Der Puffer waechst auf den tatsaechlichen Groesstfall.
+    char internal_message[2 * MC_PATH_LEN + 128];
     
-    memset(internal_message, 0x00, UDP_TX_BUF_SIZE);
+    memset(internal_message, 0x00, sizeof(internal_message));
 
-    int ilpayload=aprsmsg.msg_payload.length();
+    int ilpayload=strlen(aprsmsg.msg_payload);
     if(ilpayload > 60)
         ilpayload=60;
 
-    snprintf(internal_message, sizeof(internal_message), "%s :%08X %1u %i%i%i %01X/%1u LH:%02X %s>%s %c%s",  getTimeString().c_str(),
+    snprintf(internal_message, sizeof(internal_message), "%s :%08X %1u %i%i%i %01X/%1u LH:%02X %s>%s %c%.*s",  getTimeString().c_str(),
         aprsmsg.msg_id, aprsmsg.max_hop,aprsmsg.msg_server, aprsmsg.msg_track, aprsmsg.msg_mesh, (aprsmsg.msg_source_mod>>4), (aprsmsg.msg_source_mod & 0xf), aprsmsg.msg_last_hw,
         //aprsmsg.msg_source_hw, aprsmsg.msg_fcs, aprsmsg.msg_source_fw_version, aprsmsg.msg_source_fw_sub_version, aprsmsg.msg_last_hw,
-        aprsmsg.msg_source_path.c_str(), aprsmsg.msg_destination_path.c_str(),
-        aprsmsg.payload_type, aprsmsg.msg_payload.substring(0, ilpayload).c_str());
+        aprsmsg.msg_source_path, aprsmsg.msg_destination_path,
+        aprsmsg.payload_type, (int)ilpayload, aprsmsg.msg_payload);
 
     
     internal_message[UDP_TX_BUF_SIZE-1]=0x00;
 
-    memcpy(ringbufferRAWLoraRX[RAWLoRaWrite], internal_message, UDP_TX_BUF_SIZE-1);
+    // R1-04: Zeiger EINMAL lesen, dann nur die lokale Kopie benutzen. Ist der
+    // Puffer nicht angelegt (niemand hat die rxlog-Seite geoeffnet), passiert
+    // hier nichts -- der Ringzeiger laeuft trotzdem weiter, damit die Seite
+    // nach dem Anlegen dieselbe Reihenfolge zeigt wie vorher.
+    rawLogLine_t *raw = ringbufferRAWLoraRX;
+    if(raw == NULL)
+        return;
+
+    memcpy(raw[RAWLoRaWrite], internal_message, UDP_TX_BUF_SIZE-1);
 }
 
-void printBuffer_aprs(char *msgSource, struct aprsMessage &aprsmsg)
+// SL-01: `tail` haengt VOR dem `\n` an die bestehende Zeile an -- leer bei
+// jedem Aufrufer ausser der RX-Zeile, die Zeile bleibt damit byteidentisch.
+void printBuffer_aprs(char *msgSource, struct aprsMessage &aprsmsg, const char *tail)
 {
-    printfdeb("%s %s: %03i %c x%08X H%02X S%i T%i M%02X %s>%s%c%s HW:%02i MOD:%01X/%01i FCS:%04X FW:%02i:%c LH:%02X\n", getTimeString().c_str(), msgSource, aprsmsg.msg_len, aprsmsg.payload_type, aprsmsg.msg_id, aprsmsg.max_hop,
-        aprsmsg.msg_server, aprsmsg.msg_track, aprsmsg.msg_mesh, aprsmsg.msg_source_path.c_str(), aprsmsg.msg_destination_path.c_str(), aprsmsg.payload_type, aprsmsg.msg_payload.c_str(),
-        aprsmsg.msg_source_hw, (aprsmsg.msg_source_mod>>4), (aprsmsg.msg_source_mod & 0xf), aprsmsg.msg_fcs, aprsmsg.msg_source_fw_version, aprsmsg.msg_source_fw_sub_version, aprsmsg.msg_last_hw);
+    printfdeb("%s %s %03i %c x%08X H%02X S%i T%i M%02X %s>%s%c%s HW:%02i MOD:%01X/%01i FCS:%04X FW:%02i:%c LH:%02X%s\n", getTimeString().c_str(), msgSource, aprsmsg.msg_len, aprsmsg.payload_type, aprsmsg.msg_id, aprsmsg.max_hop,
+        aprsmsg.msg_server, aprsmsg.msg_track, aprsmsg.msg_mesh, aprsmsg.msg_source_path, aprsmsg.msg_destination_path, aprsmsg.payload_type, aprsmsg.msg_payload,
+        aprsmsg.msg_source_hw, (aprsmsg.msg_source_mod>>4), (aprsmsg.msg_source_mod & 0xf), aprsmsg.msg_fcs, aprsmsg.msg_source_fw_version, aprsmsg.msg_source_fw_sub_version, aprsmsg.msg_last_hw, tail);
 }
 
-void printBuffer_ack(char *msgSource, uint8_t payload[UDP_TX_BUF_SIZE+10], int8_t size)
+void printBuffer_ack(char *msgSource, uint8_t payload[UDP_TX_BUF_SIZE+10], int16_t size, const char *tail)
 {
     if(size == 7)
-        printfdeb("%s %s: %02X %02X%02X%02X%02X %02X %02X\n", getTimeString().c_str(), msgSource, payload[0], payload[4], payload[3], payload[2], payload[1], payload[5], payload[6]);
+        printfdeb("%s %s 007 %c x%02X%02X%02X%02X H%02X %02X%s\n", getTimeString().c_str(), msgSource, payload[0], payload[4], payload[3], payload[2], payload[1], payload[5], payload[6], tail);
     else
-        printfdeb("%s %s: %02X %02X%02X%02X%02X %02X %02X%02X%02X%02X %02X %02X\n", getTimeString().c_str(), msgSource, payload[0], payload[4], payload[3], payload[2], payload[1], payload[5], payload[9], payload[8], payload[7], payload[6], payload[10], payload[11]);
+        printfdeb("%s %s 012 %c x%02X%02X%02X%02X H%02X x%02X%02X%02X%02X %02X %02X%s\n", getTimeString().c_str(), msgSource, payload[0], payload[4], payload[3], payload[2], payload[1], payload[5], payload[9], payload[8], payload[7], payload[6], payload[10], payload[11], tail);
 }
 
 
@@ -3051,6 +3441,7 @@ void DisplayPong(char line1[20], char line2[20], char line3[20], char line4[20])
         return;
 
     u8g2->clearDisplay();
+    oledInvalidate();
     u8g2->firstPage();
 
     do
@@ -3077,11 +3468,51 @@ void DisplayPong(char line1[20], char line2[20], char line3[20], char line4[20])
     #endif
 }
 
-void sendPing(char msg_call[10])
+// D3-02: shared epilogue for locally originated APRS frames -- advance the
+// message-id counter, persist it only at the high-water mark (see
+// msgid_counter.h; DO NOT reorder these three calls, the persist-on-step
+// scheme depends on this exact order), pick the via-path, then encode into
+// msg_buffer. `msg_buffer` must be at least MAX_MSG_LEN_PHONE bytes, and
+// `aprsmsg.msg_id` must already be set by the caller before this runs.
+//
+// Not every call site fits this shape: SendAckMessage() interleaves
+// insertOwnTx()/addLoraRxBuffer() between the persist step and checkVia(),
+// so it keeps its own inline epilogue rather than being forced through here
+// (docs/optimization-audit-20260910.md D3-02).
+static void finalizeAndSendAPRS(struct aprsMessage &aprsmsg, uint8_t *msg_buffer)
+{
+    meshcom_settings.node_msgid = msgIdAdvance(meshcom_settings.node_msgid);
+
+    // Flash rewrite, but only at a high-water mark -- msgid_counter.h
+    if(msgIdNeedsPersist(meshcom_settings.node_msgid))
+        countersSave();
+
+    checkVia(aprsmsg);
+
+    encodeAPRS(msg_buffer, aprsmsg);
+}
+
+PingResult sendPing(char msg_call[10])
 {
     // no ping within track mode
+    //
+    // Vorher kehrte die Funktion hier stumm zurueck: der Aufrufer hatte
+    // "[PING]...send Ping" schon ausgegeben und ein Ping-Budget verbraucht,
+    // obwohl nie ein Frame den TX-Ring erreichte -- der Operator sah eine
+    // Luege auf dem Display. static statt bLORADEBUG/bDisplayInfo, damit die
+    // Meldung unabhaengig vom Debug-Level einmal pro Unterdrueckungs-Episode
+    // erscheint statt bei jedem Ping-Intervall erneut.
+    static bool bPingTrackNoticeShown = false;
     if(bDisplayTrack)
-        return;
+    {
+        if(!bPingTrackNoticeShown)
+        {
+            printfdeb("[PING]...suppressed: TRACK mode active (--track off to ping)\n");
+            bPingTrackNoticeShown = true;
+        }
+        return PING_SUPPRESSED_TRACK;
+    }
+    bPingTrackNoticeShown = false;
 
     uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
 
@@ -3091,29 +3522,24 @@ void sendPing(char msg_call[10])
 
     aprsmsg.msg_len = 0;
 
-    // MSG ID zusammen setzen    
+    // MSG ID zusammen setzen
+    // bei Text beginnend mit {ping} und {pong} keine MSB für repeat markieren
+    // [DK5EN] Passt so: diese Meldung wird gar nicht wiederholt (Ring-Status 0xFF beim
+    // [DK5EN] Einreihen), die msg_id bleibt unveraendert. Eine Wiederholungs-id bekommt nur eine
+    // [DK5EN] eigene PN (Text an Rufzeichen, endet auf {NNN), in updateRetransmissionStatus().
     aprsmsg.msg_id = ((_GW_ID & 0x3FFFFF) << 10) | (meshcom_settings.node_msgid & 0x3FF);   // MAC-address + 3FF = 1023 max rela only 0-999
     
-    aprsmsg.msg_source_path = meshcom_settings.node_call;
+    mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
     
-    aprsmsg.msg_destination_call = msg_call;
-    aprsmsg.msg_destination_path = msg_call;
+    mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), msg_call);
+    mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), msg_call);
 
     memset(msg_text, 0x00, sizeof(msg_text));
     snprintf(msg_text, sizeof(msg_text), "{ping}");
 
-    aprsmsg.msg_payload = msg_text;
+    mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), msg_text);
     
-    meshcom_settings.node_msgid++;
-    if(meshcom_settings.node_msgid > 999)
-        meshcom_settings.node_msgid=0;
-
-    // Flash rewrite
-    save_settings();
-
-    checkVia(aprsmsg);
-
-    encodeAPRS(msg_buffer, aprsmsg);
+    finalizeAndSendAPRS(aprsmsg, msg_buffer);
 
     if(bDisplayInfo)
     {
@@ -3126,11 +3552,21 @@ void sendPing(char msg_call[10])
 
     // Master RingBuffer for transmission
     // local messages send to LoRa TX
-    ringBuffer[iWrite][0] = aprsmsg.msg_len;
-    ringBuffer[iWrite][1] = 0xFF; // retransmission Status ...0xFF no retransmission
-    memcpy(ringBuffer[iWrite]+2, msg_buffer, aprsmsg.msg_len);
-
-    addTxRingEntry("phone_msg");
+    //
+    // Rueckgabewert war bisher verworfen: ein voller Ring hat den Ping
+    // ebenso stumm verschluckt wie der TRACK-Fall oben, nur dass Display und
+    // bPingSend so taten, als sei er unterwegs -- eine Intervall-Laenge
+    // spaeter kam dann ein irrefuehrendes "[PONG]...fail". Sofort raus, noch
+    // vor DisplayPong/bPingSend, damit kein Zaehler fuer einen nie
+    // eingereihten Frame scharf gestellt wird.
+    // P15: addTxRingEntryOnce() statt addTxRingEntry(..., RING_STATUS_DONE,
+    // ...) -- ein Ping ist eine persoenliche DM und soll als solche
+    // (MSG_PRIO_CRITICAL) eingestuft werden, nicht als Relay (siehe dort).
+    if(addTxRingEntryOnce(msg_buffer, (uint16_t)aprsmsg.msg_len, "phone_msg") < 0)
+    {
+        printfdeb("[PING]...not queued: TX ring refused the frame\n");
+        return PING_RING_REFUSED;
+    }
 
     if(!bPingSend)
     {
@@ -3147,6 +3583,8 @@ void sendPing(char msg_call[10])
 
     meshcom_settings.node_pingduration = millis();
     bPingSend=true;
+
+    return PING_QUEUED;
 }
 
 void PongFail(String msg_call)
@@ -3161,8 +3599,20 @@ void PongFail(String msg_call)
 void SendPong(String msg_call, unsigned int msg_id)
 {
     // no ping within track mode
+    //
+    // Gleiches stummes Verhalten wie bei sendPing() -- Marker-only, Signatur
+    // bleibt void, static-Flag unabhaengig von der in sendPing().
+    static bool bPongTrackNoticeShown = false;
     if(bDisplayTrack)
+    {
+        if(!bPongTrackNoticeShown)
+        {
+            printfdeb("[PONG]...suppressed: TRACK mode active\n");
+            bPongTrackNoticeShown = true;
+        }
         return;
+    }
+    bPongTrackNoticeShown = false;
 
     uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
 
@@ -3175,26 +3625,17 @@ void SendPong(String msg_call, unsigned int msg_id)
     // MSG ID zusammen setzen    
     aprsmsg.msg_id = ((_GW_ID & 0x3FFFFF) << 10) | (meshcom_settings.node_msgid & 0x3FF);   // MAC-address + 3FF = 1023 max rela only 0-999
     
-    aprsmsg.msg_source_path = meshcom_settings.node_call;
+    mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
     
-    aprsmsg.msg_destination_call = msg_call;
-    aprsmsg.msg_destination_path = msg_call;
+    mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), msg_call.c_str());
+    mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), msg_call.c_str());
 
     memset(msg_text, 0x00, sizeof(msg_text));
     snprintf(msg_text, sizeof(msg_text), "{pong}{%03i}", msg_id);
 
-    aprsmsg.msg_payload = msg_text;
+    mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), msg_text);
     
-    meshcom_settings.node_msgid++;
-    if(meshcom_settings.node_msgid > 999)
-        meshcom_settings.node_msgid=0;
-
-    // Flash rewrite
-    save_settings();
-
-    checkVia(aprsmsg);
-
-    encodeAPRS(msg_buffer, aprsmsg);
+    finalizeAndSendAPRS(aprsmsg, msg_buffer);
 
     if(bDisplayInfo)
     {
@@ -3207,14 +3648,354 @@ void SendPong(String msg_call, unsigned int msg_id)
 
     // Master RingBuffer for transmission
     // local messages send to LoRa TX
-    ringBuffer[iWrite][0] = aprsmsg.msg_len;
-    ringBuffer[iWrite][1] = 0xFF; // retransmission Status ...0xFF no retransmission
-    memcpy(ringBuffer[iWrite]+2, msg_buffer, aprsmsg.msg_len);
-
-    addTxRingEntry("phone_msg");
+    // P15: siehe sendPing() oben -- ein Pong ist ebenfalls eine persoenliche DM.
+    addTxRingEntryOnce(msg_buffer, (uint16_t)aprsmsg.msg_len, "phone_msg");
 }
 
-void sendMessage(char *msg_text, int len)
+// ===========================================================================
+// BP-01 (BACKLOG) / TM-37 — back-pressure to the sender, in Q-codes.
+//
+// Until now sendMessage() threw addTxRingEntry()'s return value away: a user
+// could type into a full ring and the message vanished without a word. The
+// state machine lives in src/backpressure.h (Arduino-free, unit-tested in
+// test/test_backpressure); everything below is only the wiring — which
+// transport gets told, and when.
+//
+// Two rules the operator set that shape this code:
+//   * the notice goes back on the transport the message came from and NEVER
+//     over the air — a notice that is radiated adds to the congestion it
+//     reports, so nothing here ever touches addTxRingEntry()/sendMessage().
+//   * only locally originated user messages are refused. Relay traffic, ACKs
+//     and beacons never pass through sendMessage() and never set an origin,
+//     so the node stays a working relay while the flooding user is throttled.
+// ===========================================================================
+
+// Thresholds come from MAX_RING, which differs per board (10 / 20, MEM-01,
+// configuration_global.h) — a hardcoded 16 would warn at 160 % on a T-Beam.
+static BackPressure bp_state(MAX_RING);
+
+// WQ-01 (2026-09-05): queue panel on the rxlog web page -- read-only getters
+// onto bp_state for callers outside this TU (the web GUI). Plain int return
+// values keep the enum (BpState, backpressure.h) out of the shared header.
+int bpCurrentState(void)
+{
+    return (int)bp_state.state();
+}
+
+int bpRefuseThreshold(void)
+{
+    return bp_state.refuseThreshold();
+}
+
+int bpQrsThreshold(void)
+{
+    return bp_state.qrsThreshold();
+}
+
+int bpQrsForecast(int depth)
+{
+    return bp_state.qrsForecastDepth(depth);
+}
+
+const char* bpStateName(void)
+{
+    switch(bp_state.state())
+    {
+        case BP_QUIET: return "QUIET";
+        case BP_QRS:   return "QRS";
+        case BP_QRT:   return "QRT";
+        default:       return "QUIET";
+    }
+}
+
+// Set by each caller immediately before sendMessage(), cleared right after.
+static MsgOrigin bp_origin = ORIGIN_NONE;
+
+// The transport the episode's warnings went to. Needed because the QRV that
+// closes an episode is usually emitted from the drain poll, long after
+// bp_origin was cleared. "on the same transport the warnings went to".
+//
+// BP-05 note: a QRS-only episode now closes SILENTLY (enterQuiet() returns
+// NONE), so this is no longer cleared on that path -- the stale value is
+// harmless as long as every sendMessage() caller tags bp_origin (all eight
+// do today; each latching notice overwrites it before any QRV reads it).
+// If an untagged sendMessage() caller is ever added, revisit this.
+static MsgOrigin bp_episode_origin = ORIGIN_NONE;
+
+// BP-06: the destination of the message currently being handled in
+// sendMessage() -- a group, a DM call, or "*". Unlike bp_origin (set by the
+// caller before sendMessage(), cleared right after), this is set INSIDE
+// sendMessage() itself and simply stands until the next call overwrites it;
+// there is no caller-side set/clear pair to mirror, so no reset is needed.
+static char bp_origin_dst[12] = "*";
+
+// The destination the episode's warnings went to, latched exactly like
+// bp_episode_origin above -- the QRV that closes an episode reads this,
+// long after bp_origin_dst may have moved on to a different message.
+static char bp_episode_dst[12] = "*";
+
+void setMsgOrigin(MsgOrigin origin)
+{
+    bp_origin = origin;
+}
+
+MsgOrigin getMsgOrigin(void)
+{
+    return bp_origin;
+}
+
+// E5 (2026-09-01, operator finding): msg_id must stay unique across every BP
+// frame or the chat app's dedup filter swallows whichever of two notices
+// lands in the same millisecond. The BP-08 QTA path (Welle 2) emits two
+// frames from a single sendMessage() call -- the latched episode notice and
+// the NOT-SENT nack -- both drawing from this same counter via bpDeliver().
+// A plain "id = millis()" would very likely hand both the same value.
+//
+// No rollover problem: the bump is a plain uint32 addition, and a jump past
+// millis()'s current reading self-corrects on the next call once the clock
+// has genuinely caught back up past it.
+//
+// Non-static, unlike the rest of this file's BP-01 machinery:
+// extudp_functions.cpp (sendExternNotice()) needs it too. Declared in
+// loop_functions_extern.h (Welle 3 / BP-09 cleanup -- that header was out of
+// scope for BP-07 Welle 1, which is why extudp_functions.cpp used to carry
+// its own hand-written extern for this instead).
+static uint32_t bp_last_msg_id = 0;
+
+uint32_t bpNextMsgId(void)
+{
+    uint32_t id = millis();
+    if(id <= bp_last_msg_id)
+        id = bp_last_msg_id + 1;
+
+    // M8: id == 0 happens exactly once per ~49.7-day millis() rollover --
+    // bp_last_msg_id == 0xFFFFFFFF, the +1 above wraps to 0. checkOwnTx()
+    // (this file) treats msg_id == 0 as "no id" / never matches, so a BP
+    // frame with id 0 would silently fail its own-tx bookkeeping. Skip it.
+    if(id == 0)
+        id = 1;
+
+    bp_last_msg_id = id;
+    return id;
+}
+
+/**
+ * Put one notice in front of the operator, on their own transport.
+ *
+ * The raw [BP];notice; line is unconditional and deliberately Serial.printf,
+ * not printfdeb/DEBUG_MSG: those compile away with debug off, and the bench
+ * has to be able to assert the notice regardless of which transport (or
+ * none) carried it.
+ */
+/**
+ * BP notice to phone app / web GUI, framed under the node's own callsign.
+ *
+ * Not addBLECommandBack(): that frames with source "response", which is not
+ * a valid callsign — McApp files such senders under its spam class (group
+ * 9999) and the notice never reaches the operator. Command responses keep
+ * the "response" framing; only the back-pressure notices travel as
+ * <node_call>>*:<text>. The framing itself lives in bp_notice_frame.h,
+ * where the native suite pins it (test/test_bp_notice_frame).
+ */
+static void bpNoticeToPhone(const char *text, const char *dst)
+{
+    uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
+
+    struct aprsMessage aprsmsg;
+
+    bpNoticeFillFrame(aprsmsg, meshcom_settings.node_call, text, bpNextMsgId(), dst);
+
+    checkVia(aprsmsg);
+
+    encodeAPRS(msg_buffer, aprsmsg);
+
+    addBLEOutBuffer(msg_buffer, aprsmsg.msg_len);
+}
+
+// BP-07: the transport switch, split out of bpEmitNotice() so bpEmitNack()
+// (below) can share it verbatim -- both a notice and a nack are, at this
+// point, just "some already-composed text going to some origin/dst"; only
+// the [BP] console marker in front of them differs by message class.
+//
+// BP-06: dst is the destination of the message that triggered the
+// notice/nack (a group, a DM call, or "*") -- forwarded from bp_origin_dst /
+// bp_episode_dst by the two callers below. Serial and the T-Deck GUI stay
+// plain text and unaddressed (an operator watching the console/screen
+// already sees which target they typed into); only the BLE/web and EXTUDP
+// paths, which render into a per-destination chat view, need it.
+static void bpDeliver(const char *text, MsgOrigin origin, const char *dst)
+{
+    switch(origin)
+    {
+        case ORIGIN_SERIAL:
+            Serial.printf("\n%s\n", text);
+            break;
+
+        case ORIGIN_BLE:
+        case ORIGIN_WEB:
+            // Both land in BLEtoPhoneBuff via bpNoticeToPhone(): the phone
+            // app drains it in sendToPhone(), the web GUI reads the same ring
+            // for its message list (web_functions.cpp ~1293). Framed under
+            // the node's own callsign (msg_id via bpNextMsgId(), E5;
+            // msg_app_offline -> never announced, never retransmitted); see
+            // bpNoticeToPhone() for why not addBLECommandBack()'s "response"
+            // sender.
+            //
+            // If the transport dropped off meanwhile, skip rather than queue
+            // it — a notice/nack that arrives with the next connect is
+            // noise, not information.
+            if((origin == ORIGIN_BLE && g_ble_uart_is_connected) ||
+               (origin == ORIGIN_WEB && bWEBSERVER))
+            {
+                bpNoticeToPhone(text, dst);
+            }
+            break;
+
+        case ORIGIN_EXTUDP:
+            sendExternNotice(text, dst);
+            break;
+
+        case ORIGIN_GUI:
+            // dst intentionally ignored: the T-Deck screen/console already
+            // shows the operator which destination they just typed into.
+            #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+            addMessage(text);
+            #elif defined(BOARD_T_DECK_PRO)
+            TDeck_pro_lora_disp(String("node"), String(text));
+            #endif
+            break;
+
+        case ORIGIN_NONE:
+        default:
+            break;
+    }
+}
+
+static void bpEmitNotice(BpNotice notice, MsgOrigin origin, const char *dst)
+{
+    if(notice == BP_NOTICE_NONE)
+        return;
+
+    Serial.printf("[BP];notice;%s;depth;%d;max;%d;ms;%lu\n",
+                  bpNoticeCode(notice), txRingDepth(), (int)MAX_RING,
+                  (unsigned long)millis());
+
+    bpDeliver(bpNoticeText(notice), origin, dst);
+}
+
+// BP-07 (L1/L2): the per-message counterpart to bpEmitNotice() above --
+// "QRT NOT SENT - <text>" / "QTA NOT SENT - <text>", one per lost message,
+// never latched (unlike the episode notice). msg_text is the operator's own,
+// still-unrefused text (strMsg.c_str() at the refuse call site) -- truncated
+// and sanitized by bpNackCompose() (bp_notice_frame.h) before it goes out.
+static void bpEmitNack(BpNack n, MsgOrigin origin, const char *dst, const char *msg_text)
+{
+    if(n == BP_NACK_NONE)
+        return;
+
+    // E2: framed exactly like the episode notices (msg_app_offline, msg_id
+    // via bpNextMsgId(), never a real one -- BP-01 refuses on purpose to
+    // consume none for a message that never went out).
+    //
+    // H3: composed BEFORE the [BP];nack; marker below and logged instead of
+    // the raw msg_text. msg_text is operator content, unsanitized -- a real
+    // LF in it (e.g. EXTUDP {"msg":"a\nb"}) used to split the marker line in
+    // two and could forge a bogus [MC-DBG] marker inside it, misleading
+    // tools/serial_monitor.py and tools/loganalyse.sh. body has already been
+    // through bpNackCompose()'s control-byte-to-space rule (rule 2 in
+    // bp_notice_frame.h), so it cannot contain a raw LF or any other
+    // control byte.
+    // M1: on nRF52 the loop stack is 4 KB and this sits on the
+    // getExtern -> sendMessage path N-22 measured at watermark 0 (see the
+    // msg_text_check / msg_buffer comment above in sendMessage()) -- static
+    // moves it to BSS, same pattern as the rest of this file. bpEmitNack()
+    // is loop-context only (called from sendMessage(), never from an ISR or
+    // another task), so a static buffer here is not shared across contexts.
+#if defined(NRF52_SERIES)
+    static char body[16 + BP_NACK_TEXT_MAX + 4];   // prefix (<=15) + text (<=120) + "..." (<=3) + NUL
+#else
+    char body[16 + BP_NACK_TEXT_MAX + 4];
+#endif
+    bpNackCompose(body, sizeof(body), bpNackPrefix(n), msg_text);
+
+    // [BP];nack; is its own marker, never [BP];notice; -- the Runbook's BP-01
+    // bench assertion greps for "notice;" specifically and must stay valid.
+    // E6: the message text is operator content and goes out only with
+    // bLORADEBUG on; the rest of the line is unconditional, same as every
+    // other [BP] marker. txt; is last because body can itself contain
+    // semicolons -- a left-to-right parser stays intact either way.
+    if(bLORADEBUG)
+        Serial.printf("[BP];nack;%s;dst;%s;ms;%lu;txt;%s\n",
+                      bpNackCode(n), dst, (unsigned long)millis(), body);
+    else
+        Serial.printf("[BP];nack;%s;dst;%s;ms;%lu\n",
+                      bpNackCode(n), dst, (unsigned long)millis());
+
+    // M4: mirror bpRoute()'s non-QRV latch below -- without this, a sender
+    // refused in the middle of an episode a DIFFERENT transport opened gets
+    // this loss notice but is never remembered for the closing QRV, so it
+    // never hears the all-clear. Same target-resolution and the same
+    // "only touch bp_episode_dst when bp_origin is set" guard as bpRoute()
+    // (its comment explains why: with bp_origin == ORIGIN_NONE the episode
+    // must keep ITS opener's destination, not a future untagged caller's).
+    if(bp_origin != ORIGIN_NONE)
+    {
+        bp_episode_origin = bp_origin;
+        snprintf(bp_episode_dst, sizeof(bp_episode_dst), "%s", bp_origin_dst);
+    }
+
+    bpDeliver(body, origin, dst);
+}
+
+/// Route a notice: to the sender that just spoke, else to the one the episode
+/// was opened for. Also remembers the transport and destination for the
+/// closing QRV (BP-06: bp_episode_dst mirrors bp_episode_origin exactly).
+static void bpRoute(BpNotice notice)
+{
+    if(notice == BP_NOTICE_NONE)
+        return;
+
+    if(notice == BP_NOTICE_QRV)
+    {
+        // M5: capture into locals and reset the globals BEFORE emitting, not
+        // after. bpEmitNotice() -> bpDeliver() can re-enter sendMessage() on
+        // a T-Deck: addMessage() (ORIGIN_GUI) spins lv_task_handler() for up
+        // to 100 ms and can dispatch the on-screen send button from within
+        // that spin, which runs sendMessage() -> bpRoute() again and
+        // freshly latches bp_episode_origin/bp_episode_dst for THAT send.
+        // Resetting the globals only after this outer call returns would
+        // then wipe the nested call's latch right after it set it.
+        MsgOrigin origin = bp_episode_origin;
+        char dst[sizeof(bp_episode_dst)];
+        snprintf(dst, sizeof(dst), "%s", bp_episode_dst);
+
+        bp_episode_origin = ORIGIN_NONE;
+        snprintf(bp_episode_dst, sizeof(bp_episode_dst), "*");
+
+        bpEmitNotice(notice, origin, dst);
+        return;
+    }
+
+    MsgOrigin target = (bp_origin != ORIGIN_NONE) ? bp_origin : bp_episode_origin;
+    bp_episode_origin = target;
+
+    // Copy the dst only when the origin side is also being re-latched from
+    // the current sender (bp_origin set): with bp_origin == ORIGIN_NONE the
+    // episode keeps ITS opener's destination -- a future untagged
+    // sendMessage() caller must not clobber where the episode's QRV goes.
+    // (Semantic guard, not an aliasing concern -- the buffers are disjoint.)
+    if(bp_origin != ORIGIN_NONE)
+        snprintf(bp_episode_dst, sizeof(bp_episode_dst), "%s", bp_origin_dst);
+
+    bpEmitNotice(notice, target, bp_episode_dst);
+}
+
+void bpPollDrain(void)
+{
+    bpRoute(bp_state.poll(txRingDepth(), millis()));
+}
+
+int sendMessage(char *msg_text, int len, const char *src_override, unsigned int *out_msg_id)
 {
     if(memcmp(msg_text, "-", 1) == 0)
     {
@@ -3222,7 +4003,7 @@ void sendMessage(char *msg_text, int len)
             printfdeb("COMMAND:%s\n", msg_text);
 
         commandAction(msg_text, false);
-        return;
+        return BP_SEND_OK;
     }
 
     uint8_t ispos = 0;
@@ -3246,10 +4027,25 @@ void sendMessage(char *msg_text, int len)
     int ii=0;
     int in=0;
     unsigned int ib=0;
+    // N-22: der Loop-Task-Stack auf nRF52 ist 4 KB (LOOP_STACK_SZ im
+    // Adafruit-Core, nicht per Build-Flag ueberschreibbar). Der Pfad
+    // checkSerialCommand() -> sendMessage() -> sendExtern() lief mit
+    // Stack-Watermark 0 (auf Hardware gemessen, 2026-08-21) und zerstoerte
+    // Nachbar-RAM — Absturz Sekunden spaeter (SREQ). Grosse Puffer deshalb
+    // in BSS; sendMessage() laeuft auf nRF52 ausschliesslich im Loop-Task
+    // (Aufrufer: checkSerialCommand, hasMsgFromPhone-Zweig in nrf52loop,
+    // getExtern — alle Loop-Kontext). Gleiches Muster wie Commit 1951aa7d
+    // in sendExtern(). Die memset()-Aufrufe direkt darunter initialisieren
+    // beide Puffer ohnehin bei jedem Aufruf.
+#if defined(NRF52_SERIES)
+    static char msg_text_check[200];
+    static char msg_text_checked[200];
+#else
     char msg_text_check[200];
     char msg_text_checked[200];
+#endif
     int len_check=len;
-    if(len_check > sizeof(msg_text_check)-1)
+    if(len_check > (int)sizeof(msg_text_check)-1)
         len_check = sizeof(msg_text_check)-1;
 
     memset(msg_text_checked, 0x00, sizeof(msg_text_checked));
@@ -3264,8 +4060,16 @@ void sendMessage(char *msg_text, int len)
 
     int iulng=0;
 
-    for(int iu=ispos; iu<=len_check; iu++)
+    // Loop is driven by ii, the real source-consumption index (advances by
+    // up to 12 per multi-byte %-escape), not by a decoupled counter.
+    while(ii < len_check)
     {
+        // Bound every destination write: never let 'in' reach or pass the
+        // last byte of msg_text_checked, which must stay NUL (buffer is
+        // used as a C string afterwards).
+        if(in >= (int)sizeof(msg_text_checked)-1)
+            break;
+
         if(memcmp(msg_text_check+ii, "%C2", 3) == 0)
             iulng=6;
         if(memcmp(msg_text_check+ii, "%EF", 3) == 0)
@@ -3287,6 +4091,12 @@ void sendMessage(char *msg_text, int len)
         {
             for(int is=1;is<iulng;is=is+3)
             {
+                if(ii+is+1 >= (int)sizeof(msg_text_check))
+                    break;
+
+                if(in >= (int)sizeof(msg_text_checked)-1)
+                    break;
+
                 if(msg_text_check[ii+is] >= 'A')
                     ib = (msg_text_check[ii+is] - 'A') + 10;
                 else
@@ -3335,7 +4145,7 @@ void sendMessage(char *msg_text, int len)
     if(strMsg.length() < 1 || strMsg.length() > 160)
     {
         printfdeb("sendMessage wrong text length:%i\n", strMsg.length());
-        return;
+        return BP_SEND_INVALID;
     }
 
     bool bDM=false;
@@ -3354,7 +4164,7 @@ void sendMessage(char *msg_text, int len)
             {
                 char cId[4] = {0};
                 snprintf(cId, sizeof(cId), "%03i", meshcom_settings.node_msgid);
-                char cnewMsg[10];
+                char cnewMsg[64];
                 snprintf(cnewMsg, sizeof(cnewMsg), "{mcp}%c%s%c%s%c%s", cId[0], strMsg.substring(5, 7).c_str(), cId[1], strMsg.substring(7, 9).c_str(), cId[2], strMsg.substring(9).c_str());
                 strMsg = cnewMsg;
             }
@@ -3366,12 +4176,87 @@ void sendMessage(char *msg_text, int len)
         // check no message to own-call
         if(strDestinationCall.compareTo(meshcom_settings.node_call) == 0)
         {
-            printfdeb("[ERROR]...DM to own-all not allowed");
-            return;
+            printfdeb("[ERROR]...DM to own-all not allowed\n");
+            return BP_SEND_INVALID;
         }
     }
 
+    // BP-11: the node's own back-pressure wording fed back in by a client
+    // (see bpIsOwnWording() in backpressure.h). Checked here, after the
+    // {ZIEL} parse, because the observed shape is "{*}QRT NOT SENT - ..."
+    // -- a client re-sending the nack frame with its dst -- and a check on
+    // the raw text would miss it. Before bp_origin_dst, before refusing()
+    // and before any msg-id is minted: a blocked echo leaves no trace in
+    // the BP state machine and gets NO nack and NO notice back -- a
+    // receipt for an echo is what opens the next loop. Unconditional on
+    // bp_origin: every sendMessage() caller is a local text input (BLE,
+    // serial, web, EXTUDP, T-Deck), relay traffic never comes through here.
+    // Marker carries no text, ever (BP-10 H3: a raw text in a [BP] line can
+    // forge a marker for tools/serial_monitor.py and loganalyse.sh).
+    if(bpIsOwnWording(strMsg.c_str()))
+    {
+        Serial.printf("[BP];echo;ms;%lu\n", (unsigned long)millis());
+        return BP_SEND_INVALID;
+    }
+
+    // BP-06: strDestinationCall is authoritative here (fully parsed,
+    // upper-cased, trimmed) -- set bp_origin_dst before the refuse check
+    // below so a refused message's nack is addressed to the target the
+    // sender actually named, not the "*" default.
+    // M7 / BP-06/2: an empty or whitespace-only {} target (e.g. "{}Hallo",
+    // trim() above already strips the whitespace-only case to "") has
+    // nowhere for a notice to land -- fall back to "*", the deliberate rule
+    // the deleted bpPeekDst() used to enforce, lost when that second-guess
+    // parser was removed (BP-07 comment above). Only bp_origin_dst (the
+    // notice/nack destination) gets this fallback -- strDestinationCall
+    // itself, and therefore the actual outgoing message's destination, is
+    // untouched.
+    snprintf(bp_origin_dst, sizeof(bp_origin_dst), "%.11s",
+             (strDestinationCall.length() == 0) ? "*" : strDestinationCall.c_str());
+
+    // BP-01/BP-07: refuse a locally originated user message while the ring
+    // sits in the QRT band. Grundentscheidung (bp-l1-l4-impl-plan.md): this
+    // check used to sit before the %-decode loop and the {ZIEL} parsing
+    // above, which is why bp_notice_frame.h used to carry its own
+    // second-guess parse of the raw, still-encoded text -- the authoritative
+    // parse (strMsg, strDestinationCall) happened only later. Moved to here,
+    // the check gets both fully decoded and side-effect free: no
+    // node_msgid++, no save_settings(), no insertOwnTx(), no
+    // addLoraRxBuffer() has happened yet, so a message that is never
+    // enqueued does not consume a message id either, and that second-guess
+    // parser is gone -- deleted, not superseded.
+    //
+    // Two consequences, both intended: an invalid-length message or a DM to
+    // the node's own call is now refused by the checks above BEFORE this
+    // one runs (the right reason: "buffer full" is the wrong explanation for
+    // a malformed message); and a message that IS going to be refused now
+    // runs through the decode loop first -- pure CPU, no side effects, BSS
+    // buffers on nRF52 (N-22), so the extra work is free.
+    //
+    // An untagged caller (origin NONE) is never refused; that is what keeps
+    // relay/ACK/beacon traffic flowing through a congested node.
+    if(bp_origin != ORIGIN_NONE && bp_state.refusing())
+    {
+        Serial.printf("[BP];refuse;depth;%d;max;%d;ms;%lu\n",
+                      txRingDepth(), (int)MAX_RING, (unsigned long)millis());
+
+        bpEmitNack(bp_state.onRefuse(), bp_origin, bp_origin_dst, strMsg.c_str());
+        return BP_SEND_REFUSED;
+    }
+
+    // P15: ein {ping} wird nie wiederholt -- die Gegenstelle antwortet mit
+    // {pong}, nie mit ACK, also stoppte nichts die Wiederholung. Hier benannt
+    // (strMsg ist schon ohne {ZIEL}-Teil) und an jeder Stelle wiederverwendet,
+    // die ein {ping} anders behandelt: dmstat_sent, bUseOnce.
+    const bool bPingMsg = strMsg.startsWith("{ping}");
+
+    // N-22: siehe Kommentar bei msg_text_check oben — auf nRF52 in BSS,
+    // encodeAPRS() beschreibt den Puffer bei jedem Aufruf vollstaendig.
+#if defined(NRF52_SERIES)
+    static uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
+#else
     uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
+#endif
 
     struct aprsMessage aprsmsg;
 
@@ -3379,37 +4264,160 @@ void sendMessage(char *msg_text, int len)
 
     aprsmsg.msg_len = 0;
 
-    // MSG ID zusammen setzen    
+    // MSG ID zusammen setzen
+    // bei Text beginnend mit {ping} und {pong} keine MSB für repeat markiereb 
+    // [DK5EN] Passt so: die msg_id bleibt hier unveraendert. Ob wiederholt wird, entscheidet
+    // [DK5EN] erst updateRetransmissionStatus() -- nur eine eigene PN (Text an Rufzeichen, endet auf {NNN)
+    // [DK5EN] bekommt eine Wiederholungs-id (src/pn_retry.h), alles andere geht 1:1 wie heute raus.
     aprsmsg.msg_id = ((_GW_ID & 0x3FFFFF) << 10) | (meshcom_settings.node_msgid & 0x3FF);   // MAC-address + 3FF = 1023 max in real only 0-999
+
+    // MSG-ID für repeat Bits frei machen
+    // NSB start with 00 .. repeater 1 = 01 .. repeater 2 = 10 .. repeater 3 = 11
+    //discussion ongoing aprsmsg.msg_id  = aprsmsg.msg_id & 0x3FFFFFFF;
+    // [DK5EN] Die Erstsendung bleibt byte-gleich, es muss nichts frei gemacht werden: die Wiederholung k
+    // [DK5EN] kippt msg_id Bit 10-11 (= Knotenkennung Bit 0-1) per XOR mit k (src/pn_retry.h). Bei ESP32
+    // [DK5EN] sind diese Bits schon 00, dort gilt 00/01/10/11 woertlich; XOR deckt nRF52 mit ab.
     
-    aprsmsg.msg_source_path = meshcom_settings.node_call;
-    aprsmsg.msg_destination_path = strDestinationCall;  //Later FW insert PATH from HEY! collecting
-    aprsmsg.msg_destination_call = strDestinationCall;  //Later FW insert PATH from HEY! collecting
-    aprsmsg.msg_payload = strMsg;
+    // src_override: a KISS client's own source call (handleInboundAx25()), else our own
+    mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path),
+          (src_override && src_override[0]) ? src_override : meshcom_settings.node_call);
+    mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), strDestinationCall.c_str());  //Later FW insert PATH from HEY! collecting
+    mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), strDestinationCall.c_str());  //Later FW insert PATH from HEY! collecting
+
+    mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), strMsg.c_str());
 
     // ACK add request only DM Calls
     if(bDM)
     {
+        // A '{' inside the user text breaks the receiver's NNN parse
+        // (indexOf("{", 1) finds the first brace, not the ack tag); escape it
+        // at the sender (plan risk list, advisor m4).
+        //
+        // P14/P15: ausser bei einem fuehrenden {ping}/{SET}-Tag -- das ist
+        // kein Fliesstext, sondern das Tag selbst (siehe dm_text_escape.h).
+        // Ein '{' NACH dem Tag bricht weiterhin den NNN-Parse und wird
+        // escaped.
+        size_t escFrom = dmTextEscapeFrom(strMsg.c_str());
+        for(size_t i = escFrom; i < (size_t)strMsg.length(); i++)
+        {
+            if(strMsg[i] == '{')
+                strMsg.setCharAt(i, '(');
+        }
+
         char cAckId[4] = {0};
         snprintf(cAckId, sizeof(cAckId), "%03i", meshcom_settings.node_msgid);
-        aprsmsg.msg_payload = strMsg + "{" + String(cAckId);
+        snprintf(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), "%s{%s", strMsg.c_str(), cAckId);
+
+        // 0.4: DM outcome counters (docs/dm-transport-impl-plan-20260913.md).
+        // nnn is the same node_msgid value just written into cAckId, before
+        // the increment below.
+        //
+        // P14/P15: nicht fuer ein {ping} -- die Gegenstelle antwortet mit
+        // {pong}, nie mit einem ACK, also stuende es fuer immer als
+        // sent-nie-acked in der DM-Statistik.
+        if(!bPingMsg)
+        {
+            dmstat_sent.fetch_add(1);
+            dmStatNoteSent((uint16_t)meshcom_settings.node_msgid, millis());
+        }
     }
 
-    meshcom_settings.node_msgid++;
-    if(meshcom_settings.node_msgid > 999)
-        meshcom_settings.node_msgid=0;
-
-    // Flash rewrite
-    save_settings();
-
-    checkVia(aprsmsg);
-
-    encodeAPRS(msg_buffer, aprsmsg);
+    finalizeAndSendAPRS(aprsmsg, msg_buffer);
 
     if(bDisplayInfo)
     {
         printBuffer_aprs((char*)"NEW-TXT", aprsmsg);
         printfdeb("");
+    }
+
+    // Master RingBuffer for transmission
+    // local messages send to LoRa TX
+    // ETH-03 (docs/BACKLOG.md 3.8at): this used to test `iWrite == iRead`,
+    // which is ALSO the empty ring -- so a node with nothing queued printed
+    // "[RING] overflow" on every user message and sent a whole investigation
+    // after a full ring that was not there. Occupancy is txRingDepth(), and
+    // the ring holds at most MAX_RING-1 entries (addTxRingEntry() keeps iRead
+    // one ahead of iWrite on overflow), so MAX_RING-1 is "full". The eviction
+    // itself (which slot, why) is decided and logged inside addTxRingEntry()
+    // below; this line is only a heads-up.
+    if (txRingDepth() >= MAX_RING - 1) {   // ring full: addTxRingEntry() will evict or refuse
+        Serial.printf("[RING] full, depth %d of %d\n", txRingDepth(), (int)MAX_RING - 1);
+    }
+    // Status vorab aus msg_buffer bestimmen (statt aus dem Ring zu lesen): der
+    // Slot wird erst in addTxRingEntry() unter Lock gewaehlt/beschrieben.
+    uint8_t user_msg_status = 0xFF;
+    // P14/P15: {ping} wird nie wiederholt -- die Gegenstelle antwortet mit
+    // {pong}, nie mit ACK, also stoppte nichts die Wiederholung (ein Ping aus
+    // App/McApp ging dreimal in die Luft). Frueher wurde dafuer NACH dem
+    // Einreihen der Slot per Hand auf DONE nachgetragen (wie einst in
+    // SendAckMessage()): getMessagePriority() liest den Status IN
+    // addTxRingEntry() und stufte eine vorab auf DONE gesetzte DM als Relay
+    // (NORMAL) statt als persoenliche DM (CRITICAL) ein -- ein Nachtrag nach
+    // dem Aufruf war der einzige Ausweg, aber ausserhalb des Locks (siehe
+    // addTxRingEntryOnce()-Doku in txring_functions.cpp). bUseOnce waehlt
+    // stattdessen addTxRingEntryOnce() weiter unten: klassifiziert READY,
+    // speichert DONE, beides atomar.
+    bool bUseOnce = false;
+    if (msg_buffer[0] == 0x3A) // only Messages
+    {
+        if(mcStartsWith(aprsmsg.msg_payload, "{CET}") || mcStartsWith(aprsmsg.msg_payload, "{MCP}") || mcStartsWith(aprsmsg.msg_payload, "{SET}"))
+            user_msg_status = 0xFF; // retransmission Status ...0xFF no retransmission on {CET} & Co.
+        else if(bPingMsg)
+            bUseOnce = true; // P14/P15: siehe oben
+        else
+            user_msg_status = 0x00; // retransmission Status ...0xFF no retransmission
+    }
+    else
+    {
+        user_msg_status = 0xFF; // retransmission Status ...0xFF no retransmission
+    }
+
+    int w = bUseOnce ? addTxRingEntryOnce(msg_buffer, (uint16_t)aprsmsg.msg_len, "user_msg", 0)
+                      : addTxRingEntry(msg_buffer, (uint16_t)aprsmsg.msg_len, user_msg_status, "user_msg", 0);
+
+    if(bDisplayRetx && w >= 0)
+    {
+        unsigned int ring_msg_id = (ringBuffer[w][6]<<24) | (ringBuffer[w][5]<<16) | (ringBuffer[w][4]<<8) | ringBuffer[w][3];
+        printfdeb("einfügen retid:%i status:%02X lng;%02X msg-id: %c-%08X\n", w, ringBuffer[w][1], ringBuffer[w][0], ringBuffer[w][2], ring_msg_id);
+    }
+
+    if(w < 0)
+    {
+        // H2: addTxRingEntry() returns -1 for three different reasons, only
+        // one of which is back-pressure -- (1) an unconfigured callsign
+        // (txring_functions.cpp:401, TX-01), (2) a length-invariant
+        // violation (len == 0 || len > UDP_TX_BUF_SIZE,
+        // txring_functions.cpp:423), (3) the ring's overflow logic found no
+        // lower-priority entry to evict (genuine back-pressure). Treating
+        // every -1 as (3) forced BP_QRT on an EMPTY ring for a
+        // factory-fresh node (reason 1) and printed "TX buffer full" for a
+        // message that was never even ring-eligible -- a wrong state
+        // transition with a wrong explanation, once per typed message.
+        // Distinguish (3) from (1)/(2) by depth: the ring is only actually
+        // under pressure once txRingDepth() has reached
+        // bp_state.refuseThreshold() (the same threshold onSend() itself
+        // gates its QRT/QRS decision on); (1) and (2) fire regardless of
+        // depth and typically on an empty or low ring.
+        if(txRingDepth() >= bp_state.refuseThreshold())
+        {
+            // Symmetrie (Operatorentscheidung 2026-09-01, E4): was nicht auf HF geht,
+            // geht auch nicht ins Backbone. Kein Echo, kein UDP-Uplink, kein
+            // EXTUDP-Spiegel, keine Eigen-TX-/Dedup-Buchung -- nur die Rueckmeldung
+            // an den Absender. Die Nachricht ist vollstaendig nicht passiert.
+            bpRoute(bp_state.onSend(txRingDepth(), true, millis()));   // Episoden-QTA
+            bpEmitNack(BP_NACK_QTA, bp_origin, bp_origin_dst, strMsg.c_str());
+            return BP_SEND_DROPPED;
+        }
+
+        // Reason (1) or (2): the ring is not under pressure, so this is not
+        // a back-pressure event -- no bp_state.onSend() call (no state
+        // transition), no nack (nothing to apologize for congestion-wise).
+        // Own marker, distinct from [BP];refuse;/[BP];nack;, so the
+        // bench/console can still tell "operator typed something the ring
+        // can never accept" apart from a real refuse/drop cycle.
+        Serial.printf("[BP];invalid;depth;%d;max;%d;ms;%lu\n",
+                      txRingDepth(), (int)MAX_RING, (unsigned long)millis());
+        return BP_SEND_INVALID;
     }
 
     // An APP als Anzeige retour senden
@@ -3420,19 +4428,12 @@ void sendMessage(char *msg_text, int len)
         if(bGATEWAY && meshcom_settings.node_hasIPaddress)
         {
             // set Info message send and Server reached, not on DM
-            if(!bDM && (aprsmsg.msg_destination_call == "*" || CheckGroup(strDestinationCall)))
+            if(!bDM && (strcmp(aprsmsg.msg_destination_call, "*") == 0 || CheckGroup(strDestinationCall)))
             {
-                uint8_t print_buff[8];
+                uint8_t ack_buff[ACK_PHONE_MAX_LEN];
+                uint16_t plen = buildAckPhoneFrame(ack_buff, aprsmsg.msg_id, 0x01, meshcom_settings.node_call);
 
-                print_buff[0]=0x41;
-                print_buff[1]=aprsmsg.msg_id & 0xFF;
-                print_buff[2]=(aprsmsg.msg_id >> 8) & 0xFF;
-                print_buff[3]=(aprsmsg.msg_id >> 16) & 0xFF;
-                print_buff[4]=(aprsmsg.msg_id >> 24) & 0xFF;
-                print_buff[5]=0x01;     // 0x01 ... server reached
-                print_buff[6]=0x00;     // msg always 0x00 at the end
-                
-                addBLEOutBuffer(print_buff, (uint16_t)7);
+                addBLEOutBuffer(ack_buff, plen);
             }
         }
 
@@ -3441,9 +4442,9 @@ void sendMessage(char *msg_text, int len)
     #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
     tdeck_add_MSG(aprsmsg, false);
     #endif
-    
+
     #if defined(BOARD_T_DECK_PRO)
-    String strCall="<"+aprsmsg.msg_source_call+"> "+aprsmsg.msg_destination_call;
+    String strCall=String("<")+aprsmsg.msg_source_call+"> "+aprsmsg.msg_destination_call;
     TDeck_pro_lora_disp(strCall, aprsmsg.msg_payload);
     #endif
 
@@ -3455,32 +4456,10 @@ void sendMessage(char *msg_text, int len)
     else
         addLoraRxBuffer(aprsmsg.msg_id, false);
 
-    // Master RingBuffer for transmission
-    // local messages send to LoRa TX
-    ringBuffer[iWrite][0]=aprsmsg.msg_len;
-    memcpy(ringBuffer[iWrite]+2, msg_buffer, aprsmsg.msg_len);
-    
-    if (ringBuffer[iWrite][2] == 0x3A) // only Messages
-    {
-        if(aprsmsg.msg_payload.startsWith("{CET}") || aprsmsg.msg_payload.startsWith("{MCP}") || aprsmsg.msg_payload.startsWith("{SET}"))
-            ringBuffer[iWrite][1] = 0xFF; // retransmission Status ...0xFF no retransmission on {CET} & Co.
-        else
-            ringBuffer[iWrite][1] = 0x00; // retransmission Status ...0xFF no retransmission
-    }
-    else
-    {
-        ringBuffer[iWrite][1] = 0xFF; // retransmission Status ...0xFF no retransmission
-    }   
-
-    if(bDisplayRetx)
-    {
-        int w = iWrite;
-        unsigned int ring_msg_id = (ringBuffer[w][6]<<24) | (ringBuffer[w][5]<<16) | (ringBuffer[w][4]<<8) | ringBuffer[w][3];
-        printfdeb("einfügen retid:%i status:%02X lng;%02X msg-id: %c-%08X\n", w, ringBuffer[w][1], ringBuffer[w][0], ringBuffer[w][2], ring_msg_id);
-    }
-
-    retryCount[iWrite] = 0;
-    addTxRingEntry("user_msg");
+    // BP-01/BP-08: the ring accepted the frame above (w < 0 already returned
+    // early), so this call always signals success -- the new depth after
+    // enqueuing decides between silence, QRS and QRT.
+    bpRoute(bp_state.onSend(txRingDepth(), false, millis()));
 
     /*
     iWrite++;
@@ -3498,11 +4477,89 @@ void sendMessage(char *msg_text, int len)
     if(bEXTUDP)
         sendExtern(true, (char*)"node", msg_buffer, aprsmsg.msg_len, 0, 0);
 
-                        
+    // KISS interface: mirror the ext-udp "node" echo above, but only for a
+    // locally originated send (phone/web/console -- src_override unset). A
+    // KISS-client-injected send (src_override set, from handleInboundAx25())
+    // would otherwise be echoed straight back at the very client that just
+    // sent it -- it already gets its own confirmation via the 0xF0 TX-result
+    // frame, so skip it here.
+    #if defined(ESP32) && !defined(DISABLE_KISS_TCP)
+    if (bKISS && (!src_override || !src_override[0]))
+        queueKiss(msg_buffer, aprsmsg.msg_len, 99, 0);
+    #endif
+
     // wenn text via Console kommt auch an BLE bzw. WEBService senden
     if(bConsoleText)
         addBLEOutBuffer(msg_buffer, aprsmsg.msg_len);
 
+    // KISS interface needs the assigned id for the TX-result frame / ack map.
+    if(out_msg_id)
+        *out_msg_id = aprsmsg.msg_id;
+
+    return BP_SEND_OK;
+}
+
+// Inject an APRS position (received over the KISS interface) into the mesh
+// under a foreign source callsign. Mirrors the ring-insertion sequence of
+// SendAckMessage()/sendMessage(); the caller (kiss_functions) has already
+// verified that srcCall's base matches this node's call.
+unsigned int sendInjectedPosition(const char *srcCall, const char *posData)
+{
+    if(!srcCall || !srcCall[0] || !posData || strlen(posData) < 4)
+        return 0;
+
+    struct aprsMessage aprsmsg;
+
+    initAPRS(aprsmsg, '!');
+
+    aprsmsg.msg_len = 0;
+
+    // bei Positionen keine MSB für repeat markiereb 
+    // [DK5EN] Passt so: diese Meldung wird gar nicht wiederholt (Ring-Status 0xFF beim
+    // [DK5EN] Einreihen), die msg_id bleibt unveraendert. Eine Wiederholungs-id bekommt nur eine
+    // [DK5EN] eigene PN (Text an Rufzeichen, endet auf {NNN), in updateRetransmissionStatus().
+    aprsmsg.msg_id = ((_GW_ID & 0x3FFFFF) << 10) | (meshcom_settings.node_msgid & 0x3FF);
+
+    mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), srcCall);
+    mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "*");
+    mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "*");
+    mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), posData);
+
+    // Same inline epilogue as SendAckMessage() (insertOwnTx()/addLoraRxBuffer()
+    // sit between the persist step and checkVia(), so finalizeAndSendAPRS()
+    // does not fit). Upstream advanced by hand and ran save_settings() on every
+    // injected position; msgid_counter.h persists only at the high-water mark.
+    meshcom_settings.node_msgid = msgIdAdvance(meshcom_settings.node_msgid);
+
+    // Flash rewrite, but only at a high-water mark -- msgid_counter.h
+    if(msgIdNeedsPersist(meshcom_settings.node_msgid))
+        countersSave();
+
+    insertOwnTx(aprsmsg.msg_id);
+    if(bGATEWAY && meshcom_settings.node_hasIPaddress)
+        addLoraRxBuffer(aprsmsg.msg_id, true);
+    else
+        addLoraRxBuffer(aprsmsg.msg_id, false);
+    checkVia(aprsmsg);
+
+    uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
+    encodeAPRS(msg_buffer, aprsmsg);
+
+    if(bDisplayInfo)
+    {
+        printBuffer_aprs((char*)"KISS-POS", aprsmsg);
+        printfdeb("");
+    }
+
+    addTxRingEntry(msg_buffer, (uint16_t)aprsmsg.msg_len, 0xFF, "kiss_pos");   // position: no retransmission
+
+    if(bGATEWAY && meshcom_settings.node_hasIPaddress)
+        addNodeData(msg_buffer, aprsmsg.msg_len, 0, 0);
+
+    if(bEXTUDP)
+        sendExtern(true, (char*)"node", msg_buffer, aprsmsg.msg_len, 0, 0);
+
+    return aprsmsg.msg_id;
 }
 
 String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, char lat_c, double plon, char lon_c, int alt,  float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh)
@@ -3513,7 +4570,7 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
 
     if(lat >= 0.0 && lat <= 2.0 && lon >= 0.0 && lon <= 2.0)
     {
-        printfdeb("[APRS] Error PositionToAPRS");
+        printfdeb("[APRS] Error PositionToAPRS\n");
         return "";
     }
 
@@ -3571,12 +4628,24 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
 
     char cinaU[15]={0};
     char cinaI[15]={0};
-    
+
+    char cdigital[15]={0};
+
     char ctele[15]={0};
 
     if(strcmp(meshcom_settings.node_atxt, "none") != 0 && meshcom_settings.node_atxt[0] != 0x00)
     {
-        snprintf(catxt,  sizeof(catxt), "%s", meshcom_settings.node_atxt);
+        // CHR-02: strip APRS structure separators and truncate on a UTF-8
+        // boundary at the same 25-byte cap decodeAPRSPOS() applies on
+        // receive (aprs_functions.cpp:632) -- otherwise a receiver's
+        // byte-counting parser can inherit a split multi-byte sequence.
+        char catxt_src[sizeof(meshcom_settings.node_atxt)];
+        snprintf(catxt_src, sizeof(catxt_src), "%s", meshcom_settings.node_atxt);
+        size_t iatxt = charset_filter_apply(catxt_src, strlen(catxt_src), CHARSET_FILTER_STRIP_SEPARATORS);
+        iatxt = charset_utf8_safe_truncate(catxt_src, iatxt, 25);
+        catxt_src[iatxt] = 0x00;
+
+        snprintf(catxt,  sizeof(catxt), "%s", catxt_src);
     }
 
     if(strcmp(meshcom_settings.node_name, "none") != 0 && meshcom_settings.node_name[0] != 0x00)
@@ -3613,7 +4682,12 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
             else
                 snprintf(calt, sizeof(calt), "/A=%05i", alt);
         }
-        snprintf(cbatt, sizeof(cbatt), "/B=%i", global_proz);
+        // /B= immer senden wenn Batterie-Hardware vorhanden ist, auch bei 0 Prozent
+        // (leerer Tag wuerde sonst "kein Akku bestueckt" bedeuten statt "leer")
+        if(battHardwarePresent())
+        {
+            snprintf(cbatt, sizeof(cbatt), "/B=%03d", global_proz);
+        }
         snprintf(cinaU, sizeof(cinaU), "/U=%.2f", meshcom_settings.node_vbus);
         snprintf(cinaI, sizeof(cinaI), "/I=%.1f", meshcom_settings.node_vcurrent);
 
@@ -3624,7 +4698,9 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     }
     else
     {
-        if(global_proz > 0)
+        // /B= immer senden wenn Batterie-Hardware vorhanden ist, auch bei 0 Prozent
+        // (leerer Tag wuerde sonst "kein Akku bestueckt" bedeuten statt "leer")
+        if(battHardwarePresent())
         {
             snprintf(cbatt, sizeof(cbatt), "/B=%03d", global_proz);
         }
@@ -3641,42 +4717,42 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
         if(press > 0)
         {
             snprintf(cpress, sizeof(cpress), "/P=%.1f", press);
-            if(memcmp(cpress, "/P=nan", 6) == 0)
+            if(posTagIsNan(cpress))
                 return "";
         }
 
         if(hum > 0)
         {
             snprintf(chum, sizeof(chum), "/H=%.1f", hum);
-            if(memcmp(cpress, "/H=nan", 6) == 0)
+            if(posTagIsNan(chum))
                 return "";
         }
 
         if(temp != 0)
         {
             snprintf(ctemp, sizeof(ctemp), "/T=%.1f", temp);
-            if(memcmp(cpress, "/T=nan", 6) == 0)
+            if(posTagIsNan(ctemp))
                 return "";
         }
 
         if(temp2 != 0)
         {
             snprintf(ctemp2, sizeof(ctemp2), "/O=%.1f", temp2);
-            if(memcmp(cpress, "/O=nan", 6) == 0)
+            if(posTagIsNan(ctemp2))
                 return "";
         }
 
         if(qfe > 0)
         {
             snprintf(cqfe, sizeof(cqfe), "/F=%i", qfe);
-            if(memcmp(cpress, "/F=nan", 6) == 0)
+            if(posTagIsNan(cqfe))
                 return "";
         }
 
         if(qnh > 0 && !bMCU811ON && !bBME680ON)
         {
             snprintf(cqnh, sizeof(cqnh), "/Q=%.1f", qnh);
-            if(memcmp(cpress, "/Q=nan", 6) == 0)
+            if(posTagIsNan(cqnh))
                 return "";
         }
 
@@ -3685,7 +4761,7 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
             snprintf(cversion, sizeof(cversion), "%s", "/V=3");
 
             snprintf(cgasres, sizeof(cgasres), "/G=%.1f", gasres);
-            if(memcmp(cpress, "/G=nan", 6) == 0)
+            if(posTagIsNan(cgasres))
                 return "";
         }
 
@@ -3694,18 +4770,33 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
             snprintf(cversion, sizeof(cversion),  "%s", "/V=2");
 
             snprintf(cco2, sizeof(cco2), "/C=%.0f", co2);
-            if(memcmp(cpress, "/C=nan", 6) == 0)
+            if(posTagIsNan(cco2))
                 return "";
         }
 
-        int incnt = getMheardCount();
+        // MeshCom 5 (docs/meshcom5-campaign.md Welle 4, Konzept 4.8): /N geht
+        // auf die Luft -- nbrNcntAir() kappt schon auf NBR_NCNT_AIR_MAX; der
+        // Deckel hier bleibt trotzdem stehen (belt-and-suspenders, benannt
+        // statt der alten 99 als Literal) -- ohne ihn kann GCC cncnt's feste
+        // Breite nicht aus dem Rueckgabewert einer Funktion herleiten
+        // (-Werror=format-truncation).
+        int incnt = nbrNcntAir(nbrMatrix, uptimeMin16());
         if(incnt > 0)
         {
-            if(incnt > 99)
-                incnt=99;
-                
+            if(incnt > NBR_NCNT_AIR_MAX)
+                incnt = NBR_NCNT_AIR_MAX;
+
             snprintf(cncnt, sizeof(cncnt), "/N%i", incnt);
         }
+    }
+
+    // /D= MCP23017 port A inputs (issue 1076 companion): GPA0 first,
+    // output pins read '0'. Only when the chip answered at boot.
+    if(bMCP23017)
+    {
+        char cbits[MCP17_BITS_LEN + 1];
+        mcp17PortABits(meshcom_settings.node_mcp17in, meshcom_settings.node_mcp17io, cbits);
+        snprintf(cdigital, sizeof(cdigital), "/D=%s", cbits);
     }
 
     /////////////////////////////////////////////////////////////////
@@ -3733,26 +4824,29 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     //strcat(strconcat, cname);
 
     char strconcat[100]={0};
-    strcpy(strconcat, cbatt);
-    strncat(strconcat, calt, sizeof(strconcat)-1);
-    strncat(strconcat, cncnt, sizeof(strconcat)-1);
-    strncat(strconcat, cpress, sizeof(strconcat)-1);
-    strncat(strconcat, chum, sizeof(strconcat)-1);
-    strncat(strconcat, ctemp, sizeof(strconcat)-1);
-    strncat(strconcat, ctemp2, sizeof(strconcat)-1);
-    strncat(strconcat, cqfe, sizeof(strconcat)-1);
-    strncat(strconcat, cqnh, sizeof(strconcat)-1);
-    strncat(strconcat, cgasres, sizeof(strconcat)-1);
-    strncat(strconcat, cco2, sizeof(strconcat)-1);
-    strncat(strconcat, cgrc, sizeof(strconcat)-1);
-    strncat(strconcat, csfpegel, sizeof(strconcat)-1);
-    strncat(strconcat, csfpegel2, sizeof(strconcat)-1);
-    strncat(strconcat, csftemp, sizeof(strconcat)-1);
-    strncat(strconcat, csfbatt, sizeof(strconcat)-1);
-    strncat(strconcat, cversion, sizeof(strconcat)-1);    
-    strncat(strconcat, cinaU, sizeof(strconcat)-1);   
-    strncat(strconcat, cinaI, sizeof(strconcat)-1);
-    strncat(strconcat, ctele, sizeof(strconcat)-1);
+    // C02: strncat(dst, src, sizeof(dst)-1) bounds the source, not the remaining room;
+    // the worst-case tag set (~111 B) overran strconcat[100]. Bound by the room left.
+    snprintf(strconcat, sizeof(strconcat), "%s", cbatt);
+    strncat(strconcat, calt, sizeof(strconcat) - strlen(strconcat) - 1);
+    strncat(strconcat, cncnt, sizeof(strconcat) - strlen(strconcat) - 1);
+    strncat(strconcat, cpress, sizeof(strconcat) - strlen(strconcat) - 1);
+    strncat(strconcat, chum, sizeof(strconcat) - strlen(strconcat) - 1);
+    strncat(strconcat, ctemp, sizeof(strconcat) - strlen(strconcat) - 1);
+    strncat(strconcat, ctemp2, sizeof(strconcat) - strlen(strconcat) - 1);
+    strncat(strconcat, cqfe, sizeof(strconcat) - strlen(strconcat) - 1);
+    strncat(strconcat, cqnh, sizeof(strconcat) - strlen(strconcat) - 1);
+    strncat(strconcat, cgasres, sizeof(strconcat) - strlen(strconcat) - 1);
+    strncat(strconcat, cco2, sizeof(strconcat) - strlen(strconcat) - 1);
+    strncat(strconcat, cgrc, sizeof(strconcat) - strlen(strconcat) - 1);
+    strncat(strconcat, csfpegel, sizeof(strconcat) - strlen(strconcat) - 1);
+    strncat(strconcat, csfpegel2, sizeof(strconcat) - strlen(strconcat) - 1);
+    strncat(strconcat, csftemp, sizeof(strconcat) - strlen(strconcat) - 1);
+    strncat(strconcat, csfbatt, sizeof(strconcat) - strlen(strconcat) - 1);
+    strncat(strconcat, cversion, sizeof(strconcat) - strlen(strconcat) - 1);    
+    strncat(strconcat, cinaU, sizeof(strconcat) - strlen(strconcat) - 1);   
+    strncat(strconcat, cinaI, sizeof(strconcat) - strlen(strconcat) - 1);
+    strncat(strconcat, cdigital, sizeof(strconcat) - strlen(strconcat) - 1);
+    strncat(strconcat, ctele, sizeof(strconcat) - strlen(strconcat) - 1);
 
     // wenn die concatenation zu lang ist, dann catxt und cname löschen
     if((strlen(strconcat) + strlen(catxt) + strlen(cname)) > 100)
@@ -3776,6 +4870,35 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
     // position 0.0/0.0 no message sent
     if(lat == 0.0 && lon == 0.0)
         return;
+
+    // Mindestabstand fuer den Sofort-Pfad (0x9999: --sendpos, User-Button,
+    // EXTUDP-Telemetrie). Begruendung und Feldbefund: src/beacon_rate.h.
+    // Der periodische Pfad (uintervall == posinfo_interval) und die
+    // Track-/WX-Pfade (0xEEEE/0xFFFF) bleiben unberuehrt, sie tragen ihre
+    // eigene Kadenz.
+    if(uintervall == 0x9999 &&
+       !beaconShotAllowed(millis(), lastOwnPosTx, bHaveOwnPosTx, BEACON_SHOT_MIN_MS))
+    {
+        // Roher Serial.printf statt printfdeb: der Marker muss auch bei
+        // --debug off sichtbar sein, und ';' darf nicht gefiltert werden.
+        // Nur die ERSTE Unterdrueckung je Sperrfenster wird gemeldet -- unter
+        // einem Ausloeser-Sturm waeren es sonst 20 Zeilen/s (TM-21).
+        if(iShotSuppressed == 0)
+            Serial.printf("[POS];shot;suppressed;since_ms;%lu;min_ms;%lu\n",
+                          (unsigned long)(millis() - lastOwnPosTx),
+                          (unsigned long)BEACON_SHOT_MIN_MS);
+        iShotSuppressed++;
+        return;
+    }
+
+    if(uintervall == 0x9999 && iShotSuppressed > 0)
+    {
+        Serial.printf("[POS];shot;resumed;suppressed;%lu\n", (unsigned long)iShotSuppressed);
+        iShotSuppressed = 0;
+    }
+
+    lastOwnPosTx = millis();
+    bHaveOwnPosTx = true;
 
     uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
 
@@ -3810,7 +4933,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
         bSendViaAPRS=true;
     }
 
-    if(lastHeardTime + 15000 < millis() && (intervall == POSINFO_INTERVAL || intervall == 0x9999)) // wenn die letzte gehörte LoRa-Nachricht < 5sec dann auch via MeshCom
+    if((uint32_t)(millis() - lastHeardTime) >= 15000 && (intervall == POSINFO_INTERVAL || intervall == 0x9999)) // wenn die letzte gehörte LoRa-Nachricht < 5sec dann auch via MeshCom
     {
         bSendViaMesh = true;
 
@@ -3818,7 +4941,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
         posfixinterall = millis();
     }
 
-    if(((posfixinterall + (POSINFO_INTERVAL * 1000)) < millis()))
+    if((uint32_t)(millis() - posfixinterall) >= (POSINFO_INTERVAL * 1000))
     {
         bSendViaMesh = true;
 
@@ -3833,7 +4956,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
     // set default
     // Symbol Table / \ 0-9 A-Z  (compressed a-z)
     bool bSymbolTable = false;
-    if(meshcom_settings.node_symid == '/' || meshcom_settings.node_symid != '\'')
+    if(meshcom_settings.node_symid == '/' || meshcom_settings.node_symid == '\\')
         bSymbolTable = true;
     else
     if(meshcom_settings.node_symid >= '0' && meshcom_settings.node_symid <= '9')
@@ -3868,34 +4991,45 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
         }
 
         // local LoRa-APRS position-messages send to LoRa TX
-        ringBuffer[iWrite][0]=ilng;
-        ringBuffer[iWrite][1]=0xFF;    // Status byte for retransmission 0xFF no retransmission
-        memcpy(ringBuffer[iWrite]+2, msg_buffer, ilng);
+        addTxRingEntry(msg_buffer, (uint16_t)ilng, 0xFF, "user_pos"); // 0xFF no retransmission
 
-        addTxRingEntry("user_pos");
-
+        // BOARD_T5_EPAPER gehoert in diese Kaskade, weil ihr #else-Zweig u8g2
+        // benutzt und u8g2 auf diesem Board gar nicht existiert (:364 schliesst
+        // es aus). Es fehlte hier -- das ist die VIERTE, abweichend
+        // geschriebene Kopie derselben Aussage "dieses Board treibt ein
+        // U8g2-OLED", und die einzige, die nicht mitgepflegt wurde. Gemerkt hat
+        // das niemand, weil env:t5_epaper mangels configuration.h noch nie
+        // uebersetzt hat; der erste Build ueberhaupt starb hier mit
+        // "'u8g2' was not declared in this scope". Zusammenfuehrung der
+        // Kopien: BACKLOG GRD-01, faellig mit R4-02/03.
+        // GRD-01: hier stand eine neunarmige Kaskade, die jedes Board ohne
+        // U8g2 einzeln aufzaehlte, damit der letzte #else-Zweig u8g2 benutzen
+        // durfte. Eine Aufzaehlung garantiert das nicht, sie behauptet es nur
+        // -- und diese hier lief auseinander: BOARD_T5_EPAPER fehlte, der
+        // erste Build jener Umgebung starb an "'u8g2' was not declared".
+        //
+        // Jetzt entscheidet MC_HAS_U8G2 (configuration_global.h), und der
+        // u8g2-Zweig ist STRUKTURELL unerreichbar, wo es kein u8g2 gibt. Die
+        // sieben Boards, die hier einzeln standen (HAS_TFT -> tracker,
+        // HAS_EPAPER -> t_echo/e213/e290/wireless-paper, T_ECHO, TRACKER,
+        // HELTEC_T114, T_CONNECT_PRO, T5_EPAPER), schliesst MC_HAS_U8G2 alle
+        // schon aus; ihre Zweige waren reine Wiederholung.
+        //
+        // BOARD_STICK_V3 bleibt als eigener Zweig stehen: das Board HAT ein
+        // U8g2-Display, bekommt auf seinem 0,49"-Panel aber keine Track-Seite.
+        // Das ist eine andere Aussage als "kein OLED" und darf nicht mit ihr
+        // zusammenfallen.
         #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
             tdeck_send_track_view();
-        #elif defined(HAS_TFT)
-        // none
-        #elif defined(BOARD_T_ECHO)
-        // none
-        #elif defined(HAS_EPAPER)
-        // none
-        #elif defined(BOARD_TRACKER)
-        // none
-        #elif defined(BOARD_HELTEC_T114)
-        // none
-        #elif defined(BOARD_T_CONNECT_PRO)
-        // none
         #elif defined(BOARD_STICK_V3)
-        // none
-        #else
+        // none -- hat u8g2, aber keine Track-Seite
+        #elif MC_HAS_U8G2
             if(u8g2 != NULL)
             {
                 char cvers[20];
 
                 u8g2->clearDisplay();
+                oledInvalidate();
                 u8g2->firstPage();
 
                 do
@@ -3926,18 +5060,18 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
             if(intervall != POSINFO_INTERVAL)
                 aprsmsg.msg_track=true;
 
-            aprsmsg.msg_source_path = meshcom_settings.node_call;
+            mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
             
             if(strlen(meshcom_settings.node_lora_call) != 0 && strcmp(meshcom_settings.node_lora_call, "none") != 0)
             {
-                aprsmsg.msg_source_path = meshcom_settings.node_lora_call;
+                mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_lora_call);
             }
 
-            aprsmsg.msg_destination_path = "*";
-            aprsmsg.msg_destination_call = "*";
-            aprsmsg.msg_payload = PositionToAPRS(true, false, true, lat, lat_c, lon, lon_c, alt, press, hum, temp, temp2, gasres, co2, qfe, qnh);
+            mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "*");
+            mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "*");
+            mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, false, true, lat, lat_c, lon, lon_c, alt, press, hum, temp, temp2, gasres, co2, qfe, qnh).c_str());
             
-            if(aprsmsg.msg_payload == "")
+            if(aprsmsg.msg_payload[0] == 0)
                 return;
 
             checkVia(aprsmsg);
@@ -3974,30 +5108,25 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
 
         aprsmsg.msg_len = 0;
 
-        // MSG ID zusammen setzen    
+        // MSG ID zusammen setzen
+        // bei Postionen keine MSB für repeat markiereb 
+        // [DK5EN] Passt so: diese Meldung wird gar nicht wiederholt (Ring-Status 0xFF beim
+        // [DK5EN] Einreihen), die msg_id bleibt unveraendert. Eine Wiederholungs-id bekommt nur eine
+        // [DK5EN] eigene PN (Text an Rufzeichen, endet auf {NNN), in updateRetransmissionStatus().
         aprsmsg.msg_id = ((_GW_ID & 0x3FFFFF) << 10) | (meshcom_settings.node_msgid & 0x3FF);
 
         if(intervall != POSINFO_INTERVAL)
             aprsmsg.msg_track=true;
 
-        aprsmsg.msg_source_path = meshcom_settings.node_call;
-        aprsmsg.msg_destination_path = "*";
-        aprsmsg.msg_destination_call = "*";
-        aprsmsg.msg_payload = PositionToAPRS(true, bsendTele, true, lat, lat_c, lon, lon_c, alt, press, hum, temp, temp2, gasres, co2, qfe, qnh);
+        mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
+        mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "*");
+        mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "*");
+        mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, bsendTele, true, lat, lat_c, lon, lon_c, alt, press, hum, temp, temp2, gasres, co2, qfe, qnh).c_str());
         
-        if(aprsmsg.msg_payload == "")
+        if(aprsmsg.msg_payload[0] == 0)
             return;
 
-        meshcom_settings.node_msgid++;
-        if(meshcom_settings.node_msgid > 999)
-            meshcom_settings.node_msgid=0;
-            
-        // Flash rewrite
-        save_settings();
-
-        checkVia(aprsmsg);
-
-        encodeAPRS(msg_buffer, aprsmsg);
+        finalizeAndSendAPRS(aprsmsg, msg_buffer);
 
         if(bDisplayInfo)
         {
@@ -4006,11 +5135,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
         }
 
         // local position-messages send to LoRa TX
-        ringBuffer[iWrite][0]=aprsmsg.msg_len;
-        ringBuffer[iWrite][1]=0xFF;    // Status byte for retransmission 0xFF no retransmission
-        memcpy(ringBuffer[iWrite]+2, msg_buffer, aprsmsg.msg_len);
-
-        addTxRingEntry("user_wx");
+        addTxRingEntry(msg_buffer, (uint16_t)aprsmsg.msg_len, 0xFF, "user_wx"); // 0xFF no retransmission
 
         #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
             tdeck_send_track_view();
@@ -4035,6 +5160,12 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
         if(iWriteOwn >= MAX_RING)
             iWriteOwn=0;
 
+        // W3b (docs/meshcom5-campaign.md Welle 3, Konzept 4.11): eigener '!'-
+        // Positionsrahmen -- fuer die Echo-Tabelle, nicht fuer Relays/Text/
+        // den HN-Bericht (die haben eigene Aufrufstellen bzw. gar keine).
+        nbrNoteOwnTx(nbrMatrix, (uint32_t)aprsmsg.msg_id, aprsmsg.payload_type,
+                     uptimeMin16());
+
         // An APP als Anzeige retour senden
         if(isPhoneReady == 1)
         {
@@ -4044,6 +5175,15 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
         // Extern Server
         if(bEXTUDP)
             sendExtern(true, (char*)"node", msg_buffer, aprsmsg.msg_len, 0, 0);
+
+        // KISS interface: mirror the ext-udp "node" echo above -- this is the
+        // node's own periodic position beacon, always locally originated
+        // (unlike sendMessage(), there is no src_override / client-injection
+        // path here to guard against self-echo).
+        #if defined(ESP32) && !defined(DISABLE_KISS_TCP)
+        if (bKISS)
+            queueKiss(msg_buffer, aprsmsg.msg_len, 99, 0);
+        #endif
     }
 
 }
@@ -4058,27 +5198,22 @@ void sendAPPPosition(double lat, char lat_c, double lon, char lon_c, float temp2
 
     aprsmsg.msg_len = 0;
 
-    // MSG ID zusammen setzen    
+    // MSG ID zusammen setzen
+    // bei Postionen keine MSB für repeat markiereb 
+    // [DK5EN] Passt so: diese Meldung wird gar nicht wiederholt (Ring-Status 0xFF beim
+    // [DK5EN] Einreihen), die msg_id bleibt unveraendert. Eine Wiederholungs-id bekommt nur eine
+    // [DK5EN] eigene PN (Text an Rufzeichen, endet auf {NNN), in updateRetransmissionStatus().
     aprsmsg.msg_id = ((_GW_ID & 0x3FFFFF) << 10) | (meshcom_settings.node_msgid & 0x3FF);
 
-    aprsmsg.msg_source_path = meshcom_settings.node_call;
-    aprsmsg.msg_destination_path = "*";
-    aprsmsg.msg_destination_call = "*";
-    aprsmsg.msg_payload = PositionToAPRS(true, false, true, lat, lat_c, lon, lon_c, 0, 0, 0, 0, temp2, 0, 0, 0, 0);
+    mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
+    mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "*");
+    mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "*");
+    mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, false, true, lat, lat_c, lon, lon_c, 0, 0, 0, 0, temp2, 0, 0, 0, 0).c_str());
     
-    if(aprsmsg.msg_payload == "")
+    if(aprsmsg.msg_payload[0] == 0)
         return;
 
-    meshcom_settings.node_msgid++;
-    if(meshcom_settings.node_msgid > 999)
-        meshcom_settings.node_msgid=0;
-        
-    // Flash rewrite
-    save_settings();
-
-    checkVia(aprsmsg);
-
-    encodeAPRS(msg_buffer, aprsmsg);
+    finalizeAndSendAPRS(aprsmsg, msg_buffer);
 
     if(bDisplayInfo)
     {
@@ -4087,11 +5222,7 @@ void sendAPPPosition(double lat, char lat_c, double lon, char lon_c, float temp2
     }
 
     // local position-messages send to LoRa TX
-    ringBuffer[iWrite][0]=aprsmsg.msg_len;
-    ringBuffer[iWrite][1]=0xFF;    // Status byte for retransmission 0xFF no retransmission
-    memcpy(ringBuffer[iWrite]+2, msg_buffer, aprsmsg.msg_len);
-
-    addTxRingEntry("user_hey");
+    addTxRingEntry(msg_buffer, (uint16_t)aprsmsg.msg_len, 0xFF, "user_hey"); // 0xFF no retransmission
 
     /*
     iWrite++;
@@ -4112,9 +5243,14 @@ void sendAPPPosition(double lat, char lat_c, double lon, char lon_c, float temp2
     if(iWriteOwn >= MAX_RING)
         iWriteOwn=0;
 
+    // W3b (docs/meshcom5-campaign.md Welle 3, Konzept 4.11): eigener '!'-
+    // Positionsrahmen (vom Telefon ausgeloest), gleiche Aufrufstelle wie
+    // sendPosition()'s Mesh-Zweig oben.
+    nbrNoteOwnTx(nbrMatrix, (uint32_t)aprsmsg.msg_id, aprsmsg.payload_type,
+                 uptimeMin16());
 }
 
-void SendAckMessage(String dest_call, unsigned int iAckId)
+unsigned int SendAckMessage(String dest_call, unsigned int iAckId, const char *src_override)
 {
     struct aprsMessage aprsmsg;
 
@@ -4122,26 +5258,34 @@ void SendAckMessage(String dest_call, unsigned int iAckId)
 
     aprsmsg.msg_len = 0;
 
-    // MSG ID zusammen setzen    
-    aprsmsg.msg_id = ((_GW_ID & 0x3FFFFF) << 10) | (meshcom_settings.node_msgid & 0x3FF);
-    
-    aprsmsg.msg_source_path = meshcom_settings.node_call;   // own Call
-    aprsmsg.msg_destination_path = dest_call;
-    aprsmsg.msg_destination_call = dest_call;
+    // MSG ID zusammen setzen
+    aprsmsg.msg_id = ((_GW_ID & 0x3FFFFF) << 10) | (meshcom_settings.node_msgid & 0x3FF);   // MAC-address + 3FF = 1023 max in real only 0-999
+
+    // MSG-ID für repeat Bits frei machen
+    // NSB start with 00 .. repeater 1 = 01 .. repeater 2 = 10 .. repeater 3 = 11
+    // discussion ongoing aprsmsg.msg_id  = aprsmsg.msg_id & 0x3FFFFFFF;
+    // [DK5EN] Gilt hier nicht: ein :ackNNN ist keine PN und wird nie wiederholt (Slot direkt
+    // [DK5EN] nach dem Einreihen 0xFF). Die Maske ist auch hier ueberfluessig, die msg_id
+    // [DK5EN] bleibt unveraendert.
+
+    // own Call, or a foreign source when relaying a KISS client's APRS ack
+    mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path),
+          (src_override && src_override[0]) ? src_override : meshcom_settings.node_call);
+    mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), dest_call.c_str());
+    mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), dest_call.c_str());
 
     char cackmsg[20];
     if(strcmp(dest_call.c_str(), "WLNK-1") == 0)
         snprintf(cackmsg, sizeof(cackmsg), "ack%04i", iAckId);
     else
         snprintf(cackmsg, sizeof(cackmsg), "%-9.9s:ack%03i", dest_call.c_str(), iAckId);
-    aprsmsg.msg_payload = cackmsg;
+    mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), cackmsg);
 
-    meshcom_settings.node_msgid++;
-    if(meshcom_settings.node_msgid > 999)
-        meshcom_settings.node_msgid=0;
+    meshcom_settings.node_msgid = msgIdAdvance(meshcom_settings.node_msgid);
 
-    // Flash rewrite
-    save_settings();
+    // Flash rewrite, but only at a high-water mark -- msgid_counter.h
+    if(msgIdNeedsPersist(meshcom_settings.node_msgid))
+        countersSave();
 
     uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
     
@@ -4164,14 +5308,13 @@ void SendAckMessage(String dest_call, unsigned int iAckId)
         printfdeb("");
     }
 
-    int savedAckSlot = iWrite;
-    ringBuffer[iWrite][0]=aprsmsg.msg_len;
-    ringBuffer[iWrite][1]=0x00;  // temp READY (0x00) so getMessagePriority parses destination correctly
-    memcpy(ringBuffer[iWrite]+2, msg_buffer, aprsmsg.msg_len);
-
-    addTxRingEntry("beacon");
-
-    ringBuffer[savedAckSlot][1]=0xFF;   // no retransmission (set after priority is recorded)
+    // P15: klassifiziert als eigene Ziel-Message (MSG_PRIO_CRITICAL), aber
+    // mit Status DONE gespeichert (keine Wiederholung) -- beides atomar unter
+    // einem Lock, siehe addTxRingEntryOnce()/addTxRingEntryCore() in
+    // txring_functions.cpp fuer den Hintergrund (frueher hier ein
+    // Status-Nachtrag ausserhalb des Locks, siehe dort). Rueckgabewert
+    // ungenutzt, wie schon bisher (kein Nachtrag mehr noetig).
+    addTxRingEntryOnce(msg_buffer, (uint16_t)aprsmsg.msg_len, "beacon");
 
     /*
     iWrite++;
@@ -4182,11 +5325,37 @@ void SendAckMessage(String dest_call, unsigned int iAckId)
     if(bGATEWAY && meshcom_settings.node_hasIPaddress)
     {
 		// UDP out
-        if(aprsmsg.msg_destination_call != meshcom_settings.node_call)
+        if(strcmp(aprsmsg.msg_destination_call, meshcom_settings.node_call) != 0)
         {
             addNodeData(msg_buffer, aprsmsg.msg_len, 0, 0);
         }
     }
+
+    return aprsmsg.msg_id;
+}
+
+// F6: last own HEY sent by sendHey() -- see heyTrickleSuppress().
+static uint32_t hey_own_last_ms = 0;
+static bool hey_own_have = false;
+
+// F6: trickle suppression decision for esp32_main.cpp / nrf52_main.cpp. A gateway
+// is not suppressed once its own last HEY is >= TRICKLE_IMAX_S old (hey_policy.h).
+bool heyTrickleSuppress(int consistent)
+{
+    return heyShouldSuppress(consistent, TRICKLE_K, bGATEWAY,
+                             heySinceLastOwn((uint32_t)millis(), hey_own_last_ms, hey_own_have),
+                             (uint32_t)TRICKLE_IMAX_S * 1000UL);
+}
+
+// F6: --gateway on/off changed the HG/H flag other nodes learn from our HEY.
+// Restart the trickle at Imin and announce the new state now; sendHeyShot()
+// applies the 30 s floor of the FL-02 path.
+void heyGatewayChanged()
+{
+    trickle_interval_ms = TRICKLE_IMIN_S * 1000UL;
+    trickle_consistent_count = 0;
+    heyinfo_timer = millis();
+    sendHeyShot();
 }
 
 // Send Hey-Message
@@ -4203,30 +5372,28 @@ void sendHey()
 
     aprsmsg.msg_len = 0;
 
-    // MSG ID zusammen setzen    
+    // MSG ID zusammen setzen
+    // bei Hey keine MSB für repeat markiereb 
+    // [DK5EN] Passt so: diese Meldung wird gar nicht wiederholt (Ring-Status 0xFF beim
+    // [DK5EN] Einreihen), die msg_id bleibt unveraendert. Eine Wiederholungs-id bekommt nur eine
+    // [DK5EN] eigene PN (Text an Rufzeichen, endet auf {NNN), in updateRetransmissionStatus().
     aprsmsg.msg_id = ((_GW_ID & 0x3FFFFF) << 10) | (meshcom_settings.node_msgid & 0x3FF);   // MAC-address + 3FF = 1023 max rela only 0-999
     
-    aprsmsg.msg_source_path = meshcom_settings.node_call;
+    mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
     
     if(bGATEWAY)
-        aprsmsg.msg_destination_path = "HG";
+        mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "HG");
     else
-        aprsmsg.msg_destination_path = "H";
+        mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "H");
 
-    aprsmsg.msg_destination_call = aprsmsg.msg_destination_path;
+    mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), aprsmsg.msg_destination_path);
 
-    aprsmsg.msg_payload = "R" + String(getMheardCount()) + ";";
+    // MeshCom 5 (docs/meshcom5-campaign.md Welle 4, Konzept 4.8): R<n> im HEY
+    // geht auf die Luft -- nbrNcntAir(), auf NBR_NCNT_AIR_MAX gekappt.
+    snprintf(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), "R%d;",
+             nbrNcntAir(nbrMatrix, uptimeMin16()));
    
-    meshcom_settings.node_msgid++;
-    if(meshcom_settings.node_msgid > 999)
-        meshcom_settings.node_msgid=0;
-
-    // Flash rewrite
-    save_settings();
-
-    checkVia(aprsmsg);
-
-    encodeAPRS(msg_buffer, aprsmsg);
+    finalizeAndSendAPRS(aprsmsg, msg_buffer);
 
     if(bDisplayInfo)
     {
@@ -4234,24 +5401,33 @@ void sendHey()
         printfdeb("");
     }
 
+    // F6: time of the last own HEY (trickle path AND shot path), for
+    // heyTrickleSuppress(). Separate from lastOwnHeyTx, which only gates the
+    // --sendhey shot and must keep that meaning.
+    hey_own_last_ms = millis();
+    hey_own_have = true;
+
     // store last message to compare later on
     insertOwnTx(aprsmsg.msg_id);
 
-    if(bGATEWAY)
-    {
-	    // UDP out
-		addNodeData(msg_buffer, aprsmsg.msg_len, 0, 0);
-    }
+    // W3b (docs/meshcom5-campaign.md Welle 3, Konzept 4.11): eigener '@'-HEY-
+    // Rahmen -- fuer die Echo-Tabelle, nicht fuer sendNbrReport()'s HN-Bericht
+    // (eigene, ausgeschlossene Aufrufstelle: der HN-Bericht wird nie relayt
+    // und ist keine im 2-Hop-Fenster sichtbare Echo-Kette).
+    nbrNoteOwnTx(nbrMatrix, (uint32_t)aprsmsg.msg_id, aprsmsg.payload_type,
+                 uptimeMin16());
 
-    // and also to LoRa
+    // GW-01: no gateway self-upload of the own '@' HEY. The bare copy
+    // (rssi/snr 0, no signal report) always reached the server seconds before
+    // the neighbours' enriched copies of the same msg_id and could win over
+    // them there; with --gateway off the enriched copies alone carry the
+    // link data. Measured 2026-08-31, see docs/BACKLOG.md 3.8i.
+
+    // to LoRa
     {
         // Master RingBuffer for transmission
         // local messages send to LoRa TX
-        ringBuffer[iWrite][0] = aprsmsg.msg_len;
-        ringBuffer[iWrite][1] = 0xFF; // retransmission Status ...0xFF no retransmission
-        memcpy(ringBuffer[iWrite]+2, msg_buffer, aprsmsg.msg_len);
-
-        addTxRingEntry("auto_pos");
+        addTxRingEntry(msg_buffer, (uint16_t)aprsmsg.msg_len, 0xFF, "auto_pos"); // 0xFF no retransmission
 
         /*
         iWrite++;
@@ -4259,6 +5435,151 @@ void sendHey()
             iWrite=0;
         */
     }
+}
+
+// HN-Bericht (Nachbarschaftsmatrix Stufe 3, --nbrreport off|auto|on): periodischer
+// HEY-artiger Bericht "wen ich direkt mit welchem SNR hoere" (Nachbau von
+// sendHey() oben) an das eigene Ziel "HN", max_hop 0 explizit gesetzt --
+// dieser Bericht wird NIE weiterrelayt (siehe OnRxDone-Abfangpunkt in
+// lora_functions.cpp, der ihn ausschliesslich in die eigene Matrix fuettert
+// und aus jedem anderen Pfad heraushaelt). Der Aufrufer (Timer in
+// esp32_main.cpp/nrf52_main.cpp) entscheidet Takt und ob der --nbrreport-Modus
+// ueberhaupt senden soll; diese Funktion prueft den Modus nicht noch einmal.
+//
+// Wie sendHey() (GW-01) geht der Bericht NUR ueber addTxRingEntry() auf die
+// LoRa-TX-Seite: finalizeAndSendAPRS() ruft weder addNodeData() (Server-
+// Upload) noch sendExternNotice()/queueExtern() (EXTUDP) noch addBLE*Buffer()
+// (Telefon) auf, und diese Funktion selbst auch nicht -- der eigene HN-
+// Bericht bleibt reines LoRa.
+void sendNbrReport()
+{
+    // Wie sendHey(): im Ping-Testbetrieb (node_pingtime > 0) bleibt der
+    // Knoten auch fuer die HN-Meldung still (Advisor R4).
+    if(meshcom_settings.node_call[0] != 0x00 && meshcom_settings.node_pingtime > 0)
+        return;
+
+    uint16_t now_min = uptimeMin16();
+
+    char nbr_payload[128];
+    // MeshCom 5 (docs/meshcom5-campaign.md Welle 4, Konzept 4.8): R<heard> im
+    // HN-Bericht geht auf die Luft -- nbrNcntAir(), auf NBR_NCNT_AIR_MAX gekappt.
+    int nbr_plen = nbrBuildReport(nbrMatrix, now_min, nbrNcntAir(nbrMatrix, now_min), nbr_payload, sizeof(nbr_payload));
+
+    if(nbr_plen < 0)
+    {
+        // Kein Bericht baubar (leere Matrix o.ae.) -- nichts senden. Feldzahl
+        // wie eine normale RPTTX-Zeile (docs/nbr-logformat.md), nur mit
+        // leerem Payload-Feld, damit ein Auswerter, der immer vier Felder
+        // hinter "RPTTX" erwartet, nicht auf einer fehlenden Spalte stolpert.
+        if(bNBRDEBUG && nbrLog != NULL)
+        {
+            char nbr_line[32];
+            snprintf(nbr_line, sizeof(nbr_line), "[NBR]|RPTTX|%u|-1|", (unsigned)now_min);
+            nbrLog(nbr_line);
+        }
+        return;
+    }
+
+    uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
+
+    struct aprsMessage aprsmsg;
+
+    initAPRS(aprsmsg, '@');
+
+    aprsmsg.msg_len = 0;
+    aprsmsg.max_hop = 0;   // HN-Bericht wird nie weiterrelayt
+
+    // MSG ID zusammen setzen (gleiches Muster wie sendHey())
+    aprsmsg.msg_id = ((_GW_ID & 0x3FFFFF) << 10) | (meshcom_settings.node_msgid & 0x3FF);
+
+    mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
+
+    mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "HN");
+    mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "HN");
+
+    mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), nbr_payload);
+
+    finalizeAndSendAPRS(aprsmsg, msg_buffer);
+
+    if(bNBRDEBUG && nbrLog != NULL)
+    {
+        char nbr_line[160];
+        snprintf(nbr_line, sizeof(nbr_line), "[NBR]|RPTTX|%u|%d|%s", (unsigned)now_min, nbr_plen, nbr_payload);
+        nbrLog(nbr_line);
+    }
+
+    // store last message to compare later on
+    insertOwnTx(aprsmsg.msg_id);
+
+    // to LoRa
+    addTxRingEntry(msg_buffer, (uint16_t)aprsmsg.msg_len, 0xFF, "nbr_report"); // 0xFF no retransmission
+}
+
+// Takt fuer sendNbrReport() (Stufe 3): laeuft UNABHAENGIG vom Trickle-
+// Intervall und wird NIE unterdrueckt -- der Zeitpunkt der naechsten Pruefung
+// ruckt immer weiter, auch bei --nbrreport off, damit ein spaeteres Umschalten
+// auf auto/on nicht sofort einen aufgestauten Bericht nachholt. Nur der
+// SEND-Entscheid haengt am Modus (siehe unten).
+static unsigned long nbrreport_timer = 0;
+static unsigned long nbrreport_due_ms = (unsigned long)NBR_REPORT_FIRST_S * 1000UL;
+
+void nbrReportTick()
+{
+    if((uint32_t)(millis() - nbrreport_timer) < nbrreport_due_ms)
+        return;
+
+    // off (bNBRRPTOFF) nie, on (bNBRRPTON) immer, sonst auto: nur wenn weder
+    // Mesh-Relay noch Gateway-Betrieb an sind -- ein Gateway hoert die
+    // eigentliche Information laengst aus dem Server, ein Mesh-Relay flutet
+    // ohnehin schon.
+    bool bSend;
+    if(bNBRRPTON)
+        bSend = true;
+    else if(bNBRRPTOFF)
+        bSend = false;
+    else
+        bSend = (!bMESH && !bGATEWAY);
+
+    if(bSend)
+        sendNbrReport();
+
+    nbrreport_due_ms = (unsigned long)NBR_REPORT_INTERVAL_S * 1000UL
+                        + (unsigned long)random(0, (long)(NBR_REPORT_JITTER_S * 1000L) + 1);
+    nbrreport_timer = millis();
+}
+
+// Sofort-Pfad fuer sendHey() (FL-02): --sendhey ruft diese Funktion statt
+// sendHey() direkt auf, damit derselbe Mindestabstand gilt wie beim
+// Positions-Sofort-Pfad (siehe beacon_rate.h). Der periodische Trickle-
+// Scheduler (esp32_main.cpp/nrf52_main.cpp) ruft weiterhin sendHey() direkt
+// auf und bleibt unberuehrt -- sonst waere er doppelt gegated.
+bool sendHeyShot()
+{
+    if(!beaconShotAllowed(millis(), lastOwnHeyTx, bHaveOwnHeyTx, BEACON_SHOT_MIN_MS))
+    {
+        // Roher Serial.printf statt printfdeb: der Marker muss auch bei
+        // --debug off sichtbar sein, und ';' darf nicht gefiltert werden.
+        // Nur die ERSTE Unterdrueckung je Sperrfenster wird gemeldet -- unter
+        // einem Ausloeser-Sturm waeren es sonst 20 Zeilen/s (TM-21).
+        if(iHeyShotSuppressed == 0)
+            Serial.printf("[HEY];shot;suppressed;since_ms;%lu;min_ms;%lu\n",
+                          (unsigned long)(millis() - lastOwnHeyTx),
+                          (unsigned long)BEACON_SHOT_MIN_MS);
+        iHeyShotSuppressed++;
+        return false;
+    }
+
+    if(iHeyShotSuppressed > 0)
+    {
+        Serial.printf("[HEY];shot;resumed;suppressed;%lu\n", (unsigned long)iHeyShotSuppressed);
+        iHeyShotSuppressed = 0;
+    }
+
+    lastOwnHeyTx = millis();
+    bHaveOwnHeyTx = true;
+
+    sendHey();
+    return true;
 }
 
 // Telemetry with own Parameters
@@ -4297,13 +5618,17 @@ void sendTelemetry(int ID)
 
     aprsmsg.msg_len = 0;
 
-    // MSG ID zusammen setzen    
+    // MSG ID zusammen setzen
+    // bei Text mit msg_destination_call 100001 keine MSB für repeat markiereb 
+    // [DK5EN] Passt so: diese Meldung wird gar nicht wiederholt (Ring-Status 0xFF beim
+    // [DK5EN] Einreihen), die msg_id bleibt unveraendert. Eine Wiederholungs-id bekommt nur eine
+    // [DK5EN] eigene PN (Text an Rufzeichen, endet auf {NNN), in updateRetransmissionStatus().
     aprsmsg.msg_id = ((_GW_ID & 0x3FFFFF) << 10) | (meshcom_settings.node_msgid & 0x3FF);   // MAC-address + 3FF = 1023 max rela only 0-999
     
-    aprsmsg.msg_source_path = meshcom_settings.node_call;
+    mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
     
-    aprsmsg.msg_destination_call = "100001";
-    aprsmsg.msg_destination_path = "100001";
+    mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "100001");
+    mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "100001");
 
     if(iNextTelemetry == 0)
     {
@@ -4355,6 +5680,13 @@ void sendTelemetry(int ID)
     // Values to APRS.FI
     if(iNextTelemetry >= 4)
     {
+        // digital slot (issue 1076): MCP23017 port A inputs, GPA0 first.
+        // Stays "00000000" -- byte-identical to today -- on boards without
+        // the chip (bMCP23017 false).
+        char cbits[MCP17_BITS_LEN + 1] = "00000000";
+        if(bMCP23017)
+            mcp17PortABits(meshcom_settings.node_mcp17in, meshcom_settings.node_mcp17io, cbits);
+
         char cv[20];
         snprintf(cv, sizeof(cv), "%-9.9s:T#%03i", stationCall.c_str(), meshcom_settings.node_msgid);
 
@@ -4384,7 +5716,9 @@ void sendTelemetry(int ID)
             for(int pad = realCount; pad < 5; pad++)
                 strTelemetry.concat(",0");
 
-            strTelemetry.concat(",00000000,");
+            strTelemetry.concat(",");
+            strTelemetry.concat(cbits);
+            strTelemetry.concat(",");
             strTelemetry.concat(meshcom_settings.node_parm_t);
             strTelemetry.concat(",");
             strTelemetry.concat(meshcom_settings.node_parm_id);
@@ -4486,31 +5820,37 @@ void sendTelemetry(int ID)
                     strValue.concat(cv);
                 }
             }
+
+            // digital slot (issue 1076): this path sent none before -- only
+            // append it when the chip actually answered at boot, so nodes
+            // without an MCP23017 keep a byte-identical frame. APRS puts the
+            // digital byte in slot 6, so pad the analog slots to five first
+            // (ivcount == values emitted, capped at 5 by the break above) or
+            // a three-value node would ship its bits as analog value 4.
+            if(bMCP23017)
+            {
+                for(int pad = ivcount; pad < 5; pad++)
+                    strTelemetry.concat(",0");
+
+                strTelemetry.concat(",");
+                strTelemetry.concat(cbits);
+            }
         }
 
-        
+
         snprintf(msg_text, sizeof(msg_text), "%s", strTelemetry.c_str());
 
         iNextTelemetry++;
-        // Alle 10 Werte - PARM, UNIT. EQNS. BITS. neuerlich senden
-        if(iNextTelemetry > 13)
+        // Alle 20 Werte - PARM, UNIT. EQNS. BITS. neuerlich senden
+        if(iNextTelemetry > 23)
             iNextTelemetry=0;
     }
 
     if(strlen(msg_text) > 0)
     {
-        aprsmsg.msg_payload = msg_text;
+        mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), msg_text);
         
-        meshcom_settings.node_msgid++;
-        if(meshcom_settings.node_msgid > 999)
-            meshcom_settings.node_msgid=0;
-
-        // Flash rewrite
-        save_settings();
-
-        checkVia(aprsmsg);
-
-        encodeAPRS(msg_buffer, aprsmsg);
+        finalizeAndSendAPRS(aprsmsg, msg_buffer);
 
         if(bDisplayInfo)
         {
@@ -4531,12 +5871,8 @@ void sendTelemetry(int ID)
         {
             // Master RingBuffer for transmission
             // local messages send to LoRa TX
-            ringBuffer[iWrite][0] = aprsmsg.msg_len;
-            ringBuffer[iWrite][1] = 0xFF; // retransmission Status ...0xFF no retransmission
-            memcpy(ringBuffer[iWrite]+2, msg_buffer, aprsmsg.msg_len);
-
             if(!bDisplayTrack)
-                addTxRingEntry("phone_msg");
+                addTxRingEntry(msg_buffer, (uint16_t)aprsmsg.msg_len, 0xFF, "phone_msg"); // 0xFF no retransmission
         }
 
         // send value messages to Lora-APRS
@@ -4548,11 +5884,7 @@ void sendTelemetry(int ID)
 
             // Master RingBuffer for transmission
             // local messages send to LoRa TX
-            ringBuffer[iWrite][0] = tlng;
-            ringBuffer[iWrite][1] = 0xFF; // retransmission Status ...0xFF no retransmission
-            memcpy(ringBuffer[iWrite]+2, msg_buffer, tlng);
-
-            addTxRingEntry("phone_raw");
+            addTxRingEntry(msg_buffer, tlng, 0xFF, "phone_raw"); // 0xFF no retransmission
         }
     }
 }
@@ -4593,9 +5925,7 @@ unsigned int setSMartBeaconing(double dlat, double dlon)
 
     double distance = 0.;
     
-    #if defined(ENABLE_GPS)
     distance = gps.distanceBetween(posinfo_last_lat, posinfo_last_lon, dlat, dlon);    // meters
-    #endif
     
     //posinfo_distance += distance;
     posinfo_distance = distance; // KBC 25.11.14
@@ -4609,21 +5939,15 @@ unsigned int setSMartBeaconing(double dlat, double dlon)
     }
     else
     {
-        #if defined(ENABLE_GPS)
         posinfo_direction = gps.courseTo(posinfo_prev_lat, posinfo_prev_lon, dlat, dlon);    // Grad
-        #else
-        posinfo_direction = 0;
-        #endif
     }
 
     // Use GPS speed if available (more accurate than distance/interval)
     double speed_mps = 0.0;
 
-    #if defined(ENABLE_GPS)
     if(gps.speed.isValid())
         speed_mps = gps.speed.mps();
     else
-    #endif
         speed_mps = distance / gps_refresh_intervall; // Fallback
 
     // Stationary / Drift suppression
@@ -4982,6 +6306,12 @@ void addRingPointer(volatile int &pWrite, volatile int &pRead, int iMAX, const c
             if (pRead >= iMAX) // if the buffer is full we start at index 0 -> take care of overwriting!
                 pRead = 0;
 
+            // DR-21 (Sichtbarkeitsklausel, 2026-09-12 entschieden): "udp" faellt
+            // aus der Ausnahmeliste. Der Ausgangsring war der EINZIGE, dessen
+            // Ueberlauf stumm blieb -- und genau er laeuft jetzt voll, wenn die
+            // neue Fruehruecknahme bei udp_dest_addr == 0 den Drain gar nicht
+            // mehr laufen laesst. Ohne diese Zeile waere die Verdraengung
+            // unbeobachtbar.
             if(bLORADEBUG && strcmp(bufName, "raw_rx") != 0 && strcmp(bufName, "phone") != 0)
             {
                 printfdeb("[MC-DBG] RING_OVERFLOW buf=%s\n", bufName);

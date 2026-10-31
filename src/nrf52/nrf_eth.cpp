@@ -3,30 +3,45 @@
 **/
 
 #include <SPI.h>
+#include "instrument.h"   // INSTRUMENT_ENABLED for the --srvip bench hook below
 #include <RAK13800_W5100S.h> // Click to install library: http://librarymanager/All#RAK13800_W5100S
 #include <Arduino.h>
 #include <nrf_eth.h>
 #include <debugconf.h>
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
+#include "dedup_functions.h"
+#include "pn_retry.h"
 #include <command_functions.h>
 #include <time_functions.h>
 #include <lora_setchip.h>
 #include <lora_functions.h>
 #include <extudp_functions.h>
 
-#include <NTPClient.h>
+#include "ntp_async.h"
 #include <time.h>
 
 #include "printfdeb_functions.h"
 
 #include "via_functions.h"
+#include "regex_functions.h"
+#include "conf_frame.h"
+#include "setlog_lines.h"
 
 EthernetUDP Udp;
 
-NTPClient timeClient(Udp);
+NtpAsync timeClient(Udp);   // TM-35: non-blocking, reply harvested in getUDP()
 
 bool btimeClient = false;
+
+// TM-38 follow-up / TM-39: the ESP32 side's bUDPLOG (udp_functions.cpp,
+// --udplog on/off there) is declared inside "#if defined(ESP32)" in both
+// udp_functions.cpp and udp_functions.h, so it does not exist as a symbol
+// in the nRF52 build at all -- a plain "extern bool bUDPLOG;" here fails to
+// link. Same name, same default, own definition; see the report for the
+// 4-line nRF52 command-table hook that would let an operator flip it (no
+// such command exists yet -- command_functions.cpp is not in this file set).
+bool bUDPLOG = false;
 
 // byte macaddr[] = {0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0xEC}; // Set the MAC address, do not repeat in a network.
 uint8_t macaddr[6] = {0};
@@ -35,7 +50,181 @@ unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE+5]; // Buffer to hold incoming pack
 
 String s_node_ip;
 String s_node_hostip;
+
+#if INSTRUMENT_ENABLED
+// One free function so command_functions.cpp can re-apply the override without
+// pulling nrf_eth.h (and the whole RAK13800 driver) into a file that every
+// platform compiles.
+void nrfEthRestartUDP();
+
+// TM-31 bench hook, nRF52 definition. The ESP32 copy in udp_functions.cpp sits
+// inside that file's `#ifdef ESP32` block -- the file compiles for nRF52 but
+// the symbol does not, so it has to be defined here or the link fails with
+// "undefined reference to bench_srvip" from both command_functions.cpp and
+// startUDP(). Exactly one definition per build either way.
+IPAddress bench_srvip = IPAddress(0, 0, 0, 0);
+#endif
 String strSource_call;
+
+// ---- TM-35 / N-20 instrumentation ------------------------------------------
+#if !defined(ETH_STALL_MS)
+  #define ETH_STALL_MS 50
+#endif
+
+struct EthStall
+{
+  const char *site;
+  uint32_t t0;
+  EthStall(const char *s) : site(s), t0(millis()) {}
+  ~EthStall()
+  {
+    uint32_t d = (uint32_t)(millis() - t0);
+    if(d >= ETH_STALL_MS)
+      Serial.printf("[ETH];stall;%s;ms;%lu;task;%s\n", site, (unsigned long)d, pcTaskGetName(NULL));
+  }
+};
+
+static int      s_ethLinkState = -1;      // -1 unknown, 0 down, 1 up
+static uint32_t s_ethLinkSinceMs = 0;     // last link edge
+static uint32_t s_ethLinkDowns = 0;
+static uint32_t s_ethGotIpCount = 0;
+static uint32_t s_ethLastGotIpMs = 0;
+static uint32_t s_ethDhcpRenews = 0;
+static uint32_t s_ethDhcpFails = 0;
+static uint32_t s_ethResets = 0;          // resetDHCP()/--ethdrop
+static uint32_t s_ethUdpRx = 0;
+static uint32_t s_ethUdpTxFail = 0;
+static uint32_t s_ethUdpRxMaxMs = 0;
+static uint32_t s_ethUdpTxMaxMs = 0;
+extern NrfETH neth;
+
+// Link-Zustand aus dem W5100S-Register (ein SPI-Lesen). Kante -> Ereignis.
+void ethLinkPoll()
+{
+  if(!neth.hasETHHardware)
+    return;
+  static uint32_t s_last = 0;
+  if(s_last != 0 && (uint32_t)(millis() - s_last) < 1000)
+    return;
+  s_last = millis();
+
+  EthernetLinkStatus st;
+  { EthStall x("link"); st = Ethernet.linkStatus(); }
+  int up = (st == LinkOFF) ? 0 : 1;   // Unknown zaehlt wie bisher (hasETHlink) als up
+  if(up != s_ethLinkState)
+  {
+    if(s_ethLinkState != -1 && up == 0)
+      s_ethLinkDowns++;
+    s_ethLinkState = up;
+    s_ethLinkSinceMs = millis();
+    Serial.printf("[ETH];event;link;%s;ip;%d;ms;%lu\n", up ? "up" : "down", neth.hasIPaddress ? 1 : 0, (unsigned long)millis());
+  }
+}
+
+static void ethLinkLog(const char *tag)
+{
+  unsigned long now = millis();
+  IPAddress ip = Ethernet.localIP();
+  Serial.printf("[ETH];%s;%s;link;%d;link_age_s;%lu;ip;%d.%d.%d.%d;dest;%s;hb_age_s;%lu;got_ip_n;%lu;downs;%lu;renews;%lu;renew_fail;%lu;resets;%lu;rx_n;%lu;rx_max_ms;%lu;tx_fail;%lu;tx_max_ms;%lu;ms;%lu\n",
+    tag, neth.hasIPaddress ? "up" : "down", s_ethLinkState,
+    (unsigned long)(s_ethLinkSinceMs ? (now - s_ethLinkSinceMs) / 1000 : 0),
+    ip[0], ip[1], ip[2], ip[3], s_node_hostip.c_str(),
+    (unsigned long)(neth.last_upd_timer ? (now - neth.last_upd_timer) / 1000 : 0),
+    (unsigned long)s_ethGotIpCount, (unsigned long)s_ethLinkDowns,
+    (unsigned long)s_ethDhcpRenews, (unsigned long)s_ethDhcpFails, (unsigned long)s_ethResets,
+    (unsigned long)s_ethUdpRx, (unsigned long)s_ethUdpRxMaxMs,
+    (unsigned long)s_ethUdpTxFail, (unsigned long)s_ethUdpTxMaxMs, now);
+}
+
+void ethLinkHeartbeat()
+{
+  if(!neth.hasETHHardware)
+    return;
+  static uint32_t s_last = 0;
+  if(s_last != 0 && (uint32_t)(millis() - s_last) < 60000)
+    return;
+  s_last = millis();
+  ethLinkLog("link");
+}
+
+void ethStat()
+{
+  ethLinkLog("stat");
+  Serial.printf("[ETH];stat;hw;%d;hasip;%d;busy;%d;last_got_ip_ms;%lu;stall_ms;%d\n",
+    neth.hasETHHardware ? 1 : 0, neth.hasIPaddress ? 1 : 0, neth.udp_is_busy ? 1 : 0,
+    (unsigned long)s_ethLastGotIpMs, (int)ETH_STALL_MS);
+}
+
+// ETH-03 measurement (2026-09-17, docs/BACKLOG.md sec 3.8at): the fault is a
+// false hasIPaddress=false clear while the W5100S is demonstrably still up
+// (answers ARP/ICMP) -- --info and [ETH] both say "no IP" at the same
+// instant the chip disagrees. Four sites clear the flag (:169 below,
+// :281/:294 in initethDHCP(), :567 in resetDHCP()); this is the raw,
+// unconditional marker fired at each one, carrying both sides of that
+// disagreement in a single line: the decision value that drove the clear
+// (a DHCP/startETH() return code, or -1 for the one unconditional site) and
+// the chip's own linkStatus()/localIP() read at that exact instant.
+//
+// Raw Serial.printf, not printfdeb/DEBUG_MSG: the node under test runs with
+// --setlog and bDEBUG both off, so a gated line would never have appeared
+// here -- which is exactly why this bug needed a measurement pass instead of
+// a grep through the existing log. Left unconditional in shipping images
+// too, matching every other [ETH];event;.../[ETH];drop;... line already in
+// this file (ethDrop() below, ethLinkPoll(), resetDHCP(), checkDHCP()), all
+// of which are already always-on -- one more raw line at these four sites
+// does not change that policy, it is consistent with it.
+//
+// site: a fixed id (169/281/294/567), not a live line number -- these match
+// the site names docs/BACKLOG.md sec 3.8at already published for this bug
+// before this instrumentation existed, and adding these markers moves every
+// later line in the file, so a live line number would drift out of sync
+// with the doc on the next edit. rc: startETH()'s return code at 281/294/567
+// (2 = no ETH hardware, 1 = DHCP no answer), or -1 at 169 where there is no
+// decision value to report. linkst: Ethernet.linkStatus() at this instant,
+// raw EthernetLinkStatus enum value (0 Unknown, 1 LinkON, 2 LinkOFF) --
+// the library's own numbering, not remapped, so it can be checked against
+// RAK13800_W5100S.h directly. ip: Ethernet.localIP() at this instant.
+//
+// Measurement only, per the brief: no control-flow change, no guard, no
+// retry added here -- a fix applied before this measurement would destroy
+// the evidence the next capture needs.
+//
+// Counters: NOT extended for this pass. The existing s_ethResets/
+// s_ethLinkDowns/s_ethGotIpCount/s_ethDhcpFails feed the 60-s
+// [ETH];link;... heartbeat, but none of them increments at 169/281/294/567
+// today, and folding a new counter into that heartbeat's fixed field list
+// risks breaking whatever already parses it. Each [ETH];clear;site;... line
+// below is already its own countable, greppable event carrying the site
+// number, so a shared counter would be redundant with what these four lines
+// already give the next capture.
+static void ethClearLog(int site, int rc)
+{
+  Serial.printf("[ETH];clear;site;%d;rc;%d;linkst;%d;ip;%d.%d.%d.%d;ms;%lu\n",
+                site, rc, (int)Ethernet.linkStatus(),
+                Ethernet.localIP()[0], Ethernet.localIP()[1],
+                Ethernet.localIP()[2], Ethernet.localIP()[3],
+                (unsigned long)millis());
+}
+
+// Bench-/Feldhaken: der Wiederherstellungspfad der Firmware (resetDHCP: UDP
+// stoppen, DHCP erneuern, UDP neu starten), mit Zeit. Kein Kabel-Ereignis --
+// das kann nur der Operator ausloesen (N-20-Soak).
+void ethDrop()
+{
+  if(!neth.hasETHHardware)
+  {
+    Serial.println("[ETH];drop;err;no ETH hardware");
+    return;
+  }
+  uint32_t t0 = millis();
+  Serial.printf("[ETH];drop;ms;%lu\n", (unsigned long)t0);
+  ethClearLog(169, -1);   // -1: no decision value here, this clear is the unconditional
+                          // operator trigger (--ethdrop), not a DHCP/init outcome
+  neth.hasIPaddress = false;
+  int rc = neth.resetDHCP();
+  Serial.printf("[ETH];drop;done;rc;%d;took_ms;%lu;ip;%d;ms;%lu\n", rc, (unsigned long)(millis() - t0), neth.hasIPaddress ? 1 : 0, (unsigned long)millis());
+}
+// ------------------------------------------------------------------------------
 
 String NrfETH::getNodeIP()
 {
@@ -143,6 +332,7 @@ void NrfETH::initethDHCP()
   if(retStart == 2)
   {
     // not ETH-hardware found
+    ethClearLog(281, retStart);
     hasIPaddress = false;
     return;
   }
@@ -152,21 +342,60 @@ void NrfETH::initethDHCP()
     // start the UDP service
     startUDP();
   }
-  else 
+  else
   {
     printlndeb("ERROR: DHCP No Answer");
     printlndeb("ERROR: Set to fixed IP!");
+    ethClearLog(294, retStart);
     hasIPaddress = false;
   }
 }
 
+
+// C2 carve-out (DRY unification U2): the three socket primitives of the
+// datagram write, paired one for one with the _esp32 set in udp_functions.h,
+// so a native test can replace them with a recording sink.
+//
+// Three and not one, for two independent reasons. The caller's error policy
+// runs *between* them on ESP32: a failed write that trips MAX_ERR_UDP_TX
+// resets the socket and returns without ever calling endPacket(). And the
+// debug print here sits between beginPacket() and the write loop -- keeping
+// begin and write apart preserves that order exactly, which matters because
+// beginPacket() is an SPI transaction to the W5100S, not a local setup call.
+//
+// The write half returns true unconditionally, which is not an oversight in
+// the carve but the behaviour as it stands: this path writes byte by byte and
+// never looks at Udp.write()'s result, so the only failure nRF52 can report is
+// endPacket()'s. ESP32 checks the write and can reset the socket on it. That
+// asymmetry is D1 drift-matrix material; preserved here, not fixed.
+bool udpBeginRaw_nrf52()
+{
+  return Udp.beginPacket(neth.udp_dest_addr, UDP_PORT) != 0;
+}
+
+bool udpWriteRaw_nrf52(const uint8_t *buf, uint16_t len)
+{
+  for (int i=0; i<len; i++)
+  {
+    Udp.write(buf[i]);
+  }
+
+  return true;
+}
+
+bool udpEndRaw_nrf52()
+{
+  return Udp.endPacket();
+}
 
 /**@brief Method to send UDP packets
  * returns true if packet was sent successful
  */
 bool NrfETH::sendUDP(uint8_t buffer [UDP_TX_BUF_SIZE], uint16_t rx_buf_size)
 {
-  Udp.beginPacket(udp_dest_addr, UDP_PORT);
+  EthStall st("udp_tx");
+  uint32_t t0 = millis();
+  udpBeginRaw_nrf52();
   
   if(bDEBUG)
   {
@@ -174,20 +403,23 @@ bool NrfETH::sendUDP(uint8_t buffer [UDP_TX_BUF_SIZE], uint16_t rx_buf_size)
     printBuffer(buffer, rx_buf_size);
   }
 
-  for (int i=0; i<rx_buf_size; i++)
-  {
-    Udp.write(buffer[i]);
-  }
+  udpWriteRaw_nrf52(buffer, rx_buf_size);
 
-  if(Udp.endPacket())
-  {
-    return true;
-  }
-  else
-  {
-    return false;
-  } 
+  bool ok = udpEndRaw_nrf52();
+  uint32_t d = (uint32_t)(millis() - t0);
+  if(d > s_ethUdpTxMaxMs) s_ethUdpTxMaxMs = d;
+  if(!ok) s_ethUdpTxFail++;
 
+  // TM-38 follow-up: per-datagram parity marker, see getUDP() above.
+  // nRF52's IPAddress (Adafruit core) has no toString() -- format by octet,
+  // same pattern as startUDP()/getMyMac() elsewhere in this file.
+  if(bUDPLOG)
+    Serial.printf("[UDP];tx;ip;%d.%d.%d.%d;port;%u;len;%u;ok;%d;ms;%lu\n",
+                   udp_dest_addr[0], udp_dest_addr[1], udp_dest_addr[2], udp_dest_addr[3],
+                   (unsigned)UDP_PORT, (unsigned)rx_buf_size,
+                   ok ? 1 : 0, (unsigned long)millis());
+
+  return ok;
 }
 
 /**@brief Method to check UDP packets
@@ -204,18 +436,31 @@ int NrfETH::checkUDP()
 
 }
 
+/**@brief TM-45: harvest-only substitute for getUDP(), for a bGATEWAY-off
+ * node (nrf52_main.cpp only calls getUDP() from the bGATEWAY-on branch, so
+ * without this the reply to timeClient's own sendRequest() never gets
+ * read). Same socket, same NtpAsync instance -- but none of getUDP()'s
+ * GATE/CONF/BEAT parsing or gateway bookkeeping (last_upd_timer, [GW];rx,
+ * ...), since there is no gateway consumer for a non-NTP datagram here.
+ */
+void NrfETH::harvestNTP()
+{
+  if(!hasIPaddress)
+    return;
+
+  ntpHarvestReply(Udp, timeClient);
+}
+
+
 /**@brief Method to receive UDP packets
  */
 int NrfETH::getUDP()
 {
-  char source_call[20] = {0};
-  char destination_call[20] = {0};
-
-  uint8_t convBuffer[UDP_TX_BUF_SIZE+5]; // we need an extra buffer for udp tx, as we add other stuff (ID, RSSI, SNR, MODE)
-
   udp_is_busy = true;   //setting the busy flag
 
-  int packetSize = Udp.parsePacket(); // If there's data available, read a packet.
+  int packetSize;
+  uint32_t t0 = millis();
+  { EthStall st("udp_rx"); packetSize = Udp.parsePacket(); } // If there's data available, read a packet.
 
   // HEARTBEAT keine Ausgabe
   //if(packetSize != 22 && packetSize > 0 && bDEBUG)
@@ -224,394 +469,40 @@ int NrfETH::getUDP()
 
   if (packetSize <= UDP_TX_BUF_SIZE && packetSize > 0)
   {
+    IPAddress remote_ip = Udp.remoteIP();
+    uint16_t remote_port = Udp.remotePort();
+
     // read the packet
-    Udp.read(inc_udp_buffer, UDP_TX_BUF_SIZE); // Read the packet into packetBufffer.
+    { EthStall st("udp_read"); Udp.read(inc_udp_buffer, UDP_TX_BUF_SIZE); } // Read the packet into packetBufffer.
+    s_ethUdpRx++;
 
-    // if more than n values are 00 we might have received a faulty message
-    uint8_t zerocount = 0;
+    // TM-38 follow-up: per-datagram parity marker with the ESP32/RAK-WiFi
+    // [UDP];rx (udp_functions.cpp getMeshComUDP()). Gated by the same
+    // bUDPLOG flag -- default false here too, but nRF52 has no --udplog
+    // command yet (command_functions.cpp is not in this file set); see the
+    // report for the 4-line command-table hook needed to toggle it.
+    if(bUDPLOG)
+      Serial.printf("[UDP];rx;ip;%d.%d.%d.%d;port;%u;len;%d;ms;%lu\n",
+                     remote_ip[0], remote_ip[1], remote_ip[2], remote_ip[3],
+                     (unsigned)remote_port, packetSize, (unsigned long)millis());
+    { uint32_t d = (uint32_t)(millis() - t0); if(d > s_ethUdpRxMaxMs) s_ethUdpRxMaxMs = d; }
 
-    for (int i = 0; i < packetSize; i+=2)
+    // TM-35: the NTP reply shares this socket with the gateway traffic
+    if(timeClient.tryConsume(remote_ip, remote_port, inc_udp_buffer, packetSize))
     {
-      if (inc_udp_buffer[i] == 0x00 && inc_udp_buffer[i + 1] == 0x00)
-      {
-        zerocount += 2;
-      }
-      else
-        zerocount = 0;
+      memset(inc_udp_buffer, 0, UDP_TX_BUF_SIZE);
+      udp_is_busy = false;
+      return 0;
     }
 
-    if(packetSize > 0 && bDEBUG)// && bDEBUG)
-      printfdeb("[UDP_ETH] UDP zerocount: %i ? > 6\n", zerocount);
-
-    if (zerocount <= MAX_ZEROS)
+    if(handleUdpFrame_nrf52(inc_udp_buffer, packetSize, remote_ip) == 0)
     {
-      /* we now need to distinguish if we got a LoRa packet to send from the server
-      or it is a config message. First 4 Bytes indicate if it is
-      GATE: 0x47 41 54 45
-      CONF: 0x43 4F 4E 46
-      */
-
-      // get the first 4 bytes of the incoming udp message
-      char indicator_b[UDP_MSG_INDICATOR_LEN];
-
-      memcpy(indicator_b, inc_udp_buffer, UDP_MSG_INDICATOR_LEN);
-
-      char gate[] = "GATE";
-      char conf[] = "CONF";
-      char beat[] = "BEAT";
-
-      if (memcmp(indicator_b, gate, UDP_MSG_INDICATOR_LEN) == 0)
-      {
-
-        if(bDEBUG)
-          printfdeb("[GATE] Received a LoRa packet to transmit\n");
-
-        last_upd_timer = millis();
-
-        lora_tx_msg_len = packetSize - UDP_MSG_INDICATOR_LEN;
-        if (lora_tx_msg_len > UDP_TX_BUF_SIZE)
-          lora_tx_msg_len = UDP_TX_BUF_SIZE; // zur Sicherheit
-
-        memcpy(RcvBuffer, inc_udp_buffer+UDP_MSG_INDICATOR_LEN, lora_tx_msg_len);
-
-        // send JSON to Extern IP
-        if(bEXTUDP)
-          sendExtern(true, (char*)"udp", RcvBuffer, (uint8_t)lora_tx_msg_len, 0, 0);
-
-        // printout message type
-        uint8_t msg_type_b = RcvBuffer[0];
-
-        switch (msg_type_b)
-        {
-          case 0x3A: DEBUG_MSG("UDP", "Received Textmessage"); break; // ':'
-          case 0x21: DEBUG_MSG("UDP", "Received PosInfo"); break;
-          case 0x40: DEBUG_MSG("UDP", "Received Weather"); break;
-          default: DEBUG_MSG("UDP", "Received unknown"); break;
-        }
-
-        if (msg_type_b == 0x3A || msg_type_b == 0x21 || msg_type_b == 0x40)
-        {
-          bool bBLELoopOut = true;
-
-          struct aprsMessage aprsmsg;
-          
-          // print which message type we got
-          uint8_t msg_type_b_lora = decodeAPRS(RcvBuffer, lora_tx_msg_len, aprsmsg);
-
-          if(msg_type_b_lora > 0)
-          {
-            if(bDisplayInfo)
-            {
-              printBuffer_aprs((char*)"RX-UDP ", aprsmsg);
-            }
-
-            bool bUDPtoLoraSend = true;
-
-            snprintf(source_call, sizeof(source_call), "%s", aprsmsg.msg_source_call.c_str());
-            snprintf(destination_call, sizeof(destination_call), "%s", aprsmsg.msg_destination_call.c_str());
-
-            aprsmsg.msg_source_path.concat(',');
-            aprsmsg.msg_source_path.concat(meshcom_settings.node_call);
-
-            aprsmsg.msg_server = true;
-
-            aprsmsg.msg_last_hw = BOARD_HARDWARE | 0x80; // hardware  last sending node
-            aprsmsg.msg_source_mod = (getMOD() & 0xF) | (meshcom_settings.node_country << 4); // modulation & country
-
-            if(bDEBUG)
-            {
-              printfdeb("RX-UDP Source-Path:%s\n",  aprsmsg.msg_source_path.c_str());
-            }
-
-
-            memset(convBuffer, 0x00, UDP_TX_BUF_SIZE);
-
-            checkVia(aprsmsg);
-
-            uint16_t size = encodeAPRS(convBuffer, aprsmsg);
-
-            if(size > UDP_TX_BUF_SIZE)
-                size = UDP_TX_BUF_SIZE;
-
-            if(bDEBUG)
-            {
-              printfdeb("RX-UDP Check-payload (%i):%02X \n", size, msg_type_b);
-            }
-
-            if(msg_type_b == 0x3A)
-            {
-              if(memcmp(aprsmsg.msg_payload.c_str(), "{SET}", 5) == 0)
-              {
-                  sendDisplayText(aprsmsg, (int16_t)99, (int8_t)0);
-              }
-              else
-              if(memcmp(aprsmsg.msg_payload.c_str(), "{CET}", 5) == 0)
-              {
-                  sendDisplayText(aprsmsg, (int16_t)99, (int8_t)0);
-              }
-              else
-              if((strcmp(destination_call, "*") == 0 && !bNoMSGtoALL) || strcmp(destination_call, meshcom_settings.node_call) == 0 || CheckGroup(destination_call) > 0)
-              {
-                  // wenn eine Meldung via UDP kommt und den eigene Node betrifft dann keine weiterleitung an LoRa TX
-                  if(strcmp(destination_call, meshcom_settings.node_call) == 0)
-                      bUDPtoLoraSend=false;
-
-                  unsigned int iAckId = 0;
-
-                  int iAckPos=aprsmsg.msg_payload.indexOf(":ack");
-                  int iRefPos=aprsmsg.msg_payload.indexOf(":rej");
-                  int iEnqPos=aprsmsg.msg_payload.indexOf("{", 1);
-
-                  if(strcmp(destination_call, "*") == 0)
-                  {
-                    iAckPos=0;
-                    iRefPos=0;
-                    iEnqPos=0;
-                  }
-                  
-                  if(iAckPos > 0 || iRefPos > 0)
-                  {
-                      unsigned int iAckId = (aprsmsg.msg_payload.substring(iAckPos+4)).toInt();
-                      msg_counter = ((_GW_ID & 0x3FFFFF) << 10) | (iAckId & 0x3FF);
-
-                      uint8_t print_buff[30];
-
-                      print_buff[0]=0x41;
-                      print_buff[1]=msg_counter & 0xFF;
-                      print_buff[2]=(msg_counter >> 8) & 0xFF;
-                      print_buff[3]=(msg_counter >> 16) & 0xFF;
-                      print_buff[4]=(msg_counter >> 24) & 0xFF;
-                      print_buff[5]=0x01;  // ACK
-                      print_buff[6]=0x00;
-                      
-                      if(bDisplayInfo)
-                          printfdeb("\n[UDP-MSGID] ack_msg_id:%02X%02X%02X%02X\n", print_buff[1], print_buff[2], print_buff[3], print_buff[4]);
-
-                      int iackcheck = checkOwnTx(msg_counter);
-                      if(iackcheck >= 0)
-                      {
-                          own_msg_id[iackcheck][4] = 0x02;   // 02...ACK
-                      }
-
-                      addBLEOutBuffer(print_buff, 7);
-
-                      if(strcmp(source_call, meshcom_settings.node_call) == 0)
-                          bUDPtoLoraSend=false;
-
-                      bBLELoopOut=false;
-                  }
-
-                  if(iEnqPos > 0)
-                  {
-                    iAckId = (aprsmsg.msg_payload.substring(iEnqPos+1)).toInt();
-                    aprsmsg.msg_payload = aprsmsg.msg_payload.substring(0, iEnqPos);
-                  }
-
-                  if(iAckPos <= 0)
-                  {
-                    if(!bGATEWAY)
-                      sendDisplayText(aprsmsg, (int16_t)99, (int8_t)0);
-                  }
-
-                  aprsmsg.max_hop = aprsmsg.max_hop | 0x20;   // msg_app_offline true
-
-                  uint8_t tempRcvBuffer[UDP_TX_BUF_SIZE];
-
-                  aprsmsg.msg_last_hw = BOARD_HARDWARE | 0x80; // hardware  last sending node
-                  aprsmsg.msg_source_mod = (getMOD() & 0xF) | (meshcom_settings.node_country << 4); // modulation & country
-
-                  checkVia(aprsmsg);
-
-                  uint16_t tempsize = encodeAPRS(tempRcvBuffer, aprsmsg);
-
-                  addBLEOutBuffer(tempRcvBuffer, tempsize);
-
-                  bBLELoopOut=false;
-
-                  // DM message for lokal Node 
-                  if(iAckId > 0)
-                  {
-                    strSource_call = source_call;
-                    SendAckMessage(strSource_call, iAckId);
-                  }
-              }
-            }
-
-            // Check dedup ring first (same check that LoRa RX path uses)
-            uint8_t udp_mid[4] = {
-                (uint8_t)(aprsmsg.msg_id),
-                (uint8_t)(aprsmsg.msg_id >> 8),
-                (uint8_t)(aprsmsg.msg_id >> 16),
-                (uint8_t)(aprsmsg.msg_id >> 24)
-            };
-
-            if(is_new_packet(udp_mid))
-            {
-              int icheck = checkOwnTx(aprsmsg.msg_id);
-
-              if(bDisplayInfo)
-                printfdeb("OWN-TX-CHECK-UDP msg_id:%08X check:%i\n", aprsmsg.msg_id, icheck);
-
-              if(icheck < 0)
-              {
-                // resend only Packet
-                if(bUDPtoLoraSend)
-                {
-                  // store last message to compare later on
-                  insertOwnTx(aprsmsg.msg_id);
-
-                  ringBuffer[iWrite][0] = size;
-                  ringBuffer[iWrite][1] = RING_STATUS_DONE; // fire-and-forget, no retransmission for UDP relay
-                  memcpy(ringBuffer[iWrite] + 2, convBuffer, size);
-
-                  retryCount[iWrite] = 0;
-                  addTxRingEntry("udp_rx");
-
-                  addLoraRxBuffer(aprsmsg.msg_id, true);
-
-                  // add rcvMsg to BLE out Buff
-                  // size message is int -> uint16_t buffer size
-                  if(isPhoneReady == 1 && bBLELoopOut) // wird schon vorher abgehandelt
-                  {
-                      if(bDEBUG)
-                      {
-                        printfdeb("RX-UDP addBLEOutBuffer\n");
-                      }
-
-                      addBLEOutBuffer(convBuffer, size);
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-      else if (memcmp(indicator_b, conf, UDP_MSG_INDICATOR_LEN) == 0)
-      {
-
-        if(bDisplayInfo)
-        {
-          printdeb(getTimeString());
-          printfdeb("[CONF] received from server\n");
-        }
-
-        last_upd_timer = millis();
-
-        had_initial_udp_conn = true;
-
-        /* Handling Config Messages (sticking for now without own method)
-         * first 4 bytes are 'CONF' (already checked at this point)
-         * 5th byte is an indicator which setting is coming:
-         * 0x00 -> Callsign - length of chars - chars - 0x01 - length - shortname
-         * CONF 0x00 LL bytes(rufzeichen) - 0x01 - shortname(3)
-         */
-
-        uint8_t config_buf[UDP_CONF_BUFF_SIZE] = {0};
-
-        if (packetSize <= UDP_CONF_BUFF_SIZE && packetSize >= UDP_MSG_INDICATOR_LEN)
-        {
-          memcpy(config_buf, inc_udp_buffer + UDP_MSG_INDICATOR_LEN, packetSize - UDP_MSG_INDICATOR_LEN);
-          // fill rest of buffer with 0
-          for (int i = 0; i < UDP_CONF_BUFF_SIZE; i++)
-          {
-            config_buf[packetSize - UDP_MSG_INDICATOR_LEN + i] = 0x00;
-          }
-
-          // print the message
-          // printBuffer(config_buf, packetSize - UDP_MSG_INDICATOR_LEN);
-
-          // check which config arrived and proceed
-          if (config_buf[0] == 0x00)
-          {
-            // we got a callsign from server
-            int call_len = config_buf[1];
-            char call_arr[call_len + 1];
-            call_arr[call_len] = '\0';
-            memcpy(call_arr, config_buf + 2, call_len);
-            _longname = String(call_arr);
-            DEBUG_MSG("CONF", "Got callsign (longanme) from server: ");
-            printlndeb(_longname);
-            DEBUG_MSG("CONF", "Callsign Length: %d", call_len);
-
-            // shortname
-            int short_len=0;
-            if (config_buf[2 + call_len] == 0x01)
-            {
-              short_len = config_buf[2 + call_len + 1];
-              char short_arr[short_len + 1];
-              memcpy(short_arr, config_buf + (2 + call_len + 2), short_len);
-              short_arr[short_len] = '\0';
-              shortname = String(short_arr);
-              DEBUG_MSG_VAL("CONF", short_len, "Shortname received: ");
-              printlndeb(shortname);
-            }
-
-            int inpos= 2 + call_len + short_len + 2;
-
-            // lat
-            if (config_buf[inpos] == 0x02)
-            {
-              _lat=config_buf[inpos+1] | (config_buf[inpos+2] << 8) | (config_buf[inpos+3] << 16) | (config_buf[inpos+4] << 24);
-              DEBUG_MSG_VAL("CONF", _lat, "LAT received: ");
-              inpos=inpos+5;
-            }
-
-            // lon
-            if (config_buf[inpos] == 0x03)
-            {
-              _lon=config_buf[inpos+1] | (config_buf[inpos+2] << 8) | (config_buf[inpos+3] << 16) | (config_buf[inpos+4] << 24);
-              DEBUG_MSG_VAL("CONF", _lon, "LON received: ");
-              inpos=inpos+5;
-            }
-
-            // lat
-            if (config_buf[inpos] == 0x04)
-            {
-              _alt=config_buf[inpos+1] | (config_buf[inpos+2] << 8) | (config_buf[inpos+3] << 16) | (config_buf[inpos+4] << 24);
-              DEBUG_MSG_VAL("CONF", _alt, "ALT received: ");
-              inpos=inpos+5;
-            }
-          }
-          else
-          {
-            printfdeb("[ERROR] Incoming config message not known! Discarding!\n");
-          }
-        }
-        else
-        {
-            printfdeb("[ERROR] Incoming config message not known! Discarding!\n");
-        }
-      }
-      else if (memcmp(indicator_b, beat, UDP_MSG_INDICATOR_LEN) == 0)
-      {
-
-        // we got an heartbeat from server which we use to check connection (saving time we got it)
-        if(bDEBUG)
-        {
-          printdeb(getTimeString());
-          printfdeb(" [BEAT] Heartbeat from server\n");
-        }
-
-        last_upd_timer = millis();
-        
-        /**
-         * TODO check HB accordingly to format not only BEAT at beginning
-         * 15:16:08  <UDP_ETH> UDP Packet received with length: 22
-          42 45 41 54 00 09 4F 45 31 4B 46 52 2D 47 57 01 05 4B 46 52 36 35
-        */
-      }
-      else
-      {
-        printfdeb("[ERROR] Received udp message without indicator\n");
-        last_upd_timer = millis();
-      }
-
       // zero out the inc buffer
       memset(inc_udp_buffer, 0, UDP_TX_BUF_SIZE);
-      
+
       udp_is_busy = false;   //setting the busy flag
       return 0;
-    } 
+    }
     else
     {
       printfdeb("[ERROR] UDP Message has too much Zeros\n");
@@ -636,7 +527,7 @@ void NrfETH::fillUDP_RING_BUFFER(uint8_t buffer [UDP_TX_BUF_SIZE], uint16_t rx_b
   ringBuffer[iWrite][1] = 0xFF;
   memcpy(ringBuffer[iWrite] + 2, buffer, rx_buf_size);
 
-  DEBUG_MSG_VAL("RADIO", iWrite, "fill LORA Send:");
+  DEBUG_MSG_VAL("RADIO", (int)iWrite, "fill LORA Send:");
 
   iWrite++;
   if (iWrite >= MAX_RING) // if the buffer is full we start at index 0 -> take care of overwriting!
@@ -648,6 +539,7 @@ void NrfETH::fillUDP_RING_BUFFER(uint8_t buffer [UDP_TX_BUF_SIZE], uint16_t rx_b
  */
 bool NrfETH::hasETHlink()
 {
+  EthStall st("link");
   if (Ethernet.linkStatus() == LinkON)
   {
     DEBUG_MSG("ETH", "Has Link UP");
@@ -712,8 +604,10 @@ void NrfETH::getMyMac()
  */
 int NrfETH::resetDHCP()
 {
+  s_ethResets++;
+  Serial.printf("[ETH];event;reset;ms;%lu\n", (unsigned long)millis());
   // stop UDP
-  Udp.stop();
+  { EthStall st("udp_stop"); Udp.stop(); }
 
   //restart ETH HW Board
   //digitalWrite(WB_IO2, LOW); // disable power supply.
@@ -726,6 +620,7 @@ int NrfETH::resetDHCP()
   if(retStart == 2)
   {
     // not ETH-hardware found
+    ethClearLog(567, retStart);
     hasIPaddress = false;
     return 1;
   }
@@ -749,7 +644,11 @@ int NrfETH::resetDHCP()
  */
 void NrfETH::initETH_HW()
 {
+<<<<<<< HEAD
 #if defined(BOARD_RAK4630)
+=======
+  EthStall st("hw_init");
+>>>>>>> 58b25090db4751d94b5cefd5f430ddc53a0347b5
   pinMode(WB_IO2, OUTPUT);
   digitalWrite(WB_IO2, HIGH); // Enable power supply.
 
@@ -774,7 +673,37 @@ int NrfETH::startETH()
 
   printlndeb("\nInitialize Ethernet"); // start the Ethernet connection.
 
-  if (Ethernet.begin(macaddr, 10000UL) == 0)
+  // N-20: Ohne Link ist Ethernet.begin() ein blockierender DHCP-Versuch gegen
+  // ein totes Kabel (10 s Timeout, in der W5100S-Bibliothek nichtdeterministisch
+  // auch deutlich laenger) — und dieser Pfad laeuft nicht nur im Setup, sondern
+  // periodisch aus nrf52loop() (initethDHCP/resetDHCP alle MAX_HB_RX_TIME).
+  // Der Link-Status ist ein einzelnes SPI-Registerlesen: erst pruefen und nur
+  // bei vorhandenem Link den blockierenden Teil starten.
+  //
+  // Wichtig: die Aufrufer laufen ueber initETH_HW(), das den W5100S per
+  // Hardware-Reset neu startet — die PHY-Aushandlung braucht danach 1–3 s.
+  // Deshalb begrenzt auf LinkON warten (max. 3 s in 100-ms-Schritten) statt
+  // sofort abzubrechen; ein Sofort-Check meldet nach dem Reset immer LinkOFF
+  // und wuerde die Wiederverbindung dauerhaft verhindern (auf Hardware
+  // beobachtet). Nur das explizite LinkOFF bricht ab — Unknown (z.B. Modul
+  // fehlt/liefert Muell) laeuft in den bestehenden Pfad samt
+  // EthernetNoHardware-Erkennung.
+  EthernetLinkStatus elink = Ethernet.linkStatus();
+  uint32_t linkWait = millis();
+  while (elink == LinkOFF && (uint32_t)(millis() - linkWait) < 3000)
+  {
+    delay(100);
+    elink = Ethernet.linkStatus();
+  }
+  if (elink == LinkOFF)
+  {
+    printlndeb("Ethernet link OFF - skip DHCP");
+    return 2;
+  }
+
+  int dhcp_rc;
+  { EthStall st("dhcp_begin"); dhcp_rc = Ethernet.begin(macaddr, 10000UL); }
+  if (dhcp_rc == 0)
   {
     printlndeb("Failed to configure Ethernet using FIX/DHCP");
     if (Ethernet.hardwareStatus() == EthernetNoHardware) // Check for Ethernet hardware present.
@@ -792,8 +721,12 @@ int NrfETH::startETH()
     return 2;
   }
 
-  printdeb("Ethernet.localIP(): ");
-  printlndeb(Ethernet.localIP());
+  // IPAddress dezimal ausgeben — printlndeb(Ethernet.localIP()) lief ueber die
+  // implizite uint32_t-Konvertierung in die int-Ueberladung und druckte den
+  // Roh-Integer (z.B. "1145350336" statt "192.168.68.68").
+  printfdeb("Ethernet.localIP(): %i.%i.%i.%i\n",
+            Ethernet.localIP()[0], Ethernet.localIP()[1],
+            Ethernet.localIP()[2], Ethernet.localIP()[3]);
 
   if (Ethernet.localIP() != IPAddress(0, 0, 0, 0))
   {
@@ -813,6 +746,9 @@ int NrfETH::startETH()
     snprintf(meshcom_settings.node_subnet, sizeof(meshcom_settings.node_subnet), "%i.%i.%i.%i", Ethernet.subnetMask()[0], Ethernet.subnetMask()[1], Ethernet.subnetMask()[2], Ethernet.subnetMask()[3]);
 
     hasIPaddress = true;
+    s_ethGotIpCount++;
+    s_ethLastGotIpMs = millis();
+    Serial.printf("[ETH];event;got_ip;%s;ms;%lu\n", meshcom_settings.node_ip, (unsigned long)millis());
 
     // update phone status
     if (isPhoneReady == 1)
@@ -833,7 +769,12 @@ int NrfETH::startETH()
  */
 int NrfETH::checkDHCP()
 {
-  int rc = Ethernet.maintain();
+  int rc;
+  { EthStall st("dhcp_maintain"); rc = Ethernet.maintain(); }
+  if(rc == 2 || rc == 4) s_ethDhcpRenews++;
+  else if(rc == 1 || rc == 3) s_ethDhcpFails++;
+  if(rc != 0)
+    Serial.printf("[ETH];event;dhcp;rc;%d;ms;%lu\n", rc, (unsigned long)millis());
 
   switch (rc)
   {
@@ -867,49 +808,114 @@ void NrfETH::startUDP()
   }
   else
   {
+    const char *srv_path = NULL;   // TM-39: "hamnet" or "inet", matches the printlndeb text below
+
     if (local_addr[0] == 44 || meshcom_settings.node_hamnet_only)
     {
+      if(memcmp(meshcom_settings.node_gwsrv, "IT", 2) == 0)
+      {
+        printlndeb("[UDP-DEST] Setting I-NET UDP-DEST 145.239.75.155");
+
+        udp_dest_addr = IPAddress(145, 239, 75, 155);
+        srv_path = "inet";
+
+        printlndeb("[UDP-DEST]...NTP-DEST 162.159.200.1");
+        timeClient.setPoolServerIP(IPAddress(162, 159, 200, 1));
+      }
+      else
       if(memcmp(meshcom_settings.node_gwsrv, "DL", 2) == 0)
       {
-        if(bDisplayCont)
-          printlndeb("[UDP-DEST] Setting Hamnet UDP-DEST 44.148.230.197");
-
+        printlndeb("[UDP-DEST] Setting Hamnet UDP-DEST 44.148.230.197");
         udp_dest_addr = IPAddress(44, 148, 230, 197);
+        srv_path = "hamnet";
 
-        //DEBUG_MSG("NTP", "Setting Hamnet NTP");
-        timeClient.setPoolServerIP(IPAddress(44, 143, 0, 9));
+        // upstream f860e934: the DL HAMNET server pairs with the DL HAMNET NTP
+        printlndeb("[UDP-DEST]...Hamnet NTP-DEST 44.148.224.123");
+        timeClient.setPoolServerIP(IPAddress(44, 148, 224, 123));
       }
       else
       {
-        if(bDisplayCont)
-          printlndeb("[UDP-DEST] Setting Hamnet UDP-DEST 44.143.8.143");
-
+        printlndeb("[UDP-DEST] Setting Hamnet UDP-DEST 44.143.8.143");
         udp_dest_addr = IPAddress(44, 143, 8, 143);
+        srv_path = "hamnet";
 
-        //DEBUG_MSG("NTP", "Setting Hamnet NTP");
+        printlndeb("[UDP-DEST]...Hamnet NTP-DEST 44.143.0.9");
         timeClient.setPoolServerIP(IPAddress(44, 143, 0, 9));
       }
     }
     else
     {
-      if(bDisplayCont)
-        printlndeb("[UDP-DEST] Setting I-NET UDP-DEST 89.185.97.38");
+      // CTY-01: mirrors the country split startFIXUDP() already has on its
+      // non-hamnet branch -- this path (DHCP, no hamnet) had none and always
+      // fell through to the OE default, regardless of node_gwsrv.
+      if(memcmp(meshcom_settings.node_gwsrv, "IT", 2) == 0)
+      {
+        printlndeb("[UDP-DEST] Internet UDP-DEST IT 145.239.75.155");
+        udp_dest_addr = IPAddress(145, 239, 75, 155);
+        srv_path = "inet";
 
-      //DEBUG_MSG("UDP-DEST", "Setting I-NET UDP-DEST 213.47.219.169");
-      udp_dest_addr = IPAddress(89, 185, 97, 38);
+        printlndeb("[UDP-DEST]...NTP-DEST 162.159.200.1");
+        timeClient.setPoolServerIP(IPAddress(162, 159, 200, 1));
+      }
+      else
+      if(memcmp(meshcom_settings.node_gwsrv, "DL", 2) == 0)
+      {
+        // v4.35v: MeshCom-DL internet server meshcom.hamnet.network (the ESP32
+        // path resolves the name; nRF52 keeps fixed IPs like OE/IT above).
+        printlndeb("[UDP-DEST] Internet UDP-DEST DL 192.68.17.26");
+        udp_dest_addr = IPAddress(192, 68, 17, 26);
+        srv_path = "inet";
 
-      //DEBUG_MSG("NTP", "Setting I-NET 3.at.pool.ntp.org NTP");
-      timeClient.setPoolServerIP(IPAddress(162, 159, 200, 1));
+        printlndeb("[UDP-DEST]...NTP-DEST 162.159.200.1");
+        timeClient.setPoolServerIP(IPAddress(162, 159, 200, 1));
+      }
+      else
+      {
+        printlndeb("[UDP-DEST] Setting I-NET UDP-DEST OE 89.185.97.38");
+        udp_dest_addr = IPAddress(89, 185, 97, 38);
+        srv_path = "inet";
+
+        printlndeb("[UDP-DEST]...NTP-DEST 162.159.200.1");
+        timeClient.setPoolServerIP(IPAddress(162, 159, 200, 1));
+      }
     }
+
+#if INSTRUMENT_ENABLED
+    // Bench hook, nRF52 half of the ESP32 `--srvip` override
+    // (command_functions.cpp, applied there in wifiDnsPoll()). Unlike the
+    // ESP32 path there is no DNS resolver here at all: every branch above
+    // assigns a hardcoded literal, so without this the node can only ever
+    // talk to a real MeshCom server and the UDP-1990 golden captures cannot
+    // be driven against a local stub. RAM only, cleared by 0.0.0.0, applied
+    // at the next startUDP().
+    {
+        if((uint32_t)bench_srvip != 0)
+        {
+            udp_dest_addr = bench_srvip;
+            srv_path = "bench";
+            Serial.printf("[SRVIP];%i.%i.%i.%i;applied\n",
+                          udp_dest_addr[0], udp_dest_addr[1],
+                          udp_dest_addr[2], udp_dest_addr[3]);
+        }
+    }
+#endif
 
     snprintf(sn, sizeof(sn), "%i.%i.%i.%i", udp_dest_addr[0], udp_dest_addr[1], udp_dest_addr[2], udp_dest_addr[3]);
     s_node_hostip = sn;
+
+    // TM-39: raw & unconditional, once per (re)connect. nRF52 has no DNS
+    // resolver on this path -- host is always the literal dotted-quad IP,
+    // never a hostname (unlike the ESP32 [GW];srv, which logs a hostname
+    // for IT/DL and only falls back to a literal for the else-case).
+    Serial.printf("[GW];srv;%.2s;host;%s;path;%s;ms;%lu\n",
+                   meshcom_settings.node_gwsrv, s_node_hostip.c_str(), srv_path, (unsigned long)millis());
 
     Udp.begin(LOCAL_PORT); // Start UDP.
 
     DEBUG_MSG("UDP_ETH", "UDP init successful!");
 
     timeClient.begin();
+    timeClient.setUpdateInterval(3600000);   // the 15-min caller drives it; this is the safety net
 
     btimeClient = true;
   }
@@ -923,22 +929,13 @@ String NrfETH::udpUpdateTimeClient()
   if(!btimeClient)
     return "none";
 
-  if(!timeClient.update())
-  {
+  // TM-35: ask for a refresh and return at once; the reply lands in getUDP()
+  EthStall st("ntp");
+  timeClient.requestNow();
+  timeClient.loop();
 
-    printlndeb("TimeClient no update posible");
-
-    if(!timeClient.forceUpdate())
-    {
-      printlndeb("TimeClient no force update posible");
-
-      timeClient.end();
-      delay(2000);
-      timeClient.begin();
-  
-      return "none";
-    }    
-  }
+  if(!timeClient.isTimeSet())
+    return "none";
 
   if(bDisplayInfo)
   {
@@ -954,6 +951,11 @@ String NrfETH::udpGetTimeClient()
   if(!btimeClient)
     return "none";
 
+  timeClient.loop();
+
+  if(!timeClient.isTimeSet())
+    return "none";
+
   return timeClient.getFormattedTime();
 }
 
@@ -961,7 +963,10 @@ String NrfETH::udpGetDateClient()
 {
   if(!btimeClient)
     return "none";
-    
+
+  if(!timeClient.isTimeSet())
+    return "none";
+
   return getDateTime(timeClient.getEpochTime());
 }
 
@@ -973,6 +978,16 @@ void NrfETH::startFIXUDP()
 
   if (memcmp(meshcom_settings.node_ip, "44", 2) == 0 || meshcom_settings.node_hamnet_only)
   {
+    if(memcmp(meshcom_settings.node_gwsrv, "IT", 2) == 0)
+    {
+      if(bDisplayCont)
+        printlndeb("[UDP-DEST] Setting I-NET UDP-DEST 145.239.75.155");
+        
+      udp_dest_addr = IPAddress(145, 239, 75, 155);
+
+      timeClient.setPoolServerIP(IPAddress(162, 159, 200, 1));
+    }
+    else
     if(memcmp(meshcom_settings.node_gwsrv, "DL", 2) == 0)
     {
       if(bDisplayCont)
@@ -980,8 +995,8 @@ void NrfETH::startFIXUDP()
 
       udp_dest_addr = IPAddress(44, 148, 230, 197);
     
-      //DEBUG_MSG("NTP", "Setting Hamnet NTP");
-      timeClient.setPoolServerIP(IPAddress(44, 143, 0, 9));
+      // same DL HAMNET NTP as startUDP() (upstream f860e934 changed only startUDP())
+      timeClient.setPoolServerIP(IPAddress(44, 148, 224, 123));
     }
     else
     {
@@ -997,13 +1012,35 @@ void NrfETH::startFIXUDP()
   }
   else
   {
-    if(bDisplayCont)
-      printlndeb("[UDP-DEST] Setting I-NET UDP-DEST 89.185.97.38");
-      
-    udp_dest_addr = IPAddress(89, 185, 97, 38);
+    if(memcmp(meshcom_settings.node_gwsrv, "IT", 2) == 0)
+    {
+      if(bDisplayCont)
+        printlndeb("[UDP-DEST] Internet UDP-DEST IT 145.239.75.155");
+        
+      udp_dest_addr = IPAddress(145, 239, 75, 155);
 
-    //DEBUG_MSG("NTP", "Setting I-NET 3.at.pool.ntp.org NTP");
-    timeClient.setPoolServerIP(IPAddress(162, 159, 200, 1));
+      timeClient.setPoolServerIP(IPAddress(162, 159, 200, 1));
+    }
+    else if(memcmp(meshcom_settings.node_gwsrv, "DL", 2) == 0)
+    {
+      // v4.35v: MeshCom-DL internet server meshcom.hamnet.network (fixed IP, see startUDP()).
+      if(bDisplayCont)
+        printlndeb("[UDP-DEST] Internet UDP-DEST DL 192.68.17.26");
+
+      udp_dest_addr = IPAddress(192, 68, 17, 26);
+
+      timeClient.setPoolServerIP(IPAddress(162, 159, 200, 1));
+    }
+    else
+    {
+      if(bDisplayCont)
+        printlndeb("[UDP-DEST] Setting I-NET UDP-DEST OE 89.185.97.38");
+        
+      udp_dest_addr = IPAddress(89, 185, 97, 38);
+
+      //DEBUG_MSG("NTP", "Setting I-NET 3.at.pool.ntp.org NTP");
+      timeClient.setPoolServerIP(IPAddress(162, 159, 200, 1));
+    }
   }
 
   snprintf(sn, sizeof(sn), "%i.%i.%i.%i", udp_dest_addr[0], udp_dest_addr[1], udp_dest_addr[2], udp_dest_addr[3]);
@@ -1015,7 +1052,17 @@ void NrfETH::startFIXUDP()
   printlndeb(LOCAL_PORT);
 
   timeClient.begin();
+  timeClient.setUpdateInterval(3600000);   // the 15-min caller drives it; this is the safety net
 
   btimeClient = true;
 
 }
+
+#if INSTRUMENT_ENABLED
+// Defined out of line, after NrfETH and the `neth` instance are both complete.
+void nrfEthRestartUDP()
+{
+    extern NrfETH neth;
+    neth.startUDP();
+}
+#endif

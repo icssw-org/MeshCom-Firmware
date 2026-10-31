@@ -10,6 +10,7 @@
  */
 
 #include "lv_obj_functions.h"
+#include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 #include <configuration.h>
 #include <aprs_structures.h>
 #include <debugconf.h>
@@ -18,6 +19,7 @@
 #include "tdeck_extern.h"
 #include "lv_obj_functions_extern.h"
 #include "tdeck_helpers.h"
+#include "instrument.h"     // TEMPORARY -- measurement scaffolding, see src/instrument.h
 #include <loop_functions_extern.h>
 #include <math.h>
 #include <cstring>
@@ -25,12 +27,16 @@
 #include <vector>
 #include <SD.h>
 #include <SPI.h>
-
+#include "tdeck_sdmap.h"
 #include "event_functions.h"
 #include <lora_setchip.h>
 #include <WiFi.h>
 #include <Preferences.h>
 #include <TFT_eSPI.h>
+#include <gps_functions.h>
+#include "nbr_views.h"       // MeshCom-5-Topologie Welle 4: Quelle fuer tdeck_refresh_mh_view()/_path_view()
+#include "time_functions.h"  // convertUNIXtoString()
+
 
 extern TFT_eSPI tft;
 
@@ -45,6 +51,9 @@ extern TFT_eSPI tft;
 #endif
 
 int         iKeyBoardType=1;
+
+double sdmap_lastKnownLat = 0.0;
+double sdmap_lastKnownLon = 0.0;
 
 lv_obj_t    *btnlabelup;
 
@@ -97,8 +106,9 @@ lv_obj_t    *btn_batt_label2;
 lv_obj_t    *btn_batt_label4;
 lv_obj_t    *text_input;
 lv_obj_t    *position_ta;
-lv_obj_t    *map_ta;
-lv_obj_t    *mheard_ta;
+lv_obj_t    *map_ta; 
+lv_obj_t    * map_no_data_label = NULL;
+lv_obj_t    *mh_ta;
 lv_obj_t    *path_ta;
 lv_obj_t    *tv;
 lv_obj_t    *dm_callsign;
@@ -107,7 +117,7 @@ lv_obj_t    *dropdown_aprs;
 lv_obj_t    *dropdown_country;
 lv_obj_t    *dropdown_mapselect;
 lv_obj_t    *btn_clear_messages;
-lv_obj_t    *btn_clear_mheards;
+lv_obj_t    *btn_clear_mh;
 lv_obj_t    *btn_clear_nodes;
 lv_obj_t    *btn_gps;
 lv_obj_t    *btn_mesh;
@@ -189,6 +199,29 @@ static unsigned long last_flush_millis = 0;
 // flush each incoming message so persisted state is always on flash.
 static const unsigned long FLUSH_INTERVAL_MS = 5UL * 60UL * 1000UL; // 5 minutes
 
+#if INSTRUMENT_ENABLED
+/* TEMPORARY -- measurement accessors, see src/instrument.h. These live here
+ * because msg_list, msg_tab_entries and persisted_msgs are file-local to this
+ * translation unit. Removed together with the rest of the scaffolding. */
+uint32_t instrument_msg_list_children(void)
+{
+    return (msg_list != NULL) ? (uint32_t)lv_obj_get_child_cnt(msg_list) : 0u;
+}
+
+uint32_t instrument_persisted_msg_count(void)
+{
+    return (uint32_t)persisted_msgs.size();
+}
+
+uint32_t instrument_active_tab_bubble_count(void)
+{
+    if (msg_active_tab_index < 0 || (size_t)msg_active_tab_index >= msg_tab_entries.size())
+        return 0u;
+
+    return (uint32_t)msg_tab_entries[(size_t)msg_active_tab_index].bubbles.size();
+}
+#endif
+
 static void msg_flush_timer_cb(lv_timer_t *t);
 static lv_timer_t *msg_flush_timer = NULL;
 static lv_timer_t *track_clear_timer = NULL;
@@ -224,6 +257,7 @@ static void msg_tabs_clear_all(void);
 static void msg_render_active_tab(void);
 static void msg_list_show_hint(const char *text);
 static void msg_list_append_bubble(const MsgBubble &bubble);
+static void msg_list_trim_view(void);
 
 struct HeaderEventData
 {
@@ -341,6 +375,8 @@ static void tab_standby_button_event_cb(lv_event_t * e)
 
             lv_obj_set_style_text_color(tab_standby_icon_label, lv_palette_main(LV_PALETTE_GREY), LV_PART_MAIN);
         }
+
+        save_settings();
     }
 }
 
@@ -372,6 +408,8 @@ static void tab_kbl_button_event_cb(lv_event_t * e)
             setKeyboardBacklight(0);
             lv_obj_set_style_text_color(tab_kbl_icon_label, lv_palette_main(LV_PALETTE_GREY), LV_PART_MAIN);
         }
+
+        save_settings();
     }
 }
 
@@ -384,12 +422,7 @@ static void tab_menu_button_event_cb(lv_event_t * e)
 }
 
 //////////////////////////////////////////////
-// MAP variables
-LV_IMG_DECLARE(map_europe);
-LV_IMG_DECLARE(map_deutschland);
-LV_IMG_DECLARE(map_oesterreich);
-LV_IMG_DECLARE(map_wien_umgebung);
-LV_IMG_DECLARE(map_wien);
+
 
 double map_lat_min[MAX_MAP]={0};
 double map_lat_max[MAX_MAP]={0};
@@ -401,7 +434,7 @@ int map_y[MAX_MAP] = {0};
 
 //////////////////////////////////////////////
 // MAP points
-lv_obj_t * map_point[MAX_POINTS];
+lv_obj_t * map_point[MAX_POINTS];lv_obj_t * map_point_label[MAX_POINTS];
 
 String map_point_call[MAX_POINTS];
 double map_point_lat[MAX_POINTS];
@@ -1450,16 +1483,29 @@ void setDisplayLayout(lv_obj_t *parent)
     ////////////////////////////////////////////////////////////////////////////
     // MAP
     map_ta = lv_img_create(t7);
-    lv_img_set_src(map_ta, &map_europe);
-    lv_obj_align(map_ta, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_align(map_ta, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_size(map_ta, 300, LV_VER_RES * 0.74);
+
+    map_no_data_label = lv_label_create(t7);
+    lv_label_set_text(map_no_data_label, "No card selected\nor present!");
+    lv_obj_set_style_text_color(map_no_data_label, lv_color_white(), 0);
+    lv_obj_set_style_text_align(map_no_data_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(map_no_data_label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(map_no_data_label, 200);
+    lv_obj_align(map_no_data_label, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_add_flag(map_no_data_label, LV_OBJ_FLAG_HIDDEN);
+    // Kontrast erhöhen
+    lv_obj_set_style_img_recolor(map_ta, lv_color_black(), 0);
+    lv_obj_set_style_img_recolor_opa(map_ta, LV_OPA_40, 0);   // 0 = kein Effekt, 255 = komplett schwarz
     
     lv_obj_align(map_ta, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_set_size(map_ta, 300, LV_VER_RES * 0.72);
+
+    // MAP in das Fenster einpassen dann passen aber die positioen nicht mehr
+    //lv_img_set_zoom(map_ta, LV_HOR_RES);
+    
 
     lv_obj_t * btzoomout = lv_btn_create(t7);
-    lv_obj_set_pos(btzoomout, 240, 135);
-    lv_obj_set_size(btzoomout, 20, 20);
+    lv_obj_set_pos(btzoomout, -11, 165);
+    lv_obj_set_size(btzoomout, 28, 28);
     lv_obj_add_event_cb(btzoomout, btn_event_handler_zoomout, LV_EVENT_ALL, NULL);
 
     lv_obj_t * btnlabelzoomout = lv_label_create(btzoomout);
@@ -1467,8 +1513,8 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_center(btnlabelzoomout);
 
     lv_obj_t * btzoomin = lv_btn_create(t7);
-    lv_obj_set_pos(btzoomin, 270, 135);
-    lv_obj_set_size(btzoomin, 20, 20);
+    lv_obj_set_pos(btzoomin, -11, 135);
+    lv_obj_set_size(btzoomin, 28, 28);
     lv_obj_add_event_cb(btzoomin, btn_event_handler_zoomin, LV_EVENT_ALL, NULL);
 
     lv_obj_t * btnlabelzoomin = lv_label_create(btzoomin);
@@ -1497,38 +1543,38 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_center(btnlabelsendpos);
 
     ////////////////////////////////////////////////////////////////////////////
-    // TEXT MHEARD
-    mheard_ta = lv_table_create(t4);
-    lv_obj_add_style(mheard_ta, &cell_style, LV_PART_MAIN|LV_STATE_DEFAULT);
-    lv_obj_add_style(mheard_ta, &cell_style1, LV_PART_ITEMS|LV_STATE_DEFAULT);
-    lv_obj_set_pos(mheard_ta, 0, 0);
-    lv_obj_set_width(mheard_ta, 302);
-    lv_obj_set_height(mheard_ta, LV_SIZE_CONTENT); // Allow height to grow with content
-    lv_obj_set_style_radius(mheard_ta, 10, 0);
-    lv_obj_set_style_clip_corner(mheard_ta, true, 0);
+    // TEXT MHEARD (Quelle seit Welle 4: nbr_views, siehe tdeck_refresh_mh_view())
+    mh_ta = lv_table_create(t4);
+    lv_obj_add_style(mh_ta, &cell_style, LV_PART_MAIN|LV_STATE_DEFAULT);
+    lv_obj_add_style(mh_ta, &cell_style1, LV_PART_ITEMS|LV_STATE_DEFAULT);
+    lv_obj_set_pos(mh_ta, 0, 0);
+    lv_obj_set_width(mh_ta, 302);
+    lv_obj_set_height(mh_ta, LV_SIZE_CONTENT); // Allow height to grow with content
+    lv_obj_set_style_radius(mh_ta, 10, 0);
+    lv_obj_set_style_clip_corner(mh_ta, true, 0);
 
-    lv_table_set_row_cnt(mheard_ta, 1);
-    lv_table_set_col_cnt(mheard_ta, 7);
+    lv_table_set_row_cnt(mh_ta, 1);
+    lv_table_set_col_cnt(mh_ta, 7);
 
-    lv_table_set_col_width(mheard_ta, 0, 76);
-    lv_table_set_col_width(mheard_ta, 1, 40);
-    lv_table_set_col_width(mheard_ta, 2, 35);
-    lv_table_set_col_width(mheard_ta, 3, 62);
-    lv_table_set_col_width(mheard_ta, 4, 30);
-    lv_table_set_col_width(mheard_ta, 5, 30);
-    lv_table_set_col_width(mheard_ta, 6, 25);
+    lv_table_set_col_width(mh_ta, 0, 76);
+    lv_table_set_col_width(mh_ta, 1, 40);
+    lv_table_set_col_width(mh_ta, 2, 35);
+    lv_table_set_col_width(mh_ta, 3, 62);
+    lv_table_set_col_width(mh_ta, 4, 30);
+    lv_table_set_col_width(mh_ta, 5, 30);
+    lv_table_set_col_width(mh_ta, 6, 25);
 
-    lv_table_set_cell_value(mheard_ta, 0, 0, "Call");
-    lv_table_set_cell_value(mheard_ta, 0, 1, "Time");
-    lv_table_set_cell_value(mheard_ta, 0, 2, "Typ");
-    lv_table_set_cell_value(mheard_ta, 0, 3, "HW");
-    lv_table_set_cell_value(mheard_ta, 0, 4, "SSI");
-    lv_table_set_cell_value(mheard_ta, 0, 5, "SNR");
-    lv_table_set_cell_value(mheard_ta, 0, 6, "NC");
+    lv_table_set_cell_value(mh_ta, 0, 0, "Call");
+    lv_table_set_cell_value(mh_ta, 0, 1, "Time");
+    lv_table_set_cell_value(mh_ta, 0, 2, "Typ");
+    lv_table_set_cell_value(mh_ta, 0, 3, "HW");
+    lv_table_set_cell_value(mh_ta, 0, 4, "SSI");
+    lv_table_set_cell_value(mh_ta, 0, 5, "SNR");
+    lv_table_set_cell_value(mh_ta, 0, 6, "NC");
 
-    // lv_obj_set_height(mheard_ta, LV_VER_RES * 0.6);
+    // lv_obj_set_height(mh_ta, LV_VER_RES * 0.6);
 
-    lv_obj_add_event_cb(mheard_ta, mheard_ta_draw_event, LV_EVENT_DRAW_PART_BEGIN, NULL);
+    lv_obj_add_event_cb(mh_ta, mh_ta_draw_event, LV_EVENT_DRAW_PART_BEGIN, NULL);
 
     ////////////////////////////////////////////////////////////////////////////
     // TEXT PATH
@@ -1686,7 +1732,9 @@ String getCountryDropbox()
 
     for(int ic = 0; ic < max_country; ic++)
     {
-        int icc = strCountry[ic].compareTo("none");
+        // R3-06: strCountry ist jetzt const char* const[] statt String[]
+        // (RAM-Zeile der Welle 2), deshalb strcmp statt String::compareTo.
+        int icc = strcmp(strCountry[ic], "none");
 
         if(icc != 0)
         {
@@ -1737,11 +1785,19 @@ void add_map_point(String callsign, double dlat, double dlon, bool bHome)
     {
         if(map_point_call[ip] == callsign)
         {
+            // G01: the slot must not keep a pointer to a deleted object -- the
+            // off-screen early return below leaves the slot as it is, and the next
+            // refresh would delete it again (use-after-free, reboot on zoom).
             if(map_point[ip] != NULL)
             {
                 lv_obj_del(map_point[ip]);
+                map_point[ip] = NULL;
+            }
 
-                delay(19);
+            if(map_point_label[ip] != NULL)
+            {
+                lv_obj_del(map_point_label[ip]);
+                map_point_label[ip] = NULL;
             }
 
             ipoint = ip;
@@ -1755,32 +1811,15 @@ void add_map_point(String callsign, double dlat, double dlon, bool bHome)
     lv_coord_t x = 0;
     lv_coord_t y = 0;
 
-    // check on map
-    if(dlat > map_lat_min[meshcom_settings.node_map] || dlat < map_lat_max[meshcom_settings.node_map])
+    int16_t sx = 0, sy = 0;
+    sdmap_project_view(dlat, dlon, &sx, &sy);
+    if (sx < -10 || sy < -10 || sx > sdmap_view_w() + 10 || sy > sdmap_view_h() + 10)
     {
-        if (bDEBUG)
-            Serial.printf("[ MAP ]...LAT: %.4lf not on map: %i\n", dlat, meshcom_settings.node_map);
+        // Station liegt ausserhalb des sichtbaren Kartenausschnitts - keinen Punkt zeichnen
+        return;
     }
-
-    if(dlon < map_lon_min[meshcom_settings.node_map] || dlon > map_lon_max[meshcom_settings.node_map])
-    {
-        if (bDEBUG)
-            Serial.printf("[ MAP ]...LON: %.4lf not on map: %i\n", dlon, meshcom_settings.node_map);
-    }
-
-    double latdiff = map_lat_min[meshcom_settings.node_map] - map_lat_max[meshcom_settings.node_map];
-    double londiff = map_lon_max[meshcom_settings.node_map] - map_lon_min[meshcom_settings.node_map];
-
-    double ye = (double)map_y[meshcom_settings.node_map] / latdiff;
-    double xe = (double)map_x[meshcom_settings.node_map] / londiff;
-
-    y = (lv_coord_t)((map_lat_min[meshcom_settings.node_map] - dlat) * ye);
-    x = (lv_coord_t)((dlon - map_lon_min[meshcom_settings.node_map]) * xe);
-
-    if(x > map_x[meshcom_settings.node_map])
-        x = map_x[meshcom_settings.node_map];
-    if(y > map_y[meshcom_settings.node_map])
-        y = map_y[meshcom_settings.node_map];
+    x = (lv_coord_t)sx;
+    y = (lv_coord_t)sy;
 
     if(!bFound)
         ipoint = map_point_count;
@@ -1797,29 +1836,56 @@ void add_map_point(String callsign, double dlat, double dlon, bool bHome)
 
         if(map_point[map_point_count] != NULL)
         {
+            // UP-02: no delay here -- this runs on the LoRa RX path
+            // (OnRxDone -> tdeck_add_pos_point) and 30x inside refresh_map();
+            // the lost-flush symptom it papered over is covered by the
+            // NULL-immediately fix (G01) and the bus mitigation.
             lv_obj_del(map_point[map_point_count]);
+        }
 
-            delay(10);
+        if(map_point_label[map_point_count] != NULL)
+        {
+            lv_obj_del(map_point_label[map_point_count]);
         }
 
         map_point_call[map_point_count] = ""; // wieder frei machen;
         map_point[map_point_count] = NULL;
+        map_point_label[map_point_count] = NULL;
         map_point_lat[map_point_count] = 0.0;
         map_point_lon[map_point_count] = 0.0;
     }
 
     if (bDEBUG)
-        Serial.printf("\n[ MAP ]...%-10.10s point:%2i node_lat:%.4lf node_lon:%.4lf latd:%.4lf lonf:%.4lf xe:%.4lf, ye:%.4lf <%3i/%3i)\n", callsign.c_str(), ipoint, dlat, dlon, latdiff, londiff, xe, ye, x, y);
+         Serial.printf("\n[ MAP ]...%-10.10s point:%2i node_lat:%.4lf node_lon:%.4lf <%3i/%3i)\n", callsign.c_str(), ipoint, dlat, dlon, x, y);
 
+   
     map_point[ipoint] = lv_obj_create(map_ta);
     lv_obj_set_size(map_point[ipoint],10, 10);
-    lv_obj_set_pos(map_point[ipoint], x, y);
+    lv_obj_set_pos(map_point[ipoint], x - 5, y - 5);      // dot centred on the position
     if(bHome)
         lv_obj_set_style_bg_color(map_point[ipoint] , (lv_color_t)LV_COLOR_MAKE(0, 0, 255), 0);
     else
         lv_obj_set_style_bg_color(map_point[ipoint] , (lv_color_t)LV_COLOR_MAKE(255, 0, 0), 0);
 
     lv_obj_set_style_radius(map_point[ipoint] , LV_RADIUS_CIRCLE, 0);
+
+    // Rufzeichen als kleine Beschriftung unter dem Punkt
+    map_point_label[ipoint] = lv_label_create(map_ta);
+    lv_label_set_text(map_point_label[ipoint], callsign.c_str());
+    lv_obj_set_style_text_font(map_point_label[ipoint], &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(map_point_label[ipoint], lv_color_black(), 0);
+    lv_obj_set_pos(map_point_label[ipoint], x - 5, y + 6);
+
+    // The composed map image (sdmap_refresh) has the own position at its centre by
+    // construction; report the residual so the harness can verify it.
+    if(bHome)
+    {
+        int vw = sdmap_view_w(), vh = sdmap_view_h();
+        Serial.printf("[MAP];zoom;%d;home_px;%d;%d;view;%d;%d;map_pos;%d;%d;center_err;%d;%d\n",
+                      sdmap_get_zoom(), (int)x, (int)y, vw, vh,
+                      (int)lv_obj_get_x(map_ta), (int)lv_obj_get_y(map_ta),
+                      (int)(x - vw / 2), (int)(y - vh / 2));
+    }
 
     // MAP screen
     /*
@@ -1835,44 +1901,10 @@ void add_map_point(String callsign, double dlat, double dlon, bool bHome)
  */
 void init_map()
 {
-    map_lat_min[0] = 62.18341;
-    map_lat_max[0] = 38.90292;
-    map_lon_min[0] = -12.68952;
-    map_lon_max[0] = 47.28335;
-    map_x[0] = 320;
-    map_y[0] = 201;
-    
-    map_lat_min[1] = 54.29605;
-    map_lat_max[1] = 47.24435;
-    map_lon_min[1] = 02.76120;
-    map_lon_max[1] = 20.60340;
-    map_x[1] = 320;
-    map_y[1] = 201;
-    
-    map_lat_min[2] = 49.89170;
-    map_lat_max[2] = 45.44086;
-    map_lon_min[2] = 07.54073;
-    map_lon_max[2] = 18.12056;
-    map_x[2] = 320;
-    map_y[2] = 200;
-    
-    map_lat_min[3] = 48.38202;
-    map_lat_max[3] = 48.07556;
-    map_lon_min[3] = 15.79216;
-    map_lon_max[3] = 16.65630;
-    map_x[3] = 320;
-    map_y[3] = 163;
-
-    map_lat_min[4] = 48.31630;
-    map_lat_max[4] = 48.11084;
-    map_lon_min[4] = 16.09416;
-    map_lon_max[4] = 16.69725;
-    map_x[4] = 320;
-    map_y[4] = 164;
-
     for(int im=0; im<MAX_POINTS; im++)
     {
-        map_point[im] = NULL;
+        map_point[im] = NULL; map_point_label[im] = NULL;
+        
         map_point_call[im] = "";
         
         map_pos_call[im] = "";
@@ -1883,6 +1915,120 @@ void init_map()
 }
 
 /**
+ * zoom the SD map in (dir > 0) or out (dir < 0) around the own position.
+ * Single implementation for the keyboard, the touch buttons and --mapzoom.
+ */
+void tdeck_map_zoom(int dir)
+{
+    if (gpsData.latitude != 0.0 || gpsData.longitude != 0.0)
+    {
+        sdmap_lastKnownLat = gpsData.latitude;
+        sdmap_lastKnownLon = gpsData.longitude;
+    }
+    if (sdmap_lastKnownLat == 0.0 && sdmap_lastKnownLon == 0.0)
+    {
+        sdmap_lastKnownLat = meshcom_settings.node_lat;
+        sdmap_lastKnownLon = meshcom_settings.node_lon;
+    }
+    if (dir > 0) sdmap_zoom_in();
+    else         sdmap_zoom_out();
+    sdmap_refresh(map_ta, sdmap_lastKnownLat, sdmap_lastKnownLon, "zoom");
+    refresh_map(meshcom_settings.node_map);
+    add_map_point(meshcom_settings.node_call, sdmap_lastKnownLat, sdmap_lastKnownLon, true);
+}
+
+// TD-07: pan state. While s_map_user_panned is set, the four auto-recentre
+// call sites (tab switch to MAP, set_map(), tdeck_add_pos_point() on an own-
+// position beacon, the 30 s tile-boundary poll in esp32_main.cpp) must not
+// override the view centre the user panned to. sdmap_lastKnownLat/Lon keep
+// tracking the real GPS/own position throughout -- that is what the own-
+// position marker (add_map_point / refresh_map) draws from, so panning never
+// moves the GPS marker itself, only the viewport around it.
+static bool   s_map_user_panned = false;
+static double s_map_pan_lat = 0.0;
+static double s_map_pan_lon = 0.0;
+
+bool tdeck_map_user_panned()
+{
+    return s_map_user_panned;
+}
+
+/**
+ * pans the SD map by (dxPx, dyPx) screen pixels at the current zoom, keeping
+ * the pan centred wherever the user left it until tdeck_map_recenter() is
+ * called. Single implementation for the keyboard i/j/k/l keys.
+ */
+void tdeck_map_pan(int dxPx, int dyPx)
+{
+    double lat = s_map_user_panned ? s_map_pan_lat : sdmap_lastKnownLat;
+    double lon = s_map_user_panned ? s_map_pan_lon : sdmap_lastKnownLon;
+    if (lat == 0.0 && lon == 0.0)
+    {
+        lat = meshcom_settings.node_lat;
+        lon = meshcom_settings.node_lon;
+    }
+    sdmap_pan_latlon(&lat, &lon, dxPx, dyPx);
+    s_map_pan_lat = lat;
+    s_map_pan_lon = lon;
+    s_map_user_panned = true;
+
+    // PERF (TD-07, tile cache filed separately): sdmap_refresh() has no
+    // decoded-tile cache -- every call here re-reads and re-decodes every
+    // intersecting SD tile from scratch. Measured 0.33-0.79 s per recompose
+    // at 20 MHz SD clock (docs/tdeck-findings-20260828.md SS5), PNG decode
+    // dominating at ~170 ms/tile. Each pan keypress pays this cost; a held
+    // key repeats it per repeat event, so it is discrete-step usable but not
+    // smooth. Accepted for v1 per operator decision.
+    sdmap_refresh(map_ta, s_map_pan_lat, s_map_pan_lon, "pan");
+    refresh_map(meshcom_settings.node_map);
+    // The GPS/own-position marker always tracks the real position, never the
+    // pan point (TD-07 requirement: pan must not fight the marker draw).
+    add_map_point(meshcom_settings.node_call, sdmap_lastKnownLat, sdmap_lastKnownLon, true);
+}
+
+/**
+ * current SD map view centre: the panned point while the user has panned,
+ * the tracked own/GPS position otherwise. Used by call sites that redraw the
+ * viewport (e.g. on a map-set switch) so a pan survives them.
+ */
+static void tdeck_map_view_center(double * lat, double * lon)
+{
+    if (s_map_user_panned)
+    {
+        *lat = s_map_pan_lat;
+        *lon = s_map_pan_lon;
+    }
+    else
+    {
+        *lat = sdmap_lastKnownLat;
+        *lon = sdmap_lastKnownLon;
+    }
+}
+
+/**
+ * clears the pan and recentres the SD map on the own position, like the
+ * automatic recentre paths used to do unconditionally.
+ */
+void tdeck_map_recenter()
+{
+    s_map_user_panned = false;
+
+    if (gpsData.latitude != 0.0 || gpsData.longitude != 0.0)
+    {
+        sdmap_lastKnownLat = gpsData.latitude;
+        sdmap_lastKnownLon = gpsData.longitude;
+    }
+    if (sdmap_lastKnownLat == 0.0 && sdmap_lastKnownLon == 0.0)
+    {
+        sdmap_lastKnownLat = meshcom_settings.node_lat;
+        sdmap_lastKnownLon = meshcom_settings.node_lon;
+    }
+    sdmap_refresh(map_ta, sdmap_lastKnownLat, sdmap_lastKnownLon, "recenter");
+    refresh_map(meshcom_settings.node_map);
+    add_map_point(meshcom_settings.node_call, sdmap_lastKnownLat, sdmap_lastKnownLon, true);
+}
+
+/**
  * redraws the map
  */
 void refresh_map(int iMap)
@@ -1890,7 +2036,6 @@ void refresh_map(int iMap)
     if(bDEBUG)
         Serial.printf("[ MAP ]...set to %i - %s\n", iMap, getMap(iMap).c_str());
 
-    // pos update
     for(int im = 0; im < MAX_POINTS; im++)
     {
         if(map_pos_call[im].length() > 0)
@@ -1899,7 +2044,14 @@ void refresh_map(int iMap)
             if(map_pos_call[im].compareTo(meshcom_settings.node_call) == 0)
                 bHome=true;
 
-            add_map_point(map_pos_call[im], map_pos_lat[im], map_pos_lon[im], bHome);
+            if (bHome)
+            {
+                add_map_point(map_pos_call[im], sdmap_lastKnownLat, sdmap_lastKnownLon, bHome);
+            }
+            else
+            {
+                add_map_point(map_pos_call[im], map_pos_lat[im], map_pos_lon[im], bHome);
+            }
         }
     }
 }
@@ -1916,48 +2068,57 @@ void set_map(int iMap)
 
     switch (iMap)
     {
-        case 0:  // Europe 
-            lv_img_set_src(map_ta, &map_europe);
-            break;
-
+        case 0:
         case 1:
-            lv_img_set_src(map_ta, &map_deutschland);
-            break;
-
         case 2:
-            lv_img_set_src(map_ta, &map_oesterreich);
-            break;
         case 3:
-            lv_img_set_src(map_ta, &map_wien_umgebung);
-            break;
         case 4:
-            lv_img_set_src(map_ta, &map_wien);
-            break;
+        {
+            sdmap_set_active_set(iMap);
 
-        default:
-            lv_img_set_src(map_ta, &map_europe);
+            if (gpsData.latitude != 0.0 || gpsData.longitude != 0.0)
+            {
+                sdmap_lastKnownLat = gpsData.latitude;
+                sdmap_lastKnownLon = gpsData.longitude;
+            }
+            {
+                lv_obj_t *vp = lv_obj_get_parent(map_ta);
+                if(vp != NULL)
+                {
+                    lv_obj_clear_flag(vp, LV_OBJ_FLAG_SCROLLABLE);
+                    lv_obj_set_scrollbar_mode(vp, LV_SCROLLBAR_MODE_OFF);
+                }
+            }
+            // TD-07: a map-set switch still redraws (the tile set changed),
+            // but stays on the panned point instead of yanking back to GPS.
+            {
+                double centerLat, centerLon;
+                tdeck_map_view_center(&centerLat, &centerLon);
+                sdmap_refresh(map_ta, centerLat, centerLon, "setmap");
+            }
+            map_x[iMap] = sdmap_view_w();
+            map_y[iMap] = sdmap_view_h();
             break;
-
+        }
     }
 
-    lv_obj_align(map_ta, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_align(map_ta, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_set_align(map_ta, LV_ALIGN_TOP_LEFT);
+    lv_obj_set_pos(map_ta, 0, 0);
     lv_obj_set_size(map_ta, map_x[iMap], map_y[iMap]);
-    lv_obj_align(map_ta, LV_ALIGN_CENTER, 0, 0);
-
+    lv_obj_clean(map_ta);   // entfernt WIRKLICH alle Kind-Objekte (Punkte + Labels), auch verwaiste
     for(int im = 0; im < MAX_POINTS; im++)
     {
-        if(map_point[im] != NULL && lv_obj_is_valid(map_point[im]))
-        {
-            lv_obj_del(map_point[im]);
-
-            delay(10);
-        }
-
-        map_point[im]=NULL;
+        map_point[im] = NULL;
+        map_point_label[im] = NULL;
+        map_point_call[im] = "";
     }
 
     refresh_map(iMap);
+
+    // jetzt immer SD-Kartenmodus
+    add_map_point(meshcom_settings.node_call, sdmap_lastKnownLat, sdmap_lastKnownLon, true);
+    
+
 }
 
 /**
@@ -1967,20 +2128,20 @@ void tft_on()
 {
     if (bDEBUG)
         Serial.println("[TDECK]...tft_on: called");
+    // Bench-Harness: Zustandswechsel des Panels protokollieren (nur wenn es
+    // tatsaechlich dunkel war -- tft_on() kommt bei jedem Tastendruck).
+    if (tft_is_sleeping || current_brightness_level == 0)
+        Serial.printf("[TFT];on;ms;%lu;was_sleeping;%d\n", (unsigned long)millis(), tft_is_sleeping ? 1 : 0);
     // Ensure we have a valid brightness to restore
     if(pre_sleep_brightness_level == 0) pre_sleep_brightness_level = BRIGHTNESS_STEPS;
 
+    // Keyboard backlight: resetBrightness() -> setBrightness() already syncs
+    // it from node_kbllightlock (tdeck_helpers.cpp). The "force sync" block
+    // that used to follow here tested node_keyboardlock instead (inverted
+    // since the v4.35p keyboard-light switch) and lit the keyboard at 150
+    // whenever the panel woke with the keylock engaged -- i.e. on every
+    // incoming message, the only wake source not gated by the keylock.
     resetBrightness();
-
-    // Force sync keyboard backlight
-    if (meshcom_settings.node_keyboardlock)
-    {
-        if (bDEBUG)
-            Serial.println("[TDECK]...tft_on: turn on keyboard backlight");
-
-        // turn on keyboard backlight
-        setKeyboardBacklight(150);
-    }
 
     tdeck_tft_timer = millis();
     if (bDEBUG)
@@ -2013,6 +2174,8 @@ void tft_off()
         tft.writecommand(TFT_DISPOFF);
         tft.writecommand(TFT_SLPIN);
         tft_is_sleeping = true;
+        Serial.printf("[TFT];off;ms;%lu;idle_ms;%lu\n", (unsigned long)millis(),
+                      (unsigned long)(millis() - tdeck_tft_timer));
     }
 
     // always turn off keyboard backlight
@@ -2024,6 +2187,30 @@ void tft_off()
 }
 
 
+// TM-08: the header is refreshed every 500 ms; with partial refresh every
+// lv_label_set_text() / style write invalidates its area even when nothing
+// changed -- that was the idle repaint driver (2.5 full flushes/s with
+// full_refresh=1). Only touch the object when the value differs.
+static void label_set_if_changed(lv_obj_t *obj, const char *text)
+{
+    if(obj == NULL || text == NULL)
+        return;
+    const char *cur = lv_label_get_text(obj);
+    if(cur != NULL && strcmp(cur, text) == 0)
+        return;
+    lv_label_set_text(obj, text);
+}
+
+static void text_color_set_if_changed(lv_obj_t *obj, lv_color_t color)
+{
+    if(obj == NULL)
+        return;
+    lv_color_t cur = lv_obj_get_style_text_color(obj, LV_PART_MAIN);
+    if(cur.full == color.full)
+        return;
+    lv_obj_set_style_text_color(obj, color, LV_PART_MAIN);
+}
+
 static void update_header_sat_indicator(void)
 {
     if(header_sat_label == NULL || header_sat_icon == NULL)
@@ -2032,8 +2219,8 @@ static void update_header_sat_indicator(void)
     // If GPS was turned off via the command/UI show the icon as 'off' (white)
     if(!bGPSON)
     {
-        lv_label_set_text(header_sat_label, "0");
-        lv_obj_set_style_text_color(header_sat_icon, lv_color_white(), LV_PART_MAIN);
+        label_set_if_changed(header_sat_label, "0");
+        text_color_set_if_changed(header_sat_icon, lv_color_white());
         lv_obj_add_flag(header_sat_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(header_sat_icon, LV_OBJ_FLAG_HIDDEN);
         return;
@@ -2041,12 +2228,12 @@ static void update_header_sat_indicator(void)
 
     char sat_text[8];
     snprintf(sat_text, sizeof(sat_text), "%u", (unsigned int)posinfo_satcount);
-    lv_label_set_text(header_sat_label, sat_text);
+    label_set_if_changed(header_sat_label, sat_text);
 
     // Show green when we have a fix OR at least some satellites visible, red when GPS on but no sats/fix
     lv_color_t icon_color = (posinfo_fix || posinfo_satcount > 0) ? lv_palette_main(LV_PALETTE_GREEN)
                                                                          : lv_palette_main(LV_PALETTE_RED);
-    lv_obj_set_style_text_color(header_sat_icon, icon_color, LV_PART_MAIN);
+    text_color_set_if_changed(header_sat_icon, icon_color);
     lv_obj_clear_flag(header_sat_label, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(header_sat_icon, LV_OBJ_FLAG_HIDDEN);
 }
@@ -2057,20 +2244,25 @@ static void update_header_batt_indicator(float batt, int proz)
         return;
 
     const float usb_voltage_threshold = 4.2f;
-    const bool usb_powered = (batt > usb_voltage_threshold);
+    // BAT-01: batt==0.0f is the established "no reading" convention (grounded pin, or the
+    // ADC-path no-battery detection in batt_functions.cpp) -- without this, a genuinely
+    // absent battery fell through to the percent branch below and showed a misleading
+    // "100%"/full-battery icon (before the battery consolidation mv_to_percent() returned 100
+    // for <1000 mV; it returns 0 for "no reading" now, this branch still decides first).
+    const bool usb_powered = (batt <= 0.0f) || (batt > usb_voltage_threshold);
 
     if(usb_powered)
     {
-        lv_label_set_text(header_batt_label, "USB");
-        lv_label_set_text(header_batt_icon, LV_SYMBOL_USB);
-        lv_obj_set_style_text_color(header_batt_icon, lv_palette_main(LV_PALETTE_ORANGE), LV_PART_MAIN);
+        label_set_if_changed(header_batt_label, "USB");
+        label_set_if_changed(header_batt_icon, LV_SYMBOL_USB);
+        text_color_set_if_changed(header_batt_icon, lv_palette_main(LV_PALETTE_ORANGE));
         return;
     }
 
     int clamped_proz = clamp_int(proz, 0, 100);
     char percent_text[8];
     snprintf(percent_text, sizeof(percent_text), "%d%%", clamped_proz);
-    lv_label_set_text(header_batt_label, percent_text);
+    label_set_if_changed(header_batt_label, percent_text);
 
     const char *icon = LV_SYMBOL_BATTERY_EMPTY;
     lv_color_t icon_color = lv_palette_main(LV_PALETTE_LIGHT_GREEN);
@@ -2092,8 +2284,8 @@ static void update_header_batt_indicator(float batt, int proz)
         icon = LV_SYMBOL_BATTERY_1;
     }
 
-    lv_label_set_text(header_batt_icon, icon);
-    lv_obj_set_style_text_color(header_batt_icon, icon_color, LV_PART_MAIN);
+    label_set_if_changed(header_batt_icon, icon);
+    text_color_set_if_changed(header_batt_icon, icon_color);
 }
 
 /* WiFi / Bluetooth status in header
@@ -2117,8 +2309,8 @@ static void update_header_wifi_indicator(void)
             if (bDEBUG)
                 Serial.printf("[TDECK]...update_header_wifi_indicator: node_wifion=false, WiFi.status=%d, ssid='%s'\n", (int)WiFi.status(), meshcom_settings.node_ssid);
             
-            lv_obj_set_style_text_color(header_wifi_icon, lv_color_white(), LV_PART_MAIN);
-            lv_label_set_text(header_wifi_icon, LV_SYMBOL_WIFI);
+            text_color_set_if_changed(header_wifi_icon, lv_color_white());
+            label_set_if_changed(header_wifi_icon, LV_SYMBOL_WIFI);
             lv_obj_add_flag(header_wifi_icon, LV_OBJ_FLAG_HIDDEN);
             return;
         }
@@ -2131,8 +2323,8 @@ static void update_header_wifi_indicator(void)
 
     if(is_connected || is_ap_active)
     {
-        lv_obj_set_style_text_color(header_wifi_icon, lv_palette_main(LV_PALETTE_GREEN), LV_PART_MAIN);
-        lv_label_set_text(header_wifi_icon, LV_SYMBOL_WIFI);
+        text_color_set_if_changed(header_wifi_icon, lv_palette_main(LV_PALETTE_GREEN));
+        label_set_if_changed(header_wifi_icon, LV_SYMBOL_WIFI);
         lv_obj_clear_flag(header_wifi_icon, LV_OBJ_FLAG_HIDDEN);
         return;
     }
@@ -2141,15 +2333,15 @@ static void update_header_wifi_indicator(void)
     // Only if global switch is ON (which we checked above, but double check logic)
     if (bWIFIAP || bWEBSERVER || (strlen(meshcom_settings.node_ssid) > 1))
     {
-        lv_obj_set_style_text_color(header_wifi_icon, lv_palette_main(LV_PALETTE_LIME), LV_PART_MAIN);  //ex lv_palette_main(LV_PALETTE_RED)
-        lv_label_set_text(header_wifi_icon, LV_SYMBOL_WIFI);
+        text_color_set_if_changed(header_wifi_icon, lv_palette_main(LV_PALETTE_LIME));  //ex lv_palette_main(LV_PALETTE_RED)
+        label_set_if_changed(header_wifi_icon, LV_SYMBOL_WIFI);
         lv_obj_clear_flag(header_wifi_icon, LV_OBJ_FLAG_HIDDEN);
     }
     else
     {
         // Not enabled/configured -> White
-        lv_obj_set_style_text_color(header_wifi_icon, lv_palette_main(LV_PALETTE_GREY), LV_PART_MAIN); //ex lv_color_white()
-        lv_label_set_text(header_wifi_icon, LV_SYMBOL_WIFI);
+        text_color_set_if_changed(header_wifi_icon, lv_palette_main(LV_PALETTE_GREY)); //ex lv_color_white()
+        label_set_if_changed(header_wifi_icon, LV_SYMBOL_WIFI);
         lv_obj_add_flag(header_wifi_icon, LV_OBJ_FLAG_HIDDEN);
     }
 }
@@ -2159,8 +2351,8 @@ static void update_header_bt_indicator(void)
     if(header_bt_icon == NULL)
         return;
     // Always render the icon glyph in white
-    lv_obj_set_style_text_color(header_bt_icon, lv_palette_main(LV_PALETTE_GREY), LV_PART_MAIN); //ex lv_color_white()
-    lv_label_set_text(header_bt_icon, LV_SYMBOL_BLUETOOTH);
+    text_color_set_if_changed(header_bt_icon, lv_palette_main(LV_PALETTE_GREY)); //ex lv_color_white()
+    label_set_if_changed(header_bt_icon, LV_SYMBOL_BLUETOOTH);
 
     /* KBC
     // Ensure a square touch/visual area for the icon
@@ -2178,7 +2370,7 @@ static void update_header_bt_indicator(void)
     if (deviceConnected)
     {
         // Connected: blue logo
-        lv_obj_set_style_text_color(header_bt_icon, lv_palette_main(LV_PALETTE_LIME), LV_PART_MAIN); //ex lv_color_make(0x00, 0x00, 0xff)
+        text_color_set_if_changed(header_bt_icon, lv_palette_main(LV_PALETTE_LIME)); //ex lv_color_make(0x00, 0x00, 0xff)
     }
     else
     {
@@ -2500,6 +2692,28 @@ static void msg_flush_timer_cb(lv_timer_t *t)
     }
 }
 
+// TD-03 / H1: die Ansicht (msg_list) auf dieselbe Obergrenze wie das Modell
+// (msg_tabs_trim_history) kuerzen. Der Schnellpfad in msg_tabs_add_message()
+// haengt neue Bubbles nur an; ohne diesen Schnitt wuchs die Ansicht des
+// gerade offenen Tabs unbegrenzt (2 760 B PSRAM pro Nachricht, tdeck-baseline
+// Run 2). lv_obj_del() loest LV_EVENT_DELETE aus, das HeaderEventData und
+// DeleteEventData der Bubble freigibt.
+static void msg_list_trim_view(void)
+{
+    if(msg_list == NULL)
+        return;
+
+    while(lv_obj_get_child_cnt(msg_list) > MSG_TAB_MAX_MESSAGES)
+    {
+        lv_obj_t *oldest = lv_obj_get_child(msg_list, 0);
+        if(oldest == NULL)
+            break;
+        if(oldest == msg_list_hint_label)
+            msg_list_hint_label = NULL;
+        lv_obj_del(oldest);
+    }
+}
+
 static void msg_tabs_trim_history(std::vector<MsgBubble> &bubbles)
 {
     if(bubbles.size() <= MSG_TAB_MAX_MESSAGES)
@@ -2780,8 +2994,9 @@ static void msg_tabs_add_message(const String &group, const MsgBubble &bubble)
     {
         if (index == msg_active_tab_index)
         {
-            // Already active, just append to view
+            // Already active, just append to view -- and trim it like the model
             msg_list_append_bubble(bubble);
+            msg_list_trim_view();
 
             lv_obj_t *last = lv_obj_get_child(msg_list, -1);
             if(last != NULL)
@@ -3508,7 +3723,9 @@ void tdeck_update_batt_label(float batt, int proz)
         snprintf(vChar, sizeof(vChar), "Batt: %.2fV (%i%%)", batt, proz);
     }
 
-    if(batt > 4.2)
+    // BAT-01: same batt<=0 convention as update_header_batt_indicator() below -- otherwise a
+    // genuinely absent battery showed "Batt: 0.00V (100%)" instead of "Batt: USB".
+    if(batt <= 0.0 || batt > 4.2)
     {
         if(posinfo_fix > 0)
         {
@@ -3548,13 +3765,13 @@ void tdeck_update_time_label()
         meshcom_settings.node_date_second);
 
     if(btn_time_label != NULL)
-        lv_label_set_text(btn_time_label, cTime);
+        label_set_if_changed(btn_time_label, cTime);
     if(btn_time_label1 != NULL)
-        lv_label_set_text(btn_time_label1, cTime);
+        label_set_if_changed(btn_time_label1, cTime);
     if(btn_time_label2 != NULL)
-        lv_label_set_text(btn_time_label2, cTime);
+        label_set_if_changed(btn_time_label2, cTime);
     if(btn_time_label4 != NULL)
-        lv_label_set_text(btn_time_label4, cTime);
+        label_set_if_changed(btn_time_label4, cTime);
 
     if(header_time_label != NULL)
     {
@@ -3562,7 +3779,7 @@ void tdeck_update_time_label()
         snprintf(header_time, sizeof(header_time), "%02i:%02i",
             meshcom_settings.node_date_hour,
             meshcom_settings.node_date_minute);
-        lv_label_set_text(header_time_label, header_time);
+        label_set_if_changed(header_time_label, header_time);
     }
 
     // update_header_locator_label();
@@ -3590,7 +3807,7 @@ void tdeck_add_pos_point(String callsign, double u_dlat, char lat_c, double u_dl
 
     for(int ip = 0; ip < MAX_POINTS; ip++)
     {
-        if(map_pos_call[ip] == callsign)
+        if (map_pos_call[ip] == callsign)
         {
             if(map_pos_lat[ip] == dlat && map_pos_lon[ip] == dlon)
                 return;
@@ -3599,7 +3816,7 @@ void tdeck_add_pos_point(String callsign, double u_dlat, char lat_c, double u_dl
             map_pos_lon[ip] = dlon;
 
             bool bHome=false;
-            if (map_pos_call[map_pos_count].compareTo(meshcom_settings.node_call) == 0)
+            if (callsign.compareTo(meshcom_settings.node_call) == 0)
                 bHome=true;
 
             add_map_point(callsign, dlat, dlon, bHome);
@@ -3619,8 +3836,29 @@ void tdeck_add_pos_point(String callsign, double u_dlat, char lat_c, double u_dl
     add_map_point(callsign, dlat, dlon, bHome);
     
     map_pos_count++;
+
     if (map_pos_count >= MAX_POINTS)
+    {
         map_pos_count = 1;
+    }
+
+    if (bHome)
+    {
+        sdmap_lastKnownLat = dlat;
+        sdmap_lastKnownLon = dlon;
+
+        if (sdmap_lastKnownLat == 0.0 && sdmap_lastKnownLon == 0.0)
+        {
+            sdmap_lastKnownLat = meshcom_settings.node_lat;
+            sdmap_lastKnownLon = meshcom_settings.node_lon;
+        }
+
+        // TD-07: an incoming own-position beacon still updates the tracked
+        // GPS position above and the marker draw at the call site below, but
+        // must not snap the viewport back while the user has panned.
+        if (!tdeck_map_user_panned())
+            sdmap_refresh(map_ta, sdmap_lastKnownLat, sdmap_lastKnownLon, "beacon");
+    }
 
     #endif
 }
@@ -3831,8 +4069,8 @@ void tdeck_refresh_SET_view()
     snprintf(vChar, sizeof(vChar), "%i", meshcom_settings.node_power);
     lv_textarea_set_text(setup_txpower, vChar);
 
-    lv_textarea_set_text(setup_stone, meshcom_settings.node_audio_start.c_str());
-    lv_textarea_set_text(setup_mtone, meshcom_settings.node_audio_msg.c_str());
+    lv_textarea_set_text(setup_stone, meshcom_settings.node_audio_start);
+    lv_textarea_set_text(setup_mtone, meshcom_settings.node_audio_msg);
     lv_textarea_set_text(setup_name, meshcom_settings.node_name);
     lv_textarea_set_text(setup_comment, meshcom_settings.node_atxt);
     lv_textarea_set_text(setup_wifissid, meshcom_settings.node_ssid);
@@ -3973,13 +4211,9 @@ static void msg_focus_and_alert(bool bWithAudio)
         if (bDEBUG)
             Serial.println("[TDECK]...msg_focus_and_alert: Playing audio...");
 
-        if (!play_file_from_sd(meshcom_settings.node_audio_msg.c_str(), 12))
-        {
-            play_cw('r');
-        }
-        
-        if (bDEBUG)
-            Serial.println("[TDECK]...msg_focus_and_alert: Audio finished.");
+        // Einreihen, nicht abspielen: die SD-Suche und der Ton laufen im
+        // Audio-Task, loopTask (LVGL) steht dafuer nicht mehr 1.1 s still.
+        audio_play_file_or_cw(meshcom_settings.node_audio_msg, 12, 'r');
     }
 }
 
@@ -4078,7 +4312,7 @@ void tdeck_refresh_track_view()
             {
                 snprintf(ctrack, sizeof(ctrack), "TRACK:on %s %i\nDATE :%s\nTIME :%s\nLAT  :%08.4lf %c\nLON  :%08.4lf %c\nDIST :%.0lf m\nRATE :%4li %4isec\nDIR  :old %.0lf\nDIR  :new %.0lf",
                 (posinfo_fix ? "fix" : "nofix"), 
-                posinfo_hdop, 
+                (int)fposinfo_hdop, 
                 cDatum, 
                 cZeit, 
                 meshcom_settings.node_lat, 
@@ -4095,7 +4329,7 @@ void tdeck_refresh_track_view()
             {
                 snprintf(ctrack, sizeof(ctrack), "GPS  :on %s %i\nDATE :%s\nTIME :%s\nLAT  :%08.4lf %c\nLON  :%08.4lf %c\nALT  :%i\nRATE :%4li %isec\nSAT  :%u\nDIR  :%.0lf",
                 (posinfo_fix ? "fix" : "nofix"), 
-                posinfo_hdop, 
+                (int)fposinfo_hdop, 
                 cDatum, 
                 cZeit, 
                 meshcom_settings.node_lat, 
@@ -4133,7 +4367,7 @@ void tdeck_refresh_track_view()
         snprintf(ctrack, sizeof(ctrack), "%s %s %i\n%s\nDATE :%s\nTIME :%s\nLAT  :%08.4lf %c\nLON  :%08.4lf %c\nALT  :%i m\nAGE  :%u\nSAT  :%u",
             ctypegps,
             (posinfo_fix ? "fix" : "nofix"),
-            posinfo_hdop,
+            (int)fposinfo_hdop,
             ctypetrack,
             cDatum,
             cZeit,
@@ -4162,8 +4396,8 @@ void tdeck_add_MSG(aprsMessage aprsmsg, bool bWithAudio)
     payload = utf8ascii(payload);
 
     String local_call = String(meshcom_settings.node_call);
-    bool is_outgoing = aprsmsg.msg_source_path.equalsIgnoreCase(local_call)
-        || aprsmsg.msg_source_call.equalsIgnoreCase(local_call);
+    bool is_outgoing = strcasecmp(aprsmsg.msg_source_path, local_call.c_str()) == 0
+        || strcasecmp(aprsmsg.msg_source_call, local_call.c_str()) == 0;
 
     String conversation = is_outgoing ? aprsmsg.msg_destination_call : aprsmsg.msg_source_call;
     if(conversation.length() == 0)
@@ -4176,8 +4410,8 @@ void tdeck_add_MSG(aprsMessage aprsmsg, bool bWithAudio)
     bubble.type = is_outgoing ? MsgBubbleType::Outgoing : MsgBubbleType::Incoming;
     bubble.timestamp = build_timestamp_string();
 
-    String source_descriptor = aprsmsg.msg_source_path.length() > 0 ? aprsmsg.msg_source_path : aprsmsg.msg_source_call;
-    String dest_descriptor = aprsmsg.msg_destination_call; // routing nicht berücksichtigt aprsmsg.msg_destination_path.length() > 0 ? aprsmsg.msg_destination_path : aprsmsg.msg_destination_call;
+    String source_descriptor = strlen(aprsmsg.msg_source_path) > 0 ? aprsmsg.msg_source_path : aprsmsg.msg_source_call;
+    String dest_descriptor = aprsmsg.msg_destination_call; // routing nicht berücksichtigt strlen(aprsmsg.msg_destination_path) > 0 ? aprsmsg.msg_destination_path : aprsmsg.msg_destination_call;
 
     if(source_descriptor.length() == 0)
         source_descriptor = local_call.length() > 0 ? local_call : String("You");
@@ -4307,4 +4541,172 @@ unsigned long getLatestMessageTimestamp()
         if(ts > max_ts) max_ts = ts;
     }
     return max_ts;
+}
+
+// MeshCom-5-Topologie Welle 4 (docs/meshcom5-topologie/ 4.6/4.7/4.12): rebaut
+// mh_ta/path_ta aus nbr_views, ersetzt showMHeardTDECK()/showPathTDECK() aus
+// dem entfallenen mheard_functions.cpp. Aufgerufen aus topoUiChanged()
+// (src/topo_ui.cpp), das schon Takt und -- ueber diese Tab-Pruefung hier --
+// Sichtbarkeit filtert, bevor es ueberhaupt bis hierher kommt; die Pruefung
+// bleibt trotzdem zweite, billige Sicherung fuer jeden anderen Aufrufer.
+//
+// Reihenfolge aus den lv_tabview_add_tab()-Aufrufen oben in setDisplayLayout():
+// t2=0 t5=1 t3=2 t7=3 t6=4 t4=5(MHeard) t8=6(Path) t1=7.
+#define TDECK_TAB_MHEARD 5
+#define TDECK_TAB_PATH   6
+
+static bool tdeckClockValid()
+{
+    return meshcom_settings.node_date_year >= 2025;
+}
+
+// HH:MM Ortszeit aus einem Alter in Minuten, oder "<age>m" ohne gueltige Uhr.
+static void tdeckFormatTimeOrAge(uint16_t age_min, char *out, size_t outlen)
+{
+    if (!tdeckClockValid())
+    {
+        snprintf(out, outlen, "%um", (unsigned)age_min);
+        return;
+    }
+
+    // getUnixClock() liefert die rohe UTC-Epoche (Advisor R7, docs/meshcom5-campaign.md
+    // Welle 4); die Anzeige braucht Ortszeit wie eh und je -- showPathTDECK()
+    // rechnete denselben utcoff vor convertUNIXtoString() dazu.
+    // L2 (Advisor): float->uint32_t bei negativem utcoff ist UB, darum der
+    // Umweg ueber int32_t.
+    uint32_t local_now = getUnixClock() + (uint32_t)(int32_t)(meshcom_settings.node_utcoff * 3600.0);
+    uint32_t age_s = (uint32_t)age_min * 60u;
+    uint32_t local_epoch = (local_now > age_s) ? (local_now - age_s) : 0;
+
+    String s = convertUNIXtoString(local_epoch);
+    snprintf(out, outlen, "%s", s.substring(11, 16).c_str());
+}
+
+// Haengt mit "/" getrennt die Rufzeichen der Eintrittszeilen einer
+// NbrRouteView an (frueher mheardPathBuffer1[], eine vorformatierte
+// Via-Kette).
+static void tdeckAppendVia(const NbrMask &entry, char *out, size_t outlen)
+{
+    if (outlen == 0)
+        return;
+    out[0] = 0;
+    size_t used = 0;
+    for (int i = nbrMaskNext(entry, -1); i >= 0; i = nbrMaskNext(entry, i))
+    {
+        NbrRowView rv;
+        if (!nbrRowGet(nbrMatrix, i, &rv))
+            continue;
+        int n = snprintf(out + used, outlen - used, used ? "/%s" : "%s", rv.call);
+        if (n < 0 || (size_t)n >= outlen - used)
+            break;
+        used += (size_t)n;
+    }
+}
+
+void tdeck_refresh_mh_view()
+{
+    if (mh_ta == NULL || tv == NULL || lv_tabview_get_tab_act(tv) != TDECK_TAB_MHEARD)
+        return;
+
+    uint16_t now_min = uptimeMin16();
+
+    uint8_t idx[NBR_MAX_ROWS];
+    int n = nbrMhRows(nbrMatrix, now_min, NBR_WINDOW_MIN, idx, NBR_MAX_ROWS);
+    if (n > NBR_MAX_ROWS)
+        n = NBR_MAX_ROWS;
+
+    char buf[24];
+    uint16_t row = 0;
+
+    lv_table_set_cell_value(mh_ta, row, 0, (char*)"Call");
+    lv_table_set_cell_value(mh_ta, row, 1, (char*)"Time");
+    lv_table_set_cell_value(mh_ta, row, 2, (char*)"Typ");
+    lv_table_set_cell_value(mh_ta, row, 3, (char*)"HW");
+    lv_table_set_cell_value(mh_ta, row, 4, (char*)"SSI");
+    lv_table_set_cell_value(mh_ta, row, 5, (char*)"SNR");
+    lv_table_set_cell_value(mh_ta, row, 6, (char*)"NC");
+    row++;
+
+    for (int k = 0; k < n; k++)
+    {
+        NbrMhView v;
+        if (!nbrMhGet(nbrMatrix, idx[k], now_min, &v))
+            continue;
+
+        snprintf(buf, sizeof(buf), "%s", v.call);
+        lv_table_set_cell_value(mh_ta, row, 0, buf);
+
+        tdeckFormatTimeOrAge(v.age_min, buf, sizeof(buf));
+        lv_table_set_cell_value(mh_ta, row, 1, buf);
+
+        snprintf(buf, sizeof(buf), "%s", nbrPayloadTypeName(v.plt));
+        lv_table_set_cell_value(mh_ta, row, 2, buf);
+
+        snprintf(buf, sizeof(buf), "%s", nbrHardwareName(v.hw));
+        lv_table_set_cell_value(mh_ta, row, 3, buf);
+
+        if (v.rssi == NBR_MH_RSSI_UNKNOWN)
+            snprintf(buf, sizeof(buf), "   -");
+        else
+            snprintf(buf, sizeof(buf), "%4d", (int)v.rssi);
+        lv_table_set_cell_value(mh_ta, row, 4, buf);
+
+        if (v.snr == NBR_SNR_UNKNOWN)
+            snprintf(buf, sizeof(buf), "   -");
+        else
+            snprintf(buf, sizeof(buf), "%4d", (int)v.snr);
+        lv_table_set_cell_value(mh_ta, row, 5, buf);
+
+        snprintf(buf, sizeof(buf), "%4u", (unsigned)v.ncnt);
+        lv_table_set_cell_value(mh_ta, row, 6, buf);
+
+        row++;
+    }
+
+    // L1 (Advisor): erst jetzt kappen -- lv_table_set_cell_value() erweitert
+    // die Tabelle selbst automatisch (lv_table.c), ein vorab auf 1+n
+    // gesetzter row_cnt liesse bei uebersprungenen Zeilen (nbrMhGet()==false)
+    // stehengebliebene alte Zeilen unten haengen.
+    lv_table_set_row_cnt(mh_ta, row);
+}
+
+void tdeck_refresh_path_view()
+{
+    if (path_ta == NULL || tv == NULL || lv_tabview_get_tab_act(tv) != TDECK_TAB_PATH)
+        return;
+
+    uint16_t now_min = uptimeMin16();
+
+    char buf[64];
+    char via[48];
+    uint16_t row = 0;
+
+    lv_table_set_cell_value(path_ta, row, 0, (char*)"Call");
+    lv_table_set_cell_value(path_ta, row, 1, (char*)"Time");
+    lv_table_set_cell_value(path_ta, row, 2, (char*)"Path");
+    row++;
+
+    int count = nbrRouteCount(nbrMatrix, now_min);
+
+    for (int i = 0; i < count; i++)
+    {
+        NbrRouteView v;
+        if (!nbrRouteGet(nbrMatrix, i, now_min, &v))
+            continue;
+
+        snprintf(buf, sizeof(buf), "%s", v.call);
+        lv_table_set_cell_value(path_ta, row, 0, buf);
+
+        tdeckFormatTimeOrAge(v.age_min, buf, sizeof(buf));
+        lv_table_set_cell_value(path_ta, row, 1, buf);
+
+        tdeckAppendVia(v.entry, via, sizeof(via));
+        snprintf(buf, sizeof(buf), "%u%s/%s", (unsigned)v.hops, v.gw ? "G" : "", via);
+        lv_table_set_cell_value(path_ta, row, 2, buf);
+
+        row++;
+    }
+
+    // L1 (Advisor): siehe tdeck_refresh_mh_view().
+    lv_table_set_row_cnt(path_ta, row);
 }

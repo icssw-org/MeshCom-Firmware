@@ -4,6 +4,12 @@
 #include "loop_functions_extern.h"
 
 #include "lora_setchip.h"
+#include "radio_units.h"   // RF-01..RF-03 unit conversions
+#include "country_profile.h"   // C5: the country table
+
+#if defined(EXTERNAL_RADIO)
+#include "esp32/external_radio_glue.h"   // externalRadioConfigChanged() re-sync hook
+#endif
 
 #if defined(BOARD_RAK4630) || defined(USE_HELTEC_T114) || defined(BOARD_T_ECHO)
 #include <nrf52/nrf52_radio.h>
@@ -55,11 +61,16 @@ bool rf_crc = true;
 uint16_t rf_preamble_length = LORA_PREAMBLE_LENGTH;
 
 //0...EU  1...UK, 2...ON, 3...EA, 4...OM, 8...EU8, 10...US, ..... 5...868, 6...915, 7...MAN
-String strCountry[max_country] = {"EU", "UK", "ON", "EA", "LA", "868", "915", "MAN", "EU8", "UK8", "US", "VR2", "435", "436", "442", "none"};
+// R3-06 (DRY audit): pure constant lookup table, converted from String[] to
+// const char*[] -- was 17 heap-backed String objects, now 17 pointers into
+// .rodata plus zero allocations. getCountry() still returns String
+// (unchanged call contract); the const char* -> String conversion happens
+// once, at that single return, not once per table entry at startup.
+const char* const strCountry[max_country] = {"EU", "UK", "ON", "EA", "LA", "868", "915", "MAN", "EU8", "UK8", "US", "VR2", "435", "436", "442", "PL", "none"};
 
 String getCountry(int iCtry)
 {
-    if(iCtry < 0 || iCtry > 15)
+    if(iCtry < 0 || iCtry >= max_country)
     {
         return "none";
     }
@@ -69,9 +80,14 @@ String getCountry(int iCtry)
 
 int getCountryID(String strCtry)
 {
-    for(int ic=0;ic<16;ic++)
+    for(int ic=0;ic<max_country;ic++)
     {
-        if(strCountry[ic] == strCtry)
+        // Comparison kept String-member-side (strCtry == const char*) rather
+        // than the other way around: String::operator==(const char*) is a
+        // guaranteed member overload, whereas const char* == String relies
+        // on an implicit String temporary being constructed for the left
+        // operand, which is not guaranteed to resolve the same way.
+        if(strCtry == strCountry[ic])
             return ic;
     }
 
@@ -190,290 +206,82 @@ void lora_setcountry(int iCtry)
 {
     float dec_bandwith = 0;
 
-    switch (iCtry)
+    CountryProfile p;
+
+    if(countryProfile(iCtry, p))
     {
-        case 1:  // UK ... 
-            
-            #if defined(BOARD_RAK4630) || defined(USE_HELTEC_T114) || defined(BOARD_T_ECHO)
-                meshcom_settings.node_freq = 439912500;
-                meshcom_settings.node_bw = 0;
-                meshcom_settings.node_cr = 1;
-            #else
-                meshcom_settings.node_freq = 439.9125;
-                meshcom_settings.node_bw = 125.0;
-                meshcom_settings.node_cr = 6;
-            #endif
-
-            meshcom_settings.node_sf = 10;
-
-            meshcom_settings.node_track_freq = LORA_APRS_FREQUENCY;
-            
-            meshcom_settings.node_preamplebits = 8;
-
-            break;
-
-        case 2:  // ON
-            meshcom_settings.node_freq = RF_FREQUENCY;
-
-            #if defined(BOARD_RAK4630) || defined(USE_HELTEC_T114) || defined(BOARD_T_ECHO)
-                meshcom_settings.node_bw = 0;
-                meshcom_settings.node_cr = 2;
-            #else
-                meshcom_settings.node_bw = 125.0;
-                meshcom_settings.node_cr = 6;
-            #endif
-
-            meshcom_settings.node_sf = 10;
-
-            meshcom_settings.node_track_freq = LORA_APRS_FREQUENCY;
-
-            meshcom_settings.node_preamplebits = 8;
-
-            break;
-
-        case 4:  // LA
-            meshcom_settings.node_freq = RF_FREQUENCY;
-
-            #if defined(BOARD_RAK4630) || defined(USE_HELTEC_T114) || defined(BOARD_T_ECHO)
-                meshcom_settings.node_freq = 433925000;
-                meshcom_settings.node_bw = 0;
-                meshcom_settings.node_cr = 2;
-            #else
-                meshcom_settings.node_freq = 433.9250;
-                meshcom_settings.node_bw = 125.0;
-                meshcom_settings.node_cr = 6;
-            #endif
-
-            meshcom_settings.node_sf = 10;
-
-            meshcom_settings.node_track_freq = LORA_APRS_FREQUENCY;
-
-            meshcom_settings.node_preamplebits = 8;
-
-            break;
-
-            case 5:  // 868 ... 
-
-            #if defined(BOARD_RAK4630) || defined(USE_HELTEC_T114) || defined(BOARD_T_ECHO)
-                meshcom_settings.node_freq = 869525000;
-                meshcom_settings.node_bw = 1;
-                meshcom_settings.node_cr = 2;
-            #else
-                meshcom_settings.node_freq = 869.525;
-                meshcom_settings.node_bw = 250.0;
-                meshcom_settings.node_cr = 6;
-            #endif
-
-            meshcom_settings.node_sf = LORA_SF;
-
-            meshcom_settings.node_track_freq = 999;
-
-            meshcom_settings.node_preamplebits = 8;
-
-            break;
-
-        case 6:  // 915 ... 
-
-            #if defined(BOARD_RAK4630) || defined(USE_HELTEC_T114) || defined(BOARD_T_ECHO)
-                meshcom_settings.node_freq = 906875000;
-                meshcom_settings.node_bw = 1;
-                meshcom_settings.node_cr = 2;
-            #else
-                meshcom_settings.node_freq = 906.875;
-                meshcom_settings.node_bw = 250.0;
-                meshcom_settings.node_cr = 6;
-            #endif
-
-            meshcom_settings.node_sf = LORA_SF;
-
-            meshcom_settings.node_track_freq = LORA_APRS_FREQUENCY;
-            
-            meshcom_settings.node_preamplebits = 8;
-
-            break;
-
-        case 7:  // MAN ... manual
-
-            // bandwith        
-            if(meshcom_settings.node_bw <= 0)
-                meshcom_settings.node_bw = LORA_BANDWIDTH;
-
-            if(meshcom_settings.node_bw != 125 && meshcom_settings.node_bw != 250)
-                meshcom_settings.node_bw = LORA_BANDWIDTH;
-
-            // frequency
-            if(meshcom_settings.node_freq <= 0)
-                meshcom_settings.node_freq = RF_FREQUENCY;
-
-            dec_bandwith = (meshcom_settings.node_bw/2.0)/100.0;
-
-            if(!((meshcom_settings.node_freq >= (430.0 + dec_bandwith) && meshcom_settings.node_freq <= (439.000 - dec_bandwith)) || (meshcom_settings.node_freq >= (869.4 + dec_bandwith) && meshcom_settings.node_freq <= (869.65 - dec_bandwith))))
-                meshcom_settings.node_freq = RF_FREQUENCY;
-
-            // set spreading factor 
-            if(meshcom_settings.node_sf <= 0)
-                meshcom_settings.node_sf = LORA_SF;
-
-            if(meshcom_settings.node_sf < 6 ||  meshcom_settings.node_sf > 12)
-                meshcom_settings.node_sf = LORA_SF;
-
-            // set coding rate 
-            if(meshcom_settings.node_cr <= 0)
-                meshcom_settings.node_cr = LORA_CR;
-
-            if(meshcom_settings.node_cr < 5 ||  meshcom_settings.node_cr > 8)
-                meshcom_settings.node_cr = LORA_CR;
-
-            meshcom_settings.node_track_freq = LORA_APRS_FREQUENCY;
-
-            meshcom_settings.node_preamplebits = LORA_PREAMBLE_LENGTH;
-
-            break;
-
-        case 8:  // EU Preabble 8 ... 
-            meshcom_settings.node_freq = RF_FREQUENCY;
-
-            #if defined(BOARD_RAK4630) || defined(USE_HELTEC_T114) || defined(BOARD_T_ECHO)
-                meshcom_settings.node_bw = 1;
-                meshcom_settings.node_cr = 2;
-            #else
-                meshcom_settings.node_bw = 250.0;
-                meshcom_settings.node_cr = 6;
-            #endif
-
-            meshcom_settings.node_sf = LORA_SF;
-
-            meshcom_settings.node_track_freq = LORA_APRS_FREQUENCY;
-
-            meshcom_settings.node_preamplebits = 8;
-
-            break;
-
-        case 9:  // UK8 ... 
-            
-            #if defined(BOARD_RAK4630) || defined(USE_HELTEC_T114) || defined(BOARD_T_ECHO)
-                meshcom_settings.node_freq = 439912500;
-                meshcom_settings.node_bw = 0;
-                meshcom_settings.node_cr = 1;
-            #else
-                meshcom_settings.node_freq = 439.9125;
-                meshcom_settings.node_bw = 125.0;
-                meshcom_settings.node_cr = 6;
-            #endif
-
-            meshcom_settings.node_sf = 10;
-
-            meshcom_settings.node_track_freq = LORA_APRS_FREQUENCY;
-            
-            meshcom_settings.node_preamplebits = 8;
-
-            break;
-
-        case 10:  // US ... 
-            #if defined(BOARD_RAK4630) || defined(USE_HELTEC_T114) || defined(BOARD_T_ECHO)
-                meshcom_settings.node_freq = 433175000;
-                meshcom_settings.node_bw = 1;
-                meshcom_settings.node_cr = 2;
-            #else
-                meshcom_settings.node_freq = 433.175;
-                meshcom_settings.node_bw = 250.0;
-                meshcom_settings.node_cr = 6;
-            #endif
-
-            meshcom_settings.node_sf = 11;
-
-            meshcom_settings.node_track_freq = LORA_APRS_FREQUENCY;
-            
-            meshcom_settings.node_preamplebits = 8;
-
-            break;
-
-        case 11:  // VR2 ... 
-            #if defined(BOARD_RAK4630) || defined(USE_HELTEC_T114) || defined(BOARD_T_ECHO)
-                meshcom_settings.node_freq = 435775000;
-                meshcom_settings.node_bw = 1;
-                meshcom_settings.node_cr = 2;
-            #else
-                meshcom_settings.node_freq = 435.775;
-                meshcom_settings.node_bw = 250.0;
-                meshcom_settings.node_cr = 6;
-            #endif
-
-            meshcom_settings.node_sf = 11;
-
-            meshcom_settings.node_track_freq = LORA_APRS_FREQUENCY;
-            
-            meshcom_settings.node_preamplebits = 8;
-
-            break;
-
-        case 12:  // 435 ... 
-            #if defined(BOARD_RAK4630) || defined(USE_HELTEC_T114) || defined(BOARD_T_ECHO)
-                meshcom_settings.node_freq = 435750000;
-                meshcom_settings.node_bw = 1;
-                meshcom_settings.node_cr = 2;
-            #else
-                meshcom_settings.node_freq = 435.750;
-                meshcom_settings.node_bw = 250.0;
-                meshcom_settings.node_cr = 6;
-            #endif
-            meshcom_settings.node_sf = 11;
-
-            meshcom_settings.node_track_freq = LORA_APRS_FREQUENCY;
-            
-            meshcom_settings.node_preamplebits = 8;
-            break;
-        case 13:  // 436 ... 
-            #if defined(BOARD_RAK4630) || defined(USE_HELTEC_T114) || defined(BOARD_T_ECHO)
-                meshcom_settings.node_freq = 436250000;
-                meshcom_settings.node_bw = 1;
-                meshcom_settings.node_cr = 2;
-            #else
-                meshcom_settings.node_freq = 436.250;
-                meshcom_settings.node_bw = 250.0;
-                meshcom_settings.node_cr = 6;
-            #endif
-            meshcom_settings.node_sf = 11;
-
-            meshcom_settings.node_track_freq = LORA_APRS_FREQUENCY;
-            
-            meshcom_settings.node_preamplebits = 8;
-            break;
-        case 14:  // 442 ... 
-            #if defined(BOARD_RAK4630) || defined(USE_HELTEC_T114) || defined(BOARD_T_ECHO)
-                meshcom_settings.node_freq = 442000000;
-                meshcom_settings.node_bw = 1;
-                meshcom_settings.node_cr = 2;
-            #else
-                meshcom_settings.node_freq = 442.000;
-                meshcom_settings.node_bw = 250.0;
-                meshcom_settings.node_cr = 6;
-            #endif
-            meshcom_settings.node_sf = 11;
-
-            meshcom_settings.node_track_freq = LORA_APRS_FREQUENCY;
-            
-            meshcom_settings.node_preamplebits = 8;
-            break;
-
-        default:    // EU
-            meshcom_settings.node_freq = RF_FREQUENCY;
-
-            #if defined(BOARD_RAK4630) || defined(USE_HELTEC_T114) || defined(BOARD_T_ECHO)
-                meshcom_settings.node_bw = 1;
-                meshcom_settings.node_cr = 2;
-            #else
-                meshcom_settings.node_bw = 250.0;
-                meshcom_settings.node_cr = 6;
-            #endif
-
-            meshcom_settings.node_sf = LORA_SF;
-
-            meshcom_settings.node_track_freq = LORA_APRS_FREQUENCY;
-            
-            meshcom_settings.node_preamplebits = LORA_PREAMBLE_LENGTH;
-
-            break;
+        meshcom_settings.node_freq = p.freq;
+        meshcom_settings.node_bw = p.bw;
+        meshcom_settings.node_sf = p.sf;
+        meshcom_settings.node_cr = p.cr;
+        meshcom_settings.node_track_freq = p.track_freq;
+        meshcom_settings.node_preamplebits = p.preamble;
+    }
+    else
+    {
+        // Country 7 (MAN, manual) is the one code that is not a table entry:
+        // it validates what the user already set rather than assigning
+        // literals, so it cannot move into the pure countryProfile().
+        // RF-03: this block validates what the user set by hand, and it
+        // used to compare the stored values against literals written in
+        // ESP32 units -- kHz for bw, a 4/N denominator for cr, MHz for
+        // the frequency window. On the SX126x path those fields hold an
+        // index, an index and Hz, so none of the comparisons could ever
+        // match: every --setcountry 7 there forced freq, bw and cr back
+        // to the defaults and kept only sf. The one case whose whole
+        // purpose is to preserve manual settings preserved nothing.
+        //
+        // Normalize first, decide in one unit, write back in the
+        // platform's unit. getBW()/getCR()/getFreq() already return kHz,
+        // 4/N and MHz on both platforms.
+        const bool indexed = radioUnitsIndexed();
+
+        // bandwith
+        float bw_khz = getBW();
+
+        if(bw_khz != 125 && bw_khz != 250)
+            bw_khz = radioBwStoredToKhz(LORA_BANDWIDTH, indexed);
+
+        meshcom_settings.node_bw = radioBwKhzToStored(bw_khz, indexed);
+
+        // frequency
+        float freq_mhz = getFreq();
+
+        // RF-04: this used to be /100.0, which for 250 kHz yields a 1.25 MHz
+        // guard band -- half the bandwidth is 0.125 MHz, so /100.0 was a
+        // factor of ten too wide. /1000.0 converts kHz to MHz correctly:
+        // the 70cm window widens from 431.25..437.75 to 430.125..438.875,
+        // and the SRD860 window (869.4..869.65, itself only one 250 kHz
+        // channel wide) narrows to its physically correct single centre
+        // frequency, 869.525. This widens what --setcountry 7 accepts on
+        // both platforms; see command_functions.cpp's --txfreq site for the
+        // matching fix.
+        dec_bandwith = (bw_khz/2.0)/1000.0;
+
+        if(!((freq_mhz >= (430.0 + dec_bandwith) && freq_mhz <= (439.000 - dec_bandwith)) || (freq_mhz >= (869.4 + dec_bandwith) && freq_mhz <= (869.65 - dec_bandwith))))
+            freq_mhz = radioFreqStoredToMhz(RF_FREQUENCY, indexed);
+
+        meshcom_settings.node_freq = radioFreqMhzToStored(freq_mhz, indexed);
+
+        // set spreading factor
+        int sf = getSF();
+
+        if(sf < 6 || sf > 12)
+            sf = LORA_SF;
+
+        meshcom_settings.node_sf = sf;
+
+        // set coding rate
+        int cr_denom = getCR();
+
+        if(cr_denom < 5 || cr_denom > 8)
+            cr_denom = radioCrStoredToDenom(LORA_CR, indexed);
+
+        meshcom_settings.node_cr = radioCrDenomToStored(cr_denom, indexed);
+
+        meshcom_settings.node_track_freq = LORA_APRS_FREQUENCY;
+
+        meshcom_settings.node_preamplebits = LORA_PREAMBLE_LENGTH;
     }
 
     save_settings();
@@ -554,7 +362,18 @@ bool lora_setchip_meshcom()
     int rf_cr = meshcom_settings.node_cr;
     uint16_t rf_preamble_length = meshcom_settings.node_preamplebits;
     bool rf_crc = true;
+    #if defined(EXTERNAL_RADIO)
+    // External radio: the bridge owns the RF chip. Accept the normal MeshCom
+    // settings WITHOUT touching local RadioLib, then re-sync the bridge. The
+    // bridge validates and applies the new normalized config; readiness is gated
+    // by the exact CONFIG_RESULT echo inside the transport, never claimed here.
+    (void)rf_freq; (void)rf_bw; (void)rf_sf; (void)rf_cr;
+    (void)rf_preamble_length; (void)rf_crc;
+    externalRadioConfigChanged();
+    return true;
+    #else
     return lora_setchip_new(rf_freq, rf_bw, rf_sf, rf_cr, SYNC_WORD_SX127x, rf_preamble_length, rf_crc);
+    #endif
 #endif
 
     return true;
@@ -575,7 +394,7 @@ bool lora_setchip_aprs()
     // not used because APRS using radioInit SYNCWORD ... Radio.SetCustomSyncWord(0x242b);
 
     if(bLORADEBUG)
-        Serial.printf("[LoRa]...RF_FREQUENCY: %.4f kHz\n", LORA_APRS_FREQUENCY/1000000.);
+        Serial.printf("[LoRa]...RF_FREQUENCY: %.4f kHz\n", meshcom_settings.node_track_freq/1000000.);
 
     //  Set the LoRa Frequency
     Radio.SetChannel((uint32_t)LORA_APRS_FREQUENCY);
@@ -647,7 +466,7 @@ bool lora_setchip_aprs()
 
 #else
     // Set LoRaAPRS parameter
-    float rf_freq = LORA_APRS_FREQUENCY;
+    float rf_freq = meshcom_settings.node_track_freq;
     float rf_bw = 125.0;
     int rf_sf = 12;
     int rf_cr = 5;
@@ -662,6 +481,13 @@ bool lora_setchip_aprs()
         rf_cr = 6;
     }
 
+    // "PL" LoRa_APRS
+    if(meshcom_settings.node_country == 15)
+    {
+        rf_sf = 9;
+        rf_cr = 7;
+    }
+
     return lora_setchip_new(rf_freq, rf_bw, rf_sf, rf_cr, 0x12, rf_preamble_length, rf_crc);
 #endif
 
@@ -670,6 +496,17 @@ bool lora_setchip_aprs()
 
 bool lora_setchip_new(float rf_freq, float rf_bw, int rf_sf, int rf_cr, int rf_syncword, uint16_t rf_preamble_length, bool rf_crc)
 {
+    // Only the ESP32/RadioLib branch below actually uses these — on every other
+    // platform (e.g. nRF52, which configures its SX126x driver elsewhere) this
+    // function compiles down to a no-op, leaving all seven parameters unused.
+    (void)rf_freq; (void)rf_bw; (void)rf_sf; (void)rf_cr;
+    (void)rf_syncword; (void)rf_preamble_length; (void)rf_crc;
+
+#if defined(EXTERNAL_RADIO)
+    // External radio mode never drives the local RF chip. Accept as a no-op so any
+    // residual caller cannot touch RadioLib hardware.
+    return true;
+#endif
 
 #if defined(BOARD_T5_EPAPER)
 //extra source

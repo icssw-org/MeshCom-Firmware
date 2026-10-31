@@ -3,9 +3,13 @@ This file contains all web-based setup functions
 */
 #include "web_setup.h"
 #include <command_functions.h>
+#include <regex_functions.h>
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
-#include <string> 
+#if defined(ENABLE_MSGSTORE)
+#include <msgstore_api.h> // stage 3 store node: store/storecall/storetime/storeslots/storenotice setparam mapping
+#endif
+#include <string>
 
 
 /**
@@ -58,7 +62,15 @@ void webSetup_setParam(setupStruct *setupData){
     if(setupData->paramName.equals("setcall")) {        
         snprintf(message_text, sizeof(message_text), "--setcall %s", setupData->paramValue.c_str());                   // set command string
         commandAction(message_text, bPhoneReady);                                                                      // try to execute the command
-        setupData->returnCode = strcmp(meshcom_settings.node_call, setupData->paramValue.c_str())==0?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;    //check if new parameter was accepted, return with corresponding code
+        // --setcall speichert das Rufzeichen in Grossbuchstaben und mit
+        // kanonisch geschriebener SSID. Der Vergleich muss deshalb gegen dieselbe Form
+        // laufen wie die, die der Knoten ablegt -- sonst meldet die GUI
+        // "Value could not be set.", obwohl das Rufzeichen gesetzt wurde.
+        String sWanted = setupData->paramValue;
+        sWanted.trim();
+        sWanted.toUpperCase();
+        normalizeOwnCall(sWanted);
+        setupData->returnCode = strcmp(meshcom_settings.node_call, sWanted.c_str())==0?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;    //check if new parameter was accepted, return with corresponding code
         setupData->returnValue = meshcom_settings.node_call;                                                           // send back the current used value
         return;
     } else
@@ -71,7 +83,8 @@ void webSetup_setParam(setupStruct *setupData){
         return;
     } else
 
-    if(setupData->paramName.equals("onewiregpio")) {        
+    #ifdef OneWire_GPIO
+    if(setupData->paramName.equals("onewiregpio")) {
         snprintf(message_text, sizeof(message_text), "--onewire gpio %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (meshcom_settings.node_owgpio == setupData->paramValue.toInt())?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
@@ -79,21 +92,24 @@ void webSetup_setParam(setupStruct *setupData){
         return;
     } else
 
-    if(setupData->paramName.equals("onewire")) {        
+    if(setupData->paramName.equals("onewire")) {
         snprintf(message_text, sizeof(message_text), "--onewire %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (bONEWIRE == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = bONEWIRE?"on":"off";
         return;
     } else
+    #endif
 
-    if(setupData->paramName.equals("buttongpio")) {        
+    #ifndef BOARD_T_DECK_PRO
+    if(setupData->paramName.equals("buttongpio")) {
         snprintf(message_text, sizeof(message_text), "--button gpio %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (meshcom_settings.node_button_pin == setupData->paramValue.toInt())?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = String(meshcom_settings.node_button_pin);
         return;
     } else
+    #endif
 
     if(setupData->paramName.equals("button")) {        
         snprintf(message_text, sizeof(message_text), "--button %s", setupData->paramValue.c_str());
@@ -118,7 +134,31 @@ void webSetup_setParam(setupStruct *setupData){
         setupData->returnValue = String(meshcom_settings.node_power);
         return;
     } else
-    
+
+    // Issue #1183: Ethernet MTU of the RAK W5100S web server; --ethmtu rejects
+    // out-of-range input, so returnCode FAIL tells the page the value was refused.
+    // RAK only, like the --ethmtu rung it calls.
+    #if defined(BOARD_RAK4630)
+    if(setupData->paramName.equals("ethmtu")) {
+        snprintf(message_text, sizeof(message_text), "--ethmtu %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = (meshcom_settings.node_ethmtu == setupData->paramValue.toInt())?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = String(meshcom_settings.node_ethmtu);
+        return;
+    } else
+    #endif
+
+    // CS-02: Hop-Limit fuer Textnachrichten. Wie jeder andere Parameter hier
+    // ueber commandAction(), damit GUI und serielle Konsole nicht auseinander
+    // laufen (HL-01/HL-03).
+    if(setupData->paramName.equals("maxhop")) {
+        snprintf(message_text, sizeof(message_text), "--maxhop %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = (meshcom_settings.max_hop_text == setupData->paramValue.toInt())?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = String(meshcom_settings.max_hop_text);
+        return;
+    } else
+
     if(setupData->paramName.equals("utcoffset")) {
         snprintf(message_text, sizeof(message_text), "--utcoff %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
@@ -143,24 +183,10 @@ void webSetup_setParam(setupStruct *setupData){
         return;
     } else
 
-    if(setupData->paramName.equals("small")) {
-        snprintf(message_text, sizeof(message_text), "--small %s", setupData->paramValue.c_str());
-        commandAction(message_text, bPhoneReady);
-        setupData->returnCode = (bSMALLDISPLAY == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
-        setupData->returnValue = bSMALLDISPLAY?"on":"off";
-        return;
-    } else
-
     if(setupData->paramName.equals("volt")) {
-        if(setupData->paramValue.equals("on")){
-            snprintf(message_text, sizeof(message_text), "--volt"); //, setupData->paramValue.c_str());
-            commandAction(message_text, bPhoneReady);
-            setupData->returnCode = (bDisplayVolt == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
-        } else {
-            snprintf(message_text, sizeof(message_text), "--proz"); //, setupData->paramValue.c_str());
-            commandAction(message_text, bPhoneReady);
-            setupData->returnCode = (bDisplayVolt == !(setupData->paramValue.compareTo("off")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
-        }
+        snprintf(message_text, sizeof(message_text), "--volt %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = (bDisplayVolt == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = bDisplayVolt?"on":"off";
         return;
     } else
@@ -192,11 +218,11 @@ void webSetup_setParam(setupStruct *setupData){
     if(setupData->paramName.equals("setlat")) {
         snprintf(message_text, sizeof(message_text), "--setlat %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
-        #ifdef ESP32
-        setupData->returnCode = (fabs(meshcom_settings.node_lat) == fabs(setupData->paramValue.toDouble()))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
-        #else
-        setupData->returnCode = (meshcom_settings.node_lat == setupData->paramValue.toFloat())?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
-        #endif
+        // node_lat ist double, der nRF52-Core hat kein String::toDouble(): ein
+        // float-Vergleich scheitert fuer fast jede Koordinate (49.997 != 49.9970016f).
+        // atof() liefert auf beiden Cores double; fabs(), weil --setlat negative
+        // Werte als Betrag plus 'S'/'W' ablegt.
+        setupData->returnCode = (fabs(meshcom_settings.node_lat - fabs(atof(setupData->paramValue.c_str()))) < 1e-7)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = String(meshcom_settings.node_lat,6);
         return;
     } else
@@ -204,11 +230,11 @@ void webSetup_setParam(setupStruct *setupData){
     if(setupData->paramName.equals("setlon")) {
         snprintf(message_text, sizeof(message_text), "--setlon %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
-        #ifdef ESP32
-        setupData->returnCode = (fabs(meshcom_settings.node_lon) == fabs(setupData->paramValue.toDouble()))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
-        #else
-        setupData->returnCode = (meshcom_settings.node_lon == setupData->paramValue.toFloat())?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
-        #endif
+        // node_lon ist double, der nRF52-Core hat kein String::toDouble(): ein
+        // float-Vergleich scheitert fuer fast jede Koordinate (49.997 != 49.9970016f).
+        // atof() liefert auf beiden Cores double; fabs(), weil --setlon negative
+        // Werte als Betrag plus 'S'/'W' ablegt.
+        setupData->returnCode = (fabs(meshcom_settings.node_lon - fabs(atof(setupData->paramValue.c_str()))) < 1e-7)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = String(meshcom_settings.node_lon,6);
         return;
     } else
@@ -221,6 +247,7 @@ void webSetup_setParam(setupStruct *setupData){
         return;
     } else
 
+    #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
     if(setupData->paramName.equals("gps")) {
         snprintf(message_text, sizeof(message_text), "--gps %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
@@ -228,6 +255,7 @@ void webSetup_setParam(setupStruct *setupData){
         setupData->returnValue = bGPSON?"on":"off";
         return;
     } else
+    #endif
 
     if(setupData->paramName.equals("track")) {
         snprintf(message_text, sizeof(message_text), "--track %s", setupData->paramValue.c_str());
@@ -269,7 +297,8 @@ void webSetup_setParam(setupStruct *setupData){
         return;
     } else
 
-    if(setupData->paramName.equals("angpio")) {        
+    #if defined(ANALOG_PIN)
+    if(setupData->paramName.equals("angpio")) {
         snprintf(message_text, sizeof(message_text), "--analog gpio %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (meshcom_settings.node_analog_pin == setupData->paramValue.toInt())?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
@@ -277,7 +306,7 @@ void webSetup_setParam(setupStruct *setupData){
         return;
     } else
 
-    if(setupData->paramName.equals("afactor")) {        
+    if(setupData->paramName.equals("afactor")) {
         snprintf(message_text, sizeof(message_text), "--analog factor %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (fabs(meshcom_settings.node_analog_faktor) == fabs(setupData->paramValue.toFloat()))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
@@ -285,7 +314,7 @@ void webSetup_setParam(setupStruct *setupData){
         return;
     } else
 
-    if(setupData->paramName.equals("aslope")) {        
+    if(setupData->paramName.equals("aslope")) {
         snprintf(message_text, sizeof(message_text), "--analog slope %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (fabs(meshcom_settings.node_analog_slope) == fabs(setupData->paramValue.toFloat()))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
@@ -293,7 +322,7 @@ void webSetup_setParam(setupStruct *setupData){
         return;
     } else
 
-    if(setupData->paramName.equals("aoffset")) {        
+    if(setupData->paramName.equals("aoffset")) {
         snprintf(message_text, sizeof(message_text), "--analog offset %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (fabs(meshcom_settings.node_analog_offset) == fabs(setupData->paramValue.toFloat()))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
@@ -301,15 +330,17 @@ void webSetup_setParam(setupStruct *setupData){
         return;
     } else
 
-    if(setupData->paramName.equals("analogcheck")) {        
+    if(setupData->paramName.equals("analogcheck")) {
         snprintf(message_text, sizeof(message_text), "--analog check %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (bAnalogCheck == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = bAnalogCheck?"on":"off";
         return;
     } else
+    #endif
 
-    if(setupData->paramName.equals("bmp")) {        
+    #if defined(ENABLE_BMX280)
+    if(setupData->paramName.equals("bmp")) {
         snprintf(message_text, sizeof(message_text), "--bmp %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (bBMPON == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
@@ -317,7 +348,7 @@ void webSetup_setParam(setupStruct *setupData){
         return;
     } else
 
-    if(setupData->paramName.equals("bme")) {        
+    if(setupData->paramName.equals("bme")) {
         snprintf(message_text, sizeof(message_text), "--bme %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (bBMEON == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
@@ -325,7 +356,7 @@ void webSetup_setParam(setupStruct *setupData){
         return;
     } else
 
-    if(setupData->paramName.equals("680")) {        
+    if(setupData->paramName.equals("680")) {
         snprintf(message_text, sizeof(message_text), "--680 %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (bBME680ON == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
@@ -333,37 +364,44 @@ void webSetup_setParam(setupStruct *setupData){
         return;
     } else
 
-    if(setupData->paramName.equals("811")) {        
+    if(setupData->paramName.equals("811")) {
         snprintf(message_text, sizeof(message_text), "--811 %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (bMCU811ON == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = bMCU811ON?"on":"off";
         return;
     } else
+    #endif
 
-    if(setupData->paramName.equals("ina226")) {        
+    #if defined(ENABLE_INA226)
+    if(setupData->paramName.equals("ina226")) {
         snprintf(message_text, sizeof(message_text), "--ina226 %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (bINA226ON == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = bINA226ON?"on":"off";
         return;
     } else
+    #endif
 
-    if(setupData->paramName.equals("aht20")) {        
+    #if defined(ENABLE_AHT20)
+    if(setupData->paramName.equals("aht20")) {
         snprintf(message_text, sizeof(message_text), "--aht20 %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (bAHT20ON == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = bAHT20ON?"on":"off";
         return;
     } else
+    #endif
 
-    if(setupData->paramName.equals("sht21")) {        
+    #if defined(ENABLE_SHT21)
+    if(setupData->paramName.equals("sht21")) {
         snprintf(message_text, sizeof(message_text), "--sht21 %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (bSHT21ON == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = bSHT21ON?"on":"off";
         return;
     } else
+    #endif
 
     #if defined(ENABLE_SOFTSER)
     if(setupData->paramName.equals("softser")) {        
@@ -391,31 +429,88 @@ void webSetup_setParam(setupStruct *setupData){
         setupData->returnCode = (bNoMSGtoALL == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = bNoMSGtoALL?"on":"off";
         return;
-    } else 
+    } else
+
+    #if defined(ENABLE_MSGSTORE)
+    // Stage 3 store node (docs/dm-stage3-wave-plan-20260914.md): five commands owned by sibling
+    // C (command_functions.cpp), reached from the mailbox setup card the same way every other
+    // setting here reaches its command -- through commandAction(), never a direct setter, so the
+    // web GUI and the serial console can never drift apart (same discipline as maxhop above).
+    if(setupData->paramName.equals("store")) {
+        snprintf(message_text, sizeof(message_text), "--store %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = (strcmp(msgstoreModeName(msgstoreMode()), setupData->paramValue.c_str())==0)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = msgstoreModeName(msgstoreMode());
+        return;
+    } else
+
+    if(setupData->paramName.equals("storecall")) {
+        snprintf(message_text, sizeof(message_text), "--storecall %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = (strcmp(msgstoreListCsv(), setupData->paramValue.c_str())==0)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = msgstoreListCsv();
+        return;
+    } else
+
+    if(setupData->paramName.equals("storetime")) {
+        snprintf(message_text, sizeof(message_text), "--storetime %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = ((int)msgstoreHoldHours() == setupData->paramValue.toInt())?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = String(msgstoreHoldHours());
+        return;
+    } else
+
+    if(setupData->paramName.equals("storeslots")) {
+        snprintf(message_text, sizeof(message_text), "--storeslots %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = ((int)msgstoreSlots() == setupData->paramValue.toInt())?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = String(msgstoreSlots());
+        return;
+    } else
+
+    if(setupData->paramName.equals("storenotice")) {
+        snprintf(message_text, sizeof(message_text), "--storenotice %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = (msgstoreNotice() == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = msgstoreNotice()?"on":"off";
+        return;
+    } else
+    #endif
 
     if(setupData->paramName.equals("sendpos")) {
-        snprintf(message_text, sizeof(message_text), "--nomsgall %s", setupData->paramValue.c_str());
-        commandAction(message_text, bPhoneReady);
-        setupData->returnCode = (bNoMSGtoALL == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
-        setupData->returnValue = bNoMSGtoALL?"on":"off";
+        // WEB-04: this used to be a copy-paste of the nomsgall block above it
+        // and toggled bNoMSGtoALL instead of sending a position. sendpos is
+        // a one-shot action, not a settable parameter -- fire it the same
+        // way webFunctionCall()'s "sendpos" case does for the /callfunction/
+        // endpoint the web UI's "Send Position" button already uses
+        // (web_nodefunctioncalls.cpp), and report success once it has run.
+        if(bDisplayTrack) {
+            commandAction((char*)"--sendtrack", bPhoneReady);
+        } else {
+            commandAction((char*)"--sendpos", bPhoneReady);
+        }
+        setupData->returnCode = WS_RETURNCODE_OKAY;
+        setupData->returnValue = "sent";
         return;
-    } else 
+    } else
 
+    #ifndef BOARD_RAK4630
     if(setupData->paramName.equals("setssid")) {
         snprintf(message_text, sizeof(message_text), "--setssid %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = strcmp(meshcom_settings.node_ssid, setupData->paramValue.c_str())==0?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;    //check if new parametr was accepted, return with corresponding code
-        setupData->returnValue = meshcom_settings.node_ssid;    
+        setupData->returnValue = meshcom_settings.node_ssid;
         return;
-    } else 
+    } else
 
     if(setupData->paramName.equals("setpwd")) {
         snprintf(message_text, sizeof(message_text), "--setpwd %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = strcmp(meshcom_settings.node_pwd, setupData->paramValue.c_str())==0?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;    //check if new parametr was accepted, return with corresponding code
-        setupData->returnValue = meshcom_settings.node_pwd;    
+        setupData->returnValue = meshcom_settings.node_pwd;
         return;
-    } else 
+    } else
+    #endif
 
     if(setupData->paramName.equals("setownip")) {
         snprintf(message_text, sizeof(message_text), "--setownip %s", setupData->paramValue.c_str());
@@ -473,6 +568,7 @@ void webSetup_setParam(setupStruct *setupData){
         return;
     } else
 
+    #ifndef DISABLE_NET_CONSOLE
     if(setupData->paramName.equals("netconsole")) {
         snprintf(message_text, sizeof(message_text), "--netconsole %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
@@ -480,6 +576,41 @@ void webSetup_setParam(setupStruct *setupData){
         setupData->returnValue = bNETCONSOLE?"on":"off";
         return;
     } else
+    #endif
+
+    #if defined(ESP32) && !defined(DISABLE_KISS_TCP)
+    if(setupData->paramName.equals("kiss")) {
+        snprintf(message_text, sizeof(message_text), "--kiss %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = (bKISS == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = bKISS?"on":"off";
+        return;
+    } else
+
+    if(setupData->paramName.equals("kisstx")) {
+        snprintf(message_text, sizeof(message_text), "--kiss tx %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = (bKISSTX == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = bKISSTX?"on":"off";
+        return;
+    } else
+
+    if(setupData->paramName.equals("kissmeta")) {
+        snprintf(message_text, sizeof(message_text), "--kiss meta %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = (bKISSMETA == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = bKISSMETA?"on":"off";
+        return;
+    } else
+
+    if(setupData->paramName.equals("kissauth")) {
+        snprintf(message_text, sizeof(message_text), "--kiss auth %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = (bKISSAUTH == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = bKISSAUTH?"on":"off";
+        return;
+    } else
+    #endif
 
     /// ###################################### MCPIO ######################################
     if(setupData->paramName.substring(0,5).equals("mcpio")) {
@@ -496,7 +627,11 @@ void webSetup_setParam(setupStruct *setupData){
         commandAction(message_text, bPhoneReady);
         
         //MCP Module has 16 IO Ports named A0...7 and B0...7 ... but internally they are 0....15
-        uint8_t t_io = (uint8_t)port.charAt(1) - 48;            //ASCII '0' is numarically 48 
+        if((port.charAt(0)!='A' && port.charAt(0)!='B') || port.charAt(1)<'0' || port.charAt(1)>'7') {
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+            return;
+        }
+        uint8_t t_io = (uint8_t)port.charAt(1) - 48;            //ASCII '0' is numarically 48
         if(port.charAt(0)=='B') t_io+=8;
 
         uint16_t bitmask = 1 << t_io;
@@ -523,7 +658,11 @@ void webSetup_setParam(setupStruct *setupData){
         commandAction(message_text, bPhoneReady);
         
         //MCP Module has 16 IO Ports named A0...7 and B0...7 ... but internally they are 0....15
-        uint8_t t_io = (uint8_t)port.charAt(1) - 48;            //ASCII '0' is numarically 48 
+        if((port.charAt(0)!='A' && port.charAt(0)!='B') || port.charAt(1)<'0' || port.charAt(1)>'7') {
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+            return;
+        }
+        uint8_t t_io = (uint8_t)port.charAt(1) - 48;            //ASCII '0' is numarically 48
         if(port.charAt(0)=='B') t_io+=8;
 
         uint16_t bitmask = 1 << t_io;
@@ -546,6 +685,10 @@ void webSetup_setParam(setupStruct *setupData){
         }
 
         //MCP Module has 16 IO Ports named A0...7 and B0...7 ... but internally they are 0....15
+        if((port.charAt(0)!='A' && port.charAt(0)!='B') || port.charAt(1)<'0' || port.charAt(1)>'7') {
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+            return;
+        }
         uint8_t t_io = (uint8_t)port.charAt(1) - 48;            //ASCII '0' is numarically 48
         if(port.charAt(0)=='B') t_io+=8;
 
@@ -576,31 +719,27 @@ void webSetup_setParam(setupStruct *setupData){
     /// ###################################### Indoor Temperature Offset ######################################
     if(setupData->paramName.equals("tempoffsetindoor")) {
         float offset = 0.0;
-        if(sscanf(setupData->paramValue.c_str(), "%f", &offset) == 1) {     //was there exactly ONE float value in this string?
-            meshcom_settings.node_tempi_off = offset;
-            setupData->returnCode = WS_RETURNCODE_OKAY;
-            setupData->returnValue = setupData->paramValue;
-
-            save_settings();
-        } else {
-            setupData->returnCode = WS_RETURNCODE_FAIL;
-            setupData->returnValue = String(meshcom_settings.node_tempi_off);
+        bool bOneFloat = (sscanf(setupData->paramValue.c_str(), "%f", &offset) == 1);   //was there exactly ONE float value in this string?
+        if(bOneFloat) {
+            // same rung as the console: the -50..50 range check and save_settings() live there
+            snprintf(message_text, sizeof(message_text), "--tempoff in %s", setupData->paramValue.c_str());
+            commandAction(message_text, bPhoneReady);
         }
+        setupData->returnCode = (bOneFloat && fabs(meshcom_settings.node_tempi_off - offset) < 0.001f) ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
+        setupData->returnValue = String(meshcom_settings.node_tempi_off);
         return;
     } else
     /// ###################################### Outdoor Temperature Offset ######################################
     if(setupData->paramName.equals("tempoffsetoutdoor")) {
         float offset = 0.0;
-        if(sscanf(setupData->paramValue.c_str(), "%f", &offset) == 1) {     //was there exactly ONE float value in this string?
-            meshcom_settings.node_tempo_off = offset;
-            setupData->returnCode = WS_RETURNCODE_OKAY;
-            setupData->returnValue = setupData->paramValue;
-
-            save_settings();
-        } else {
-            setupData->returnCode = WS_RETURNCODE_FAIL;
-            setupData->returnValue = String(meshcom_settings.node_tempo_off);
+        bool bOneFloat = (sscanf(setupData->paramValue.c_str(), "%f", &offset) == 1);   //was there exactly ONE float value in this string?
+        if(bOneFloat) {
+            // same rung as the console: the -50..50 range check and save_settings() live there
+            snprintf(message_text, sizeof(message_text), "--tempoff out %s", setupData->paramValue.c_str());
+            commandAction(message_text, bPhoneReady);
         }
+        setupData->returnCode = (bOneFloat && fabs(meshcom_settings.node_tempo_off - offset) < 0.001f) ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
+        setupData->returnValue = String(meshcom_settings.node_tempo_off);
         return;
     } 
 
@@ -665,7 +804,17 @@ void webSetup_getParam(setupStruct *setupData){
         setupData->returnValue = String(meshcom_settings.node_power);
         return;
     } else
-    
+
+    if(setupData->paramName.equals("ethmtu")) {
+        setupData->returnValue = String(meshcom_settings.node_ethmtu);
+        return;
+    } else
+
+    if(setupData->paramName.equals("maxhop")) {     // CS-02
+        setupData->returnValue = String(meshcom_settings.max_hop_text);
+        return;
+    } else
+
     if(setupData->paramName.equals("utcoffset")) {
         setupData->returnValue = String(meshcom_settings.node_utcoff, 1);
         return;
@@ -828,7 +977,34 @@ void webSetup_getParam(setupStruct *setupData){
     if(setupData->paramName.equals("nomsgall")) {
         setupData->returnValue = bNoMSGtoALL?"on":"off";
         return;
-    } else 
+    } else
+
+    #if defined(ENABLE_MSGSTORE)
+    if(setupData->paramName.equals("store")) {
+        setupData->returnValue = msgstoreModeName(msgstoreMode());
+        return;
+    } else
+
+    if(setupData->paramName.equals("storecall")) {
+        setupData->returnValue = msgstoreListCsv();
+        return;
+    } else
+
+    if(setupData->paramName.equals("storetime")) {
+        setupData->returnValue = String(msgstoreHoldHours());
+        return;
+    } else
+
+    if(setupData->paramName.equals("storeslots")) {
+        setupData->returnValue = String(msgstoreSlots());
+        return;
+    } else
+
+    if(setupData->paramName.equals("storenotice")) {
+        setupData->returnValue = msgstoreNotice()?"on":"off";
+        return;
+    } else
+    #endif
 
     if(setupData->paramName.equals("setssid")) {
         setupData->returnValue = String(meshcom_settings.node_ssid);    
@@ -879,6 +1055,28 @@ void webSetup_getParam(setupStruct *setupData){
         setupData->returnValue = bNETCONSOLE?"on":"off";
         return;
     }
+
+    #if defined(ESP32) && !defined(DISABLE_KISS_TCP)
+    if(setupData->paramName.equals("kiss")) {
+        setupData->returnValue = bKISS?"on":"off";
+        return;
+    }
+
+    if(setupData->paramName.equals("kisstx")) {
+        setupData->returnValue = bKISSTX?"on":"off";
+        return;
+    }
+
+    if(setupData->paramName.equals("kissmeta")) {
+        setupData->returnValue = bKISSMETA?"on":"off";
+        return;
+    }
+
+    if(setupData->paramName.equals("kissauth")) {
+        setupData->returnValue = bKISSAUTH?"on":"off";
+        return;
+    }
+    #endif
 
     if(setupData->paramName.equals("tempoffsetindoor")) {
         setupData->returnValue = String(meshcom_settings.node_tempi_off);    

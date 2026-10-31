@@ -1,6 +1,9 @@
+#include "ble_phone_frame.h"
+#include "ble_phone_drain.h"
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
 #include <phone_commands.h>
+#include <regex_functions.h>
 #include <debugconf.h>
 #include <configuration.h>
 #include <batt_functions.h>
@@ -10,6 +13,7 @@
 #include <time_functions.h>
 #if defined(ESP32) || defined(ESP8266)
 #include "mbedtls/sha256.h"
+#include "loop_breadcrumb.h"   // INS-05: loopCrumbClear() before the deliberate reboot
 #else
 #include "Adafruit_nRFCrypto.h"
 #endif
@@ -33,7 +37,15 @@ double d_lon = 0.0;
 
 bool ble_busy_flag = false;
 
-void esp32_write_ble(uint8_t confBuff[300], uint8_t conf_len);
+// Platform sinks for the BLE drain (src/ble_phone_drain.h): one notify per
+// call, result SENT / BUSY / DOWN. Defined in esp32_main.cpp / nrf52_ble.cpp.
+#if defined(ESP8266) || defined(ESP32)
+BlePhoneSend esp32_write_ble(const uint8_t *buf, uint16_t len);
+uint16_t esp32_ble_mtu();
+#else
+BlePhoneSend nrf52_write_ble(const uint8_t *buf, uint16_t len);
+uint16_t nrf52_ble_mtu();
+#endif
 
 extern bool g_ble_uart_is_connected;
 extern bool config_to_phone_prepare;
@@ -42,6 +54,59 @@ extern bool conffin_sent;
 extern uint8_t shortVERSION();
 
 
+
+// BLE-N1/N2: retry state per ring, the counters are the global
+// g_blePhoneStats (loop_functions.cpp, shown by --info).
+static BlePhoneDrainState s_phoneDrain = {0, 0, 0};
+static BlePhoneDrainState s_phoneComDrain = {0, 0, 0};
+
+static BlePhoneSend blePhoneSink(void *ctx, const uint8_t *buf, uint16_t len)
+{
+	(void)ctx;
+#if defined(ESP8266) || defined(ESP32)
+	return esp32_write_ble(buf, len);
+#else
+	return nrf52_write_ble(buf, len);
+#endif
+}
+
+static uint16_t blePhoneMtu()
+{
+#if defined(ESP8266) || defined(ESP32)
+	return esp32_ble_mtu();
+#else
+	return nrf52_ble_mtu();
+#endif
+}
+
+// bBLEDEBUG lines for the drain outcomes. Kept under 64 bytes on purpose:
+// Print::printf mallocs above that, and a retry happens exactly when the BLE
+// stack is short of memory (printf-malloc-starves-nimble). The counters in
+// g_blePhoneStats are always on; these lines only tell WHEN.
+static void blePhoneDrainReport(const char *ring, BlePhoneDrain r, const BlePhoneDrainInfo &info)
+{
+	if(!bBLEDEBUG)
+		return;
+
+	switch(r)
+	{
+		case BLE_DRAIN_RETRY:
+			Serial.printf("[BLE ];tx_retry;%lu;%s;try%u;len%u\n", (unsigned long)millis(), ring, (unsigned)info.fails, (unsigned)info.sendlen);
+			break;
+		case BLE_DRAIN_DROPPED:
+			Serial.printf("[BLE ];tx_drop;%lu;%s;len%u;mtu%u\n", (unsigned long)millis(), ring, (unsigned)info.sendlen, (unsigned)info.mtu);
+			break;
+		case BLE_DRAIN_BAD:
+			Serial.printf("[BLE ];tx_bad;%lu;%s\n", (unsigned long)millis(), ring);
+			break;
+		case BLE_DRAIN_SENT:
+			if(info.oversize)
+				Serial.printf("[BLE ];tx_trunc;%lu;len%u;mtu%u\n", (unsigned long)millis(), (unsigned)info.sendlen, (unsigned)info.mtu);
+			break;
+		default:
+			break;
+	}
+}
 
 /**
  * @brief Method to send incoming LoRa messages to BLE connected device
@@ -61,50 +126,32 @@ void sendToPhone()
 
     if(g_ble_uart_is_connected && isPhoneReady == 1)
     {
-		// we need to insert the first byte text msg flag
-		uint8_t toPhoneBuff [MAX_MSG_LEN_PHONE] = {0};
-		// MAXIMUM PACKET Length over BLE is 245 (MTU=247 bytes), two get lost, otherwise we need to split it up!
-		uint8_t blelen = BLEtoPhoneBuff[toPhoneRead][0];
+		// The drain (src/ble_phone_drain.h) peeks the ring cell, frames it
+		// (blePhoneFrame(): text gets the 0x40 tag, 0x44 JSON and 0x91 MH go
+		// through), sends blelen+2 bytes and pops ONLY when the stack took it.
+		// On a busy stack the frame stays and is offered again at the next
+		// window (BLE-N1). MAXIMUM PACKET length over BLE is 244 at MTU 247;
+		// longer frames are counted, not split (BLE-N2).
+		uint8_t toPhoneBuff [MAX_MSG_LEN_PHONE];
+		BlePhoneDrainInfo info;
 
-		//Mheard
-		if(BLEtoPhoneBuff[toPhoneRead][1] == 0x91)
+		BlePhoneDrain r = blePhoneDrainOne(&phoneRing, &s_phoneDrain, &g_blePhoneStats,
+		                                   blePhoneSink, NULL, blePhoneMtu(),
+		                                   toPhoneBuff, sizeof(toPhoneBuff), &info);
+
+		blePhoneDrainReport("msg", r, info);
+
+		if(r == BLE_DRAIN_SENT)
 		{
-			memcpy(toPhoneBuff, BLEtoPhoneBuff[toPhoneRead]+1, blelen-1);
-		}
-		else 
-		// Data Message (JSON)
-		if(BLEtoPhoneBuff[toPhoneRead][1] == 0x44)
-		{		
-			memcpy(toPhoneBuff, BLEtoPhoneBuff[toPhoneRead]+1, blelen);	
-		} 
-		else
-		// Text Message and Position
-		{
-			toPhoneBuff[0] = 0x40;
-			memcpy(toPhoneBuff+1, BLEtoPhoneBuff[toPhoneRead]+1, blelen);
-		}
+			bLED_BLUE = true;
 
-		// send to phone
-		// why do we need to add 2 bytes??
-		bLED_BLUE = true;
-
-		#if defined(ESP8266) || defined(ESP32)
-			blelen=blelen + 2;
-			esp32_write_ble(toPhoneBuff, blelen);
-		#else
-			g_ble_uart.write(toPhoneBuff, blelen + 2);
-		#endif
-
-		toPhoneRead++;
-		if (toPhoneRead >= MAX_RING)
-			toPhoneRead = 0;
-
-		if(bBLEDEBUG)
-		{
-			if(toPhoneBuff[0] == ':' || toPhoneBuff[0] == '!' || toPhoneBuff[0] == '@')
-				Serial.printf("toPhoneWrite:%i toPhoneRead:%i buff:%s lng:%i\n", toPhoneWrite, toPhoneRead, toPhoneBuff+7, blelen);
-			else
-				Serial.printf("toPhoneWrite:%i toPhoneRead:%i buff:%s lng:%i\n", toPhoneWrite, toPhoneRead, toPhoneBuff, blelen);
+			if(bBLEDEBUG)
+			{
+				if(toPhoneBuff[0] == ':' || toPhoneBuff[0] == '!' || toPhoneBuff[0] == '@')
+					Serial.printf("toPhone unread:%u buff:%s lng:%i\n", (unsigned)bf_unread(&phoneRing), toPhoneBuff+7, (int)info.sendlen);
+				else
+					Serial.printf("toPhone unread:%u buff:%s lng:%i\n", (unsigned)bf_unread(&phoneRing), toPhoneBuff, (int)info.sendlen);
+			}
 		}
     }
     
@@ -129,50 +176,28 @@ void sendComToPhone()
 
     if(g_ble_uart_is_connected && isPhoneReady == 1)
     {
-		// we need to insert the first byte text msg flag
-		uint8_t ComToPhoneBuff [MAX_MSG_LEN_PHONE] = {0};
-		// MAXIMUM PACKET Length over BLE is 245 (MTU=247 bytes), two get lost, otherwise we need to split it up!
-		uint8_t blelen = BLEComToPhoneBuff[ComToPhoneRead][0];
+		// Same drain as sendToPhone(), own retry state. The producer clamps
+		// to 245, the ring takes up to 255.
+		uint8_t ComToPhoneBuff [MAX_MSG_LEN_PHONE];
+		BlePhoneDrainInfo info;
 
-		//Mheard
-		if(BLEComToPhoneBuff[ComToPhoneRead][1] == 0x91)
+		BlePhoneDrain r = blePhoneDrainOne(&phoneComRing, &s_phoneComDrain, &g_blePhoneStats,
+		                                   blePhoneSink, NULL, blePhoneMtu(),
+		                                   ComToPhoneBuff, sizeof(ComToPhoneBuff), &info);
+
+		blePhoneDrainReport("com", r, info);
+
+		if(r == BLE_DRAIN_SENT)
 		{
-			memcpy(ComToPhoneBuff, BLEComToPhoneBuff[ComToPhoneRead]+1, blelen-1);
-		} else 
-		// Data Message (JSON)
-		if(BLEComToPhoneBuff[ComToPhoneRead][1] == 0x44)
-		{
-			memcpy(ComToPhoneBuff, BLEComToPhoneBuff[ComToPhoneRead]+1, blelen);
-		} 
-		else
-		// Text Message
-		{
-			ComToPhoneBuff[0] = 0x40;
-			memcpy(ComToPhoneBuff+1, BLEComToPhoneBuff[ComToPhoneRead]+1, blelen-1);
+			bLED_BLUE = true;
 
-		}
-
-		// send to phone
-		// why do we need to add 2 bytes??
-		bLED_BLUE = true;
-		
-		#if defined(ESP8266) || defined(ESP32)
-			blelen=blelen + 2;
-			esp32_write_ble(ComToPhoneBuff, blelen);
-		#else
-			g_ble_uart.write(ComToPhoneBuff, blelen + 2);
-		#endif
-
-		ComToPhoneRead++;
-		if (ComToPhoneRead >= MAX_RING)
-			ComToPhoneRead = 0;
-
-		if(bBLEDEBUG)
-		{
-			if(ComToPhoneBuff[0] == ':' || ComToPhoneBuff[0] == '!' || ComToPhoneBuff[0] == '@')
-				Serial.printf("[BLE] <%lu> %s lng:%i\n", millis(), ComToPhoneBuff+7, blelen);
-			else
-				Serial.printf("[BLE] <%lu> %s lng:%i\n", millis(), ComToPhoneBuff, blelen);
+			if(bBLEDEBUG)
+			{
+				if(ComToPhoneBuff[0] == ':' || ComToPhoneBuff[0] == '!' || ComToPhoneBuff[0] == '@')
+					Serial.printf("[BLE] <%lu> %s lng:%i\n", millis(), ComToPhoneBuff+7, (int)info.sendlen);
+				else
+					Serial.printf("[BLE] <%lu> %s lng:%i\n", millis(), ComToPhoneBuff, (int)info.sendlen);
+			}
 		}
     }
     
@@ -409,6 +434,14 @@ void readPhoneCommand(uint8_t conf_data[MAX_MSG_LEN_PHONE])
 			sVar.toUpperCase();
 			sVar.trim();
 
+			// Dieselbe Normalisierung wie bei --setcall -- sonst hebt der
+			// naechste Config-Schreibvorgang des Telefons die kanonische Form
+			// wieder auf. Bewusst ohne checkRegexCall(): dieser Pfad hat noch
+			// nie geprueft, und ihn jetzt scharf zu stellen wuerde Rufzeichen
+			// abweisen, die die App bisher setzen konnte. Passt die kanonische
+			// Form nicht in node_call, bleibt das Rufzeichen wie es kam.
+			normalizeOwnCall(sVar);
+
 			snprintf(meshcom_settings.node_call, sizeof(meshcom_settings.node_call), "%s", sVar.c_str());
 
 			snprintf(meshcom_settings.node_short, sizeof(meshcom_settings.node_short), "%s", convertCallToShort(meshcom_settings.node_call).c_str());
@@ -523,6 +556,13 @@ void readPhoneCommand(uint8_t conf_data[MAX_MSG_LEN_PHONE])
 		case 0xA0: {
 			// length 1B - Msg ID 1B - Text
 
+			if(msg_len < 2)
+			{
+				// malformed frame: declared length too short for the length+type
+				// header, avoid unsigned underflow of txt_msg_len_phone below
+				break;
+			}
+
 			txt_msg_len_phone = msg_len - 2;	// now zero escape for lora TX
 
 			// Spin-wait removed: readPhoneCommand now runs in Main Loop,
@@ -550,17 +590,38 @@ void readPhoneCommand(uint8_t conf_data[MAX_MSG_LEN_PHONE])
 			// 1B - SSID Length - SSID - 1B PWD Length - PWD
 
 			DEBUG_MSG("BLE", "Wifi Setting from phone");
-			
+
 			uint8_t ssid_len = conf_data[2];
+
+			// bound ssid_len against the declared frame length before reading
+			// the pwd length byte that follows the SSID field
+			if((unsigned)(4 + ssid_len) > msg_len)
+			{
+				break;
+			}
+
 			uint8_t pwd_len = conf_data[ssid_len + 3];
+
+			// bound the full frame (len+type+ssid_len+SSID+pwd_len+PWD) against
+			// the declared frame length before touching the password bytes
+			if((unsigned)(4 + ssid_len + pwd_len) > msg_len)
+			{
+				break;
+			}
 
 			if(ssid_len > 0 && pwd_len > 0)
 			{
-				char ssid_arr [ssid_len +1] = {0};
-				char pwd_arr [pwd_len +1] = {0};
+				// fixed-size buffers matching meshcom_settings.node_ssid/node_pwd;
+				// avoids VLAs sized directly from untrusted input and clamps the
+				// copy length to the destination capacity
+				char ssid_arr [sizeof(meshcom_settings.node_ssid)] = {0};
+				char pwd_arr [sizeof(meshcom_settings.node_pwd)] = {0};
 
-				memcpy(ssid_arr, conf_data + 3, ssid_len);
-				memcpy(pwd_arr, conf_data + (4 + ssid_len), pwd_len);
+				uint8_t ssid_copy_len = (ssid_len < sizeof(ssid_arr) - 1) ? ssid_len : (sizeof(ssid_arr) - 1);
+				uint8_t pwd_copy_len = (pwd_len < sizeof(pwd_arr) - 1) ? pwd_len : (sizeof(pwd_arr) - 1);
+
+				memcpy(ssid_arr, conf_data + 3, ssid_copy_len);
+				memcpy(pwd_arr, conf_data + (4 + ssid_len), pwd_copy_len);
 
 				String s_SSID = ssid_arr;
 				String s_PWD = pwd_arr;
@@ -595,6 +656,7 @@ void readPhoneCommand(uint8_t conf_data[MAX_MSG_LEN_PHONE])
 			#if defined NRF52_SERIES
 				NVIC_SystemReset();
 			#else
+				loopCrumbClear();   // INS-05: deliberate reboot, no LAST_LOOP_SECTION at the next boot
 				ESP.restart();
 			#endif
 		}
