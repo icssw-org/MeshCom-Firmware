@@ -26,6 +26,8 @@
 #include <WisBlock-API.h>
 
 #include <nrf_eth.h>
+#include <nrf_soc.h>   // ETH-04 F3: sd_rand_application_*
+#include <nrf_sdm.h>   // sd_softdevice_is_enabled
 
 #include "onebutton_functions.h"
 
@@ -134,6 +136,7 @@ void sendHeartbeat();
 #include "msgstore_settings.h"
 #endif
 #include <regex_functions.h>
+#include "onrx_stats.h" // OR-STAT
 #include "setlog_lines.h"
 #include "dedup_functions.h"
 #include "nbr_matrix.h"    // --nbrdebug: nbrLogSnapshot()/nbrMatrix fuer den 15-Minuten-Takt
@@ -141,6 +144,8 @@ void sendHeartbeat();
 #include <aprs_functions.h>
 #include <batt_functions.h>
 #include <lora_functions.h>
+#include "rm_runtime.h" // RM-05 (#1189): rmInit(), rmDrain()
+#include "blocked_calls.h" // BLK-01: blockListLoad()
 #include "txring_functions.h" // BP-02: txRingDepth() declaration
 #include <udp_functions.h>
 #include <web_functions/web_functions.h>
@@ -157,6 +162,7 @@ void sendHeartbeat();
 #include "io_functions.h"
 #include "ina226_functions.h"
 #include "rtc_functions.h"
+#include "rtc_offset.h"    // RTC-1..3: UTC<->Knotenzeit, Refresh-Gate (test_rtc_offset)
 #include "softser_functions.h"
 
 #include <onewire_functions.h>
@@ -410,8 +416,12 @@ void blinkLED2();                                    // blink RED
 #include "serial_command.h"
 // gatewayService_*() likewise (C4 carve-out)
 #include "gateway_service.h"
+#include "gw_reg_runtime.h"
 
 
+#if defined(ENABLE_RTC)
+static uint32_t rtc_refresh_timer = 0;   // letzter RTC-Schreibzugriff (0 = nie), rtcRefreshDue()
+#endif
 unsigned long gps_refresh_timer = 0;
 unsigned long mcp_refresh_timer = 0;
 unsigned long softser_refresh_timer = 0;
@@ -445,6 +455,63 @@ void OnCadDone(bool channelActivityDetected)
 void RadioInit()
 {
     Radio.Init(&RadioEvents);
+}
+
+// ETH-04 F3: Arduino random() is unseeded on nRF52, so the DHCP xid (and every
+// other random() user) repeated after each reboot. Seed once from the hardware RNG:
+// via the SoftDevice when it is enabled (NRF_RNG is owned by it then), else direct.
+static void seedRandomFromHw()
+{
+    uint8_t buf[4] = {0, 0, 0, 0};
+    const char *src = "fallback";
+    bool ok = false;
+
+    uint8_t sd_en = 0;
+    sd_softdevice_is_enabled(&sd_en);
+    if (sd_en)
+    {
+        for (int i = 0; i < 20 && !ok; i++)
+        {
+            uint8_t avail = 0;
+            sd_rand_application_bytes_available_get(&avail);
+            if (avail >= sizeof(buf) &&
+                sd_rand_application_vector_get(buf, sizeof(buf)) == NRF_SUCCESS)
+                ok = true;
+            else
+                delay(1);
+        }
+        if (ok)
+            src = "sd";
+    }
+    else
+    {
+        NRF_RNG->EVENTS_VALRDY = 0;
+        NRF_RNG->TASKS_START = 1;
+        for (size_t i = 0; i < sizeof(buf); i++)
+        {
+            uint32_t t0 = millis();
+            while (!NRF_RNG->EVENTS_VALRDY && (uint32_t)(millis() - t0) < 50)
+                ;
+            if (!NRF_RNG->EVENTS_VALRDY)
+                break;
+            buf[i] = (uint8_t)NRF_RNG->VALUE;
+            NRF_RNG->EVENTS_VALRDY = 0;
+            if (i == sizeof(buf) - 1)
+                ok = true;
+        }
+        NRF_RNG->TASKS_STOP = 1;
+        if (ok)
+            src = "hw";
+    }
+
+    uint32_t seed;
+    if (ok)
+        memcpy(&seed, buf, sizeof(seed));
+    else
+        seed = millis() ^ (micros() << 7) ^ NRF_FICR->DEVICEADDR[0];   // last resort
+
+    randomSeed(seed);
+    Serial.printf("[ETH];event;rng_seed;src;%s\n", src);
 }
 
 ///////////////////////////////////////////
@@ -486,13 +553,22 @@ void nrf52setup()
 
      // LEDs
     #if not defined(BOARD_HELTEC_T114)
+        // LED-15: pinMode(OUTPUT) latches LOW, which lights an active-low LED: write the off level at once
         pinMode(LED_GREEN, OUTPUT);
+        digitalWrite(LED_GREEN, !LED_STATE_ON);
         #ifndef BOARD_RAK4630
         #ifdef LED_RED
         pinMode(LED_RED, OUTPUT);
+        digitalWrite(LED_RED, !LED_STATE_ON);
         #endif
         #endif
         pinMode(LED_BLUE, OUTPUT);
+        digitalWrite(LED_BLUE, !LED_STATE_ON);
+    #endif
+    #if defined(BOARD_LED) && defined(BOARD_HELTEC_T114)
+        // T114 skips the block above; its BOARD_LED pad is set up here (LED-07/15)
+        pinMode(BOARD_LED, OUTPUT);
+        digitalWrite(BOARD_LED, boardLedLevel(false, BOARD_LED_ACTIVE_LOW));
     #endif
 
     //  Initialize the Serial Port for debug output
@@ -576,6 +652,7 @@ void nrf52setup()
     meshcom_settings.node_mversion = MODUL_HARDWARE;
     meshcom_settings.node_cleanflash = 0;
     snprintf(meshcom_settings.node_fwversion, sizeof(meshcom_settings.node_fwversion), "%-4.4s%-1.1s", SOURCE_VERSION, SOURCE_VERSION_SUB);
+    gwRegBoot();
 
 #if defined(ENABLE_MSGSTORE)
     // S3: store node -- glue first (installs the MsgStoreEnv), then the persisted
@@ -583,6 +660,13 @@ void nrf52setup()
     msgstoreGlueInit();
     msgstoreSettingsLoad();
 #endif
+
+    // BLK-01: call blocklist from flash/NVS (independent of ENABLE_MSGSTORE).
+    blockListLoad();
+
+    // RM-05 (#1189): remote-management state (high-water mark from its own flash file), after the
+    // settings load so node_call/node_passwd are final.
+    rmInit();
 
     // "-0" und "-01" sind nicht die kanonische Schreibweise der SSID. Was aus
     // dem Flash kommt, wird deshalb einmal beim Start geradegezogen -- das
@@ -655,6 +739,7 @@ void nrf52setup()
     bAnalogCheck = meshcom_settings.node_sset3 & 0x0008;
     bBMP3ON = meshcom_settings.node_sset3 & 0x0010;
     bAHT20ON = meshcom_settings.node_sset3 & 0x0020;
+    bUSER_BOARD_LED = meshcom_settings.node_sset3 & 0x0080;   // LED-07: --board led
 
     bDEBUGCSV = meshcom_settings.node_sset4 & 0x0001;
     bDEBUGEN = meshcom_settings.node_sset4 & 0x0002;
@@ -954,7 +1039,11 @@ void nrf52setup()
     {
         // BLE is not activated, switch off blue LED
         #if not defined(BOARD_HELTEC_T114)
+<<<<<<< HEAD
         digitalWrite(LED_BLUE, LOW);
+=======
+		digitalWrite(LED_BLUE, !LED_STATE_ON);   // LED-15: off level, not LOW
+>>>>>>> c0df164372fac816d11a74c06deaf7e9b9b6cc7c
         #endif
     }
 
@@ -963,8 +1052,13 @@ void nrf52setup()
 #endif
 
 #ifdef ARDUINO_ARCH_RP2040
+<<<<<<< HEAD
     // RAK11310 does not have BLE, switch off blue LED
     digitalWrite(LED_BLUE, LOW);
+=======
+	// RAK11310 does not have BLE, switch off blue LED
+	digitalWrite(LED_BLUE, !LED_STATE_ON);
+>>>>>>> c0df164372fac816d11a74c06deaf7e9b9b6cc7c
 #endif
 
 // I2C init
@@ -1165,12 +1259,14 @@ void nrf52setup()
 
     delay(100);
 
+    seedRandomFromHw();   // ETH-04 F3: after init_ble() (SoftDevice up), before the DHCP xid
+
     if (bGATEWAY || bWEBSERVER)
     {
         //////////////////////////////////////////////////////
         // ETHERNET INIT
    
-        if(strlen(meshcom_settings.node_ownip) > 6 && strlen(meshcom_settings.node_ownms) > 6 && strlen(meshcom_settings.node_owngw) > 6)
+        if(ethIsStaticConfigured())
         {
             if(bDEBUG)
                 Serial.println("[init] ETH FIX-IP init");
@@ -1226,6 +1322,13 @@ void nrf52loop()
 {
     INSTR_LOOPTICK();
 
+    gwRegTick();
+
+    #if defined(REMOTE_LED_PIN)
+    remoteLedTick();   // RM "led flash" pattern (LED-07)
+    #endif
+    boardLedTick();    // --board led heartbeat; no-op without BOARD_LED
+
     // BP-01/BP-04: close a back-pressure episode with QRV once the TX ring
     // has drained, even when no further user message arrives to observe it.
     // Since BP-02 an occupied-slot scan (O(MAX_RING)), since BP-04 with the
@@ -1263,11 +1366,26 @@ void nrf52loop()
 
         { INSTR_SECTION("rtc"); loopRTC(); }
 
-        if(!posinfo_fix) // GPS hat Vorang zur RTC
+        if(posinfo_fix) // GPS hat Vorang zur RTC und setzt RTC
+        {
+            if(MyClock.Year() > 2023 && rtcRefreshDue(millis(), rtc_refresh_timer))
+            {
+                //only every minute
+                // RTC haelt UTC, MyClock haelt Knotenzeit (RTC-1). Nicht node_date_*:
+                // mit RTC und GPS-Fix bleibt bMyClock hier false, die Felder werden
+                // dann nicht nachgezogen. getGPS() setzt MyClock alle ~3 s neu,
+                // ohne isValid()-Pruefung -- daher die Jahres-Schranke.
+                DateTime wutc((uint32_t)rtcUtcFromLocalFields(MyClock.Year(), MyClock.Month(), MyClock.Day(), MyClock.Hour(), MyClock.Minute(), MyClock.Second(), meshcom_settings.node_utcoff));
+                setRTCNow(wutc.year(), wutc.month(), wutc.day(), wutc.hour(), wutc.minute(), wutc.second());
+                rtc_refresh_timer = millis() | 1;   // 0 = noch nie geschrieben
+            }
+        }
+        else
         {
             DateTime utc = getRTCNow();
 
-            DateTime now (utc + TimeSpan(meshcom_settings.node_utcoff * 60 * 60));
+            // RTC-UTC + Offset genau einmal (RTC-2), setCurrentTime() mit fUTC = 0
+            DateTime now ((uint32_t)rtcNodeEpochFromUtc(utc.unixtime(), meshcom_settings.node_utcoff));
 
             uint16_t Year = now.year();
             uint16_t Month = now.month();
@@ -1281,7 +1399,7 @@ void nrf52loop()
             // check valid Date & Time
             if(Year > 2023)
             {
-                MyClock.setCurrentTime(meshcom_settings.node_utcoff, Year, Month, Day, Hour, Minute, Second);
+                MyClock.setCurrentTime(0.0, Year, Month, Day, Hour, Minute, Second);
                 snprintf(cTimeSource, sizeof(cTimeSource), (char*)"RTC");
                 bMyClock = true;
             }
@@ -1325,6 +1443,18 @@ void nrf52loop()
                 bNTPDateTimeValid = true;
 
                 snprintf(cTimeSource, sizeof(cTimeSource), (char*)"NTP");
+
+                #if defined(ENABLE_RTC)
+                // gueltige NTP-Zeit frischt den RTC einmal pro Minute auf, in UTC.
+                // Direkt aus MyClock (Knotenzeit), node_date_* wird erst weiter
+                // unten nachgezogen.
+                if(bRTCON && rtcRefreshDue(millis(), rtc_refresh_timer))
+                {
+                    DateTime wutc((uint32_t)rtcUtcFromLocalFields(MyClock.Year(), MyClock.Month(), MyClock.Day(), MyClock.Hour(), MyClock.Minute(), MyClock.Second(), meshcom_settings.node_utcoff));
+                    setRTCNow(wutc.year(), wutc.month(), wutc.day(), wutc.hour(), wutc.minute(), wutc.second());
+                    rtc_refresh_timer = millis() | 1;   // 0 = noch nie geschrieben
+                }
+                #endif
             }
             else
                 bNTPDateTimeValid = false;
@@ -1392,20 +1522,14 @@ void nrf52loop()
                 else if(ringBuffer[i][1] == 0x00) pending++;
                 else retrying++;
             }
-            int w = iWrite;
-            int r = iRead;
-            // BP-02: queued is now the honest occupied-slot count (the
+            // BP-02: queued is the honest occupied-slot count (the
             // pending/retrying/done buckets above already scan every slot
-            // and partition it exactly) instead of the raw index distance --
-            // that distance counted freed holes left behind by a
-            // priority-starved entry parked at iRead as still queued
-            // (DJ8MEH-RCA: queued=19 vs. 3-4 real). The old arithmetic
-            // survives as `dist` below for anyone comparing against
-            // pre-BP-02 logs.
+            // and partition it exactly). TXP W1b (slot pool): the iW=/iR=/
+            // dist= fields are gone with the indices; retrying includes
+            // INFLIGHT and parked SENT slots.
             int queued = pending + retrying + done;
-            int dist = (w >= r) ? (w - r) : (MAX_RING - r + w);
-            Serial.printf("[MC-DBG] RING_STATUS queued=%d pending=%d retrying=%d done=%d iW=%d iR=%d dist=%d\n",
-                queued, pending, retrying, done, w, r, dist);
+            Serial.printf("[MC-DBG] RING_STATUS queued=%d pending=%d retrying=%d done=%d\n",
+                queued, pending, retrying, done);
         }
     }
 
@@ -1430,6 +1554,10 @@ void nrf52loop()
         if(_pendText) sendDisplayText(_msg, _rssi, _snr);
         if(_pendPos)  sendDisplayPosition(_msg, _rssi, _snr);
     }
+
+    // RM-05 (#1189): authenticated remote-management DMs queued by OnRxDone (LORA task); crypto,
+    // execution, flash write and the reply all run here, in the loop task.
+    rmDrain();
 
     // Channel utilization report (every 10s). SL-05: the drain of the
     // ch_util accumulators feeds stat_util_rx_5m/tx_5m for the STAT line
@@ -1472,6 +1600,14 @@ void nrf52loop()
             struct setlogStatFields f;
             setlogFillStat(&f, nrf52_getFreeHeap());
 
+            // OR-STAT: OnRxDone time distribution (drains the window)
+            {
+                struct onrxStatsOut o;
+                onrxStatsSnapshotReset(&o, ONRXDONE_WARN_MS);
+                f.onrx_n = o.n; f.onrx_avg_ms = o.avg_ms; f.onrx_p95_ms = o.p95_ms;
+                f.onrx_p99_ms = o.p99_ms; f.onrx_max_ms = o.max_ms; f.onrx_warn = o.warn;
+            }
+
             // stat_drop_count[] increments happen under this same lock in
             // txring_functions.cpp -- clear under it too, right after the
             // (uncleared) read inside setlogFillStat().
@@ -1482,7 +1618,7 @@ void nrf52loop()
 
             if(bDisplayLog)
             {
-                char buf[300];
+                char buf[400];
                 setlogFormatStat(buf, sizeof(buf), &f);
                 setlogPrint(buf);
             }
@@ -1515,6 +1651,15 @@ void nrf52loop()
                 iReceiveTimeOutTime = 0;
                 taskENTER_CRITICAL();
                 startRadioReceive();
+                // RX-DEAF-02: startRadioReceive() aborted any reception, so a header latched by OnHeaderDetect()
+                // without a following OnRxDone/OnRxError/OnRxTimeout must not keep the TX gate shut. Cleared
+                // inside the critical section: a header callback cannot slip in between restart and clear.
+                {
+                    unsigned long _rx_s = ch_util_rx_start.exchange(0);
+                    if(_rx_s > 0)
+                        ch_util_rx_accum.fetch_add(millis() - _rx_s);
+                }
+                is_receiving = false;
                 taskEXIT_CRITICAL();
                 if(bLORADEBUG)
                 {
@@ -1524,13 +1669,23 @@ void nrf52loop()
             }
         }
     }
+    else if(iReceiveTimeOutTime == 0 && is_receiving && tx_is_active == false)
+    {
+        // RX-DEAF-02: latch without an armed timer; arm it so the branch above (3 deferrals protect a real
+        // reception) eventually restarts RX and clears the flag.
+        iReceiveTimeOutTime = millis();
+    }
 
     if(iReceiveTimeOutTime == 0 && is_receiving == false && tx_is_active == false)
     {
         INSTR_SECTION("lora_sm");
-        int _w = iWrite;
-        int _r = iRead;
-        if (_w != _r)
+        // TXP W1b: "something sendable in the TX pool" (was iWrite != iRead); not
+        // txRingDepth() > 0: a parked own text waiting for its ACK is not sendable.
+        // A CAD already running or finished must still be consumed here (the
+        // CAD is async over several passes; the sendable slot may vanish in
+        // between, e.g. TTL sweep or ACK): otherwise a stale "channel free"
+        // result would be reused for the next frame without a fresh CAD.
+        if (getNextTxSlot() >= 0 || cad_in_progress || cad_done_flag)
         {
             // RACE-05 fix: snapshot CAD flags under critical section,
             // then act on snapshot values outside the lock
@@ -1591,6 +1746,7 @@ void nrf52loop()
                     if(bLORADEBUG)
                         Serial.printf("[MC-DBG] CAD_FREE attempt=%d\n", cad_attempt);
 
+                    tx_cad_attempt = cad_attempt; // honest cad= in the TX log (csma_reset zeroes it)
                     csma_reset();
                     bool _tx_ok;
                     { INSTR_SECTION("lora_tx"); _tx_ok = doTX(); }
@@ -1638,7 +1794,7 @@ void nrf52loop()
                 {
                     // Double-check confirmed busy — backoff
                     cad_attempt++;
-                    csma_timeout = csma_compute_timeout(cad_attempt);
+                    csma_timeout = csma_compute_timeout_nofloor(cad_attempt); // CAD_BUSY: no age floor
 
                     if(bLORADEBUG)
                     {
@@ -1737,6 +1893,12 @@ void nrf52loop()
         // Auth failure: disconnect now, not on the phone's next write.
         extern void nrf52BleServiceDisconnect(void);
         nrf52BleServiceDisconnect();
+    }
+
+    // BLC-02: deferred disconnect reason, advertising self-check, --bledebug stats
+    {
+        extern void nrf52BleTick(void);
+        nrf52BleTick();
     }
 
     // Apply a settings write staged by settings_rx_callback(), if any (CONC-17)
@@ -2135,7 +2297,7 @@ void nrf52loop()
     if(akt_timer < 5 || akt_timer > 120)
     {
         INSTR_SECTION("akt_timer");
-        akt_timer = TELEMETRY_INTERVAL;
+        akt_timer = 15;   // default 15 minutes (TELEMETRY_INTERVAL is 30*60 and read as minutes = 30 h)
     }
     
     akt_timer = akt_timer * 1000 * 60; // in minutes
@@ -2170,7 +2332,7 @@ void nrf52loop()
     if(neth.hasETHHardware && (uint32_t)(millis() - dhcp_timer) >= (uint32_t)(DHCP_REFRESH * 60000))
     {
         // no need on static IPs
-        if(!(strlen(meshcom_settings.node_ownip) > 6 && strlen(meshcom_settings.node_ownms) > 6 && strlen(meshcom_settings.node_owngw) > 6))
+        if(!ethIsStaticConfigured())
         {
             if(bDEBUG)
             {
@@ -2210,8 +2372,15 @@ void nrf52loop()
     // Gated on hasETHlink() so we do not hammer DHCP on a node with no cable
     // in it, and on a 30 s interval so a genuinely absent DHCP server costs
     // one attempt per half minute rather than one per loop pass.
-    if(neth.hasETHHardware && !neth.hasIPaddress
-       && !(strlen(meshcom_settings.node_ownip) > 6 && strlen(meshcom_settings.node_ownms) > 6 && strlen(meshcom_settings.node_owngw) > 6))
+    //
+    // ETH-05: static nodes are included. For them resetDHCP() takes the
+    // ReapplyStatic path (no DHCP exchange: reopen UDP / re-apply the static
+    // address / hardware reset), so this is the static retry too. Without it a
+    // static node whose recovery ended with hasIPaddress=false (bench DK5EN-90:
+    // PHY back ~4 s after the W5100S reset) never retried: UDP TX is skipped
+    // without an IP and the gateway watchdog runs on bGATEWAY nodes only.
+    // The checkDHCP() renewal above stays DHCP-only (no lease to renew).
+    if(neth.hasETHHardware && !neth.hasIPaddress)
     {
         static uint32_t eth_acquire_timer = 0;
         if(eth_acquire_timer == 0 || (uint32_t)(millis() - eth_acquire_timer) >= 30000)
@@ -2604,18 +2773,18 @@ if(bWEBSERVER || bEXTUDP)
 void blinkLED()
 {
     #if not defined(BOARD_HELTEC_T114)
-    digitalWrite(LED_GREEN, HIGH);
+    digitalWrite(LED_GREEN, LED_STATE_ON);
     delay(20);
-    digitalWrite(LED_GREEN, LOW);
+    digitalWrite(LED_GREEN, !LED_STATE_ON);
     #endif
 }
 
 void blinkLED2()
 {
     #if not defined(BOARD_HELTEC_T114)
-    digitalWrite(LED_BLUE, HIGH);
+    digitalWrite(LED_BLUE, LED_STATE_ON);
     delay(20);
-    digitalWrite(LED_BLUE, LOW);
+    digitalWrite(LED_BLUE, !LED_STATE_ON);
     #endif
 }
 
@@ -2634,7 +2803,7 @@ void getTEMP(void)
         Serial.print("Humidity: "); Serial.print(humidity.relative_humidity); Serial.println("% rH");
     }
 
-    meshcom_settings.node_temp2 = temp.temperature;
+    meshcom_settings.node_temp2 = temp.temperature + meshcom_settings.node_tempo_off;
     meshcom_settings.node_hum = humidity.relative_humidity;
 }
 
@@ -2917,5 +3086,6 @@ void sendHeartbeat()
         return;
 
     sendKEEP();
+    storTick();   // SNF-GW W3 (no-op unless --stor on and gateway)
 
 }

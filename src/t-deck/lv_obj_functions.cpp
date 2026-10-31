@@ -28,12 +28,18 @@
 #include <SD.h>
 #include <SPI.h>
 #include "tdeck_sdmap.h"
+#include "pos_persist.h"
+#include "msg_persist_policy.h"
+#include "msg_tab_policy.h"
+#include <esp_heap_caps.h>
 #include "event_functions.h"
+#include "dm_prefill.h"
 #include <lora_setchip.h>
 #include <WiFi.h>
 #include <Preferences.h>
 #include <TFT_eSPI.h>
 #include <gps_functions.h>
+#include "node_position.h"   // DRY-01: nodeSignedLat/Lon
 #include "nbr_views.h"       // MeshCom-5-Topologie Welle 4: Quelle fuer tdeck_refresh_mh_view()/_path_view()
 #include "time_functions.h"  // convertUNIXtoString()
 
@@ -119,6 +125,7 @@ lv_obj_t    *dropdown_mapselect;
 lv_obj_t    *btn_clear_messages;
 lv_obj_t    *btn_clear_mh;
 lv_obj_t    *btn_clear_nodes;
+lv_obj_t    *btn_blauto;
 lv_obj_t    *btn_gps;
 lv_obj_t    *btn_mesh;
 lv_obj_t    *btn_noallmsg;
@@ -169,6 +176,10 @@ struct MsgBubble
     String gps;
     bool sd;
     bool wlan;
+    // TD-11: send/delivery status of an own message. RAM only, never written to
+    // messages.json (after a reboot both are 0 = unknown, no glyph).
+    uint32_t msg_id = 0;   // 0 = unknown / not an own message
+    uint8_t status = 0;    // own_msg_id[][4]: 0 pending, 1 heard, 2 ACK, 3 failed, 4 held
 };
 
 struct MsgTabEntry
@@ -176,15 +187,20 @@ struct MsgTabEntry
     String group;
     lv_obj_t *button;
     std::vector<MsgBubble> bubbles;
+    uint32_t last_activity = 0; // monotonic counter stamp (msg_tab_stamp), not millis
 };
 
 static std::vector<MsgTabEntry> msg_tab_entries;
 static lv_obj_t *msg_tab_bar = NULL;
 static lv_obj_t *msg_tab_hint_label = NULL;
 static int msg_active_tab_index = -1;
+static uint32_t msg_tab_activity_counter = 0;
+static uint32_t msg_tab_stamp(void) { return ++msg_tab_activity_counter; }
 static const size_t MSG_TAB_MAX_MESSAGES = 50;
 
 // Persistence for recent messages (keeps insertion order, excludes System messages)
+// TD-20: RAM-only staging for /messages.json; without T_DECK_SPIFFS nothing reads it,
+// so msg_persist_stage() leaves it empty (it used to cost ~220 B internal heap per message).
 static std::vector<std::pair<String, MsgBubble>> persisted_msgs;
 static bool loading_messages_from_file = false;
 static const size_t PERSISTED_MSG_LIMIT = 1000;
@@ -257,7 +273,7 @@ static void msg_tabs_clear_all(void);
 static void msg_render_active_tab(void);
 static void msg_list_show_hint(const char *text);
 static void msg_list_append_bubble(const MsgBubble &bubble);
-static void msg_list_trim_view(void);
+static void msg_list_trim_view(size_t target = MSG_TAB_MAX_MESSAGES);
 
 struct HeaderEventData
 {
@@ -273,7 +289,43 @@ struct DeleteEventData
     String body;
 };
 
+struct ReplyEventData
+{
+    String header;
+};
+
+// Value the compose prefill wrote last; "" once an explicit writer (header
+// tap, reply button, clear) has set the field, so the prefill leaves it alone.
+static String s_dm_last_auto = "";
+
+void tdeck_dm_callsign_set_explicit(const char *text)
+{
+    if(dm_callsign == NULL)
+        return;
+    lv_textarea_set_text(dm_callsign, text != NULL ? text : "");
+    s_dm_last_auto = "";
+}
+
+// Called when the compose tab (1) becomes active: prefill "To" from the
+// active conversation tab unless the user or an explicit writer set it.
+void tdeck_dm_callsign_prefill(void)
+{
+    if(dm_callsign == NULL)
+        return;
+    String group = "";
+    if(msg_active_tab_index >= 0 && msg_active_tab_index < (int)msg_tab_entries.size())
+        group = msg_tab_entries[msg_active_tab_index].group;
+
+    DmPrefill d = dmPrefillDecide(lv_textarea_get_text(dm_callsign), s_dm_last_auto.c_str(),
+                                  group.c_str(), meshcom_settings.node_call);
+    if(!d.write)
+        return;
+    lv_textarea_set_text(dm_callsign, d.value.c_str());
+    s_dm_last_auto = d.value.c_str();
+}
+
 static void header_label_event_cb(lv_event_t * e);
+static void bubble_reply_event_cb(lv_event_t * e);
 static void bubble_delete_event_cb(lv_event_t * e);
 static void ensure_msg_styles(void);
 static String build_timestamp_string(void);
@@ -1273,8 +1325,33 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_add_event_cb(dropdown_mapselect, btn_event_handler_dropdown_mapselect, LV_EVENT_ALL, NULL);
     lv_dropdown_close(dropdown_mapselect);
 
+    // Line Backlight (TD-23): the callsign and buttons lines are full at 320 px
+    lv_obj_t * setup_line_backlight = SET_new_line(t1, setup_line_buttons, 5);
+
+    lv_obj_t * setup_bl_label = lv_label_create(setup_line_backlight);
+    lv_obj_align(setup_bl_label, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_set_width(setup_bl_label, 75);
+    lv_label_set_text(setup_bl_label, "Display ");
+    lv_obj_set_style_text_align(setup_bl_label, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
+
+    // AUTO DAY/NIGHT BRIGHTNESS (levels are set with SYM+B)
+    btn_blauto = lv_btn_create(setup_line_backlight);
+    lv_obj_align(btn_blauto, LV_ALIGN_TOP_LEFT, 77, 0);
+    lv_obj_set_width(btn_blauto, 140);
+    lv_obj_set_height(btn_blauto, 35);
+
+    /* Make the button checkable (like a toggle) */
+    lv_obj_add_flag(btn_blauto, LV_OBJ_FLAG_CHECKABLE);
+    lv_obj_set_style_bg_color(btn_blauto, lv_color_make(0xd2, 0xd2, 0xd2), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_color(btn_blauto, lv_color_make(0x00, 0xa3, 0x00), LV_PART_MAIN | LV_STATE_CHECKED);
+    lv_obj_add_event_cb(btn_blauto, btn_event_handler_setup_btn, LV_EVENT_VALUE_CHANGED, NULL);
+
+    lv_obj_t * btn_blauto_label = lv_label_create(btn_blauto);
+    lv_label_set_text(btn_blauto_label, "Auto Day/Night");
+    lv_obj_center(btn_blauto_label);
+
     // StartupTone
-    lv_obj_t * setup_line_starttone = SET_new_line(t1, setup_line_buttons, 5);
+    lv_obj_t * setup_line_starttone = SET_new_line(t1, setup_line_backlight, 5);
 
     // StartupTone
     lv_obj_t * setup_stone_label = lv_label_create(setup_line_starttone);
@@ -2294,7 +2371,7 @@ static void update_header_batt_indicator(float batt, int proz)
  * - Bluetooth: green when a device is connected, red when advertising but no connection,
  *   white + cross when BLE is disabled.
  */
-extern bool deviceConnected; // from esp32_main.cpp
+extern volatile bool deviceConnected; // from esp32_main.cpp (volatile since BLC-01)
 
 static void update_header_wifi_indicator(void)
 {
@@ -2502,14 +2579,8 @@ static bool compute_locator_from_settings(char *buffer, size_t len)
     if(!lat_valid || !lon_valid)
         return false;
 
-    double lat = meshcom_settings.node_lat;
-    double lon = meshcom_settings.node_lon;
-
-    if(meshcom_settings.node_lat_c == 'S')
-        lat *= -1.0;
-
-    if(meshcom_settings.node_lon_c == 'W')
-        lon *= -1.0;
+    const double lat = nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c);
+    const double lon = nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c);
 
     if(lat == 0.0 && lon == 0.0)
         return false;
@@ -2651,6 +2722,21 @@ static void init_msg_tab_bar(lv_obj_t *parent)
     msg_tabs_update_hint();
 }
 
+// Mirror msg_active_tab_index into the LV_STATE_CHECKED state of the tab buttons.
+static void msg_tabs_refresh_checked(void)
+{
+    for(size_t i = 0; i < msg_tab_entries.size(); ++i)
+    {
+        if(msg_tab_entries[i].button == NULL)
+            continue;
+
+        if((int)i == msg_active_tab_index)
+            lv_obj_add_state(msg_tab_entries[i].button, LV_STATE_CHECKED);
+        else
+            lv_obj_clear_state(msg_tab_entries[i].button, LV_STATE_CHECKED);
+    }
+}
+
 static void msg_tabs_select_index(int index)
 {
     if(msg_tab_entries.empty())
@@ -2664,18 +2750,7 @@ static void msg_tabs_select_index(int index)
         index = 0;
 
     msg_active_tab_index = index;
-
-    for(size_t i = 0; i < msg_tab_entries.size(); ++i)
-    {
-        if(msg_tab_entries[i].button == NULL)
-            continue;
-
-        if((int)i == msg_active_tab_index)
-            lv_obj_add_state(msg_tab_entries[i].button, LV_STATE_CHECKED);
-        else
-            lv_obj_clear_state(msg_tab_entries[i].button, LV_STATE_CHECKED);
-    }
-
+    msg_tabs_refresh_checked();
     msg_render_active_tab();
 }
 
@@ -2698,18 +2773,23 @@ static void msg_flush_timer_cb(lv_timer_t *t)
 // gerade offenen Tabs unbegrenzt (2 760 B PSRAM pro Nachricht, tdeck-baseline
 // Run 2). lv_obj_del() loest LV_EVENT_DELETE aus, das HeaderEventData und
 // DeleteEventData der Bubble freigibt.
-static void msg_list_trim_view(void)
+//
+// TD-22: `target` lets the heap trim shrink the view by exactly the bubbles it
+// dropped from the active tab (oldest first) instead of re-rendering. A hint
+// label (never a bubble) is skipped and kept.
+static void msg_list_trim_view(size_t target)
 {
     if(msg_list == NULL)
         return;
 
-    while(lv_obj_get_child_cnt(msg_list) > MSG_TAB_MAX_MESSAGES)
+    size_t excess = msg_view_excess(lv_obj_get_child_cnt(msg_list), msg_list_hint_label != NULL, target);
+    while(excess-- > 0)
     {
         lv_obj_t *oldest = lv_obj_get_child(msg_list, 0);
+        if(oldest != NULL && oldest == msg_list_hint_label)
+            oldest = lv_obj_get_child(msg_list, 1);
         if(oldest == NULL)
             break;
-        if(oldest == msg_list_hint_label)
-            msg_list_hint_label = NULL;
         lv_obj_del(oldest);
     }
 }
@@ -2738,6 +2818,70 @@ static MsgTabEntry *msg_tabs_find_entry(const String &group, int *index_out)
     return NULL;
 }
 
+// Remove tab k (button + entry) and fix the active index, the CHECKED state of the
+// remaining buttons and the hint. Does NOT render: callers that need the view
+// refreshed (bubble delete) do so themselves after their last read of event data;
+// eviction/trim only remove inactive tabs, so the view stays valid. Does not touch
+// persisted_msgs (callers may be iterating it); only the user delete path prunes it.
+static void msg_tabs_remove_index(size_t k)
+{
+    if(k >= msg_tab_entries.size())
+        return;
+
+    if(msg_tab_entries[k].button != NULL)
+    {
+        lv_obj_del(msg_tab_entries[k].button);
+        msg_tab_entries[k].button = NULL;
+    }
+    msg_tab_entries.erase(msg_tab_entries.begin() + k);
+    msg_active_tab_index = msg_tab_index_after_erase(msg_active_tab_index, k, msg_tab_entries.size());
+    msg_tabs_refresh_checked();
+    msg_tabs_update_hint();
+}
+
+// TD-22: while internal free heap is below MSG_HEAP_FLOOR, drop the oldest bubble
+// of the least-recently-active tab. Invalidates entry pointers and tab indices.
+// Never renders: trimming the active tab deletes the same number of oldest view
+// children (view mirrors the active tab 1:1, see msg_list_trim_view). Skipped
+// while loading from file (callers iterate persisted_msgs and the view is not
+// kept in sync during a load).
+static void msg_tabs_heap_trim(void)
+{
+    if(loading_messages_from_file)
+        return;
+
+    int trimmed = 0;
+    bool active_trimmed = false;
+    while(trimmed < 25 && heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < MSG_HEAP_FLOOR)
+    {
+        size_t counts[32];
+        uint32_t stamps[32];
+        size_t n = msg_tab_entries.size() < 32 ? msg_tab_entries.size() : 32;
+        for(size_t i = 0; i < n; ++i)
+        {
+            counts[i] = msg_tab_entries[i].bubbles.size();
+            stamps[i] = msg_tab_entries[i].last_activity;
+        }
+        size_t k = msg_tab_pick_trim(counts, stamps, n, msg_active_tab_index, MSG_ACTIVE_MIN_KEEP);
+        if(k == MSG_TAB_NPOS)
+            break;
+        std::vector<MsgBubble> &b = msg_tab_entries[k].bubbles;
+        b.erase(b.begin());
+        trimmed++;
+        if((int)k == msg_active_tab_index)
+            active_trimmed = true;
+        else if(b.empty())
+            msg_tabs_remove_index(k);
+    }
+    if(trimmed > 0)
+    {
+        Serial.printf("[TDECK];tab;trim;n;%d;ifree;%u\n", trimmed,
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        if(active_trimmed && msg_active_tab_index >= 0 && msg_active_tab_index < (int)msg_tab_entries.size())
+            msg_list_trim_view(msg_tab_entries[msg_active_tab_index].bubbles.size());
+    }
+}
+
 static void msg_tab_button_event_cb(lv_event_t * e)
 {
     if(lv_event_get_code(e) != LV_EVENT_CLICKED)
@@ -2748,6 +2892,8 @@ static void msg_tab_button_event_cb(lv_event_t * e)
     {
         if(msg_tab_entries[i].button == btn)
         {
+            // a tab the user just opened is not the next eviction/trim victim
+            msg_tab_entries[i].last_activity = msg_tab_stamp();
             msg_tabs_select_index(static_cast<int>(i));
             break;
         }
@@ -2763,8 +2909,24 @@ static MsgTabEntry *msg_tabs_get_or_create_entry(const String &group, int *index
     if(msg_tab_bar == NULL)
         return NULL;
 
+    if(msg_tab_entries.size() >= MSG_TAB_MAX_TABS)
+    {
+        std::vector<uint32_t> stamps;
+        stamps.reserve(msg_tab_entries.size());
+        for(const MsgTabEntry &e : msg_tab_entries)
+            stamps.push_back(e.last_activity);
+        size_t victim = msg_tab_pick_victim(stamps.data(), stamps.size(), msg_active_tab_index, MSG_TAB_MAX_TABS);
+        if(victim != MSG_TAB_NPOS)
+        {
+            Serial.printf("[TDECK];tab;evict;%s;bubbles;%u\n", msg_tab_entries[victim].group.c_str(),
+                          (unsigned)msg_tab_entries[victim].bubbles.size());
+            msg_tabs_remove_index(victim);
+        }
+    }
+
     MsgTabEntry new_entry;
     new_entry.group = group;
+    new_entry.last_activity = msg_tab_stamp();
     new_entry.button = lv_btn_create(msg_tab_bar);
 
     lv_obj_set_style_bg_color(new_entry.button, lv_palette_lighten(LV_PALETTE_BLUE, 3), LV_PART_MAIN);
@@ -2891,6 +3053,8 @@ static void msg_tabs_add_message(const String &group, const MsgBubble &bubble)
     if(entry == NULL)
         return;
 
+    entry->last_activity = msg_tab_stamp();
+
     // Check if we can merge with the last bubble (System messages only)
     if (bubble.type == MsgBubbleType::System && !entry->bubbles.empty())
     {
@@ -2899,6 +3063,11 @@ static void msg_tabs_add_message(const String &group, const MsgBubble &bubble)
         {
             // Merge bodies
             last.body += "\n" + bubble.body;
+            // bound the merged body: keep the last MSG_SYSTEM_BODY_MAX characters
+            size_t keep_from = msg_utf8_align(last.body.c_str(), last.body.length(),
+                                              msg_system_body_keep_from(last.body.length()));
+            if(keep_from > 0)
+                last.body = last.body.substring(keep_from);
             // Update status to latest
             last.gps = bubble.gps;
             last.sd = bubble.sd;
@@ -2934,6 +3103,7 @@ static void msg_tabs_add_message(const String &group, const MsgBubble &bubble)
                     }
                 }
             }
+            msg_tabs_heap_trim(); // `entry`, `last` are stale after this call
             return; // Done, merged
         }
     }
@@ -2949,12 +3119,10 @@ static void msg_tabs_add_message(const String &group, const MsgBubble &bubble)
             // Log to SD card immediately (append)
             log_message_to_sd(normalized, bubble);
 
-            persisted_msgs.push_back(std::make_pair(normalized, bubble));
-            if(persisted_msgs.size() > PERSISTED_MSG_LIMIT)
-            {
-                size_t overflow = persisted_msgs.size() - PERSISTED_MSG_LIMIT;
-                persisted_msgs.erase(persisted_msgs.begin(), persisted_msgs.begin() + overflow);
-            }
+            // TD-20: stages only when T_DECK_SPIFFS gives it a reader (no String copies otherwise)
+            if(TDECK_MSG_PERSIST)
+                msg_persist_stage(persisted_msgs, std::make_pair(normalized, bubble),
+                                  PERSISTED_MSG_LIMIT, true);
 
             // If configured to immediate save, write to flash now. Otherwise
             // buffer in RAM and flush periodically to reduce flash wear.
@@ -3007,6 +3175,9 @@ static void msg_tabs_add_message(const String &group, const MsgBubble &bubble)
             msg_tabs_select_index(index);
         }
     }
+
+    // `entry` and `index` are stale after this call
+    msg_tabs_heap_trim();
 }
 
 static void msg_render_active_tab(void)
@@ -3044,6 +3215,36 @@ static void msg_render_active_tab(void)
         lv_obj_scroll_to_view(last, LV_ANIM_OFF);
 }
 
+// TD-11: own_msg_id[][4] status -> glyph appended to the footer (timestamp) label.
+// All four are built-in Montserrat symbols (lv_symbol_def.h) and present in
+// Montserrat 12, the LV_FONT_DEFAULT of t_deck and t_deck_plus.
+static const char *msg_status_glyph(uint8_t status)
+{
+    switch(status)
+    {
+        case 0x01: return LV_SYMBOL_OK;                   // heard (echoed by a neighbour)
+        case 0x02: return LV_SYMBOL_OK LV_SYMBOL_OK;      // ACK from the destination
+        case 0x03: return LV_SYMBOL_CLOSE;                // failed (retransmit gave up)
+        case 0x04: return LV_SYMBOL_ENVELOPE;             // held by a store node
+        default:   return "";                             // pending / unknown
+    }
+}
+
+static String msg_footer_text(const MsgBubble &bubble)
+{
+    String text = bubble.timestamp;
+    if(bubble.type == MsgBubbleType::Outgoing && bubble.msg_id != 0)
+    {
+        const char *glyph = msg_status_glyph(bubble.status);
+        if(glyph[0] != '\0')
+        {
+            text += " ";
+            text += glyph;
+        }
+    }
+    return text;
+}
+
 static void msg_list_append_bubble(const MsgBubble &bubble)
 {
     if(msg_list == NULL)
@@ -3052,6 +3253,10 @@ static void msg_list_append_bubble(const MsgBubble &bubble)
     ensure_msg_styles();
 
     lv_obj_t *wrapper = lv_obj_create(msg_list);
+    // TD-11: tag the live object with the msg_id so tdeck_set_msg_status() can find
+    // it by walking msg_list instead of keeping object pointers in MsgBubble.
+    if(bubble.type == MsgBubbleType::Outgoing && bubble.msg_id != 0)
+        lv_obj_set_user_data(wrapper, (void *)(uintptr_t)bubble.msg_id);
     lv_obj_set_width(wrapper, lv_pct(100));
     lv_obj_set_height(wrapper, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_opa(wrapper, LV_OPA_TRANSP, LV_PART_MAIN);
@@ -3147,6 +3352,25 @@ static void msg_list_append_bubble(const MsgBubble &bubble)
     if(msg_active_tab_index >= 0 && msg_active_tab_index < (int)msg_tab_entries.size())
         current_group = msg_tab_entries[msg_active_tab_index].group;
 
+    // reply button (incoming only): sender -> "To" field, jump to compose
+    if(bubble.type == MsgBubbleType::Incoming)
+    {
+        lv_obj_t *reply_btn = lv_btn_create(header_row);
+        lv_obj_set_size(reply_btn, 28, 24);
+        lv_obj_clear_flag(reply_btn, LV_OBJ_FLAG_SCROLLABLE);
+
+        lv_obj_t *reply_label = lv_label_create(reply_btn);
+        lv_label_set_text(reply_label, LV_SYMBOL_NEW_LINE);
+        lv_obj_center(reply_label);
+
+        ReplyEventData *red = new ReplyEventData();
+        if (!red) return;  // Graceful bail-out
+
+        red->header = bubble.header;
+        lv_obj_add_event_cb(reply_btn, bubble_reply_event_cb, LV_EVENT_DELETE, red);
+        lv_obj_add_event_cb(reply_btn, bubble_reply_event_cb, LV_EVENT_CLICKED, red);
+    }
+
     if(bubble.type != MsgBubbleType::System)
     {
         lv_obj_t *del_btn = lv_btn_create(header_row);
@@ -3209,7 +3433,7 @@ static void msg_list_append_bubble(const MsgBubble &bubble)
         lv_obj_set_flex_align(footer_row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
         lv_obj_t *time_label = lv_label_create(footer_row);
-        lv_label_set_text(time_label, bubble.timestamp.c_str());
+        lv_label_set_text(time_label, msg_footer_text(bubble).c_str());
         lv_obj_set_style_text_color(time_label, lv_palette_darken(LV_PALETTE_GREY, 1), LV_PART_MAIN);
         lv_label_set_long_mode(time_label, LV_LABEL_LONG_CLIP);
         lv_obj_set_width(time_label, LV_SIZE_CONTENT);
@@ -3250,25 +3474,14 @@ static void header_label_event_cb(lv_event_t * e)
 
     String hdr = data->header;
     int arrow = hdr.indexOf("->");
-    String left = hdr;
     String right = "";
     if(arrow != -1)
-    {
-        left = hdr.substring(0, arrow);
         right = hdr.substring(arrow + 2);
-    }
-    left.trim();
     right.trim();
 
     if(clicked_left)
     {
-        int comma = left.indexOf(',');
-        String sender = left;
-        if(comma != -1)
-            sender = left.substring(0, comma);
-        sender.trim();
-        if(dm_callsign != NULL)
-            lv_textarea_set_text(dm_callsign, sender.c_str());
+        tdeck_dm_callsign_set_explicit(dmSenderFromHeader(hdr.c_str()).c_str());
         if(tv != NULL)
             lv_tabview_set_act(tv, 1, LV_ANIM_OFF);
     }
@@ -3280,25 +3493,35 @@ static void header_label_event_cb(lv_event_t * e)
             token = right.substring(0, comma);
         token.trim();
 
-        if(token.equals("*"))
-        {
-            if(dm_callsign != NULL)
-                lv_textarea_set_text(dm_callsign, "");
-        }
-        else if(token.length() == 0)
-        {
-            if(dm_callsign != NULL)
-                lv_textarea_set_text(dm_callsign, "");
-        }
+        if(token.equals("*") || token.length() == 0)
+            tdeck_dm_callsign_set_explicit("");
         else
-        {
-            if(dm_callsign != NULL)
-                lv_textarea_set_text(dm_callsign, token.c_str());
-        }
+            tdeck_dm_callsign_set_explicit(token.c_str());
 
         if(tv != NULL)
             lv_tabview_set_act(tv, 1, LV_ANIM_OFF);
     }
+}
+
+static void bubble_reply_event_cb(lv_event_t * e)
+{
+    ReplyEventData *data = (ReplyEventData *)lv_event_get_user_data(e);
+    if(data == NULL)
+        return;
+
+    lv_event_code_t code = lv_event_get_code(e);
+    if(code == LV_EVENT_DELETE)
+    {
+        delete data;
+        return;
+    }
+
+    if(code != LV_EVENT_CLICKED)
+        return;
+
+    tdeck_dm_callsign_set_explicit(dmSenderFromHeader(data->header.c_str()).c_str());
+    if(tv != NULL)
+        lv_tabview_set_act(tv, 1, LV_ANIM_OFF);
 }
 
 static void bubble_delete_event_cb(lv_event_t * e)
@@ -3335,18 +3558,7 @@ static void bubble_delete_event_cb(lv_event_t * e)
                 {
                     // remove button and erase entry
                     if(idx >= 0 && idx < (int)msg_tab_entries.size())
-                    {
-                        if(msg_tab_entries[idx].button != NULL)
-                        {
-                            lv_obj_del(msg_tab_entries[idx].button);
-                            msg_tab_entries[idx].button = NULL;
-                        }
-                        msg_tab_entries.erase(msg_tab_entries.begin() + idx);
-                        // adjust active index
-                        if(msg_active_tab_index >= (int)msg_tab_entries.size())
-                            msg_active_tab_index = (int)msg_tab_entries.size() - 1;
-                        msg_tabs_update_hint();
-                    }
+                        msg_tabs_remove_index((size_t)idx);
                 }
 
                 break;
@@ -3370,13 +3582,9 @@ static void bubble_delete_event_cb(lv_event_t * e)
     // Save immediately to reflect deletion
     save_persisted_messages();
 
-    // Re-render the active tab so the UI updates
-    if(msg_active_tab_index >= 0)
-    {
-        if(msg_active_tab_index >= (int)msg_tab_entries.size())
-            msg_active_tab_index = (int)msg_tab_entries.size() - 1;
-        msg_render_active_tab();
-    }
+    // Re-render the active tab so the UI updates. Must stay the LAST statement:
+    // it deletes this bubble's button, which frees `data` (LV_EVENT_DELETE).
+    msg_tabs_select_index(msg_active_tab_index);
 }
 
 static void msg_tabs_clear_all(void)
@@ -3797,12 +4005,14 @@ void tdeck_add_pos_point(String callsign, double u_dlat, char lat_c, double u_dl
     if (bDEBUG)
         Serial.printf("[ MAP ]...add position point call:%s\n", callsign.c_str());
 
+    // TD-15: hemisphere letters were swapped (lat tested 'W', lon tested 'S'),
+    // so southern/western stations were drawn mirrored into N/E.
     double dlat = u_dlat;
-    if(lat_c == 'W')
+    if(lat_c == 'S')
         dlat = u_dlat * -1.0;
 
     double dlon = u_dlon;
-    if(lon_c == 'S')
+    if(lon_c == 'W')
         dlon = u_dlon * -1.0;
 
     for(int ip = 0; ip < MAX_POINTS; ip++)
@@ -3909,6 +4119,53 @@ void savePosPersistence()
     #endif
 }
 
+#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+/**
+ * TD-15: puts a restored /pos.dat row into the map marker arrays only. No LVGL
+ * call: the markers are drawn by refresh_map() when the MAP tab is opened or
+ * the map is (re)set, which walks map_pos_call/lat/lon. lat/lon are magnitudes,
+ * the sign comes from the hemisphere letter.
+ */
+static void tdeck_restore_pos_point(const String &callsign, double lat, char lat_c, double lon, char lon_c)
+{
+    if(callsign.length() == 0)
+        return;
+
+    double dlat = (lat_c == 'S') ? -fabs(lat) : fabs(lat);
+    double dlon = (lon_c == 'W') ? -fabs(lon) : fabs(lon);
+
+    int islot = -1;
+
+    for(int ip = 0; ip < MAX_POINTS; ip++)
+    {
+        if(map_pos_call[ip] == callsign)
+        {
+            // already known (a live beacon or an earlier restore): keep it
+            return;
+        }
+
+        if(islot < 0 && map_pos_call[ip].length() == 0)
+            islot = ip;
+    }
+
+    // all slots taken: rows are newest first, the older ones are dropped
+    if(islot < 0)
+        return;
+
+    map_pos_call[islot] = callsign;
+    map_pos_lat[islot] = dlat;
+    map_pos_lon[islot] = dlon;
+
+    // live adds write at map_pos_count: keep it behind the restored slots
+    if(islot >= map_pos_count)
+    {
+        map_pos_count = islot + 1;
+        if(map_pos_count >= MAX_POINTS)
+            map_pos_count = 1;
+    }
+}
+#endif
+
 void loadPosPersistence()
 {
     #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
@@ -3933,9 +4190,9 @@ void loadPosPersistence()
                 break;
 
             pos[10]=0x00;
-            snprintf(u_pos, sizeof(u_pos),"%s", pos);
+            tdeck_pos_trim((const char*)pos, 10, u_pos, sizeof(u_pos));
             String s_pos = u_pos;
-            s_pos.trim();
+            String s_call = s_pos;
 
             if(s_pos.isEmpty())
                 break;
@@ -3961,6 +4218,14 @@ void loadPosPersistence()
             s_pos = u_pos;
             s_pos.trim();
             lv_table_set_cell_value(position_ta, posrow, 2, s_pos.c_str());
+
+            // TD-15: the map markers live in their own arrays, restore them too
+            double r_lat = 0.0, r_lon = 0.0;
+            char r_lat_c = 'N', r_lon_c = 'E';
+            int r_alt = 0;
+
+            if(tdeck_parse_pos_field(s_pos.c_str(), r_lat, r_lat_c, r_lon, r_lon_c, r_alt))
+                tdeck_restore_pos_point(s_call, r_lat, r_lat_c, r_lon, r_lon_c);
         }
 
         file.close();
@@ -3980,14 +4245,8 @@ void tdeck_add_to_pos_view(String callsign, double u_dlat, char lat_c, double u_
     if (bDEBUG)
         Serial.printf("[POSVIEW]...add %s act posrow:%i\n", callsign.c_str(), posrow);
 
-    double dlat = u_dlat;
-    if(lat_c == 'W')
-        dlat = u_dlat * -1.0;
-
-    double dlon = u_dlon;
-    if(lon_c == 'S')
-        dlon = u_dlon * -1.0;
-
+    // The row prints the unsigned value plus its hemisphere letter, so no sign flip here
+    // (the old flip tested the swapped letters and never fired).
     bool bnotfound=true;
 
     snprintf(buf, 10, "%s", callsign.c_str());
@@ -4034,7 +4293,7 @@ void tdeck_add_to_pos_view(String callsign, double u_dlat, char lat_c, double u_
     snprintf(buf, 6, "%02i:%02i", meshcom_settings.node_date_hour, meshcom_settings.node_date_minute);
     lv_table_set_cell_value(position_ta, 1, 1, buf);
 
-    snprintf(buf, 24, "%.2lf%c/%.2lf%c/%i", dlat, lat_c, dlon, lon_c, alt);
+    snprintf(buf, 24, "%.2lf%c/%.2lf%c/%i", u_dlat, lat_c, u_dlon, lon_c, alt);
     lv_table_set_cell_value(position_ta, 1, 2, buf);
 
     if(bnotfound && posrow < MAX_POSROW)
@@ -4136,6 +4395,11 @@ void tdeck_refresh_SET_view()
         lv_obj_clear_state(btn_soundon, LV_STATE_CHECKED);
     else
         lv_obj_add_state(btn_soundon, LV_STATE_CHECKED);
+    // AUTO DAY/NIGHT BRIGHTNESS (TD-23)
+    if (meshcom_settings.node_bl_auto)
+        lv_obj_add_state(btn_blauto, LV_STATE_CHECKED);
+    else
+        lv_obj_clear_state(btn_blauto, LV_STATE_CHECKED);
     // Save to Flash
     if (meshcom_settings.node_persist_to_flash)
         lv_obj_add_state(btn_persist_to_flash, LV_STATE_CHECKED);
@@ -4426,6 +4690,16 @@ void tdeck_add_MSG(aprsMessage aprsmsg, bool bWithAudio)
     bubble.header = source_descriptor + " -> " + dest_descriptor;
     bubble.body = payload;
 
+    // TD-11: the send path (sendMessage() in loop_functions.cpp) fills aprsmsg.msg_id
+    // before it calls us and books insertOwnTx() right after, so the id is known here.
+    // The receive path calls this overload with bWithAudio = true; a received frame
+    // carrying our own source call (late relay after a reboot) must not take its id.
+    if(is_outgoing && !bWithAudio && aprsmsg.msg_id != 0)
+    {
+        bubble.msg_id = aprsmsg.msg_id;
+        Serial.printf("[MSGSTAT];%08X;new\n", (unsigned)bubble.msg_id);
+    }
+
     msg_tabs_add_message(conversation, bubble);
     
     // Only focus and alert if NOT loading from file
@@ -4473,6 +4747,75 @@ void tdeck_add_MSG(String callsign, String path, String message, bool bWithAudio
     if (!loading_messages_from_file) {
         msg_focus_and_alert(bWithAudio);
     }
+}
+
+/**
+ * TD-11: record the send/delivery status of an own message (own_msg_id[][4]) and
+ * refresh the glyph on its bubble.
+ *
+ * MsgBubble holds no LVGL object pointers: the model (msg_tab_entries and the
+ * persisted_msgs copy that tdeck_reset_msg_tabs() rebuilds from) is updated by
+ * msg_id, the live footer label is looked up in msg_list at call time. A bubble
+ * of an inactive tab, or one trimmed out of the view, has no live object and is
+ * only updated in the model, so no stale pointer can exist.
+ *
+ * Caller context: the four status transitions in lora_functions.cpp run inside
+ * esp32loop() (OnRxDone() and updateRetransmissionStatus()), the same task that
+ * runs lv_task_handler(), so no lock is needed.
+ */
+void tdeck_set_msg_status(uint32_t msg_id, uint8_t status)
+{
+    bool found = false;
+
+    if(msg_id != 0)
+    {
+        MsgBubble match;   // copy of the updated model bubble, source of the footer text
+
+        for(MsgTabEntry &entry : msg_tab_entries)
+        {
+            for(MsgBubble &b : entry.bubbles)
+            {
+                if(b.type == MsgBubbleType::Outgoing && b.msg_id == msg_id)
+                {
+                    b.status = status;
+                    match = b;
+                    found = true;
+                }
+            }
+        }
+
+        for(auto &p : persisted_msgs)
+        {
+            if(p.second.type == MsgBubbleType::Outgoing && p.second.msg_id == msg_id)
+                p.second.status = status;
+        }
+
+        if(found && msg_list != NULL)
+        {
+            String footer = msg_footer_text(match);
+
+            uint32_t cnt = lv_obj_get_child_cnt(msg_list);
+            for(uint32_t i = 0; i < cnt; ++i)
+            {
+                lv_obj_t *wrapper = lv_obj_get_child(msg_list, i);
+                if(wrapper == NULL || (uintptr_t)lv_obj_get_user_data(wrapper) != (uintptr_t)msg_id)
+                    continue;
+
+                lv_obj_t *bubble_obj = lv_obj_get_child(wrapper, 0);
+                lv_obj_t *footer_row = (bubble_obj != NULL) ? lv_obj_get_child(bubble_obj, -1) : NULL;
+                // the footer row exists only for bubbles with a timestamp; without
+                // it the last child of bubble_obj is the body label
+                if(footer_row == NULL || lv_obj_check_type(footer_row, &lv_label_class))
+                    continue;
+
+                lv_obj_t *time_label = lv_obj_get_child(footer_row, 0);
+                if(time_label != NULL && lv_obj_check_type(time_label, &lv_label_class))
+                    lv_label_set_text(time_label, footer.c_str());
+            }
+        }
+    }
+
+    Serial.printf("[MSGSTAT];%08X;%u;%d\n", (unsigned)msg_id, (unsigned)status, found ? 1 : 0);
 }
 
 void tdeck_reset_msg_tabs(void)

@@ -6,9 +6,11 @@ This file contains all web-based setup functions
 #include <regex_functions.h>
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
+#include <command_setters.h> // cmdDecimalComma
 #if defined(ENABLE_MSGSTORE)
 #include <msgstore_api.h> // stage 3 store node: store/storecall/storetime/storeslots/storenotice setparam mapping
 #endif
+#include <blocked_calls.h> // BLK-01
 #include <string>
 
 
@@ -78,7 +80,11 @@ void webSetup_setParam(setupStruct *setupData){
     if(setupData->paramName.equals("setvia")) {        
         snprintf(message_text, sizeof(message_text), "--via %s", setupData->paramValue.c_str());                   // set command string
         commandAction(message_text, bPhoneReady);                                                                      // try to execute the command
-        setupData->returnCode = strcmp(meshcom_settings.node_via, setupData->paramValue.c_str())==0?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;    //check if new parameter was accepted, return with corresponding code
+        // --via legt die Liste getrimmt, in Grossbuchstaben und "NONE" als leer
+        // ab. Gegen dieselbe Form vergleichen -- sonst meldet die GUI bei
+        // "dk8vw-99" oder "none" FAIL, obwohl der Wert uebernommen wurde.
+        String sWanted = viaCanonical(setupData->paramValue);
+        setupData->returnCode = strcmp(meshcom_settings.node_via, sWanted.c_str())==0?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;    //check if new parameter was accepted, return with corresponding code
         setupData->returnValue = meshcom_settings.node_via;                                                           // send back the current used value
         return;
     } else
@@ -135,18 +141,26 @@ void webSetup_setParam(setupStruct *setupData){
         return;
     } else
 
-    // Issue #1183: Ethernet MTU of the RAK W5100S web server; --ethmtu rejects
-    // out-of-range input, so returnCode FAIL tells the page the value was refused.
-    // RAK only, like the --ethmtu rung it calls.
-    #if defined(BOARD_RAK4630)
+    // Issues #1183/#1190: MTU on every board; --mtu rejects out-of-range input, so
+    // returnCode FAIL tells the page the value was refused. Param name stays "ethmtu"
+    // (Web API stability).
     if(setupData->paramName.equals("ethmtu")) {
-        snprintf(message_text, sizeof(message_text), "--ethmtu %s", setupData->paramValue.c_str());
+        snprintf(message_text, sizeof(message_text), "--mtu %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (meshcom_settings.node_ethmtu == setupData->paramValue.toInt())?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = String(meshcom_settings.node_ethmtu);
         return;
     } else
-    #endif
+
+    // #1190: MTU preset dropdown of the setup page; same --mtu command and range check as "ethmtu",
+    // read-back is the stored value (a refused value leaves it unchanged -> FAIL).
+    if(setupData->paramName.equals("mtu")) {
+        snprintf(message_text, sizeof(message_text), "--mtu %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = (meshcom_settings.node_ethmtu == setupData->paramValue.toInt())?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = String(meshcom_settings.node_ethmtu);
+        return;
+    } else
 
     // CS-02: Hop-Limit fuer Textnachrichten. Wie jeder andere Parameter hier
     // ueber commandAction(), damit GUI und serielle Konsole nicht auseinander
@@ -164,6 +178,33 @@ void webSetup_setParam(setupStruct *setupData){
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (fabs(meshcom_settings.node_utcoff)  == fabs(setupData->paramValue.toFloat()))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = String(meshcom_settings.node_utcoff, 1);
+        return;
+    } else
+
+    // TZ-01: POSIX TZ rule (e.g. CET-1CEST,M3.5.0,M10.5.0/3). Validation lives in
+    // --settz (tzParse); the web path only routes the value, like utcoffset above.
+    // Empty value or "none" clears the rule and falls back to the fixed UTC offset.
+    // The 39-char guard matches node_tz (char[40]); an over-long value never reaches
+    // commandAction. A literal '+' in a raw URL decodes to a space (form encoding);
+    // the page's setvalue() uses encodeURIComponent, which sends it as %2B.
+    if(setupData->paramName.equals("tz")) {
+        String sTz = setupData->paramValue;
+        sTz.trim();
+        if(sTz.length() == 0)
+            sTz = "none";
+
+        if(sTz.length() > 39) {
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+            setupData->returnValue = String(meshcom_settings.node_tz);
+            return;
+        }
+
+        snprintf(message_text, sizeof(message_text), "--settz %s", sTz.c_str());
+        commandAction(message_text, bPhoneReady);
+
+        bool bTzOk = sTz.equalsIgnoreCase("none") ? (meshcom_settings.node_tz[0] == 0) : sTz.equals(meshcom_settings.node_tz);
+        setupData->returnCode = bTzOk?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = String(meshcom_settings.node_tz);
         return;
     } else
 
@@ -191,6 +232,26 @@ void webSetup_setParam(setupStruct *setupData){
         return;
     } else
 
+    #if defined(BOARD_LED) || (defined(LED_PIN) && defined(LED_PIXEL) && LED_PIXEL > 0)
+    if(setupData->paramName.equals("boardled")) {   // LED-08: same toggle row as the console
+        snprintf(message_text, sizeof(message_text), "--board led %s", setupData->paramValue.equals("on") ? "on" : "off");
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = (bUSER_BOARD_LED == setupData->paramValue.equals("on"))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = bUSER_BOARD_LED?"on":"off";
+        return;
+    } else
+    #endif
+
+    #if defined(XPOWERS_CHIP_AXP192) || defined(XPOWERS_CHIP_AXP2101)
+    if(setupData->paramName.equals("chargeled")) {  // LED-08: on = auto (follows charging), off = dark
+        snprintf(message_text, sizeof(message_text), "--charge led %s", setupData->paramValue.equals("on") ? "on" : "off");
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = (bCHARGE_LED == setupData->paramValue.equals("on"))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = bCHARGE_LED?"on":"off";
+        return;
+    } else
+    #endif
+
     if(setupData->paramName.equals("via")) {
         snprintf(message_text, sizeof(message_text), "--via %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
@@ -206,6 +267,72 @@ void webSetup_setParam(setupStruct *setupData){
         setupData->returnValue = bMESH?"on":"off";
         return;
     } else
+
+    // RM-07 (#1189): RM1 remote management, routed through "--remotemgmt on|off"; read-back is node_rm
+    if(setupData->paramName.equals("rm")) {
+        snprintf(message_text, sizeof(message_text), "--remotemgmt %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = ((meshcom_settings.node_rm == 1) == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = (meshcom_settings.node_rm == 1)?"on":"off";
+        return;
+    } else
+
+    // BF-01: RM strict security (brute-force protection), routed through "--rmstrictsecurity on|off";
+    // read-back is node_rmstrict. Console and web only, never over RM.
+    if(setupData->paramName.equals("rmstrict")) {
+        snprintf(message_text, sizeof(message_text), "--rmstrictsecurity %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = ((meshcom_settings.node_rmstrict == 1) == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = (meshcom_settings.node_rmstrict == 1)?"on":"off";
+        return;
+    } else
+
+#if defined(ESP32)
+    // AU web GUI (D1-D3): the web select offers notify (prod), notify (dev) and a greyed "auto (coming soon)".
+    // aumode prod|dev sets "--autoupdate notify" and "--updchan <ch>"; "off" and "auto" are refused here (auto
+    // is console-only and blocked in this build, off no longer exists). Read-back: "auto" while the console
+    // set auto (the select shows it greyed and selected), else the stored channel.
+    // "autoupdate" and "updchan" below stay for Web API compatibility; autoupdate refuses auto and off.
+    if(setupData->paramName.equals("aumode")) {
+        const bool auProd = setupData->paramValue.equalsIgnoreCase("prod");
+        const bool auDev = setupData->paramValue.equalsIgnoreCase("dev");
+        if(auProd || auDev) {
+            snprintf(message_text, sizeof(message_text), "--autoupdate notify");
+            commandAction(message_text, bPhoneReady);
+            if(meshcom_settings.node_autoupd == 1) {
+                snprintf(message_text, sizeof(message_text), "--updchan %s", auDev ? "dev" : "prod");
+                commandAction(message_text, bPhoneReady);
+            }
+        }
+        const char *cur = (meshcom_settings.node_autoupd == 2) ? "auto" : (meshcom_settings.node_updchan ? "dev" : "prod");
+        setupData->returnCode = ((auProd || auDev) && meshcom_settings.node_autoupd == 1 && setupData->paramValue.equalsIgnoreCase(cur))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = cur;
+        return;
+    } else
+
+    if(setupData->paramName.equals("autoupdate")) {
+        // only "notify" is accepted from the web: auto is console-only (blocked build), off was removed
+        if(setupData->paramValue.equalsIgnoreCase("notify")) {
+            snprintf(message_text, sizeof(message_text), "--autoupdate notify");
+            commandAction(message_text, bPhoneReady);
+        }
+        const char *cur = (meshcom_settings.node_autoupd == 2) ? "auto" : "notify";
+        setupData->returnCode = setupData->paramValue.equalsIgnoreCase(cur)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        if(setupData->paramValue.equalsIgnoreCase("auto"))
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+        setupData->returnValue = cur;
+        return;
+    } else
+
+    if(setupData->paramName.equals("updchan")) {
+        snprintf(message_text, sizeof(message_text), "--updchan %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        const char *cur = meshcom_settings.node_updchan ? "dev" : "prod";
+        setupData->returnCode = setupData->paramValue.equalsIgnoreCase(cur)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = cur;
+        return;
+    } else
+#endif
 
     if(setupData->paramName.equals("gateway")) {
         snprintf(message_text, sizeof(message_text), "--gateway %s", setupData->paramValue.c_str());
@@ -428,6 +555,32 @@ void webSetup_setParam(setupStruct *setupData){
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = (bNoMSGtoALL == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = bNoMSGtoALL?"on":"off";
+        return;
+    } else
+
+    if(setupData->paramName.equals("blockcall")) {
+        // BLK-01: validate first; an invalid request never reaches the console command.
+        String req = setupData->paramValue;
+        req.trim();
+        if(req.length() == 0)
+            req = "none";
+
+        char want[BLOCKLIST_CSV_MAX];
+        char bad[BLOCKLIST_CSV_MAX];
+        char have[BLOCKLIST_CSV_MAX];
+        if(!blockListParse(req.c_str(), want, sizeof(want), bad, sizeof(bad)))
+        {
+            blockListGet(have, sizeof(have));
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+            setupData->returnValue = have;
+            return;
+        }
+        // the canonical list always fits the line; the raw request (spaces) may not
+        snprintf(message_text, sizeof(message_text), "--blockcall %s", want[0] ? want : "none");
+        commandAction(message_text, bPhoneReady);
+        blockListGet(have, sizeof(have));
+        setupData->returnCode = (strcmp(have, want)==0 && blockListLastSaveOk())?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = have;
         return;
     } else
 
@@ -719,10 +872,13 @@ void webSetup_setParam(setupStruct *setupData){
     /// ###################################### Indoor Temperature Offset ######################################
     if(setupData->paramName.equals("tempoffsetindoor")) {
         float offset = 0.0;
-        bool bOneFloat = (sscanf(setupData->paramValue.c_str(), "%f", &offset) == 1);   //was there exactly ONE float value in this string?
+        char value[16];
+        snprintf(value, sizeof(value), "%s", setupData->paramValue.c_str());
+        cmdDecimalComma(value);   // "-0,5" -> "-0.5"
+        bool bOneFloat = (sscanf(value, "%f", &offset) == 1);   //was there exactly ONE float value in this string?
         if(bOneFloat) {
             // same rung as the console: the -50..50 range check and save_settings() live there
-            snprintf(message_text, sizeof(message_text), "--tempoff in %s", setupData->paramValue.c_str());
+            snprintf(message_text, sizeof(message_text), "--tempoff in %s", value);
             commandAction(message_text, bPhoneReady);
         }
         setupData->returnCode = (bOneFloat && fabs(meshcom_settings.node_tempi_off - offset) < 0.001f) ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
@@ -732,10 +888,13 @@ void webSetup_setParam(setupStruct *setupData){
     /// ###################################### Outdoor Temperature Offset ######################################
     if(setupData->paramName.equals("tempoffsetoutdoor")) {
         float offset = 0.0;
-        bool bOneFloat = (sscanf(setupData->paramValue.c_str(), "%f", &offset) == 1);   //was there exactly ONE float value in this string?
+        char value[16];
+        snprintf(value, sizeof(value), "%s", setupData->paramValue.c_str());
+        cmdDecimalComma(value);   // "-0,5" -> "-0.5"
+        bool bOneFloat = (sscanf(value, "%f", &offset) == 1);   //was there exactly ONE float value in this string?
         if(bOneFloat) {
             // same rung as the console: the -50..50 range check and save_settings() live there
-            snprintf(message_text, sizeof(message_text), "--tempoff out %s", setupData->paramValue.c_str());
+            snprintf(message_text, sizeof(message_text), "--tempoff out %s", value);
             commandAction(message_text, bPhoneReady);
         }
         setupData->returnCode = (bOneFloat && fabs(meshcom_settings.node_tempo_off - offset) < 0.001f) ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
@@ -805,6 +964,11 @@ void webSetup_getParam(setupStruct *setupData){
         return;
     } else
 
+    if(setupData->paramName.equals("mtu")) {         // #1190
+        setupData->returnValue = String(meshcom_settings.node_ethmtu);
+        return;
+    } else
+
     if(setupData->paramName.equals("ethmtu")) {
         setupData->returnValue = String(meshcom_settings.node_ethmtu);
         return;
@@ -817,6 +981,11 @@ void webSetup_getParam(setupStruct *setupData){
 
     if(setupData->paramName.equals("utcoffset")) {
         setupData->returnValue = String(meshcom_settings.node_utcoff, 1);
+        return;
+    } else
+
+    if(setupData->paramName.equals("tz")) {     // TZ-01
+        setupData->returnValue = String(meshcom_settings.node_tz);
         return;
     } else
 
@@ -842,6 +1011,20 @@ void webSetup_getParam(setupStruct *setupData){
         return;
     } else
 
+    #if defined(BOARD_LED) || (defined(LED_PIN) && defined(LED_PIXEL) && LED_PIXEL > 0)
+    if(setupData->paramName.equals("boardled")) {
+        setupData->returnValue = bUSER_BOARD_LED?"on":"off";
+        return;
+    } else
+    #endif
+
+    #if defined(XPOWERS_CHIP_AXP192) || defined(XPOWERS_CHIP_AXP2101)
+    if(setupData->paramName.equals("chargeled")) {
+        setupData->returnValue = bCHARGE_LED?"on":"off";
+        return;
+    } else
+    #endif
+
     if(setupData->paramName.equals("via")) {
         setupData->returnValue = bVIA?"on":"off";
         return;
@@ -851,6 +1034,33 @@ void webSetup_getParam(setupStruct *setupData){
         setupData->returnValue = bMESH?"on":"off";
         return;
     } else
+
+    if(setupData->paramName.equals("rm")) {
+        setupData->returnValue = (meshcom_settings.node_rm == 1)?"on":"off";
+        return;
+    } else
+
+    if(setupData->paramName.equals("rmstrict")) {
+        setupData->returnValue = (meshcom_settings.node_rmstrict == 1)?"on":"off";
+        return;
+    } else
+
+#if defined(ESP32)
+    if(setupData->paramName.equals("aumode")) {       // AU-09 (#1187)
+        setupData->returnValue = (meshcom_settings.node_autoupd == 2) ? "auto" : (meshcom_settings.node_updchan ? "dev" : "prod");
+        return;
+    } else
+
+    if(setupData->paramName.equals("autoupdate")) {   // AU-09 (#1187)
+        setupData->returnValue = (meshcom_settings.node_autoupd == 2) ? "auto" : "notify"; // never "off" (D1)
+        return;
+    } else
+
+    if(setupData->paramName.equals("updchan")) {      // AU-09 (#1187)
+        setupData->returnValue = meshcom_settings.node_updchan ? "dev" : "prod";
+        return;
+    } else
+#endif
 
     if(setupData->paramName.equals("gateway")) {
         setupData->returnValue = bGATEWAY?"on":"off";
@@ -976,6 +1186,13 @@ void webSetup_getParam(setupStruct *setupData){
 
     if(setupData->paramName.equals("nomsgall")) {
         setupData->returnValue = bNoMSGtoALL?"on":"off";
+        return;
+    } else
+
+    if(setupData->paramName.equals("blockcall")) {
+        char have[BLOCKLIST_CSV_MAX];
+        blockListGet(have, sizeof(have));
+        setupData->returnValue = have;
         return;
     } else
 

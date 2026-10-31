@@ -345,6 +345,16 @@ void btn_event_handler_setup_btn(lv_event_t * e)
 
         return;
     }
+    else if (lv_event_get_target(e) == btn_blauto)
+    {
+        // TD-23: same path as the serial "--bl auto on/off" (sets, saves, applies)
+        if (lv_obj_has_state(btn_blauto, LV_STATE_CHECKED))
+            commandAction((char*)"--bl auto on", false);
+        else
+            commandAction((char*)"--bl auto off", false);
+
+        return;
+    }
     else if (lv_event_get_target(e) == btn_track)
     {
         if (bDEBUG)
@@ -536,6 +546,10 @@ void btn_event_handler_setup(lv_event_t * e)
             commandAction(cCmd, false);
         }
 
+        // GPS-11: position before the save, for gpsPosFilterManualSet()
+        double oldLat = meshcom_settings.node_lat, oldLon = meshcom_settings.node_lon;
+        char oldLatC = meshcom_settings.node_lat_c, oldLonC = meshcom_settings.node_lon_c;
+
         // LAT
         strVar = lv_textarea_get_text(setup_lat);
         char cNew[15] = {0};
@@ -552,6 +566,7 @@ void btn_event_handler_setup(lv_event_t * e)
 
         strVar = lv_textarea_get_text(setup_lon_c);
         meshcom_settings.node_lon_c = strVar.charAt(0);
+        gpsPosFilterManualSet(oldLat, oldLatC, oldLon, oldLonC);   // GPS-11: resets only on a change
 
         // ALT
         strVar = lv_textarea_get_text(setup_alt);
@@ -561,7 +576,18 @@ void btn_event_handler_setup(lv_event_t * e)
         // UTC
         String strNewUtc = lv_textarea_get_text(setup_utc);
         snprintf(cNew, sizeof(cNew), "%s", strNewUtc.c_str());
-        sscanf(cNew, "%f", &meshcom_settings.node_utcoff);
+        {
+            float fNewUtc = meshcom_settings.node_utcoff;
+            sscanf(cNew, "%f", &fNewUtc);
+
+            // TZ-01 D1: a manually changed offset wins over a TZ rule. Only a real
+            // change clears node_tz: with a rule set, node_utcoff is the derived
+            // value the field was filled with, so saving the page unchanged keeps it.
+            if (meshcom_settings.node_tz[0] != '\0' && (fNewUtc > meshcom_settings.node_utcoff + 0.001f || fNewUtc < meshcom_settings.node_utcoff - 0.001f))
+                meshcom_settings.node_tz[0] = '\0';
+
+            meshcom_settings.node_utcoff = fNewUtc;
+        }
 
         // START TONE
         strVar = lv_textarea_get_text(setup_stone);
@@ -815,7 +841,7 @@ void btn_event_handler_clear(lv_event_t * e)
             Serial.println("clear Clicked");
 
         lv_textarea_set_text(text_input, (char*)"");
-        lv_textarea_set_text(dm_callsign, (char*)"");
+        tdeck_dm_callsign_set_explicit("");
 
         lv_group_focus_obj(text_input);
     }
@@ -923,6 +949,7 @@ void tabview_event_cb(lv_event_t * e)
             case 0: // MSG
                 break;
             case 1: // SND
+                tdeck_dm_callsign_prefill();
                 lv_group_focus_obj(text_input);
                 break;
             case 2: // POS
