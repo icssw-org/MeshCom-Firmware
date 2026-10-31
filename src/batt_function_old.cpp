@@ -7,7 +7,8 @@
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
 
-#if not defined(BOARD_RAK4630)
+// Chronimy bibliotekę ESP32 przed wczytywaniem na nRF52
+#if !defined(NRF52_SERIES) && !defined(ARDUINO_ARCH_NRF52) && !defined(BOARD_RAK4630)
 #include <esp_adc_cal.h>
 #endif
 
@@ -19,10 +20,10 @@ unsigned long BattTimeAPP = 0;
 
 #if defined(NRF52_SERIES)
 
-#if defined(BOARD_HELTEC_T114)
+#if defined(BOARD_HELTEC_T114) || defined(BOARD_T_ECHO)
 uint32_t vbat_pin = 4;
-#elif defined(BOARD_T_ECHO)
-uint32_t vbat_pin = 4;
+#elif defined(FAKETEC_V4)
+uint32_t vbat_pin = BATTERY_PIN;
 #else
 uint32_t vbat_pin = WB_A0;
 #endif
@@ -66,8 +67,10 @@ uint32_t vbat_pin = ADC_PIN;
 uint32_t vbat_pin = ADC_PIN;
 #endif
 
-#if defined(BOARD_RAK4630) || defined(BOARD_T_ECHO)
-//nothing
+// Ignoruj definicje ESP32 dla płyt z nRF52
+#if defined(BOARD_RAK4630) || defined(BOARD_T_ECHO) || defined(NRF52_SERIES) || defined(ARDUINO_ARCH_NRF52)
+// dummy function for nRF52
+void check_efuse(void) {} 
 #else
 
 #include "esp_adc_cal.h"
@@ -83,7 +86,7 @@ esp_adc_cal_characteristics_t adc_chars[sizeof(esp_adc_cal_characteristics_t)];
 
 #if defined(BOARD_TLORA_OLV216)
 //static const
-adc_channel_t channel = ADC_CHANNEL_7;	 //GPIO35
+adc_channel_t channel = ADC_CHANNEL_7;   //GPIO35
 #else
 //static const
 adc_channel_t channel = ADC_CHANNEL_6;     //GPIO34 if ADC1, GPIO14 if ADC2
@@ -132,7 +135,7 @@ adc_unit_t unit = ADC_UNIT_1;
 //static
 void check_efuse(void)
 {
-	// NOT TESTED
+    // NOT TESTED
 #if defined(CONFIG_IDF_TARGET_ESP32)
     //Check if TP is burned into eFuse
     if (esp_adc_cal_check_efuse(ESP_ADC_CAL_VAL_EFUSE_TP) == ESP_OK) {
@@ -153,18 +156,18 @@ void check_efuse(void)
         printfdeb("[EFUS]...Cannot retrieve eFuse Two Point calibration values. Default calibration values will be used.\n");
     }
 #elif defined(CONFIG_IDF_TARGET_ESP32S3)
-	//Check if TP is burned into eFuse
-	if (esp_adc_cal_check_efuse(ESP_ADC_CAL_VAL_EFUSE_TP) == ESP_OK) {
-		printfdeb("[EFUS]...Two Point: Supported\n");
-	} else {
-		printfdeb("[EFUS]...Two Point: NOT supported\n");
-	}
-	//Check Vref is burned into eFuse
-	if (esp_adc_cal_check_efuse(ESP_ADC_CAL_VAL_EFUSE_VREF) == ESP_OK) {
-		printfdeb("[EFUS]...Vref: Supported\n");
-	} else {
-		printfdeb("[EFUS]...Vref: NOT supported\n");
-	}
+    //Check if TP is burned into eFuse
+    if (esp_adc_cal_check_efuse(ESP_ADC_CAL_VAL_EFUSE_TP) == ESP_OK) {
+        printfdeb("[EFUS]...Two Point: Supported\n");
+    } else {
+        printfdeb("[EFUS]...Two Point: NOT supported\n");
+    }
+    //Check Vref is burned into eFuse
+    if (esp_adc_cal_check_efuse(ESP_ADC_CAL_VAL_EFUSE_VREF) == ESP_OK) {
+        printfdeb("[EFUS]...Vref: Supported\n");
+    } else {
+        printfdeb("[EFUS]...Vref: NOT supported\n");
+    }
 #else
 #error "[EFUS]...This example is configured for ESP32/ESP32S2/ESP32S3."
 #endif
@@ -189,18 +192,18 @@ void print_char_val_type(esp_adc_cal_value_t val_type)
 
 void VextON(void)
 {
-	pinMode(VEXT_ENABLE_1,OUTPUT);
-	digitalWrite(VEXT_ENABLE_1, HIGH);
-	pinMode(VEXT_ENABLE_2,OUTPUT);
-	digitalWrite(VEXT_ENABLE_2, HIGH);
+    pinMode(VEXT_ENABLE_1,OUTPUT);
+    digitalWrite(VEXT_ENABLE_1, HIGH);
+    pinMode(VEXT_ENABLE_2,OUTPUT);
+    digitalWrite(VEXT_ENABLE_2, HIGH);
 }
 
 void VextOFF(void)  // Vext default OFF
 {
-	pinMode(VEXT_ENABLE_1,OUTPUT);
-	digitalWrite(VEXT_ENABLE_1, LOW);
-	pinMode(VEXT_ENABLE_2,OUTPUT);
-	digitalWrite(VEXT_ENABLE_2, LOW);
+    pinMode(VEXT_ENABLE_1,OUTPUT);
+    digitalWrite(VEXT_ENABLE_1, LOW);
+    pinMode(VEXT_ENABLE_2,OUTPUT);
+    digitalWrite(VEXT_ENABLE_2, LOW);
 }
 #endif
 
@@ -214,70 +217,70 @@ void init_batt(void)
 
 // geht für HELTEC V3/V4 und für V3.2  wichtig für Display
 #if defined(BOARD_HELTEC_V3) || defined(BOARD_STICK_V3) || defined(BOARD_HELTEC_V4)
-	pinMode(36,OUTPUT);
-	digitalWrite(36, LOW);
+    pinMode(36,OUTPUT);
+    digitalWrite(36, LOW);
 
-	#define ADC_CTRL_PIN 37
-	#define BATTERY_SAMPLES 20
+    #define ADC_CTRL_PIN 37
+    #define BATTERY_SAMPLES 20
 
-	pinMode(vbat_pin, INPUT);
-	pinMode(ADC_CTRL_PIN, OUTPUT);
+    pinMode(vbat_pin, INPUT);
+    pinMode(ADC_CTRL_PIN, OUTPUT);
 
-	analogReadResolution(12);
+    analogReadResolution(12);
 #endif
 
 // geht für HELTEC V3/V4 und für V3.2  wichtig für Display
 #if defined(BOARD_HELTEC_T114)
 
-	#define ADC_CTRL_PIN 6
-	#define BATTERY_SAMPLES 20
+    #define ADC_CTRL_PIN 6
+    #define BATTERY_SAMPLES 20
 
-	pinMode(vbat_pin, INPUT);
-	pinMode(ADC_CTRL_PIN, OUTPUT);
+    pinMode(vbat_pin, INPUT);
+    pinMode(ADC_CTRL_PIN, OUTPUT);
 
-	analogReadResolution(12);
+    analogReadResolution(12);
 #endif
 
 #if defined(NRF52_SERIES)
-	// Set the resolution to 12-bit (0..4095)
-	analogReadResolution(12); // Can be 8, 10, 12 or 14
+    // Set the resolution to 12-bit (0..4095)
+    analogReadResolution(12); // Can be 8, 10, 12 or 14
 
-	// Set the analog reference to 3.0V (default = 3.6V)
-	analogReference(AR_INTERNAL_3_0);
+    // Set the analog reference to 3.0V (default = 3.6V)
+    analogReference(AR_INTERNAL_3_0);
 
-	// Set the sampling time to 10us
-	analogSampleTime(10);
+    // Set the sampling time to 10us
+    analogSampleTime(10);
 
 #elif defined(BOARD_E290)
 
-	VextON();
+    VextON();
 
-	analogReadResolution(12); // Can be 8, 10, 12 or 14
+    analogReadResolution(12); // Can be 8, 10, 12 or 14
 
 #elif defined(BOARD_WIRELESS_PAPER)
 
-	// Heltec Wireless Paper: VBAT (GPIO20) ueber Control-Pin GPIO19 (active LOW) freigeben.
-	pinMode(vbat_pin, INPUT);
-	pinMode(ADC_CTRL_PIN, OUTPUT);
-	digitalWrite(ADC_CTRL_PIN, HIGH);   // Ruhezustand: Teiler getrennt (Strom sparen)
+    // Heltec Wireless Paper: VBAT (GPIO20) ueber Control-Pin GPIO19 (active LOW) freigeben.
+    pinMode(vbat_pin, INPUT);
+    pinMode(ADC_CTRL_PIN, OUTPUT);
+    digitalWrite(ADC_CTRL_PIN, HIGH);   // Ruhezustand: Teiler getrennt (Strom sparen)
 
-	analogReadResolution(12);
-	analogSetPinAttenuation(vbat_pin, ADC_11db);   // ~ DB_12: bis ~2,5V am Pin -> *2 deckt 4,2V LiPo ab
+    analogReadResolution(12);
+    analogSetPinAttenuation(vbat_pin, ADC_11db);   // ~ DB_12: bis ~2,5V am Pin -> *2 deckt 4,2V LiPo ab
 
 #elif defined(BOARD_E22_S3)
-	analogSetAttenuation(ADC_0db);
-	analogReadResolution(12);
+    analogSetAttenuation(ADC_0db);
+    analogReadResolution(12);
 
 #elif defined(BOARD_TBEAM_1W)
-	analogSetAttenuation(ADC_11db); // bis ≈4,3V an GPIO
-	analogReadResolution(12);
+    analogSetAttenuation(ADC_11db); // bis ≈4,3V an GPIO
+    analogReadResolution(12);
 
 #elif defined(BOARD_T3S3_V13)
-	analogSetAttenuation(ADC_11db);
+    analogSetAttenuation(ADC_11db);
     analogReadResolution(12);
 
 #elif defined(BOARD_T_CONNECT_PRO)
-	analogSetAttenuation(ADC_11db);
+    analogSetAttenuation(ADC_11db);
     analogReadResolution(12);
 
 #elif defined(BOARD_TRACKER)
@@ -286,27 +289,27 @@ void init_batt(void)
 // NONE
 
 #elif defined(BOARD_HELTEC)
-	// Heltec V2: simple analogRead on GPIO 37
-	pinMode(vbat_pin, INPUT);
+    // Heltec V2: simple analogRead on GPIO 37
+    pinMode(vbat_pin, INPUT);
 
 #else
-	//only for Test check_efuse();
+    //only for Test check_efuse();
 
     //Configure ADC
     if (unit == ADC_UNIT_1)
-	{
+    {
         adc1_config_width(width);
         adc1_config_channel_atten((adc1_channel_t)channel, atten);
     }
-	else
-	{
+    else
+    {
         adc2_config_channel_atten((adc2_channel_t)channel, atten);
     }
 
     //Characterize ADC
     //adc_chars = calloc(1, sizeof(esp_adc_cal_characteristics_t));
     esp_adc_cal_value_t val_type = esp_adc_cal_characterize(unit, atten, width, DEFAULT_VREF, adc_chars);
-	print_char_val_type(val_type);
+    print_char_val_type(val_type);
 
 #endif
 
@@ -320,300 +323,300 @@ void init_batt(void)
  */
 float read_batt(void)
 {
-	//printlndeb("read_batt");
+    //printlndeb("read_batt");
 
-	float raw = 0.0;
+    float raw = 0.0;
 
-	#if defined(NRF52_SERIES) && not defined(BOARD_HELTEC_T114) && not defined(BOARD_T_ECHO)
+    #if defined(NRF52_SERIES) && not defined(BOARD_HELTEC_T114) && not defined(BOARD_T_ECHO)
 
-		analogReference(AR_INTERNAL_3_0);
-		
-		uint32_t adc_reading = 0;
-		//Multisampling
-		for (int i = 0; i < NO_OF_SAMPLES; i++)
-		{
-			int raw = analogRead(vbat_pin);
-			adc_reading += raw;
-		}
+        analogReference(AR_INTERNAL_3_0);
+        
+        uint32_t adc_reading = 0;
+        //Multisampling
+        for (int i = 0; i < NO_OF_SAMPLES; i++)
+        {
+            int raw = analogRead(vbat_pin);
+            adc_reading += raw;
+        }
 
-		adc_reading /= NO_OF_SAMPLES;
+        adc_reading /= NO_OF_SAMPLES;
 
-		raw = (float)adc_reading;
+        raw = (float)adc_reading;
 
-		//printfdeb("Raw: %d\n", adc_reading);
+        //printfdeb("Raw: %d\n", adc_reading);
 
-	#elif defined(BOARD_TLORA_OLV216)
+    #elif defined(BOARD_TLORA_OLV216)
 
-		pinMode(23, OUTPUT);
-  		pinMode(vbat_pin, INPUT);
+        pinMode(23, OUTPUT);
+        pinMode(vbat_pin, INPUT);
   
-   		raw = (float)(analogRead(vbat_pin)) / 4095*2*3.3*1.1;
-		
-		// printfdeb("ADC analog value = <%f>\n", raw);
+        raw = (float)(analogRead(vbat_pin)) / 4095*2*3.3*1.1;
+        
+        // printfdeb("ADC analog value = <%f>\n", raw);
 
-	#elif defined(BOARD_T3S3_V13)
+    #elif defined(BOARD_T3S3_V13)
 
-		// Spannung am Pin in Millivolt auslesen (kalibriert)
-		uint32_t Vpin = analogReadMilliVolts(ADC_PIN);
-		
-		// Da 1:1 Teiler: V_bat = Vpin * 2
-		float battery_voltage = (Vpin * 2.0);
+        // Spannung am Pin in Millivolt auslesen (kalibriert)
+        uint32_t Vpin = analogReadMilliVolts(ADC_PIN);
+        
+        // Da 1:1 Teiler: V_bat = Vpin * 2
+        float battery_voltage = (Vpin * 2.0);
 
-		raw = battery_voltage;
-		
-	#elif defined(BOARD_T_CONNECT_PRO)
+        raw = battery_voltage;
+        
+    #elif defined(BOARD_T_CONNECT_PRO)
 
-		// NO BAT PIN
-		raw = 0.0;
-		
-	#elif defined(BOARD_E290)
+        // NO BAT PIN
+        raw = 0.0;
+        
+    #elif defined(BOARD_E290)
 
-   		uint16_t battery_levl = analogRead(vbat_pin);
+        uint16_t battery_levl = analogRead(vbat_pin);
 
-		if(bDisplayCont)
-		 printfdeb("ADC analog value = <%i>\n", battery_levl);
+        if(bDisplayCont)
+         printfdeb("ADC analog value = <%i>\n", battery_levl);
 
-		raw = (float)battery_levl;
+        raw = (float)battery_levl;
 
-	#elif defined(BOARD_WIRELESS_PAPER)
+    #elif defined(BOARD_WIRELESS_PAPER)
 
-		// Mess-Freigabe (active LOW): Teiler durchschalten, kurz setteln lassen
-		digitalWrite(ADC_CTRL_PIN, LOW);
-		delay(10);
+        // Mess-Freigabe (active LOW): Teiler durchschalten, kurz setteln lassen
+        digitalWrite(ADC_CTRL_PIN, LOW);
+        delay(10);
 
-		uint32_t umv = 0;
-		for (int i = 0; i < 8; i++)
-			umv += analogReadMilliVolts(vbat_pin);   // kalibriert, beruecksichtigt Atten/Vref
-		umv /= 8;
+        uint32_t umv = 0;
+        for (int i = 0; i < 8; i++)
+            umv += analogReadMilliVolts(vbat_pin);   // kalibriert, beruecksichtigt Atten/Vref
+        umv /= 8;
 
-		digitalWrite(ADC_CTRL_PIN, HIGH);            // Teiler wieder trennen (Strom sparen)
+        digitalWrite(ADC_CTRL_PIN, HIGH);            // Teiler wieder trennen (Strom sparen)
 
-		// 1:1-Spannungsteiler -> reale Batteriespannung = Pin-Spannung * ADC_MULTIPLIER (=2)
-		raw = (float)umv * ADC_MULTIPLIER;
+        // 1:1-Spannungsteiler -> reale Batteriespannung = Pin-Spannung * ADC_MULTIPLIER (=2)
+        raw = (float)umv * ADC_MULTIPLIER;
 
-		if(bDisplayCont)
-			printfdeb("%s [BATT]...Wireless Paper pin_mV=%u -> %.0f mV\n", getTimeString().c_str(), umv, raw);
+        if(bDisplayCont)
+            printfdeb("%s [BATT]...Wireless Paper pin_mV=%u -> %.0f mV\n", getTimeString().c_str(), umv, raw);
 
-	#elif defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+    #elif defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
 
         uint16_t adcValue = analogRead(vbat_pin);
         raw = adcValue;
 
-	// TRACKER
-	#elif defined(BOARD_TRACKER)
-		#ifdef BATTERY_PIN
-			int adc_value = analogRead(BATTERY_PIN);
+    // TRACKER
+    #elif defined(BOARD_TRACKER)
+        #ifdef BATTERY_PIN
+            int adc_value = analogRead(BATTERY_PIN);
 
-			double voltage = (adc_value * 3.3 ) / 4095.0;
-			
-			double inputDivider = (1.0 / (390.0 + 100.0)) * 100.0;  // The voltage divider is a 390k + 100k resistor in series, 100k on the low side. 
+            double voltage = (adc_value * 3.3 ) / 4095.0;
+            
+            double inputDivider = (1.0 / (390.0 + 100.0)) * 100.0;  // The voltage divider is a 390k + 100k resistor in series, 100k on the low side. 
 
-			float milliVolt = ((voltage / inputDivider) + 0.285)*1000.0;
-			
-			return milliVolt; // Yes, this offset is excessive, but the ADC on the ESP32s3 is quite inaccurate and noisy. Adjust to own measurements.
-		#else
-			return (float)0.0;
-		#endif
+            float milliVolt = ((voltage / inputDivider) + 0.285)*1000.0;
+            
+            return milliVolt; // Yes, this offset is excessive, but the ADC on the ESP32s3 is quite inaccurate and noisy. Adjust to own measurements.
+        #else
+            return (float)0.0;
+        #endif
 
-		#elif defined(BOARD_HELTEC_T114)
-		int adcin = vbat_pin; 
-		int adcvalue = 0;
-		float mv_per_lsb = 3000.0F / 4096.0F;  // 12-bit ADC with 3.0V input range
+        #elif defined(BOARD_HELTEC_T114)
+        int adcin = vbat_pin; 
+        int adcvalue = 0;
+        float mv_per_lsb = 3000.0F / 4096.0F;  // 12-bit ADC with 3.0V input range
 
-		analogReference(AR_INTERNAL_3_0);
-		analogReadResolution(12);
-		pinMode(ADC_CTRL_PIN, OUTPUT);
-		digitalWrite(ADC_CTRL_PIN, 1);
-		
-		delay(10);
-		
-		adcvalue = analogRead(adcin);
-		digitalWrite(ADC_CTRL_PIN, 0);
+        analogReference(AR_INTERNAL_3_0);
+        analogReadResolution(12);
+        pinMode(ADC_CTRL_PIN, OUTPUT);
+        digitalWrite(ADC_CTRL_PIN, 1);
+        
+        delay(10);
+        
+        adcvalue = analogRead(adcin);
+        digitalWrite(ADC_CTRL_PIN, 0);
 
-		uint16_t voltage = (uint16_t)((float)adcvalue * mv_per_lsb * 4.9);
+        uint16_t voltage = (uint16_t)((float)adcvalue * mv_per_lsb * 4.9);
 
-		raw = voltage;
+        raw = voltage;
 
-		#elif defined(BOARD_T_ECHO)
+        #elif defined(BOARD_T_ECHO)
 
-		#define VBAT_MV_PER_LSB   (0.73242188F)   // 3.0V ADC range and 12-bit ADC resolution = 3000mV/4096
+        #define VBAT_MV_PER_LSB   (0.73242188F)   // 3.0V ADC range and 12-bit ADC resolution = 3000mV/4096
 
-		#ifdef NRF52840_XXAA
-		#define VBAT_DIVIDER      (0.5F)          // 150K + 150K voltage divider on VBAT
-		#define VBAT_DIVIDER_COMP (2.0F)          // Compensation factor for the VBAT divider
-		#else
-		#define VBAT_DIVIDER      (0.71275837F)   // 2M + 0.806M voltage divider on VBAT = (2M / (0.806M + 2M))
-		#define VBAT_DIVIDER_COMP (1.403F)        // Compensation factor for the VBAT divider
-		#endif
+        #ifdef NRF52840_XXAA
+        #define VBAT_DIVIDER      (0.5F)          // 150K + 150K voltage divider on VBAT
+        #define VBAT_DIVIDER_COMP (2.0F)          // Compensation factor for the VBAT divider
+        #else
+        #define VBAT_DIVIDER      (0.71275837F)   // 2M + 0.806M voltage divider on VBAT = (2M / (0.806M + 2M))
+        #define VBAT_DIVIDER_COMP (1.403F)        // Compensation factor for the VBAT divider
+        #endif
 
-		#define REAL_VBAT_MV_PER_LSB (VBAT_DIVIDER_COMP * VBAT_MV_PER_LSB)
+        #define REAL_VBAT_MV_PER_LSB (VBAT_DIVIDER_COMP * VBAT_MV_PER_LSB)
 
-		// Set the analog reference to 3.0V (default = 3.6V)
-		analogReference(AR_INTERNAL_3_0);
+        // Set the analog reference to 3.0V (default = 3.6V)
+        analogReference(AR_INTERNAL_3_0);
 
-		// Set the resolution to 12-bit (0..4095)
-		analogReadResolution(12); // Can be 8, 10, 12 or 14
+        // Set the resolution to 12-bit (0..4095)
+        analogReadResolution(12); // Can be 8, 10, 12 or 14
 
-		// Let the ADC settle
-		delay(1);
+        // Let the ADC settle
+        delay(1);
 
-		// Get the raw 12-bit, 0..3000mV ADC value
-		raw = analogRead(vbat_pin);
+        // Get the raw 12-bit, 0..3000mV ADC value
+        raw = analogRead(vbat_pin);
 
-		// Set the ADC back to the default settings
-		analogReference(AR_DEFAULT);
-		analogReadResolution(10);
+        // Set the ADC back to the default settings
+        analogReference(AR_DEFAULT);
+        analogReadResolution(10);
 
-		// Convert the raw value to compensated mv, taking the resistor-
-		// divider into account (providing the actual LIPO voltage)
-		// ADC range is 0..3000mV and resolution is 12-bit (0..4095)
-		raw =  raw * REAL_VBAT_MV_PER_LSB;
+        // Convert the raw value to compensated mv, taking the resistor-
+        // divider into account (providing the actual LIPO voltage)
+        // ADC range is 0..3000mV and resolution is 12-bit (0..4095)
+        raw =  raw * REAL_VBAT_MV_PER_LSB;
 
-		#elif defined(BOARD_HELTEC_V3) || defined(BOARD_STICK_V3) || defined(BOARD_HELTEC_V4)
+        #elif defined(BOARD_HELTEC_V3) || defined(BOARD_STICK_V3) || defined(BOARD_HELTEC_V4)
 
-		// ADC resolution
-		const int resolution = 12;
-		const int adcMax = (1 << resolution) -1;
-		const float adcMaxVoltage = 3.3;
-		// On-board voltage divider
-		const int R1 = 390;
-		const int R2 = 100;
-		// Calibration measurements
-		const float measuredVoltage = 4.2;
-		const float reportedVoltage = 4.095;
-		// Calibration factor
-		const float factor = (adcMaxVoltage / adcMax) * ((R1 + R2)/(float)R2) * (measuredVoltage / reportedVoltage);
-		
-		//V3.1 digitalWrite(ADC_CTRL_PIN,LOW);
-		digitalWrite(ADC_CTRL_PIN, HIGH);
+        // ADC resolution
+        const int resolution = 12;
+        const int adcMax = (1 << resolution) -1;
+        const float adcMaxVoltage = 3.3;
+        // On-board voltage divider
+        const int R1 = 390;
+        const int R2 = 100;
+        // Calibration measurements
+        const float measuredVoltage = 4.2;
+        const float reportedVoltage = 4.095;
+        // Calibration factor
+        const float factor = (adcMaxVoltage / adcMax) * ((R1 + R2)/(float)R2) * (measuredVoltage / reportedVoltage);
+        
+        //V3.1 digitalWrite(ADC_CTRL_PIN,LOW);
+        digitalWrite(ADC_CTRL_PIN, HIGH);
 
-		delay(100);
-		int analogValue = analogRead(vbat_pin);
-		
-		//V3.1 digitalWrite(ADC_CTRL_PIN, HIGH);
-		digitalWrite(ADC_CTRL_PIN, LOW);
+        delay(100);
+        int analogValue = analogRead(vbat_pin);
+        
+        //V3.1 digitalWrite(ADC_CTRL_PIN, HIGH);
+        digitalWrite(ADC_CTRL_PIN, LOW);
 
-		float floatVoltage = factor * analogValue;
-		uint16_t voltage = (int)(floatVoltage * 1000.0);
+        float floatVoltage = factor * analogValue;
+        uint16_t voltage = (int)(floatVoltage * 1000.0);
 
-		if(bDEBUG && bDisplayInfo)
-		{
-			printdeb("[readBatteryVoltage] ADC : ");
-			printlndeb(analogValue);
-			printdeb("[readBatteryVoltage] Float : ");
-			printfdeb("%.3f\n", floatVoltage);
-			printdeb("[readBatteryVoltage] milliVolts : ");
-			printlndeb(voltage);
-		}
+        if(bDEBUG && bDisplayInfo)
+        {
+            printdeb("[readBatteryVoltage] ADC : ");
+            printlndeb(analogValue);
+            printdeb("[readBatteryVoltage] Float : ");
+            printfdeb("%.3f\n", floatVoltage);
+            printdeb("[readBatteryVoltage] milliVolts : ");
+            printlndeb(voltage);
+        }
 
-		raw = floatVoltage * 1000.0;
+        raw = floatVoltage * 1000.0;
 
-		#elif defined(BOARD_TBEAM_1W)
+        #elif defined(BOARD_TBEAM_1W)
 
-		// T-Beam 1W uses 7.4V battery with voltage divider
-		// ADC reads through divider - adjust multiplier based on actual divider ratio
-		analogReadResolution(12);
+        // T-Beam 1W uses 7.4V battery with voltage divider
+        // ADC reads through divider - adjust multiplier based on actual divider ratio
+        analogReadResolution(12);
 
-		uint32_t uraw = 0;
-		for (int i = 0; i < 8; i++) {
-			uraw += analogRead(BATTERY_PIN);
-		}
-		
-		uraw = uraw / 8;
+        uint32_t uraw = 0;
+        for (int i = 0; i < 8; i++) {
+            uraw += analogRead(BATTERY_PIN);
+        }
+        
+        uraw = uraw / 8;
 
-		if(uraw < 850)	// not batt on
-			uraw = 0;
+        if(uraw < 850)  // not batt on
+            uraw = 0;
 
-		// Assuming voltage divider ratio from ADC_MULTIPLIER
-		// 3.3V reference, 12-bit ADC (4095 max)
-		raw = (float)((uraw * 3300 * ADC_MULTIPLIER) / 4095);
+        // Assuming voltage divider ratio from ADC_MULTIPLIER
+        // 3.3V reference, 12-bit ADC (4095 max)
+        raw = (float)((uraw * 3300 * ADC_MULTIPLIER) / 4095);
 
-		if(bDisplayCont)
-		{
-			printfdeb("%s [BATT]...reading: %u factor: %.4f voltage: %.2f mV\n", getTimeString().c_str(), uraw, (float)((3300 * ADC_MULTIPLIER) / 4095), raw);
-		}
+        if(bDisplayCont)
+        {
+            printfdeb("%s [BATT]...reading: %u factor: %.4f voltage: %.2f mV\n", getTimeString().c_str(), uraw, (float)((3300 * ADC_MULTIPLIER) / 4095), raw);
+        }
 
-		#elif defined(BOARD_E22_S3)
+        #elif defined(BOARD_E22_S3)
 
-		uint16_t analogValue = analogReadMilliVolts(BATTERY_PIN);
+        uint16_t analogValue = analogReadMilliVolts(BATTERY_PIN);
 
-		raw = (float)analogValue * fBattFaktor  + BAT_VOL_COMPENSATION;
+        raw = (float)analogValue * fBattFaktor  + BAT_VOL_COMPENSATION;
 
-		if(bDisplayCont)
-		{
-			printfdeb("%s [BATT]...reading: %u factor: %.4f voltage: %.2f mV\n", getTimeString().c_str(), analogValue, fBattFaktor, raw);
-		}
+        if(bDisplayCont)
+        {
+            printfdeb("%s [BATT]...reading: %u factor: %.4f voltage: %.2f mV\n", getTimeString().c_str(), analogValue, fBattFaktor, raw);
+        }
 
-	#elif defined(BOARD_HELTEC)
-		// Heltec V2: GPIO 37 via 220K/100K voltage divider (3.2:1 ratio)
-		analogReadResolution(12);
+    #elif defined(BOARD_HELTEC)
+        // Heltec V2: GPIO 37 via 220K/100K voltage divider (3.2:1 ratio)
+        analogReadResolution(12);
 
-		uint32_t adc_reading = 0;
-		for (int i = 0; i < 8; i++) {
-			adc_reading += analogReadMilliVolts(vbat_pin);
-		}
-		adc_reading /= 8;
+        uint32_t adc_reading = 0;
+        for (int i = 0; i < 8; i++) {
+            adc_reading += analogReadMilliVolts(vbat_pin);
+        }
+        adc_reading /= 8;
 
-		// Multiply by voltage divider ratio: (220K + 100K) / 100K = 3.2
-		raw = (float)adc_reading * 3.2;
+        // Multiply by voltage divider ratio: (220K + 100K) / 100K = 3.2
+        raw = (float)adc_reading * 3.2;
 
-	#else
+    #else
 
-	int adc_value = 0;
-	int adc_reading = 0;
+    int adc_value = 0;
+    int adc_reading = 0;
 
-	//Multisampling
-	for (int i = 0; i < NO_OF_SAMPLES; i++)
-	{
-		if (unit == ADC_UNIT_1)
-			adc_value = adc1_get_raw((adc1_channel_t)channel);
-		else
-			adc2_get_raw((adc2_channel_t)channel, width, &adc_value);
+    //Multisampling
+    for (int i = 0; i < NO_OF_SAMPLES; i++)
+    {
+        if (unit == ADC_UNIT_1)
+            adc_value = adc1_get_raw((adc1_channel_t)channel);
+        else
+            adc2_get_raw((adc2_channel_t)channel, width, &adc_value);
 
-		adc_reading += adc_value;
-	}
+        adc_reading += adc_value;
+    }
 
-	adc_reading /= NO_OF_SAMPLES;
+    adc_reading /= NO_OF_SAMPLES;
 
-	//Convert adc_reading to voltage in mV
-	uint32_t voltage = esp_adc_cal_raw_to_voltage(adc_reading, adc_chars);
+    //Convert adc_reading to voltage in mV
+    uint32_t voltage = esp_adc_cal_raw_to_voltage(adc_reading, adc_chars);
 
-	raw = voltage;
-	
-	#endif
+    raw = voltage;
+    
+    #endif
 
-	// take it als mV
-	#if defined(BOARD_HELTEC_T114)
-		// all done - millivolts computed directly in read path
-	#elif defined(BOARD_T_ECHO)
-		// all done - millivolts computed directly in read path
-	#elif defined(BOARD_T3S3_V13)
-		// all done - millivolts computed directly in read path
-	#elif defined(BOARD_T_CONNECT_PRO)
-		// all done - millivolts computed directly in read path
-	#elif defined(NRF52_SERIES)
-		raw = raw * 1.25717;
-	#elif defined(BOARD_TBEAM) || defined(BOARD_SX1268)
-		raw = raw * 10.7687;
-	#elif defined(BOARD_HELTEC)
-		// all done - millivolts computed directly in read path
-	#elif defined(BOARD_HELTEC_V3) || defined(BOARD_STICK_V3) || defined(BOARD_TRACKER) || defined(BOARD_HELTEC_V4)
-		// all done
-	#elif defined(BOARD_E22_S3) || defined(BOARD_TBEAM_1W)
-		// all done
-	#elif defined(BOARD_TLORA_OLV216)
-		raw = raw * 1000.0; // convert to volt
-	#elif defined(BOARD_E290)
-		raw = raw * 4.13173653;
-	#elif defined(BOARD_WIRELESS_PAPER)
-		// all done - read_batt-Zweig liefert bereits Millivolt (analogReadMilliVolts * 2)
-	#elif defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+    // take it als mV
+    #if defined(BOARD_HELTEC_T114)
+        // all done - millivolts computed directly in read path
+    #elif defined(BOARD_T_ECHO)
+        // all done - millivolts computed directly in read path
+    #elif defined(BOARD_T3S3_V13)
+        // all done - millivolts computed directly in read path
+    #elif defined(BOARD_T_CONNECT_PRO)
+        // all done - millivolts computed directly in read path
+    #elif defined(NRF52_SERIES)
+        raw = raw * 1.25717;
+    #elif defined(BOARD_TBEAM) || defined(BOARD_SX1268)
+        raw = raw * 10.7687;
+    #elif defined(BOARD_HELTEC)
+        // all done - millivolts computed directly in read path
+    #elif defined(BOARD_HELTEC_V3) || defined(BOARD_STICK_V3) || defined(BOARD_TRACKER) || defined(BOARD_HELTEC_V4)
+        // all done
+    #elif defined(BOARD_E22_S3) || defined(BOARD_TBEAM_1W)
+        // all done
+    #elif defined(BOARD_TLORA_OLV216)
+        raw = raw * 1000.0; // convert to volt
+    #elif defined(BOARD_E290)
+        raw = raw * 4.13173653;
+    #elif defined(BOARD_WIRELESS_PAPER)
+        // all done - read_batt-Zweig liefert bereits Millivolt (analogReadMilliVolts * 2)
+    #elif defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
         raw = raw * 1.7209; //1.66051;
-	#else
-		raw = raw * 24.80;
-	#endif
+    #else
+        raw = raw * 24.80;
+    #endif
 
-	return raw;
+    return raw;
 }
 
 /**
@@ -627,29 +630,29 @@ float max_batt = 4.125;
 
 void setMaxBatt(float u_max_batt)
 {
-	max_batt = u_max_batt;
+    max_batt = u_max_batt;
 }
 
 uint8_t mv_to_percent(float mvolts)
 {
-	if (mvolts < max_batt * 0.785F)	// 80% (3300)
-		return 0;
+    if (mvolts < max_batt * 0.785F) // 80% (3300)
+        return 0;
 
-	if (mvolts < max_batt * 0.857F)	// (3600)
-	{
-		mvolts -= max_batt * 0.785F;	// (3300)
-		return mvolts / 30;
-	}
+    if (mvolts < max_batt * 0.857F) // (3600)
+    {
+        mvolts -= max_batt * 0.785F;    // (3300)
+        return mvolts / 30;
+    }
 
-	if (mvolts > max_batt)	// 4200
-	{
-		return 100;
-	}
+    if (mvolts > max_batt)  // 4200
+    {
+        return 100;
+    }
 
-	mvolts -= max_batt * 0.857F;	// 3600
+    mvolts -= max_batt * 0.857F;    // 3600
 
-	uint8_t rproz = 10 + (mvolts * 0.15F);
+    uint8_t rproz = 10 + (mvolts * 0.15F);
 
-	return rproz;
+    return rproz;
 }
 #endif

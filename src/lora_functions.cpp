@@ -28,7 +28,7 @@
     extern volatile int transmissionState;
 #endif
 
-#if defined(SX1262_E22) || defined(USING_SX1262)
+#if defined(SX1262_E22) || defined(USING_SX1262) || defined(HAS_SX1262)
     #include <RadioLib.h>
     extern SX1262 radio;
     extern volatile int transmissionState;
@@ -55,7 +55,7 @@
 #include <t5-epaper/t5epaper_main.h>
 #endif
 
-#if defined(BOARD_RAK4630)
+#if defined(BOARD_RAK4630) || defined(NRF52_SERIES)
 #include <nrf52/nrf52_radio.h>
 #endif
 
@@ -127,7 +127,7 @@ static void queueDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t s
 {
 #if defined(ESP32)
     portENTER_CRITICAL(&displayMux);
-#elif defined(BOARD_RAK4630)
+#elif defined(BOARD_RAK4630) || defined(NRF52_SERIES)
     taskENTER_CRITICAL();
 #endif
     pendingDisplayMsg = aprsmsg;
@@ -136,7 +136,7 @@ static void queueDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t s
     bPendingDisplayText = true;
 #if defined(ESP32)
     portEXIT_CRITICAL(&displayMux);
-#elif defined(BOARD_RAK4630)
+#elif defined(BOARD_RAK4630) || defined(NRF52_SERIES)
     taskEXIT_CRITICAL();
 #endif
 }
@@ -146,7 +146,7 @@ static void queueDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8
 {
 #if defined(ESP32)
     portENTER_CRITICAL(&displayMux);
-#elif defined(BOARD_RAK4630)
+#elif defined(BOARD_RAK4630) || defined(NRF52_SERIES)
     taskENTER_CRITICAL();
 #endif
     pendingDisplayMsg = aprsmsg;
@@ -155,7 +155,7 @@ static void queueDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8
     bPendingDisplayPos = true;
 #if defined(ESP32)
     portEXIT_CRITICAL(&displayMux);
-#elif defined(BOARD_RAK4630)
+#elif defined(BOARD_RAK4630) || defined(NRF52_SERIES)
     taskEXIT_CRITICAL();
 #endif
 }
@@ -294,7 +294,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
         unsigned long _rx_s = ch_util_rx_start.exchange(0);
         if(_rx_s > 0)
             ch_util_rx_accum.fetch_add(millis() - _rx_s);
-#if defined BOARD_RAK4630
+#if defined(BOARD_RAK4630) || defined(NRF52_SERIES)
         // Fallback: OnHeaderDetect feuert nicht zuverlaessig auf nRF52,
         // daher RX-Airtime aus Paketlaenge berechnen (wie ESP32 in checkRX).
         else if(size > 0)
@@ -302,12 +302,12 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
 #endif
     }
 
-    #if defined BOARD_RAK4630
+    #if defined(BOARD_RAK4630) || defined(NRF52_SERIES)
     // FIX BUG #2 (nRF52): RX sofort neu starten um Blindfenster zu minimieren.
     // Sicherheitskopie: Payload koennte auf internen Radiopuffer zeigen,
     // der durch Radio.Rx() ueberschrieben wird.
     static uint8_t rxPayloadCopy[2][UDP_TX_BUF_SIZE];  // Double-Buffer
-    static uint8_t rxBufIndex = 0;                       // Aktueller Buffer-Index
+    static uint8_t rxBufIndex = 0;                     // Aktueller Buffer-Index
     static bool rxBufInUse[2] = {false, false};          // Buffer-Belegung
 
     uint16_t rxSize = (size <= UDP_TX_BUF_SIZE) ? size : UDP_TX_BUF_SIZE;
@@ -367,7 +367,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
 
     if(handleACK(payload, size, rssi, snr))
     {
-#if defined BOARD_RAK4630
+#if defined(BOARD_RAK4630) || defined(NRF52_SERIES)
         taskENTER_CRITICAL();
         rxBufInUse[rxBufIndex] = false;
         taskEXIT_CRITICAL();
@@ -805,7 +805,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                             int dmSlot = findAndStopRingSlot(msg_counter);
                                             if(dmSlot >= 0 && bDisplayRetx)
                                                 printfdeb("\n[RETX] DM-ACK for retid:%i stop retransmit msg-id:%08X\n",
-                                                            dmSlot, msg_counter);
+                                                              dmSlot, msg_counter);
                                         }
 
                                         addBLEOutBuffer(print_buff, 7);
@@ -1026,7 +1026,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                                     printfdeb(" ACK from LoRa GW %02X %02X%02X%02X%02X %02X %02X\n", print_buff[5], print_buff[9], print_buff[8], print_buff[7], print_buff[6], print_buff[10], print_buff[11]);
                                                     bNewLine=true;
                                                 }
-                                                                                            
+                                                                                                                
                                                 unsigned long mid = (print_buff[1]) | (print_buff[2]<<8) | (print_buff[3]<<16) | (print_buff[4]<<24);
 
                                                 bool bServerFlag = false;
@@ -1273,7 +1273,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
     iReceiveTimeOutTime = millis();
     csma_timeout = csma_compute_timeout(cad_attempt);
 
-#if defined BOARD_RAK4630
+#if defined(BOARD_RAK4630) || defined(NRF52_SERIES)
     taskENTER_CRITICAL();
     rxBufInUse[rxBufIndex] = false;
     taskEXIT_CRITICAL();
@@ -1290,7 +1290,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
  */
 void OnRxTimeout(void)
 {
-    #if defined BOARD_RAK4630
+    #if defined(BOARD_RAK4630) || defined(NRF52_SERIES)
         startRadioReceive();
         // RACE-05 fix: CAD abort under critical section
         taskENTER_CRITICAL();
@@ -1319,7 +1319,7 @@ void OnRxTimeout(void)
 
 void OnRxError(void)
 {
-    #if defined BOARD_RAK4630
+    #if defined(BOARD_RAK4630) || defined(NRF52_SERIES)
         startRadioReceive();
         // RACE-05 fix: CAD abort under critical section
         taskENTER_CRITICAL();
@@ -1334,7 +1334,7 @@ void OnRxError(void)
     if(bLORADEBUG)
     {
         printfdeb("OnRxError\n");
-        #if defined BOARD_RAK4630
+        #if defined(BOARD_RAK4630) || defined(NRF52_SERIES)
         {
             // RadioPktStatus is populated by SX126xGetPacketStatus() in
             // RadioBgIrqProcess before calling this callback (for CRC errors).
@@ -1673,7 +1673,7 @@ bool doTX()
 
         // For out-of-order reads: clear slot data length so getNextTxSlot skips it
         // and advance iRead past any empty leading slots
-        #if not defined BOARD_RAK4630
+        #if !defined(BOARD_RAK4630) && !defined(NRF52_SERIES)
         int iReadBeforeAdvance = iRead; // saved for startTransmit failure rollback
         #endif
 
@@ -1699,7 +1699,7 @@ bool doTX()
                 // Position zumindest alle funf Minuten auch zu MeshCom senden
                 if(millis() > track_to_meshcom_timer + 1000 * 60 * 5)
                 {
-                    #if defined BOARD_RAK4630
+                    #if defined(BOARD_RAK4630) || defined(NRF52_SERIES)
                         taskENTER_CRITICAL();
                         Radio.Send(lora_tx_buffer, sendlng);
                         taskEXIT_CRITICAL();
@@ -1740,7 +1740,7 @@ bool doTX()
                 
                 // you can transmit C-string or Arduino string up to
                 // 256 characters long
-                #if defined BOARD_RAK4630
+                #if defined(BOARD_RAK4630) || defined(NRF52_SERIES)
                     taskENTER_CRITICAL();
                     Radio.Send(lora_tx_buffer, sendlng);
                     taskEXIT_CRITICAL();
@@ -1801,7 +1801,7 @@ bool doTX()
 
                     // you can transmit C-string or Arduino string up to
                     // 256 characters long
-                    #if defined BOARD_RAK4630
+                    #if defined(BOARD_RAK4630) || defined(NRF52_SERIES)
                         taskENTER_CRITICAL();
                         Radio.Send(lora_tx_buffer, sendlng);
                         taskEXIT_CRITICAL();
@@ -1894,7 +1894,7 @@ bool updateRetransmissionStatus()
             ringBuffer[ircheck][1]++;
 
             // Fixed-interval retransmit: 40s per retry (20 ticks × 2s)
-            //   Retry 1-3: each waits 40s → total max 120s (2 min)
+            //  Retry 1-3: each waits 40s → total max 120s (2 min)
             uint8_t threshold = 0x15;
 
             if(ringBuffer[ircheck][1] == threshold)
@@ -1979,7 +1979,7 @@ void OnTxDone(void)
     if(bLORADEBUG)
         printfdeb("OnTXDone\n");
 
-    #if defined BOARD_RAK4630
+    #if defined(BOARD_RAK4630) || defined(NRF52_SERIES)
 
         // reset MeshCom
         if(bSetLoRaAPRS)
@@ -2024,7 +2024,7 @@ void OnTxTimeout(void)
     if(bLORADEBUG)
         printfdeb("OnTXTimeout\n");
 
-    #if defined BOARD_RAK4630
+    #if defined(BOARD_RAK4630) || defined(NRF52_SERIES)
 
         // reset MeshCom
         if(bSetLoRaAPRS)

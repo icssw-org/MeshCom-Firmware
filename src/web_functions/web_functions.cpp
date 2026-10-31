@@ -1531,10 +1531,11 @@ void sub_page_info()
             web_client.printf("<tr><td>WiFi SSID</td><td>%s</td></tr>\n", cBLEName);
         else
             web_client.printf("<tr><td>WiFi SSID</td><td>%s</td></tr>\n", meshcom_settings.node_ssid);
-
+        #ifdef ESP32
         web_client.printf("<tr><td>WiFi AP</td><td>%s</td></tr>\n", (bWIFIAP ? "yes" : "no"));
         web_client.printf("<tr><td>WiFi RSSI</td><td>%i</td></tr>\n", WiFi.RSSI()); 
         web_client.printf("<tr><td>WiFi POWER SET</td><td>%i dBm\n</td></tr>\n", WiFi.getTxPower()/4);
+        #endif
     }
     #endif
 
@@ -1547,8 +1548,10 @@ void sub_page_info()
 
     if (meshcom_settings.node_hasIPaddress)
     {
-        web_client.printf("<tr><td>IP address</td><td>%s</td></tr>\n", meshcom_settings.node_ip);
-        web_client.printf("<tr><td>SUB-MASK</td><td>%s</td></tr>\n", meshcom_settings.node_subnet);
+        #ifdef ESP32
+        web_client.printf("<tr><td>WiFi RSSI</td><td>%i</td></tr>\n", WiFi.RSSI());
+        web_client.printf("<tr><td>WiFi POWER SET</td><td>%i dBm\n</td></tr>\n", WiFi.getTxPower()/4);
+        #endif
 
         if (!bWIFIAP)
         {

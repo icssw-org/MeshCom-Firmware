@@ -33,25 +33,24 @@ int wpBattHistory(float* out, int maxn);   // letzte Spannungs-Rohwerte, neueste
 #else
 
 #if defined(BOARD_HELTEC_T114) || defined(BOARD_T_ECHO) || defined(NRF52_SERIES)
-	#include "nrf52/nrf52_functions.h"
-	#include "nrf52/t_echo_utilities.h"
+    #include "nrf52/nrf52_functions.h"
+    #include "nrf52/t_echo_utilities.h"
 #endif
 
-#if not defined(BOARD_RAK4630)
-	#include <esp_adc_cal.h>
+// Ładuj nagłówek ESP32 tylko wtedy, gdy NIE kompilujemy dla serii nRF52
+#if !defined(BOARD_RAK4630) && !defined(NRF52_SERIES) && !defined(ARDUINO_ARCH_NRF52)
+    #include <esp_adc_cal.h>
 #endif
 
 #if defined(BOARD_E290) || defined(BOARD_WIRELESS_PAPER)
-	void VextON(void);
-	void VextOFF(void);  // Vext default OFF
+    void VextON(void);
+    void VextOFF(void);  // Vext default OFF
 #endif
-
 
 void init_batt(void);
 float read_batt(void);
 uint8_t mv_to_percent(float mvolts);
 void setMaxBatt(float u_max_batt);
-
 
 void check_efuse(void);
 

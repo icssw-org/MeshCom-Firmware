@@ -8,7 +8,11 @@
 #include <command_functions.h>
 
 #include <adc_functions.h>
-#include <esp_adc_cal.h>
+
+// Chronimy bibliotekę ESP32 przed kompilacją na architekturze nRF52
+#if !defined(NRF52_SERIES) && !defined(ARDUINO_ARCH_NRF52)
+  #include <esp_adc_cal.h>
+#endif
 
 // ANALOG values
 unsigned long analog_oversample_timer = 0;
@@ -37,7 +41,7 @@ uint16_t SampleCount = 0;
  * @brief #### --analogset = Abfrage der Paramter
  * @brief #### --analog check {on|off} = Serielle Ausgabe ON/OFF {"ACK"}
  * @brief #### --analog filter {on|off} {"AFL"}
- * @param node_analog_pin ADC-GPIO               [--analog GPIO {0..99} (aber nur bestimmte GPIO gültig!)] {"APN"}
+ * @param node_analog_pin ADC-GPIO             [--analog GPIO {0..99} (aber nur bestimmte GPIO gültig!)] {"APN"}
  * @param ADCatten {0..3} Abschwächer intern     [--analog atten {0|1|2|3}] {"ADCAT"}
  * @param node_analog_faktor Kalibrierungsfaktor [--analog factor 99.999] {"AFC"}
  * @param ADCslope 9.999 (1.0 default)           [--analog slope 9.999] {"ADCSL"}
@@ -69,12 +73,14 @@ void loop_ADCFunctions()
             int ADCintervall = (int)meshcom_settings.node_analog_alpha % 100;
             if ((analog_oversample_timer + std::max(2,ADCintervall)) < millis())  //min. 2ms, max. 99ms
             {
-                //digitalWrite(BOARD_LED, LOW);  // OE3WAS für TEST Timing
-                //digitalWrite(BOARD_LED, HIGH);  // OE3WAS für TEST
-                //digitalWrite(BOARD_LED, LOW);  // OE3WAS für TEST                
-
+                #if !defined(NRF52_SERIES) && !defined(ARDUINO_ARCH_NRF52)
                 ADCraw = analogReadRaw(meshcom_settings.node_analog_pin);
                 ADCmV = analogReadMilliVolts(meshcom_settings.node_analog_pin);  //inkl. Vref, Atten, Characteristic
+                #else
+                ADCraw = analogRead(meshcom_settings.node_analog_pin);
+                ADCmV = (ADCraw * 3300) / 1023;  // Simple conversion for nRF52 10-bit ADC (assuming 3.3V reference)
+                #endif
+                
                 SampleCount++;
                 // 12bit value [0 .. 4095] als default angenommen, muss ggf angepasst werden
                 raw = ADCslope * (float)ADCmV * meshcom_settings.node_analog_faktor + ADCoffset; // Faktor & Offset & Slope
@@ -89,8 +95,6 @@ void loop_ADCFunctions()
                 ADCexp1pre = ADCexp1;
                 ADCexp12pre = ADCexp12;
                 analog_oversample_timer = millis();
-
-                //digitalWrite(BOARD_LED, HIGH);  // OE3WAS für TEST
             }
 
             int ADCshowtime = (int)meshcom_settings.node_analog_alpha / 100;

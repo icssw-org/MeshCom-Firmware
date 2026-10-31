@@ -40,7 +40,6 @@
 #include "gps_functions.h"
 
 #include "INA226.h"
-//TEST #include "compress_functions.h"
 
 // For display contrast control
 #if !defined(BOARD_E290) && !defined(BOARD_WIRELESS_PAPER) && !defined(BOARD_E213) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS) && !defined(BOARD_TRACKER) && !defined(BOARD_HELTEC_T114) && !defined(BOARD_T_ECHO) && !defined(BOARD_T5_EPAPER) && !defined(BOARD_T_DECK_PRO) && !defined(BOARD_T_CONNECT_PRO)
@@ -53,9 +52,6 @@
 #endif
 
 #if defined(WP_DISP)
-// prepareToSleep()/loraToSleep() sind im jeweiligen Platform-Layer (Namespace Platform) definiert
-// (WirelessPaper/ bzw. VisionMasterE213/power_controls.cpp). Forward-Deklaration statt
-// schwergewichtigem Platform-Header-Include. prepareToSleep(): voller Deepsleep-Strom-Spar-Pfad.
 namespace Platform { void prepareToSleep(); void loraToSleep(); }
 #endif
 
@@ -96,18 +92,18 @@ size_t json_len = 0;
 
 int casecmp(const char *s1, const char *s2)
 {
-	while (*s1 != 0 && tolower(*s1) == tolower(*s2))
+    while (*s1 != 0 && tolower(*s1) == tolower(*s2))
     {
-		++s1;
-		++s2;
-	}
+        ++s1;
+        ++s2;
+    }
 
-	return
-	(*s2 == 0)
-	? (*s1 != 0)
-	: (*s1 == 0)
-		? -1
-		: (tolower(*s1) - tolower(*s2));
+    return
+    (*s2 == 0)
+    ? (*s1 != 0)
+    : (*s1 == 0)
+        ? -1
+        : (tolower(*s1) - tolower(*s2));
 }
 
 int commandCheck(char *msg, char *command)
@@ -132,8 +128,6 @@ void commandAction(char *msg_text, int iphone, bool rxFromPhone)
     if(iphone == 1)
         ble=true;
 
-    // loop more commands from one string
-    // --setcall OE3WAS-10 --setpwd 12345678 --setssid Drei_H288A_24G_yAFG --webserver on --button gpio 12 --button on ......
     if(bDisplayCont && bDisplayInfo)
     {
         printfdeb("");
@@ -160,7 +154,6 @@ void commandAction(char *msg_text, int iphone, bool rxFromPhone)
         }
     }
 
-    // only one command
     if(inext > 0)
     {
         memset(msg_detail, 0x00, sizeof(msg_detail));
@@ -177,7 +170,7 @@ void commandAction(char *msg_text, int iphone, bool rxFromPhone)
         }
 
         commandAction(msg_detail, ble);
-}
+    }
     else
     {
         if(bDisplayCont && bDisplayInfo)
@@ -193,9 +186,6 @@ void commandAction(char *msg_text, int iphone, bool rxFromPhone)
 
 void commandAction(char *umsg_text, bool ble)
 {
-    // -info
-    // -set-owner
-
     char msg_text[300];
     char _owner_c[300];
     double dVar=0.0;
@@ -204,9 +194,6 @@ void commandAction(char *umsg_text, bool ble)
 
     String sVar = umsg_text;
     sVar.trim();
-
-    // copying the contents of the
-    // string to char array
 
     bool bInfo=false;
     bool bPos=false;
@@ -240,24 +227,9 @@ void commandAction(char *umsg_text, bool ble)
         snprintf(msg_text, sizeof(msg_text), "%s", sVar.c_str());
     }
 
-    /* TEST
-    if(commandCheck(msg_text+2, (char*)"compress ") == 0)
-    {
-        snprintf(_owner_c, sizeof(_owner_c), "%s", msg_text+11);
-        _owner_c[49] = 0x00;
-
-        String text=_owner_c;
-
-        text_compress(text);
-        
-        return;
-    }
-    else
-    */
     if(commandCheck(msg_text+2, (char*)"utcoff") == 0)
     {
         sscanf(msg_text+9, "%f", &meshcom_settings.node_utcoff);
-        // TODO: adapt node_time accordingly!
 
         if(bBLEDEBUG)
             printfdeb("[COMMAND]utcoff:%f\n", meshcom_settings.node_utcoff);
@@ -276,25 +248,19 @@ void commandAction(char *umsg_text, bool ble)
 #if defined(WP_DISP) or defined(BOARD_E290)
     if(commandCheck(msg_text+2, (char*)"rotate ") == 0)
     {
-        // --rotate 0/90/180/270 : persistenter Display-Dreh-Offset (Grad), board-uebergreifend
-        // ADDITIV auf die Werks-Basisrotation. "--rotate " = 9 Zeichen -> Wert ab msg_text+9.
-        // Nur Wireless Paper + Vision Master E213. Hinweis: 0/180 = Querformat, 90/270 = Hochformat.
         int iRot = -1;
         sscanf(msg_text+9, "%d", &iRot);
 
         if(iRot == 0 || iRot == 90 || iRot == 180 || iRot == 270)
         {
-            meshcom_settings.node_disp_rot = iRot;   // -> NVS via save_settings()
-            g_dispRotOffset = iRot;                  // sofort im laufenden Betrieb wirksam
+            meshcom_settings.node_disp_rot = iRot;
+            g_dispRotOffset = iRot;
 
             save_settings();
 
             if(bBLEDEBUG)
                 printfdeb("[COMMAND]rotate: display offset -> %i deg\n", iRot);
 
-            // Neue Rotation SOFORT anwenden (gleiche Quelle wie beim Boot), DANN Voll-Refresh:
-            // sendDisplayHead(true) ruft fastmodeOff() -> voller Panel-Refresh (V1.1 LCMEN kann
-            // kein Partial-Update). Reihenfolge zwingend: erst drehen, dann zeichnen.
             applyDisplayRotation();
             sendDisplayHead(true);
         }
@@ -310,7 +276,6 @@ void commandAction(char *umsg_text, bool ble)
 #endif
     if(commandCheck(msg_text+2, (char*)"settime") == 0)
     {
-        // 2025.02.27 13:18:24
         String strSetTime = msg_text+10;
 
         uint16_t Year = (uint16_t)strSetTime.substring(0, 4).toInt();
@@ -321,7 +286,6 @@ void commandAction(char *umsg_text, bool ble)
         uint16_t Minute = (uint16_t)strSetTime.substring(14, 16).toInt();
         uint16_t Second = (uint16_t)strSetTime.substring(17).toInt();
 
-        // set the clock
         #if defined(ENABLE_RTC)
         if(bRTCON)
         {
@@ -342,8 +306,6 @@ void commandAction(char *umsg_text, bool ble)
         else
         #endif
         {
-            // check valid Date & Time
-
             if(Year > 2023)
             {
                 MyClock.setCurrentTime(meshcom_settings.node_utcoff, Year, Month, Day, Hour, Minute, Second);
@@ -387,11 +349,10 @@ void commandAction(char *umsg_text, bool ble)
         bReturn=true;
     }
     else
-    if(commandCheck(msg_text+2, (char*)"postime ") == 0)    // sec
+    if(commandCheck(msg_text+2, (char*)"postime ") == 0)
     {
         sscanf(msg_text+10, "%d", &meshcom_settings.node_postime);
 
-        // minimum 3 Minuten
         if(meshcom_settings.node_postime < (5 * 60))
             meshcom_settings.node_postime = (5 * 60);
         else
@@ -550,7 +511,7 @@ void commandAction(char *umsg_text, bool ble)
         #endif
         
         #if defined NRF52_SERIES
-            NVIC_SystemReset();     // resets the device
+            NVIC_SystemReset();
         #endif
 
         return;
@@ -577,7 +538,7 @@ void commandAction(char *umsg_text, bool ble)
         #endif
         
         #if defined NRF52_SERIES
-            NVIC_SystemReset();     // resets the device
+            NVIC_SystemReset();
         #endif
 
         return;
@@ -585,18 +546,8 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"spectrum") == 0)
     {
-        
         #ifndef BOARD_T_DECK_PRO
-        //extern hardware
         sx126x_spectral_scan();
-        #endif
-
-        #ifdef ESP32
-            //ESP.restart();
-        #endif
-        
-        #if defined NRF52_SERIES
-            //NVIC_SystemReset();     // resets the device
         #endif
 
         return;
@@ -629,13 +580,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"help") == 0)
     {
-
-        if(ble)
-        {
-            //snprintf(print_buff, sizeof(print_buff), "--MeshCom %-4.4s%-1.1s commands\n--info show info\n--reboot  Node reboot\n--pos show lat/lon/alt/time info\n--sendpos send pos now\n--sendtrack send LORAAprs now\n", SOURCE_VERSION, SOURCE_VERSION_SUB);
-            //addBLECommandBack(print_buff);
-        }
-//        else
         {
             printfdeb("MeshCom %-4.4s%-1.1s commands\n--setcall  set callsign (OE0XXX-1)\n--operatorname set first name/none\n--setctry 0-99 set RX/RX-LoRa-Parameter\n--reboot   Node reboot\n", SOURCE_VERSION, SOURCE_VERSION_SUB);
             delay(100);
@@ -688,22 +632,16 @@ void commandAction(char *umsg_text, bool ble)
             delay(100);
             printlndeb("--spectrum  run spectral scan  --specstart MHz --specend MHz  --specstep MHz  --specsamples 500-2048");
             delay(100);
-            //own-call-ssid:PARM.VOLT,AMPERE,BATT,,,track,-,-,-,-,-,-,-
             printlndeb("--parm tm1,tm2,tm3,tm4,tm5 (measured value name ... not used leave blank)");
             delay(100);
-            //own-call-ssid:%-9.9s:UNIT.V,A,V,,,Y/N,O/N,O/N,O/N,O/N,O/N,O/N,O/N
             printlndeb("--unit tm1,tm2,tm3,tm4,tm5 (unit like V,A,mV, ... not used leave blank)");
             delay(100);
-            //#%03i,%.1f,%.1f,0,0,0,%01i0000000
             printlndeb("--format 1,1,1,1,1 (decimal places ... not used leave 0)");
             delay(100);
-            //own-call-ssid:EQNS.0,1,0,0,1,0,0,1,0,0,1,0,0,1,0
             printlndeb("--eqns 0,1,0, 0,1,0, 0,1,0, 0,1,0, 0,1,0 (default is set)");
             delay(100);
-            //internal value names
             printlndeb("--values press,hum,temp,onewire,co2 (see project pages)");
             delay(100);
-            //value timer
             printlndeb("--ptime 99 messuring interval minutes");
 
             #if defined(SX126X_V3) || defined(SX1262_E290) || defined(SX1262X) || defined(SX126X) || \
@@ -779,7 +717,7 @@ void commandAction(char *umsg_text, bool ble)
         bDisplayIsOff=false;
         bPosDisplay=true;
 
-        meshcom_settings.node_sset = (meshcom_settings.node_sset & 0x7FFD) | 0x0004;   // both off + set bDisplyOff
+        meshcom_settings.node_sset = (meshcom_settings.node_sset & 0x7FFD) | 0x0004;
 
         if(ble)
         {
@@ -798,7 +736,7 @@ void commandAction(char *umsg_text, bool ble)
         bDisplayOff=true;
         bDisplayIsOff=true;
         
-        meshcom_settings.node_sset |= 0x0002;   // both off + set bDisplyOff
+        meshcom_settings.node_sset |= 0x0002;
 
         if(ble)
         {
@@ -815,27 +753,22 @@ void commandAction(char *umsg_text, bool ble)
     if(commandCheck(msg_text+2, (char*)"deepsleep") == 0)
     {
         #if defined(vEXT_CTRL)
-            digitalWrite(VEXT_CTRL, LOW);   // HWT needs this for GPS and TFT Screen
+            digitalWrite(VEXT_CTRL, LOW);
             digitalWrite(ADC_CTRL, LOW);
         #endif
 
         #if defined(GPS_SWITCH)
-            digitalWrite(GPS_SWITCH, LOW);   // externes GPS im deepsleep ausschalten, Flashwerte aber für wakeup bestehen lassen
+            digitalWrite(GPS_SWITCH, LOW);
         #endif
 
         #if defined(BOARD_HELTEC) || defined(BOARD_HELTEC_V3)
             printlndeb(F("[INIT]...Disbling Vext for OLED power"));
             pinMode(Vext, OUTPUT);
-            digitalWrite(Vext, HIGH);   // Vext OFF (active high)
+            digitalWrite(Vext, HIGH);
             delay(50);
         #endif
 
         #if defined(BOARD_HELTEC_T114)
-            
-            // GPIO21: LOW - power off GPS
-            // GPIO15: HIGH - power off LCD LED
-            // GPIO25: LOW - power off LORA
-
             extern bool bDEEP_SLEEP;
 
             if(bDEEP_SLEEP)
@@ -846,44 +779,28 @@ void commandAction(char *umsg_text, bool ble)
             {
                 stop_advertising();
                 
-                digitalWrite(PIN_VEXT_CTL, LOW);   // GPS
-                digitalWrite(PIN_TFT_LEDA_CTL, HIGH);   // TFT OFF
-                digitalWrite(PIN_TFT_VDD_CTL, HIGH);   // TFT VDD
-                digitalWrite(LORA_NRSET, LOW);   // LORA
+                digitalWrite(PIN_VEXT_CTL, LOW);
+                digitalWrite(PIN_TFT_LEDA_CTL, HIGH);
+                digitalWrite(PIN_TFT_VDD_CTL, HIGH);
+                digitalWrite(LORA_NRSET, LOW);
                 
                 bDEEP_SLEEP = true;
             }
         #else
             #if defined(WP_DISP)
-            // GRAU-FIX (v.a. Akku-leer-Pfad): Bei fast leerem Akku konkurriert der energiehungrige
-            // E-Ink-Voll-Refresh (OTP-Waveform) mit dem noch laufenden SX1262-RX (~mehrere mA) um die
-            // schwache Akkuspannung -> der interne Display-Boost schwingt nicht an, der Refresh wird
-            // grau. Daher den LoRa-Chip ZUERST schlafen legen und der Akkuspannung kurz Zeit zum
-            // Erholen geben (beim manuellen Deepsleep mit voller Spannung schadet der Vorlauf nicht).
             Platform::loraToSleep();
-            delay(200);   // LiPo erholt sich nach Lastwegnahme
-            // E-Ink vor dem Schlafen sichtbar loeschen (sonst bleibt das letzte Bild stehen und
-            // der Deepsleep ist am bistabilen Panel nicht erkennbar). #992.
+            delay(200);
             wpShowDeepSleep();
-            // PRG-Button (GPIO0, active LOW) als Aufweckquelle armieren. Ohne Wakeup-Quelle
-            // schlaeft der ESP32-S3 nach dem Deepsleep bis zum Power-Cycle/RESET - das bistabile
-            // E-Ink bliebe scheinbar fuer immer eingefroren. Mit ext1 weckt ein Tastendruck.
-            // Wakeup-Quelle(n): immer GPIO0 (PRG/BOOT) + der TATSAECHLICH konfigurierte
-            // Bedien-Button (iButtonPin; E213 = GPIO21 aus node_button_pin, WP = GPIO0). Beide
-            // active LOW. Ohne den Bedien-Button wuerde ein per Long-Press (USER-Taste) ausgeloester
-            // Deepsleep an genau dieser Taste NICHT mehr aufwecken. iButtonPin 0..21 = RTC-faehiger
-            // GPIO (ESP32-S3 ext1); 99 = kein Button -> nur GPIO0.
             uint64_t wake_mask = (1ULL << 0);
             if (iButtonPin < 22) wake_mask |= (1ULL << iButtonPin);
+            #ifdef ESP32
             esp_sleep_enable_ext1_wakeup(wake_mask, ESP_EXT1_WAKEUP_ANY_LOW);
-            // Schlafstrom senken. Kurzes Settle, damit der E-Ink-Voll-Refresh aus wpShowDeepSleep()
-            // sicher fertig ist, dann prepareToSleep(): SX1262 -> SLEEP (sonst Dauer-RX ~5 mA),
-            // VEXT (Display-/LoRa-Versorgung) aus, LoRa-Pins hochohmig -> Ziel ~18 uA. Ohne das
-            // entlaedt der "Deepsleep" den Akku weiter. WP und E213 nutzen dieselbe Sequenz.
+            #endif
             delay(100);
             Platform::prepareToSleep();
             #endif
-            #if not defined(BOARD_RAK4630)
+            
+            #if defined(ESP32)
             esp_deep_sleep_start();
             #endif
         #endif
@@ -894,7 +811,7 @@ void commandAction(char *umsg_text, bool ble)
     if(commandCheck(msg_text+2, (char*)"contrast ") == 0)
     {
         #if !defined(BOARD_E290) && !defined(BOARD_WIRELESS_PAPER) && !defined(BOARD_E213) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS) && !defined(BOARD_HELTEC_T114) && !defined(BOARD_T_ECHO) && !defined(BOARD_T5_EPAPER) && !defined(BOARD_T_DECK_PRO) && !defined(BOARD_T_CONNECT_PRO)
-        int contrast_value = atoi(msg_text + 11);  // "--" + "contrast " = 2 + 9 = 11
+        int contrast_value = atoi(msg_text + 11);
         if(contrast_value <= 0) contrast_value = 1;
         if(contrast_value > 255) contrast_value = 255;
 
@@ -1051,8 +968,6 @@ void commandAction(char *umsg_text, bool ble)
         snprintf(_owner_c, sizeof(_owner_c), "%s", msg_text+16);
         sscanf(_owner_c, "%lf", &dVar);
 
-        //printf("_owner_c:%s fVar:%f\n", _owner_c, dVar);
-
         meshcom_settings.node_analog_faktor=dVar;
 
         save_settings();
@@ -1069,8 +984,6 @@ void commandAction(char *umsg_text, bool ble)
     {
         snprintf(_owner_c, sizeof(_owner_c), "%s", msg_text+15);
         sscanf(_owner_c, "%lf", &dVar);
-
-        //printf("_owner_c:%s fVar:%f\n", _owner_c, dVar);
 
         meshcom_settings.node_analog_alpha=dVar;
 
@@ -1141,7 +1054,9 @@ void commandAction(char *umsg_text, bool ble)
             return ;
         }
 
-        analogSetAttenuation(adc_attenuation_t(dVar));  // [OE3WAS] setzen
+        #ifdef ESP32
+        analogSetAttenuation(adc_attenuation_t(dVar));
+        #endif
         meshcom_settings.node_analog_atten=dVar;
 
         save_settings();
@@ -1228,8 +1143,6 @@ void commandAction(char *umsg_text, bool ble)
         snprintf(_owner_c, sizeof(_owner_c), "%s", msg_text+8);
         sscanf(_owner_c, "%lf", &dVar);
 
-        //printf("_owner_c:%s fVar:%f\n", _owner_c, dVar);
-
         if(dVar < INA226_MINIMAL_SHUNT_OHM || dVar > 0.5)
         {
             printfdeb("INA226 Rs (shunt) not > %.3f and < 0.500 Ω\n", INA226_MINIMAL_SHUNT_OHM);
@@ -1253,8 +1166,6 @@ void commandAction(char *umsg_text, bool ble)
         snprintf(_owner_c, sizeof(_owner_c), "%s", msg_text+7);
         sscanf(_owner_c, "%lf", &dVar);
 
-        //printf("_owner_c:%s fVar:%f\n", _owner_c, dVar);
-
         if(dVar < 0 || dVar > 20)
         {
             printfdeb("INA226 maxCurrent 20 A\n");
@@ -1277,8 +1188,6 @@ void commandAction(char *umsg_text, bool ble)
     {
         snprintf(_owner_c, sizeof(_owner_c), "%s", msg_text+8);
         sscanf(_owner_c, "%i", &iVar);
-
-        //printf("_owner_c:%s fVar:%f\n", _owner_c, dVar);
 
         if(iVar < 0 || iVar > 7)
         {
@@ -1339,8 +1248,6 @@ void commandAction(char *umsg_text, bool ble)
         snprintf(_owner_c, sizeof(_owner_c), "%s", msg_text+14);
         sscanf(_owner_c, "%lf", &dVar);
 
-        //printf("_owner_c:%s fVar:%f\n", _owner_c, dVar);
-
         meshcom_settings.node_analog_batt_faktor=dVar;
 
         fBattFaktor = dVar;
@@ -1395,7 +1302,7 @@ void commandAction(char *umsg_text, bool ble)
     {
         bDisplayTrack=true;
 
-        track_to_meshcom_timer=0;   // damit auch alle 5 minuten zu MeshCom gesendet wird wenn TRACK ON
+        track_to_meshcom_timer=0;
 
         meshcom_settings.node_sset |= 0x0020;
 
@@ -1459,7 +1366,7 @@ void commandAction(char *umsg_text, bool ble)
         init_loop_function();
 
         #if not defined(BOARD_RAK4630) && not defined(BOARD_HELTEC_T114) && not defined(BOARD_T_ECHO)
-        WZ_GPS_Deactivate();    // GPS Enable off
+        WZ_GPS_Deactivate();
         #endif
         
         meshcom_settings.node_sset &= ~0x0040;
@@ -1515,7 +1422,7 @@ void commandAction(char *umsg_text, bool ble)
     if(commandCheck(msg_text+2, (char*)"gps reset") == 0)
     {
         #if not defined(BOARD_RAK4630) && not defined(BOARD_HELTEC_T114) && not defined(BOARD_T_ECHO)
-        WZ_GPS_Reset();    // GPS Reset
+        WZ_GPS_Reset();
         #endif
 
         gpsInitDone = false;
@@ -1539,7 +1446,7 @@ void commandAction(char *umsg_text, bool ble)
         save_settings();
 
         #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
-        rebootAuto = millis() + 5 * 1000; // 5 Sekunden
+        rebootAuto = millis() + 5 * 1000;
         #endif
 
         return;
@@ -1559,7 +1466,7 @@ void commandAction(char *umsg_text, bool ble)
         save_settings();
 
         #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
-        rebootAuto = millis() + 5 * 1000; // 5 Sekunden
+        rebootAuto = millis() + 5 * 1000;
         #endif
 
         return;
@@ -1583,7 +1490,6 @@ void commandAction(char *umsg_text, bool ble)
 
         bReturn = true;
 
-        // BMx280 and BME680 share same addresses - only one can be used
         if(bBME680ON)
         {
             printfdeb("BME680 and BMx280 can't be used together!");
@@ -1595,7 +1501,7 @@ void commandAction(char *umsg_text, bool ble)
             bmx_found = false;
             
             meshcom_settings.node_sset |= 0x0080;
-            meshcom_settings.node_sset = meshcom_settings.node_sset & 0x7EFF;   // BME280 off
+            meshcom_settings.node_sset = meshcom_settings.node_sset & 0x7EFF;
 
             save_settings();
 
@@ -1614,7 +1520,6 @@ void commandAction(char *umsg_text, bool ble)
 
         bReturn = true;
 
-        // BMx280 and BME680 share same addresses - only one can be used
         if(bBME680ON)
         {
             printfdeb("BME680 and BMx280 can't be used together!");
@@ -1626,7 +1531,7 @@ void commandAction(char *umsg_text, bool ble)
             bmx_found = false;
             
             meshcom_settings.node_sset |= 0x0100;
-            meshcom_settings.node_sset = meshcom_settings.node_sset & 0x7F7F;   // BMP280 off
+            meshcom_settings.node_sset = meshcom_settings.node_sset & 0x7F7F;
 
             save_settings();
 
@@ -1645,7 +1550,6 @@ void commandAction(char *umsg_text, bool ble)
 
         bReturn = true;
 
-        // BMx280 and BME680 share same addresses - only one can be used
         if(bBMPON || bBMEON)
         {
             printfdeb("BME680 and BMP or BME can't be used together!");
@@ -1737,7 +1641,7 @@ void commandAction(char *umsg_text, bool ble)
         bAHT20ON=false;
         aht20_found = false;
         
-        meshcom_settings.node_sset3 &= ~0x0020; // AHT20 off
+        meshcom_settings.node_sset3 &= ~0x0020;
 
         if(ble)
         {
@@ -1814,8 +1718,8 @@ void commandAction(char *umsg_text, bool ble)
         bmx_found=false;
         bmp3_found=false;
         
-        meshcom_settings.node_sset = meshcom_settings.node_sset & 0x7E7F;   // BME280/BMP280 off
-        meshcom_settings.node_sset3 = meshcom_settings.node_sset3 & 0x7FEF;   // BMP390 off
+        meshcom_settings.node_sset = meshcom_settings.node_sset & 0x7E7F;
+        meshcom_settings.node_sset3 = meshcom_settings.node_sset3 & 0x7FEF;
 
         if(ble)
         {
@@ -1831,7 +1735,7 @@ void commandAction(char *umsg_text, bool ble)
     {
         bBMP3ON=false;
         
-        meshcom_settings.node_sset3 &= ~0x0010; // BMP390 off
+        meshcom_settings.node_sset3 &= ~0x0010;
 
         if(ble)
         {
@@ -1848,7 +1752,7 @@ void commandAction(char *umsg_text, bool ble)
         bBME680ON=false;
         bme680_found=false;
         
-        meshcom_settings.node_sset2 &= ~0x0004; // BME680 off
+        meshcom_settings.node_sset2 &= ~0x0004;
 
         if(ble)
         {
@@ -1865,7 +1769,7 @@ void commandAction(char *umsg_text, bool ble)
         bMCU811ON=false;
         mcu811_found=false;
         
-        meshcom_settings.node_sset2 &= ~0x0008; // MCU811 off
+        meshcom_settings.node_sset2 &= ~0x0008;
 
         if(ble)
         {
@@ -1974,7 +1878,6 @@ void commandAction(char *umsg_text, bool ble)
     {
         sscanf(msg_text+15, "%d", &meshcom_settings.node_owgpio);
 
-        // Pin 2 is used for powering peripherals on RAK4630
         #ifdef BOARD_RAK4630
         if(meshcom_settings.node_owgpio <= 2)
         {
@@ -2039,7 +1942,7 @@ void commandAction(char *umsg_text, bool ble)
     {
         bGATEWAY=false;
         
-        meshcom_settings.node_sset &= ~0x1000;   // mask 0x1000
+        meshcom_settings.node_sset &= ~0x1000;
 
         if(ble)
         {
@@ -2111,7 +2014,7 @@ void commandAction(char *umsg_text, bool ble)
         {
             #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
             printfdeb("Auto. Reboot after 5 sec.");
-            rebootAuto = millis() + 5 * 1000; // 5 Sekunden
+            rebootAuto = millis() + 5 * 1000;
             #endif
         }
     }
@@ -2142,7 +2045,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"netconsole") == 0)
     {
-        // show current net console status; return early to prevent match against --tls... handler
         snprintf(_owner_c, sizeof(_owner_c), "on (%s port 2323)", meshcom_settings.node_ip);
         printfdeb("...net console is %s\n", bNETCONSOLE ? _owner_c : "off");
         return;
@@ -2160,16 +2062,15 @@ void commandAction(char *umsg_text, bool ble)
         #endif
         {
             bWEBSERVER=true;
-            meshcom_settings.node_sset2 |= 0x0040;    // mask 0x0040
+            meshcom_settings.node_sset2 |= 0x0040;
 
             bWIFIAP=false;
-            meshcom_settings.node_sset2 &= ~0x0080;    // mask 0x0080
+            meshcom_settings.node_sset2 &= ~0x0080;
 
             if(ble)
             {
                 bNodeSetting=true;
             }
-
 
             save_settings();
         }
@@ -2180,7 +2081,7 @@ void commandAction(char *umsg_text, bool ble)
     if(commandCheck(msg_text+2, (char*)"webserver off") == 0)
     {
         bWEBSERVER=false;
-        meshcom_settings.node_sset2 &= ~0x0040;   // mask 0x0040
+        meshcom_settings.node_sset2 &= ~0x0040;
 
         if(ble)
         {
@@ -2261,7 +2162,7 @@ void commandAction(char *umsg_text, bool ble)
     {
         bMESH=true;
         
-        meshcom_settings.node_sset2 &= ~0x0020;   // mask 0x0020
+        meshcom_settings.node_sset2 &= ~0x0020;
 
         if(ble)
         {
@@ -2299,7 +2200,7 @@ void commandAction(char *umsg_text, bool ble)
         {
             bEXTUDP=true;
 
-            meshcom_settings.node_sset = meshcom_settings.node_sset | 0x02000;   //
+            meshcom_settings.node_sset = meshcom_settings.node_sset | 0x02000;
 
             if(ble)
             {
@@ -2330,7 +2231,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"extudpip") == 0)
     {
-        // max. 40 char
         msg_text[50]=0x00;
 
         snprintf(meshcom_settings.node_extern, sizeof(meshcom_settings.node_extern), "%s", msg_text+11);
@@ -2363,7 +2263,7 @@ void commandAction(char *umsg_text, bool ble)
     {
         bDEBUG=true;
 
-        meshcom_settings.node_sset = meshcom_settings.node_sset | 0x0008;   // both off + set bDisplyOff
+        meshcom_settings.node_sset = meshcom_settings.node_sset | 0x0008;
 
         if(ble)
         {
@@ -2379,7 +2279,7 @@ void commandAction(char *umsg_text, bool ble)
     {
         bDEBUG=false;
 
-        meshcom_settings.node_sset &= ~0x0008;   // both off + set bDisplyOff
+        meshcom_settings.node_sset &= ~0x0008;
 
         if(ble)
         {
@@ -2461,7 +2361,7 @@ void commandAction(char *umsg_text, bool ble)
         bDisplayInfo=true;
         bDisplayRetx=true;
 
-        meshcom_settings.node_sset = meshcom_settings.node_sset | 0x0200;   //
+        meshcom_settings.node_sset = meshcom_settings.node_sset | 0x0200;
 
         if(ble)
         {
@@ -2479,7 +2379,7 @@ void commandAction(char *umsg_text, bool ble)
         bDisplayInfo=false;
         bDisplayRetx=false;
 
-        meshcom_settings.node_sset &= ~0x0200;   //
+        meshcom_settings.node_sset &= ~0x0200;
 
         if(ble)
         {
@@ -2488,7 +2388,6 @@ void commandAction(char *umsg_text, bool ble)
 
         save_settings();
 
-        
         return;
     }
     else
@@ -2520,7 +2419,7 @@ void commandAction(char *umsg_text, bool ble)
     {
         bVIA=true;
 
-        meshcom_settings.node_sset2 = meshcom_settings.node_sset2 | 0x4000;   //
+        meshcom_settings.node_sset2 = meshcom_settings.node_sset2 | 0x4000;
 
         if(ble)
         {
@@ -2536,7 +2435,7 @@ void commandAction(char *umsg_text, bool ble)
     {
         bVIA=false;
 
-        meshcom_settings.node_sset2 &= ~0x4000;   //
+        meshcom_settings.node_sset2 &= ~0x4000;
 
         if(ble)
         {
@@ -2544,7 +2443,7 @@ void commandAction(char *umsg_text, bool ble)
         }
 
         save_settings();
-        
+
         return;
     }
     else
@@ -2555,9 +2454,6 @@ void commandAction(char *umsg_text, bool ble)
         sVar.toUpperCase();
 
         snprintf(meshcom_settings.node_via, sizeof(meshcom_settings.node_via), "%s", sVar.c_str());
-
-        // max 39 chars
-        // OE1KBC-24,OE1KFR-12
 
         meshcom_settings.node_via[39] = 0x00;
 
@@ -2590,7 +2486,7 @@ void commandAction(char *umsg_text, bool ble)
 
         #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
         printfdeb("Auto. Reboot after 5 sec.");
-        rebootAuto = millis() + 5 * 1000; // 5 Sekunden
+        rebootAuto = millis() + 5 * 1000;
         #endif
 
     }
@@ -2612,7 +2508,7 @@ void commandAction(char *umsg_text, bool ble)
 
         #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
         printfdeb("Auto. Reboot after 5 sec.");
-        rebootAuto = millis() + 5 * 1000; // 5 Sekunden
+        rebootAuto = millis() + 5 * 1000;
         #endif
     }
     #endif
@@ -2743,7 +2639,6 @@ void commandAction(char *umsg_text, bool ble)
             bGPSUBLOX = false;
             meshcom_settings.node_sset3 &= ~0x2000;
         }
-        
 
         save_settings();
 
@@ -2900,30 +2795,6 @@ void commandAction(char *umsg_text, bool ble)
     }
     else
 #if defined(ENABLE_XML)
-    /* only for testing
-    if(commandCheck(msg_text+2, (char*)"softser test0") == 0)
-    {
-        iNextTelemetry = 0;
-        
-        // TEST
-        testTinyXML();
-        
-        sendTelemetry(SOFTSER_APP_ID);
-
-        return;
-    }
-    else
-    if(commandCheck(msg_text+2, (char*)"softser test") == 0)
-    {
-        // TEST
-        testTinyXML();
-        
-        sendTelemetry(SOFTSER_APP_ID);
-
-        return;
-    }
-    else
-    */
 #endif
     if(commandCheck(msg_text+2, (char*)"softser baud ") == 0)
     {
@@ -2954,7 +2825,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"softser fixpegel ") == 0)
     {
-        // max. 40 char
         msg_text[50]=0x00;
 
         strSOFTSERAPP_FIXPEGEL=msg_text+19;
@@ -2964,7 +2834,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"softser fixpegel2 ") == 0)
     {
-        // max. 40 char
         msg_text[50]=0x00;
 
         strSOFTSERAPP_FIXPEGEL2=msg_text+20;
@@ -2974,7 +2843,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"softser fixtemp ") == 0)
     {
-        // max. 40 char
         msg_text[22]=0x00;
 
         strSOFTSERAPP_FIXTEMP=msg_text+18;
@@ -2983,27 +2851,15 @@ void commandAction(char *umsg_text, bool ble)
     }
 #endif
 
-/* for testing only
-#if defined(ENABLE_XML)
-    if(commandCheck(msg_text+2, (char*)"softser xml") == 0)
-    {
-        testTinyXML();
-        
-        return;
-    }
-#endif
-*/
-
     else
     if(commandCheck(msg_text+2, (char*)"passwd ") == 0)
     {
         snprintf(_owner_c, sizeof(_owner_c), "%s", msg_text+9);
 
-        _owner_c[14] = 0x00;    // max. 14 chars
+        _owner_c[14] = 0x00;
 
         if(strcmp(_owner_c, "none") == 0)
         {
-            // --passwd none clears the password (open access)
             memset(meshcom_settings.node_passwd, 0, sizeof(meshcom_settings.node_passwd));
             #if defined(ESP32) && !defined(DISABLE_NET_CONSOLE)
             netConsoleSetPassword("");
@@ -3025,7 +2881,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"passwd") == 0)
     {
-        // --passwd without argument: show current status (never print the actual password)
         bool hasPasswd = (meshcom_settings.node_passwd[0] != 0x00 && meshcom_settings.node_passwd[0] != ' ');
         printfdeb("...passwd is %s\n", hasPasswd ? "SET" : "EMPTY (open access)");
         return;
@@ -3036,12 +2891,9 @@ void commandAction(char *umsg_text, bool ble)
         int new_bt_code = 0;
         sscanf(msg_text+9, "%d", &new_bt_code);
 
-        // 000000 disables BLE security — only allowed on an already-authenticated connection
         if(new_bt_code == 0)
         {
-
             printfdeb("BT Code reset to 000000 - BLE security disabled\n");
-
         }
         else if(new_bt_code < 100000 || new_bt_code > 999999)
         {
@@ -3257,7 +3109,6 @@ void commandAction(char *umsg_text, bool ble)
 
         snprintf(meshcom_settings.node_call, sizeof(meshcom_settings.node_call), "%s", sVar.c_str());
 
-
         snprintf(meshcom_settings.node_short, sizeof(meshcom_settings.node_short), "%s", convertCallToShort(meshcom_settings.node_call).c_str());
 
         printfdeb("Call:%s Short:%s set\n", meshcom_settings.node_call, meshcom_settings.node_short);
@@ -3265,7 +3116,7 @@ void commandAction(char *umsg_text, bool ble)
         save_settings();
 
         #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
-        rebootAuto = millis() + 15 * 1000; // 15 Sekunden
+        rebootAuto = millis() + 15 * 1000;
         #endif
         
         return;
@@ -3288,7 +3139,6 @@ void commandAction(char *umsg_text, bool ble)
         }
 
         snprintf(meshcom_settings.node_lora_call, sizeof(meshcom_settings.node_lora_call), "%s", sVar.c_str());
-
 
         printfdeb("UDP-Call:%s set\n", meshcom_settings.node_lora_call);
 
@@ -3399,7 +3249,6 @@ void commandAction(char *umsg_text, bool ble)
 #ifndef BOARD_RAK4630
     if(commandCheck(msg_text+2, (char*)"setssid ") == 0)
     {
-        // max. 32 char
         msg_text[10+32]=0x00;
 
         snprintf(meshcom_settings.node_ssid, sizeof(meshcom_settings.node_ssid), "%s", msg_text+10);
@@ -3419,7 +3268,7 @@ void commandAction(char *umsg_text, bool ble)
         {
             #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
             printfdeb("Auto. Reboot after 15 sec.");
-            rebootAuto = millis() + 15 * 1000; // 15 Sekunden
+            rebootAuto = millis() + 15 * 1000;
             #endif
         }
 
@@ -3428,7 +3277,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"setpwd ") == 0)
     {
-        // max. 63 char
         msg_text[63+9]=0x00;
 
         snprintf(meshcom_settings.node_pwd, sizeof(meshcom_settings.node_pwd), "%s", msg_text+9);
@@ -3448,7 +3296,7 @@ void commandAction(char *umsg_text, bool ble)
         {
             #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
             printfdeb("Auto. Reboot after 15 sec.");
-            rebootAuto = millis() + 15 * 1000; // 10 Sekunden
+            rebootAuto = millis() + 15 * 1000;
             #endif
         }
 
@@ -3457,7 +3305,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     
     #if defined(HAS_ETHERNET)
-        // --- network or wifi mode ---
         if(commandCheck(msg_text+2, (char*)"netmode wifi") == 0)
         {
             meshcom_settings.node_netmode = 0;
@@ -3476,7 +3323,6 @@ void commandAction(char *umsg_text, bool ble)
             meshcom_settings.node_netmode = 1;
 
             printfdeb("[CMD] netmode -> Ethernet");
-            //printfdeb("node_netmode=%d\n", meshcom_settings.node_netmode); // solo per debug
 
             save_settings();
 
@@ -3489,7 +3335,6 @@ void commandAction(char *umsg_text, bool ble)
     #endif
 
     #if defined(RELAY_SWITCH)
-        // --- network or wifi mode ---
         if(commandCheck(msg_text+2, (char*)"relay on") == 0)
         {
             meshcom_settings.node_relay = meshcom_settings.node_relay | 0x0001;
@@ -3506,7 +3351,7 @@ void commandAction(char *umsg_text, bool ble)
         else
         if(commandCheck(msg_text+2, (char*)"relay off") == 0)
         {
-            meshcom_settings.node_relay &= ~0x0001;   // mask 0x0001;
+            meshcom_settings.node_relay &= ~0x0001;
 
             pinMode(RELAY_SWITCH, OUTPUT);
             digitalWrite(RELAY_SWITCH, HIGH);
@@ -3524,13 +3369,13 @@ void commandAction(char *umsg_text, bool ble)
     if(commandCheck(msg_text+2, (char*)"wifiap on") == 0)
     {
         bWIFIAP=true;
-        meshcom_settings.node_sset2  = meshcom_settings.node_sset2 | 0x0080;    // mask 0x0080
+        meshcom_settings.node_sset2  = meshcom_settings.node_sset2 | 0x0080;
 
         bWEBSERVER=true;
-        meshcom_settings.node_sset2  = meshcom_settings.node_sset2 | 0x0040;    // mask 0x0040
+        meshcom_settings.node_sset2  = meshcom_settings.node_sset2 | 0x0040;
 
         bGATEWAY=false;
-        meshcom_settings.node_sset &= ~0x1000;   // mask 0x1000
+        meshcom_settings.node_sset &= ~0x1000;
 
         if(ble)
         {
@@ -3543,14 +3388,14 @@ void commandAction(char *umsg_text, bool ble)
 
         #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
         printfdeb("Auto. Reboot after 15 sec.");
-        rebootAuto = millis() + 5 * 1000; // 5 Sekunden
+        rebootAuto = millis() + 5 * 1000;
         #endif
     }
     else
     if(commandCheck(msg_text+2, (char*)"wifiap off") == 0)
     {
         bWIFIAP=false;
-        meshcom_settings.node_sset2 &= ~0x0080;    // mask 0x0080
+        meshcom_settings.node_sset2 &= ~0x0080;
 
         if(ble)
         {
@@ -3562,14 +3407,14 @@ void commandAction(char *umsg_text, bool ble)
         save_settings();
 
         #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
-        rebootAuto = millis() + 5 * 1000; // 5 Sekunden
+        printfdeb("Auto. Reboot after 15 sec.");
+        rebootAuto = millis() + 5 * 1000;
         #endif
     }
     else
 #endif
     if(commandCheck(msg_text+2, (char*)"setownip ") == 0)
     {
-        // max. 40 char
         msg_text[50]=0x00;
 
         snprintf(meshcom_settings.node_ownip, sizeof(meshcom_settings.node_ownip), "%s", msg_text+11);
@@ -3586,7 +3431,7 @@ void commandAction(char *umsg_text, bool ble)
         {
             #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
             printfdeb("Auto. Reboot after 15 sec.");
-            rebootAuto = millis() + 15 * 1000; // 10 Sekunden
+            rebootAuto = millis() + 15 * 1000;
             #endif
         }
 
@@ -3595,7 +3440,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"setowndns ") == 0)
     {
-        // max. 40 char
         msg_text[50]=0x00;
 
         snprintf(meshcom_settings.node_owndns, sizeof(meshcom_settings.node_owndns), "%s", msg_text+12);
@@ -3612,7 +3456,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"setowngw ") == 0)
     {
-        // max. 40 char
         msg_text[50]=0x00;
 
         snprintf(meshcom_settings.node_owngw, sizeof(meshcom_settings.node_owngw), "%s", msg_text+11);
@@ -3629,7 +3472,7 @@ void commandAction(char *umsg_text, bool ble)
         {
             #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
             printfdeb("Auto. Reboot after 15 sec.");
-            rebootAuto = millis() + 15 * 1000; // 10 Sekunden
+            rebootAuto = millis() + 15 * 1000;
             #endif
         }
 
@@ -3637,7 +3480,6 @@ void commandAction(char *umsg_text, bool ble)
     }
     if(commandCheck(msg_text+2, (char*)"setownms ") == 0)
     {
-        // max. 40 char
         msg_text[50]=0x00;
 
         snprintf(meshcom_settings.node_ownms, sizeof(meshcom_settings.node_ownms), "%s", msg_text+11);
@@ -3654,7 +3496,7 @@ void commandAction(char *umsg_text, bool ble)
         {
             #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
             printfdeb("Auto. Reboot after 15 sec.");
-            rebootAuto = millis() + 15 * 1000; // 10 Sekunden
+            rebootAuto = millis() + 15 * 1000;
             #endif
         }
 
@@ -3663,7 +3505,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"setowndns ") == 0)
     {
-        // max. 40 char
         msg_text[50]=0x00;
 
         snprintf(meshcom_settings.node_owndns, sizeof(meshcom_settings.node_owndns), "%s", msg_text+11);
@@ -3680,7 +3521,7 @@ void commandAction(char *umsg_text, bool ble)
         {
             #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
             printfdeb("Auto. Reboot after 15 sec.");
-            rebootAuto = millis() + 15 * 1000; // 10 Sekunden
+            rebootAuto = millis() + 15 * 1000;
             #endif
         }
 
@@ -3689,7 +3530,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"setownntp ") == 0)
     {
-        // max. 40 char
         msg_text[50]=0x00;
 
         snprintf(meshcom_settings.node_ownntp, sizeof(meshcom_settings.node_ownntp), "%s", msg_text+12);
@@ -3706,7 +3546,7 @@ void commandAction(char *umsg_text, bool ble)
         {
             #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
             printfdeb("Auto. Reboot after 15 sec.");
-            rebootAuto = millis() + 15 * 1000; // 10 Sekunden
+            rebootAuto = millis() + 15 * 1000;
             #endif
         }
 
@@ -3727,7 +3567,7 @@ void commandAction(char *umsg_text, bool ble)
         bInfo=true;
 
         #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
-        rebootAuto = millis() + 5 * 1000; // 5 Sekunden
+        rebootAuto = millis() + 5 * 1000;
         #endif
 
         return;
@@ -3747,7 +3587,7 @@ void commandAction(char *umsg_text, bool ble)
         bInfo=true;
 
         #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
-        rebootAuto = millis() + 5 * 1000; // 5 Sekunden
+        rebootAuto = millis() + 5 * 1000;
         #endif
 
         return;
@@ -3757,8 +3597,6 @@ void commandAction(char *umsg_text, bool ble)
     {
         snprintf(_owner_c, sizeof(_owner_c), "%s", msg_text+9);
         sscanf(_owner_c, "%lf", &dVar);
-
-        //printf("_owner_c:%s fVar:%f\n", _owner_c, dVar);
 
         meshcom_settings.node_lat_c='N';
         meshcom_settings.node_lat=dVar;
@@ -3866,17 +3704,13 @@ void commandAction(char *umsg_text, bool ble)
 
             int mask = 0x0001 << iVar;
 
-            //printfdeb("mask:%02X %02X meshcom_settings.node_mcp17io:%02X meshcom_settings.node_mcp17out:%04X\n", mask, (mask ^ 0xFFFF), meshcom_settings.node_mcp17io, meshcom_settings.node_mcp17out);
-
-            if((meshcom_settings.node_mcp17io & mask) > 0)   // check PIN set to OUTPUT
+            if((meshcom_settings.node_mcp17io & mask) > 0)
             {
                 snprintf(_owner_c, sizeof(_owner_c), "%s", msg_text+12);
 
                 String strsep = _owner_c;
                 
                 strsep.toUpperCase();
-
-                //printfdeb("strsep:%s\n", strsep.c_str());
 
                 if(strsep.startsWith("HIGH") || strsep.startsWith("ON"))
                 {
@@ -3891,7 +3725,6 @@ void commandAction(char *umsg_text, bool ble)
 
                     bSet = true;
                 }
-
 
                 if(bSet)
                 {
@@ -3977,7 +3810,6 @@ void commandAction(char *umsg_text, bool ble)
                 }
             }
 
-
             if(bSet)
             {
                 printfdeb("set io[%i] %s to mask[%04X]\n", iVar, meshcom_settings.node_mcp17t[iVar], meshcom_settings.node_mcp17io);
@@ -3991,7 +3823,7 @@ void commandAction(char *umsg_text, bool ble)
 
                 setupMCP23017();
             }
-    
+        
             return;
         }
 
@@ -4034,7 +3866,7 @@ void commandAction(char *umsg_text, bool ble)
 
             #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
             printfdeb("Auto. Reboot after 15 sec.");
-            rebootAuto = millis() + 15 * 1000; // 15 Sekunden
+            rebootAuto = millis() + 15 * 1000;
             #endif
         }
         
@@ -4060,7 +3892,7 @@ void commandAction(char *umsg_text, bool ble)
             
             #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
             printfdeb("Auto. Reboot after 15 sec.");
-            rebootAuto = millis() + 15 * 1000; // 15 Sekunden
+            rebootAuto = millis() + 15 * 1000;
             #endif
         }
 
@@ -4188,7 +4020,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"txcr ") == 0)
     {
-        // 4/txcr --> 4/5 ... 4/8
         snprintf(_owner_c, sizeof(_owner_c), "%s", msg_text+7);
         sscanf(_owner_c, "%d", &iVar);
 
@@ -4218,14 +4049,6 @@ void commandAction(char *umsg_text, bool ble)
 
         return;
     }
-    ///////////////////////////////////////////////////////////////////////////
-    //
-    // spectrum parameter
-    // 	float node_specstart = 432.0;
-	//  float node_specend = 434.0;
-	//  float node_specstep = 0.025;
-	//  int node_specsamples = 2048;
-    //
     else
     if(commandCheck(msg_text+2, (char*)"specstart ") == 0)
     {
@@ -4310,8 +4133,6 @@ void commandAction(char *umsg_text, bool ble)
 
         return;
     }
-    //
-    ///////////////////////////////////////////////////////////////////////////
     else
     if(commandCheck(msg_text+2, (char*)"lora") == 0)
     {
@@ -4380,7 +4201,6 @@ void commandAction(char *umsg_text, bool ble)
             {
                 meshcom_settings.node_gcb[igrc-1] = strdec.toInt();
                 
-                // GRP 0...99999
                 if(meshcom_settings.node_gcb[igrc-1] < 0 || meshcom_settings.node_gcb[igrc-1] > 99999)
                     meshcom_settings.node_gcb[igrc-1] = 0;
 
@@ -4471,12 +4291,9 @@ void commandAction(char *umsg_text, bool ble)
         return;
     }
 
-    //////////////////////////////////////////////////////////////////////////////
-    // telemetry settings
     else
     if(commandCheck(msg_text+2, (char*)"parm ") == 0)
     {
-        // max. 50 char
         msg_text[57]=0x00;
 
         snprintf(meshcom_settings.node_parm, sizeof(meshcom_settings.node_parm), "%s", msg_text+7);
@@ -4499,7 +4316,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"unit ") == 0)
     {
-        // max. 50 char
         msg_text[57]=0x00;
 
         snprintf(meshcom_settings.node_unit, sizeof(meshcom_settings.node_unit), "%s", msg_text+7);
@@ -4511,7 +4327,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"format ") == 0)
     {
-        // max. 50 char
         msg_text[59]=0x00;
 
         snprintf(meshcom_settings.node_format, sizeof(meshcom_settings.node_format), "%s", msg_text+9);
@@ -4523,7 +4338,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"eqns ") == 0)
     {
-        // max. 50 char
         msg_text[57]=0x00;
 
         snprintf(meshcom_settings.node_eqns, sizeof(meshcom_settings.node_eqns), "%s", msg_text+7);
@@ -4535,7 +4349,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"values ") == 0)
     {
-        // max. 50 char
         msg_text[59]=0x00;
 
         snprintf(meshcom_settings.node_values, sizeof(meshcom_settings.node_values), "%s", msg_text+9);
@@ -4563,8 +4376,6 @@ void commandAction(char *umsg_text, bool ble)
     {
         bTelemetry=true;
     }
-    //
-    //////////////////////////////////////////////////////////////////////////////
 
     if(bTelemetry)
     {
@@ -4579,14 +4390,13 @@ void commandAction(char *umsg_text, bool ble)
             tmdoc["VALES"] = meshcom_settings.node_values;
             tmdoc["PTIME"] = meshcom_settings.node_parm_time;
 
-            // reset print buffer
             memset(print_buff, 0, sizeof(print_buff));
 
             serializeJson(tmdoc, print_buff, measureJson(tmdoc));
 
             json_len = strlen(print_buff);
             if (json_len > MAX_MSG_LEN_PHONE - 2) {
-                json_len = MAX_MSG_LEN_PHONE - 2;  // 1 Byte Header + Null-Terminator
+                json_len = MAX_MSG_LEN_PHONE - 2;
             }
 
             memset(msg_buffer, 0, sizeof(msg_buffer));
@@ -4608,7 +4418,6 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(bWeather)
     {
-
         if(ble)
         {
             JsonDocument wdoc;
@@ -4629,14 +4438,13 @@ void commandAction(char *umsg_text, bool ble)
             wdoc["VAMP"] = meshcom_settings.node_vcurrent;
             wdoc["VPOW"] = meshcom_settings.node_vpower;
              
-            // reset print buffer
             memset(print_buff, 0, sizeof(print_buff));
 
             serializeJson(wdoc, print_buff, measureJson(wdoc));
 
             json_len = strlen(print_buff);
             if (json_len > MAX_MSG_LEN_PHONE - 2) {
-                json_len = MAX_MSG_LEN_PHONE - 2;  // 1 Byte Header + Null-Terminator
+                json_len = MAX_MSG_LEN_PHONE - 2;
             }
 
             memset(msg_buffer, 0, sizeof(msg_buffer));
@@ -4686,7 +4494,7 @@ void commandAction(char *umsg_text, bool ble)
             printfdeb("...ONEWIRE: %s (%i) DS18%s DHT%s\n", (bONEWIRE?"on":"off"), meshcom_settings.node_owgpio, cone, cdht);
 
             #ifdef NTC_PIN
-                printfdeb("...NTC-TEMP: %.1f °C  ...FAN: %s\n", meshcom_settings.node_ntctemp, meshcom_settings.node_fanon ? "on" : "off");
+                printfdeb("...NTC-TEMP: %.1f °C   ...FAN: %s\n", meshcom_settings.node_ntctemp, meshcom_settings.node_fanon ? "on" : "off");
             #endif
 
             printfdeb("...TEMP: %.1f °C off %.3f\n...TOUT: %.1f °C off %.3f\n...HUM: %.1f %%rH\n...QFE: %.1f hPa\n...QNH: %.1f hPa\n...ALT asl: %i m\n...GAS: %.1f kΩ\n...eCO2: %.0f ppm\n", 
@@ -4700,12 +4508,10 @@ void commandAction(char *umsg_text, bool ble)
     {
         if(ble)
         {
-            // OE3WAS addition
             uint16_t t_io = meshcom_settings.node_mcp17io;
             uint16_t t_out = meshcom_settings.node_mcp17out;
             uint16_t t_in = meshcom_settings.node_mcp17in;
 
-            // reset print buffer
             memset(print_buff, 0, sizeof(print_buff));
             
             String iooutA="";
@@ -4739,14 +4545,13 @@ void commandAction(char *umsg_text, bool ble)
             iodoc["BxOUT"] = iooutB;
             iodoc["BxVAL"] = iovalB;
 
-            // reset print buffer
             memset(print_buff, 0, sizeof(print_buff));
 
             serializeJson(iodoc, print_buff, measureJson(iodoc));
 
             json_len = strlen(print_buff);
             if (json_len > MAX_MSG_LEN_PHONE - 2) {
-                json_len = MAX_MSG_LEN_PHONE - 2;  // 1 Byte Header + Null-Terminator
+                json_len = MAX_MSG_LEN_PHONE - 2;
             }
 
             memset(msg_buffer, 0, sizeof(msg_buffer));
@@ -4815,7 +4620,6 @@ void commandAction(char *umsg_text, bool ble)
             idoc["ID"] = _GW_ID;
             idoc["HWID"] = BOARD_HARDWARE;
             idoc["MAXV"] = meshcom_settings.node_maxv;
-            //TEST ist doppelt idoc["ATXT"] = meshcom_settings.node_atxt;
             idoc["BLE"] = (bBLElong ? "long" : "short");
             idoc["BATP"] = global_proz;
             idoc["BATV"] = global_batt/1000.0;
@@ -4829,14 +4633,13 @@ void commandAction(char *umsg_text, bool ble)
             idoc["BOOST"] = bBOOSTEDGAIN;
             idoc["BPIN"] = meshcom_settings.bt_code;
 
-            // reset print buffer
             memset(print_buff, 0, sizeof(print_buff));
 
             serializeJson(idoc, print_buff, measureJson(idoc));
 
             json_len = strlen(print_buff);
             if (json_len > MAX_MSG_LEN_PHONE - 2) {
-                json_len = MAX_MSG_LEN_PHONE - 2;  // 1 Byte Header + Null-Terminator
+                json_len = MAX_MSG_LEN_PHONE - 2;
             }
 
             memset(msg_buffer, 0, sizeof(msg_buffer));
@@ -4944,7 +4747,6 @@ void commandAction(char *umsg_text, bool ble)
             printfdeb("...NETConsole %s\n", (bNETCONSOLE ? "on (port 2323)" : "off"));
             #endif
 
-
             #ifndef BOARD_RAK4630
                 printfdeb("...WIFI-AP    %s\n", (bWIFIAP?"on":"off"));
                 if(bWIFIAP)
@@ -5008,12 +4810,12 @@ void commandAction(char *umsg_text, bool ble)
                         printfdeb("...DNS address  : %s\n", meshcom_settings.node_dns);
                     }
                 }
-    
+            
                 if(!bWIFIAP)
                     printfdeb("...UDP-HBeat : %ld\n", millis() - meshcom_settings.node_last_upd_timer);
             }
             #endif
-    
+            
             sendDisplayHead(true);
         }
 
@@ -5072,14 +4874,14 @@ void commandAction(char *umsg_text, bool ble)
         sensdoc["OWPIN"] = meshcom_settings.node_owgpio;
         sensdoc["OWF"] = one_found;
         sensdoc["USERPIN"] = ibt;
-        // reset print buffer
+
         memset(print_buff, 0, sizeof(print_buff));
 
         serializeJson(sensdoc, print_buff, measureJson(sensdoc));
 
         json_len = strlen(print_buff);
         if (json_len > MAX_MSG_LEN_PHONE - 2) {
-            json_len = MAX_MSG_LEN_PHONE - 2;  // 1 Byte Header + Null-Terminator
+            json_len = MAX_MSG_LEN_PHONE - 2;
         }
 
         memset(msg_buffer, 0, sizeof(msg_buffer));
@@ -5100,14 +4902,13 @@ void commandAction(char *umsg_text, bool ble)
         sensdoc1["226"] = bINA226ON;
         sensdoc1["226F"] = ina226_found;
 
-        // reset print buffer
         memset(print_buff, 0, sizeof(print_buff));
 
         serializeJson(sensdoc1, print_buff, measureJson(sensdoc1));
 
         json_len = strlen(print_buff);
         if (json_len > MAX_MSG_LEN_PHONE - 2) {
-            json_len = MAX_MSG_LEN_PHONE - 2;  // 1 Byte Header + Null-Terminator
+            json_len = MAX_MSG_LEN_PHONE - 2;
         }
 
         memset(msg_buffer, 0, sizeof(msg_buffer));
@@ -5127,29 +4928,24 @@ void commandAction(char *umsg_text, bool ble)
         if(bWIFIAP)
         {
             swdoc["SSID"] = cBLEName;
-            //KBC/KFR
-            //swdoc["PW"] = "";
         }
         else
         {
             swdoc["SSID"] = meshcom_settings.node_ssid;
-            //KBC/KFR
-            //swdoc["PW"] = meshcom_settings.node_pwd;
         }
         swdoc["IP"] = meshcom_settings.node_ip;
-        swdoc["GW"] = meshcom_settings.node_gw;     // IP GW Address
+        swdoc["GW"] = meshcom_settings.node_gw;
         swdoc["AP"] = bWIFIAP;
         swdoc["DNS"] = meshcom_settings.node_dns;
         swdoc["SUB"] = meshcom_settings.node_subnet;
 
-        // reset print buffer
         memset(print_buff, 0, sizeof(print_buff));
 
         serializeJson(swdoc, print_buff, measureJson(swdoc));
 
         json_len = strlen(print_buff);
         if (json_len > MAX_MSG_LEN_PHONE - 2) {
-            json_len = MAX_MSG_LEN_PHONE - 2;  // 1 Byte Header + Null-Terminator
+            json_len = MAX_MSG_LEN_PHONE - 2;
         }
 
         memset(msg_buffer, 0, sizeof(msg_buffer));
@@ -5170,14 +4966,13 @@ void commandAction(char *umsg_text, bool ble)
         swdoc2["EUDPIP"] = meshcom_settings.node_extern;
         swdoc2["TXPOW"] = meshcom_settings.node_wifi_power;
 
-        // reset print buffer
         memset(print_buff, 0, sizeof(print_buff));
 
         serializeJson(swdoc2, print_buff, measureJson(swdoc2));
 
         json_len = strlen(print_buff);
         if (json_len > MAX_MSG_LEN_PHONE - 2) {
-            json_len = MAX_MSG_LEN_PHONE - 2;  // 1 Byte Header + Null-Terminator
+            json_len = MAX_MSG_LEN_PHONE - 2;
         }
 
         memset(msg_buffer, 0, sizeof(msg_buffer));
@@ -5219,8 +5014,6 @@ void commandAction(char *umsg_text, bool ble)
     }
 }
 
-
-// sends back gps data to the phone
 void sendGpsJson()
 {
     double d_lat = meshcom_settings.node_lat;
@@ -5247,7 +5040,6 @@ void sendGpsJson()
     pdoc["DIRo"] = (int)posinfo_last_direction;
     pdoc["DATE"] = getDateString() + " " + getTimeString();
 
-    // reset print buffer
     memset(print_buff, 0, sizeof(print_buff));
 
     serializeJson(pdoc, print_buff, measureJson(pdoc));
@@ -5256,7 +5048,7 @@ void sendGpsJson()
 
     json_len = strlen(print_buff);
     if (json_len > MAX_MSG_LEN_PHONE - 2) {
-        json_len = MAX_MSG_LEN_PHONE - 2;  // 1 Byte Header + Null-Terminator
+        json_len = MAX_MSG_LEN_PHONE - 2;
     }
 
     memset(msg_buffer, 0, sizeof(msg_buffer));
@@ -5266,9 +5058,6 @@ void sendGpsJson()
     addBLEComToOutBuffer(msg_buffer, json_len + 1);
 }
 
-
-
-// sends nodesettings to the phone
 void sendNodeSetting()
 {
     float node_qrg = meshcom_settings.node_freq;
@@ -5279,19 +5068,11 @@ void sendNodeSetting()
     }
     if (meshcom_settings.node_sf == 0)
     {
-#ifndef ESP32 // SF is 11 both on ESP32 and RAK
         meshcom_settings.node_sf = LORA_SF;
-#else
-        meshcom_settings.node_sf = LORA_SF;
-#endif
     }
     if (meshcom_settings.node_cr == 0)
     {
-#ifndef ESP32
         meshcom_settings.node_cr = LORA_CR;
-#else
-        meshcom_settings.node_cr = LORA_CR;
-#endif
     }
     if (meshcom_settings.node_bw == 0)
     {
@@ -5302,7 +5083,6 @@ void sendNodeSetting()
         meshcom_settings.node_power = TX_OUTPUT_POWER;
     }
 
-    // if we are on nrf52 we need to change frequency reading to MHz
     #ifdef BOARD_RAK4630
         node_qrg = node_qrg / 1000000.0;
     #endif
@@ -5312,7 +5092,6 @@ void sendNodeSetting()
     nsetdoc["TYP"] = "SN";
     nsetdoc["GW"] = bGATEWAY;
     nsetdoc["WS"] = bWEBSERVER;
-    //KBC/KFR
     nsetdoc["WSPWD"] = meshcom_settings.node_webpwd;
     nsetdoc["DISP"] =  bDisplayOff;
     nsetdoc["BTN"] = bButtonCheck;
@@ -5331,14 +5110,13 @@ void sendNodeSetting()
     nsetdoc["GWS"] = meshcom_settings.node_gwsrv;
     nsetdoc["ASYM"] = bGPSAutosymbol;
 
-    // reset print buffer
     memset(print_buff, 0, sizeof(print_buff));
 
     serializeJson(nsetdoc, print_buff, measureJson(nsetdoc));
 
     json_len = strlen(print_buff);
     if (json_len > MAX_MSG_LEN_PHONE - 2) {
-        json_len = MAX_MSG_LEN_PHONE - 2;  // 1 Byte Header + Null-Terminator
+        json_len = MAX_MSG_LEN_PHONE - 2;
     }
 
     memset(msg_buffer, 0, sizeof(msg_buffer));
@@ -5368,14 +5146,13 @@ void sendAnalogSetting()
     asetdoc["ADCOF"] = meshcom_settings.node_analog_offset;
     asetdoc["ADCAT"] = meshcom_settings.node_analog_atten;
 
-    // reset print buffer
     memset(print_buff, 0, sizeof(print_buff));
 
     serializeJson(asetdoc, print_buff, measureJson(asetdoc));
 
     json_len = strlen(print_buff);
     if (json_len > MAX_MSG_LEN_PHONE - 2) {
-        json_len = MAX_MSG_LEN_PHONE - 2;  // 1 Byte Header + Null-Terminator
+        json_len = MAX_MSG_LEN_PHONE - 2;
     }
 
     memset(msg_buffer, 0, sizeof(msg_buffer));
@@ -5385,13 +5162,10 @@ void sendAnalogSetting()
     addBLEComToOutBuffer(msg_buffer, json_len + 1);
 
     #endif
-
 }
 
-// sends APRS settings to the phone
 void sendAPRSset()
 {
-    // {"TYP":"SA","ATXT":"none","SYMID":"/","SYMCD":"#"}
     char symcd [2] = {0};
     char symid [2] = {0};
     snprintf(symcd, sizeof(symcd), "%c", meshcom_settings.node_symcd);
@@ -5405,14 +5179,13 @@ void sendAPRSset()
     aprsdoc["SYMCD"] = symcd;
     aprsdoc["NAME"] = meshcom_settings.node_name;
 
-    // reset print buffer
     memset(print_buff, 0, sizeof(print_buff));
 
     serializeJson(aprsdoc, print_buff, measureJson(aprsdoc));
 
     json_len = strlen(print_buff);
     if (json_len > MAX_MSG_LEN_PHONE - 2) {
-        json_len = MAX_MSG_LEN_PHONE - 2;  // 1 Byte Header + Null-Terminator
+        json_len = MAX_MSG_LEN_PHONE - 2;
     }
 
     memset(msg_buffer, 0, sizeof(msg_buffer));
@@ -5420,26 +5193,21 @@ void sendAPRSset()
     memcpy(msg_buffer + 1, print_buff, json_len);
 
     addBLEComToOutBuffer(msg_buffer, json_len + 1);
-
 }
 
-
-// when all Jsons for configuration are sent to the phone, we send a finish message
 void sendConfigFinish()
 {
-    // {"TYP":"CONFFIN"}
     JsonDocument cdoc;
 
     cdoc["TYP"] = "CONFFIN";
 
-    // reset print buffer
     memset(print_buff, 0, sizeof(print_buff));
 
     serializeJson(cdoc, print_buff, measureJson(cdoc));
 
     json_len = strlen(print_buff);
     if (json_len > MAX_MSG_LEN_PHONE - 2) {
-        json_len = MAX_MSG_LEN_PHONE - 2;  // 1 Byte Header + Null-Terminator
+        json_len = MAX_MSG_LEN_PHONE - 2;
     }
 
     memset(msg_buffer, 0, sizeof(msg_buffer));

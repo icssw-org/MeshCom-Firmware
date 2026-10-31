@@ -158,15 +158,15 @@ String strDate;
 /*
     RAK4631 PIN DEFINITIONS
 
-    static const uint8_t WB_IO1 = 17;	   // SLOT_A SLOT_B
-    static const uint8_t WB_IO2 = 34;	   // SLOT_A SLOT_B
-    static const uint8_t WB_IO3 = 21;	   // SLOT_C
-    static const uint8_t WB_IO4 = 4;	   // SLOT_C
-    static const uint8_t WB_IO5 = 9;	   // SLOT_D
-    static const uint8_t WB_IO6 = 10;	   // SLOT_D
-    static const uint8_t WB_SW1 = 33;	   // IO_SLOT
-    static const uint8_t WB_A0 = 5;		   // IO_SLOT
-    static const uint8_t WB_A1 = 31;	   // IO_SLOT
+    static const uint8_t WB_IO1 = 17;       // SLOT_A SLOT_B
+    static const uint8_t WB_IO2 = 34;       // SLOT_A SLOT_B
+    static const uint8_t WB_IO3 = 21;       // SLOT_C
+    static const uint8_t WB_IO4 = 4;       // SLOT_C
+    static const uint8_t WB_IO5 = 9;       // SLOT_D
+    static const uint8_t WB_IO6 = 10;       // SLOT_D
+    static const uint8_t WB_SW1 = 33;       // IO_SLOT
+    static const uint8_t WB_A0 = 5;           // IO_SLOT
+    static const uint8_t WB_A1 = 31;       // IO_SLOT
     static const uint8_t WB_I2C1_SDA = 13; // SENSOR_SLOT IO_SLOT
     static const uint8_t WB_I2C1_SCL = 14; // SENSOR_SLOT IO_SLOT
     static const uint8_t WB_I2C2_SDA = 24; // IO_SLOT
@@ -183,12 +183,12 @@ String strDate;
     static const uint8_t SCK = PIN_SPI_SCK;
 
     // QSPI Pins
-    #define PIN_QSPI_SCK 3	// 19
-    #define PIN_QSPI_CS 26	// 17
+    #define PIN_QSPI_SCK 3    // 19
+    #define PIN_QSPI_CS 26    // 17
     #define PIN_QSPI_IO0 30 // 20
     #define PIN_QSPI_IO1 29 // 21
     #define PIN_QSPI_IO2 28 // 22
-    #define PIN_QSPI_IO3 2	// 23
+    #define PIN_QSPI_IO3 2    // 23
 
     @note RAK5005-O GPIO mapping to RAK4631 GPIO ports
    RAK5005-O <->  nRF52840
@@ -317,7 +317,9 @@ int delay_bme680 = 0;
 #define POWER_ENABLE   WB_IO2
 
 #define LEFT_BUTTON    WB_IO3
+#ifdef WB_IO5
 #define MIDDLE_BUTTON  WB_IO5
+#endif
 #define RIGHT_BUTTON   WB_IO6
 
 uint8_t gKeyNum = 0; // which button is pressed
@@ -405,11 +407,17 @@ void RadioInit()
 ///////////////////////////////////////////
 void nrf52setup()
 {
+    // --- POPRAWKA ZASILANIA FAKETEC V4 ---
+    pinMode(13, OUTPUT);
+    digitalWrite(13, HIGH);
+    delay(100); // Dajemy chwilę na naładowanie kondensatorów i start ekranu/radia
+    // -------------------------------------
+
 #if defined NRF52_SERIES || defined ESP32
-	// Create the task event semaphore
-	g_task_sem = xSemaphoreCreateBinary();
-	// Initialize semaphore
-	xSemaphoreGive(g_task_sem);
+    // Create the task event semaphore
+    g_task_sem = xSemaphoreCreateBinary();
+    // Initialize semaphore
+    xSemaphoreGive(g_task_sem);
 #endif
 
 #if defined(HAS_TFT_114)
@@ -437,7 +445,9 @@ void nrf52setup()
     #if not defined(BOARD_HELTEC_T114)
         pinMode(LED_GREEN, OUTPUT);
         #ifndef BOARD_RAK4630
+        #ifdef LED_RED
         pinMode(LED_RED, OUTPUT);
+        #endif
         #endif
         pinMode(LED_BLUE, OUTPUT);
     #endif
@@ -447,7 +457,7 @@ void nrf52setup()
     Serial.begin(MONITOR_SPEED);
     while (!Serial)
     {
-        if ((millis() - timeout) < 2000)
+        if ((millis() - timeout) < 5000)
         {
             delay(100);
         }
@@ -489,11 +499,11 @@ void nrf52setup()
     // Initialize mheard list
     initMheard();
 
-	// Initialize battery reading
-	init_batt();
+    // Initialize battery reading
+    init_batt();
 
-	// Get LoRa parameter
-	init_flash();
+    // Get LoRa parameter
+    init_flash();
 
     bool bClear = false;
     if(meshcom_settings.node_cleanflash == 1)
@@ -666,7 +676,7 @@ void nrf52setup()
         global_batt = meshcom_settings.node_maxv * 1000.0F;
     }
 
-	// Initialize onewire sensor
+    // Initialize onewire sensor
     // check pin number in flash
     if(meshcom_settings.node_owgpio > 7 || meshcom_settings.node_owgpio < 0){
         meshcom_settings.node_owgpio = 0;
@@ -699,11 +709,11 @@ void nrf52setup()
 
     ////////////////////////////////////////////////////////////////////
     // Initialize time
-	bool boResult;
-	
-	// initialize clock
-	boResult = MyClock.Init();
-	Serial.printf("[INIT]...Initialize clock: %s\n", (boResult) ? "ok" : "FAILED");
+    bool boResult;
+    
+    // initialize clock
+    boResult = MyClock.Init();
+    Serial.printf("[INIT]...Initialize clock: %s\n", (boResult) ? "ok" : "FAILED");
     snprintf(cTimeSource, sizeof(cTimeSource), (char*)"INIT");
 
     DisplayTimeWait=0;
@@ -838,32 +848,33 @@ void nrf52setup()
     g_enable_ble=true;
 
 #if defined NRF52_SERIES || defined ESP32
-	if (g_enable_ble)
-	{
-		// Init BLE
-		init_ble();
+    if (g_enable_ble)
+    {
+        // Init BLE
+        init_ble();
 
         Serial.println("[INIT]...BLE init");
-	}
-	else
-	{
-		// BLE is not activated, switch off blue LED
+    }
+    else
+    {
+        // BLE is not activated, switch off blue LED
         #if not defined(BOARD_HELTEC_T114)
-		digitalWrite(LED_BLUE, LOW);
+        digitalWrite(LED_BLUE, LOW);
         #endif
-	}
+    }
 
-	// Take the semaphore so the loop will go to sleep until an event happens
-	xSemaphoreTake(g_task_sem, 10);
+    // Take the semaphore so the loop will go to sleep until an event happens
+    xSemaphoreTake(g_task_sem, 10);
 #endif
 
 #ifdef ARDUINO_ARCH_RP2040
-	// RAK11310 does not have BLE, switch off blue LED
-	digitalWrite(LED_BLUE, LOW);
+    // RAK11310 does not have BLE, switch off blue LED
+    digitalWrite(LED_BLUE, LOW);
 #endif
 
-    // I2C init
+// I2C init
     #if not defined(USE_HELTEC_T114)
+        Wire.setPins(36, 11); // Wymuszenie pinów SDA i SCL dla FakeTec v4
         Wire.begin();
     #endif
 
@@ -905,8 +916,8 @@ void nrf52setup()
     #endif
 
     #if defined(BOARD_T_ECHO)
-        initDisplay();
-        startDisplay((char*)"..starting now..", (char*)"@by icssw.org", (char*)"OE1KBC, OE1KFR");
+        //initDisplay();
+       //startDisplay((char*)"..starting now..", (char*)"@by icssw.org", (char*)"OE1KBC, OE1KFR");
     
     #elif defined(HAS_EPAPER)
 
@@ -1032,8 +1043,10 @@ void nrf52setup()
     //attachInterrupt(LEFT_BUTTON, interruptHandle1, FALLING);
 
     // set middle button interrupt
+    #ifdef MIDDLE_BUTTON
     pinMode(MIDDLE_BUTTON, INPUT);
     attachInterrupt(MIDDLE_BUTTON, interruptHandle2, FALLING);
+    #endif
 
     // set right button interrupt
     //pinMode(RIGHT_BUTTON, INPUT);
@@ -2283,7 +2296,7 @@ void nrf52loop()
         if(bPendingRadioRx) { bPendingRadioRx = false; startRadioReceive(); }
     }
 
-    if(bWEBSERVER || bEXTUDP)
+if(bWEBSERVER || bEXTUDP)
     {
         if (web_timer == 0 || ((web_timer + (HEARTBEAT_INTERVAL * 1000 * 30)) < millis()))   // repeat 15 minutes
         {
@@ -2291,7 +2304,7 @@ void nrf52loop()
 
             web_timer = millis();
 
-            #ifndef BOARD_RAK4630
+            #if !defined(BOARD_RAK4630) && !defined(NRF52_SERIES) && !defined(ARDUINO_ARCH_NRF52)
                 // restart WEB-Client
                 stopWebserver();
 
@@ -2323,7 +2336,6 @@ void nrf52loop()
             bSPI_ETH_Active = false;  // SPI guard: release bus
             if(bPendingRadioRx) { bPendingRadioRx = false; startRadioReceive(); }
         }
-
     }
 
     if (resendPing == 0)
