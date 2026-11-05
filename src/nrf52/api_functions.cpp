@@ -10,6 +10,9 @@
  */
 #include "configuration.h"
 
+#include <SPI.h>
+// Sprztowa instancja SPI dla moduu LoRa SX1262 (HT-RA62)
+SPIClass SPI_LORA(NRF_SPIM2, 2, 43, 47);
 #include "WisBlock-API.h"
 
 #include <debugconf.h>
@@ -150,6 +153,61 @@ uint32_t lora_t_echo_init(void)
 #endif
 
 #if not defined(USE_HELTEC_T114) and not defined (USE_T_ECHO)
+
+#if defined(BOARD_FAKETEC_V4)
+uint32_t lora_faketec_v4_init(void)
+{
+_hwConfig.CHIP_TYPE = SX1262;
+_hwConfig.PIN_LORA_RESET = 9;
+_hwConfig.PIN_LORA_NSS = 45;
+_hwConfig.PIN_LORA_SCLK = 43;
+_hwConfig.PIN_LORA_MISO = 2;
+_hwConfig.PIN_LORA_DIO_1 = 10;
+_hwConfig.PIN_LORA_BUSY = 29;
+_hwConfig.PIN_LORA_MOSI = 47;
+_hwConfig.RADIO_TXEN = -1;
+_hwConfig.RADIO_RXEN = -1;
+_hwConfig.USE_DIO2_ANT_SWITCH = true;
+_hwConfig.USE_DIO3_TCXO = true;
+_hwConfig.USE_DIO3_ANT_SWITCH = false;
+_hwConfig.USE_RXEN_ANT_PWR = false;
+_hwConfig.USE_LDO = false;
+
+TimerConfig();
+
+SPI_LORA.setPins(_hwConfig.PIN_LORA_MISO, _hwConfig.PIN_LORA_SCLK, _hwConfig.PIN_LORA_MOSI);
+delay(50);
+SPI_LORA.end();
+delay(50);
+SPI_LORA.begin();
+delay(50);
+
+SX126xIoInit();
+
+uint16_t readSyncWord = 0;
+SX126xReadRegisters(REG_LR_SYNCWORD, (uint8_t *)&readSyncWord, 2);
+
+Serial.printf("[FAKETEC]...LoRa SyncWord = %04X\n", readSyncWord);
+
+if (readSyncWord != 0xFFFF && readSyncWord != 0x0000)
+{
+#if defined NRF52_SERIES || defined ESP32 || defined ARDUINO_ARCH_RP2040
+if (start_lora_task())
+{
+return 0;
+}
+else
+{
+return 1;
+}
+#else
+return 0;
+#endif
+}
+return 1;
+}
+#endif
+
 uint32_t lora_rak4630_meshcom_init(void)
 {
 	_hwConfig.CHIP_TYPE = SX1262;		   // Chip type, SX1261 or SX1262

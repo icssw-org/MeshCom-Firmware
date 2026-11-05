@@ -820,11 +820,7 @@ int NrfETH::resetDHCP()
  */
 void NrfETH::initETH_HW()
 {
-<<<<<<< HEAD
-#if defined(BOARD_RAK4630)
-=======
   EthStall st("hw_init");
->>>>>>> 58b25090db4751d94b5cefd5f430ddc53a0347b5
   pinMode(WB_IO2, OUTPUT);
   digitalWrite(WB_IO2, HIGH); // Enable power supply.
 
@@ -836,7 +832,7 @@ void NrfETH::initETH_HW()
   delay(100);
 
   Ethernet.init(ETH_CS);
-#endif
+
 }
 
 

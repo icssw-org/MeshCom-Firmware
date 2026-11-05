@@ -40,6 +40,11 @@ bool battHardwarePresent(void);   // false bei BATT_PROBE_NONE, erkanntem "kein 
 // Both battery files (batt_functions.cpp, batt_function_old.cpp) export it.
 uint32_t battSampleCount(void);
 
+// BAT-04 (upstream #1073): charge state and battery current. Both battery files define it;
+// written only by the battery loop, readers copy the struct once.
+#include "batt_charge.h"
+extern BattChargeInfo global_batt_charge;
+
 #if defined(USE_NEW_BATT)
 
 // Shared battery pipeline (EMA tau 30 s, settle rule, BAT-01 detector incl. battDetect*/
@@ -93,39 +98,31 @@ int wpBattHistory(float* out, int maxn);   // letzte Spannungs-Rohwerte, neueste
 #else
 
 #if defined(BOARD_HELTEC_T114) || defined(BOARD_T_ECHO) || defined(NRF52_SERIES)
-    #include "nrf52/nrf52_functions.h"
-    #include "nrf52/t_echo_utilities.h"
+	#include "nrf52/nrf52_functions.h"
+	#include "nrf52/t_echo_utilities.h"
 #endif
 
-<<<<<<< HEAD
-// Ładuj nagłówek ESP32 tylko wtedy, gdy NIE kompilujemy dla serii nRF52
-#if !defined(BOARD_RAK4630) && !defined(NRF52_SERIES) && !defined(ARDUINO_ARCH_NRF52)
-    #include <esp_adc_cal.h>
-=======
 #if !defined(NRF52_SERIES)
 	#include <esp_adc_cal.h>
->>>>>>> 58b25090db4751d94b5cefd5f430ddc53a0347b5
 #endif
 
 #if defined(BOARD_E290) || defined(BOARD_WIRELESS_PAPER)
-    void VextON(void);
-    void VextOFF(void);  // Vext default OFF
+	void VextON(void);
+	void VextOFF(void);  // Vext default OFF
 #endif
+
 
 void init_batt(void);
 float read_batt(void);
 uint8_t mv_to_percent(float mvolts);
 void setMaxBatt(float u_max_batt);
 
-<<<<<<< HEAD
-=======
 #include "instrument.h"   // TEMPORARY -- INSTRUMENT_ENABLED, see src/instrument.h
 #if INSTRUMENT_ENABLED
 void battProbeRun(int cycles);   // TEMPORARY bench command --battprobe [n] (batt_function_old.cpp)
 #endif
 
 
->>>>>>> 58b25090db4751d94b5cefd5f430ddc53a0347b5
 void check_efuse(void);
 
 #endif

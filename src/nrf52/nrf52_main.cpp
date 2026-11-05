@@ -137,6 +137,7 @@ void sendHeartbeat();
 #endif
 #include <regex_functions.h>
 #include "onrx_stats.h" // OR-STAT
+#include "rx_silence.h" // RX-silence tracker
 #include "setlog_lines.h"
 #include "dedup_functions.h"
 #include "nbr_matrix.h"    // --nbrdebug: nbrLogSnapshot()/nbrMatrix fuer den 15-Minuten-Takt
@@ -164,6 +165,7 @@ void sendHeartbeat();
 #include "rtc_functions.h"
 #include "rtc_offset.h"    // RTC-1..3: UTC<->Knotenzeit, Refresh-Gate (test_rtc_offset)
 #include "softser_functions.h"
+#include "telemetry_app.h"   // periodic T# source: own telemetry or soft-serial app
 
 #include <onewire_functions.h>
 
@@ -185,15 +187,15 @@ String strDate;
 /*
     RAK4631 PIN DEFINITIONS
 
-    static const uint8_t WB_IO1 = 17;       // SLOT_A SLOT_B
-    static const uint8_t WB_IO2 = 34;       // SLOT_A SLOT_B
-    static const uint8_t WB_IO3 = 21;       // SLOT_C
-    static const uint8_t WB_IO4 = 4;       // SLOT_C
-    static const uint8_t WB_IO5 = 9;       // SLOT_D
-    static const uint8_t WB_IO6 = 10;       // SLOT_D
-    static const uint8_t WB_SW1 = 33;       // IO_SLOT
-    static const uint8_t WB_A0 = 5;           // IO_SLOT
-    static const uint8_t WB_A1 = 31;       // IO_SLOT
+    static const uint8_t WB_IO1 = 17;	   // SLOT_A SLOT_B
+    static const uint8_t WB_IO2 = 34;	   // SLOT_A SLOT_B
+    static const uint8_t WB_IO3 = 21;	   // SLOT_C
+    static const uint8_t WB_IO4 = 4;	   // SLOT_C
+    static const uint8_t WB_IO5 = 9;	   // SLOT_D
+    static const uint8_t WB_IO6 = 10;	   // SLOT_D
+    static const uint8_t WB_SW1 = 33;	   // IO_SLOT
+    static const uint8_t WB_A0 = 5;		   // IO_SLOT
+    static const uint8_t WB_A1 = 31;	   // IO_SLOT
     static const uint8_t WB_I2C1_SDA = 13; // SENSOR_SLOT IO_SLOT
     static const uint8_t WB_I2C1_SCL = 14; // SENSOR_SLOT IO_SLOT
     static const uint8_t WB_I2C2_SDA = 24; // IO_SLOT
@@ -210,12 +212,12 @@ String strDate;
     static const uint8_t SCK = PIN_SPI_SCK;
 
     // QSPI Pins
-    #define PIN_QSPI_SCK 3    // 19
-    #define PIN_QSPI_CS 26    // 17
+    #define PIN_QSPI_SCK 3	// 19
+    #define PIN_QSPI_CS 26	// 17
     #define PIN_QSPI_IO0 30 // 20
     #define PIN_QSPI_IO1 29 // 21
     #define PIN_QSPI_IO2 28 // 22
-    #define PIN_QSPI_IO3 2    // 23
+    #define PIN_QSPI_IO3 2	// 23
 
     @note RAK5005-O GPIO mapping to RAK4631 GPIO ports
    RAK5005-O <->  nRF52840
@@ -260,6 +262,49 @@ static RadioEvents_t RadioEvents;
 
 // flag to indicate if we are after receiving
 unsigned long iReceiveTimeOutTime = 0;
+
+// RX-silence diagnostics. The radio callbacks run in the LORA / timer task and only publish
+// a timestamp; the tracker itself, the chip reads and the prints stay in the loop task.
+static RxSilenceTracker g_rxs;
+static volatile uint32_t g_rxs_ev_ms = 0;      // time of the latest RX event (OnRxDone/OnRxError/header)
+static volatile uint32_t g_rxs_ev_seq = 0;     // bumped per event
+static volatile int16_t  g_rxs_ev_rssi = 0;    // of the latest OnRxDone
+static volatile int8_t   g_rxs_ev_snr = 0;
+static volatile bool     g_rxs_ev_has_q = false; // latest event was an OnRxDone (rssi/snr valid)
+static uint32_t g_rxs_cad_busy = 0, g_rxs_cad_scans = 0, g_rxs_restarts = 0;
+
+static void rxsNoteEvent(bool has_q, int16_t rssi, int8_t snr)
+{
+    g_rxs_ev_rssi = rssi;
+    g_rxs_ev_snr = snr;
+    g_rxs_ev_has_q = has_q;
+    g_rxs_ev_ms = millis();
+    g_rxs_ev_seq = g_rxs_ev_seq + 1;
+}
+static void rxsOnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
+{
+    rxsNoteEvent(true, rssi, snr);
+    OnRxDone(payload, size, rssi, snr);
+}
+static void rxsOnRxError(void)
+{
+    rxsNoteEvent(false, 0, 0);
+    OnRxError();
+}
+static void rxsOnHeaderDetect(void)
+{
+    rxsNoteEvent(false, 0, 0);
+    OnHeaderDetect();
+}
+
+// Boot counters for --info (read from command_functions.cpp, loop task): silences, longest s, total s.
+void rxSilenceGetStats(uint32_t *silences, uint32_t *longest_s, uint32_t *total_s)
+{
+    uint32_t now = millis();
+    *silences = g_rxs.silences;
+    *longest_s = g_rxs.longestNow(now);
+    *total_s = g_rxs.totalNow(now);
+}
 
 // CSMA/CA async CAD state
 std::atomic<bool> cad_done_flag{false};
@@ -363,9 +408,7 @@ int delay_bme680 = 0;
 #define POWER_ENABLE   WB_IO2
 
 #define LEFT_BUTTON    WB_IO3
-#ifdef WB_IO5
 #define MIDDLE_BUTTON  WB_IO5
-#endif
 #define RIGHT_BUTTON   WB_IO6
 
 uint8_t gKeyNum = 0; // which button is pressed
@@ -517,17 +560,11 @@ static void seedRandomFromHw()
 ///////////////////////////////////////////
 void nrf52setup()
 {
-    // --- POPRAWKA ZASILANIA FAKETEC V4 ---
-    pinMode(13, OUTPUT);
-    digitalWrite(13, HIGH);
-    delay(100); // Dajemy chwilę na naładowanie kondensatorów i start ekranu/radia
-    // -------------------------------------
-
 #if defined NRF52_SERIES || defined ESP32
-    // Create the task event semaphore
-    g_task_sem = xSemaphoreCreateBinary();
-    // Initialize semaphore
-    xSemaphoreGive(g_task_sem);
+	// Create the task event semaphore
+	g_task_sem = xSemaphoreCreateBinary();
+	// Initialize semaphore
+	xSemaphoreGive(g_task_sem);
 #endif
 
 #if defined(HAS_TFT_114)
@@ -557,10 +594,8 @@ void nrf52setup()
         pinMode(LED_GREEN, OUTPUT);
         digitalWrite(LED_GREEN, !LED_STATE_ON);
         #ifndef BOARD_RAK4630
-        #ifdef LED_RED
         pinMode(LED_RED, OUTPUT);
         digitalWrite(LED_RED, !LED_STATE_ON);
-        #endif
         #endif
         pinMode(LED_BLUE, OUTPUT);
         digitalWrite(LED_BLUE, !LED_STATE_ON);
@@ -576,7 +611,7 @@ void nrf52setup()
     Serial.begin(MONITOR_SPEED);
     while (!Serial)
     {
-        if ((millis() - timeout) < 5000)
+        if ((millis() - timeout) < 2000)
         {
             delay(100);
         }
@@ -620,11 +655,11 @@ void nrf52setup()
     // Pro (SD-Sicherung dort passt in tdeck_main.cpp).
     topoUiBoot();
 
-    // Initialize battery reading
-    init_batt();
+	// Initialize battery reading
+	init_batt();
 
-    // Get LoRa parameter
-    init_flash();
+	// Get LoRa parameter
+	init_flash();
 
     bool bClear = false;
     if(meshcom_settings.node_cleanflash == 1)
@@ -854,7 +889,7 @@ void nrf52setup()
         global_batt = meshcom_settings.node_maxv * 1000.0F;
     }
 
-    // Initialize onewire sensor
+	// Initialize onewire sensor
     // check pin number in flash
     if(meshcom_settings.node_owgpio > 7 || meshcom_settings.node_owgpio < 0){
         meshcom_settings.node_owgpio = 0;
@@ -887,11 +922,11 @@ void nrf52setup()
 
     ////////////////////////////////////////////////////////////////////
     // Initialize time
-    bool boResult;
-    
-    // initialize clock
-    boResult = MyClock.Init();
-    Serial.printf("[INIT]...Initialize clock: %s\n", (boResult) ? "ok" : "FAILED");
+	bool boResult;
+	
+	// initialize clock
+	boResult = MyClock.Init();
+	Serial.printf("[INIT]...Initialize clock: %s\n", (boResult) ? "ok" : "FAILED");
     snprintf(cTimeSource, sizeof(cTimeSource), (char*)"INIT");
 
     DisplayTimeWait=0;
@@ -1028,42 +1063,32 @@ void nrf52setup()
     g_enable_ble=true;
 
 #if defined NRF52_SERIES || defined ESP32
-    if (g_enable_ble)
-    {
-        // Init BLE
-        init_ble();
+	if (g_enable_ble)
+	{
+		// Init BLE
+		init_ble();
 
         Serial.println("[INIT]...BLE init");
-    }
-    else
-    {
-        // BLE is not activated, switch off blue LED
+	}
+	else
+	{
+		// BLE is not activated, switch off blue LED
         #if not defined(BOARD_HELTEC_T114)
-<<<<<<< HEAD
-        digitalWrite(LED_BLUE, LOW);
-=======
 		digitalWrite(LED_BLUE, !LED_STATE_ON);   // LED-15: off level, not LOW
->>>>>>> c0df164372fac816d11a74c06deaf7e9b9b6cc7c
         #endif
-    }
+	}
 
-    // Take the semaphore so the loop will go to sleep until an event happens
-    xSemaphoreTake(g_task_sem, 10);
+	// Take the semaphore so the loop will go to sleep until an event happens
+	xSemaphoreTake(g_task_sem, 10);
 #endif
 
 #ifdef ARDUINO_ARCH_RP2040
-<<<<<<< HEAD
-    // RAK11310 does not have BLE, switch off blue LED
-    digitalWrite(LED_BLUE, LOW);
-=======
 	// RAK11310 does not have BLE, switch off blue LED
 	digitalWrite(LED_BLUE, !LED_STATE_ON);
->>>>>>> c0df164372fac816d11a74c06deaf7e9b9b6cc7c
 #endif
 
-// I2C init
+    // I2C init
     #if not defined(USE_HELTEC_T114)
-        Wire.setPins(36, 11); // Wymuszenie pinów SDA i SCL dla FakeTec v4
         Wire.begin();
     #endif
 
@@ -1105,8 +1130,8 @@ void nrf52setup()
     #endif
 
     #if defined(BOARD_T_ECHO)
-        //initDisplay();
-       //startDisplay((char*)"..starting now..", (char*)"@by icssw.org", (char*)"OE1KBC, OE1KFR");
+        initDisplay();
+        startDisplay((char*)"..starting now..", (char*)"@by icssw.org", (char*)"OE1KBC, OE1KFR");
     
     #elif defined(HAS_EPAPER)
 
@@ -1151,13 +1176,14 @@ void nrf52setup()
 
     //  Set the LoRa Callback Functions
     RadioEvents.TxDone = OnTxDone;
-    RadioEvents.RxDone = OnRxDone;
+    g_rxs.init(millis());
+    RadioEvents.RxDone = rxsOnRxDone;
     RadioEvents.TxTimeout = OnTxTimeout;
     RadioEvents.RxTimeout = OnRxTimeout;
-    RadioEvents.RxError = OnRxError;
+    RadioEvents.RxError = rxsOnRxError;
     RadioEvents.CadDone = OnCadDone;
     //RadioEvents.PreAmpDetect = OnPreambleDetect;
-    RadioEvents.PreAmpDetect = OnHeaderDetect;
+    RadioEvents.PreAmpDetect = rxsOnHeaderDetect;
 
     // 4.34w we use EU8 instead of EU
     if(meshcom_settings.node_country == 0)
@@ -1244,10 +1270,8 @@ void nrf52setup()
     //attachInterrupt(LEFT_BUTTON, interruptHandle1, FALLING);
 
     // set middle button interrupt
-    #ifdef MIDDLE_BUTTON
     pinMode(MIDDLE_BUTTON, INPUT);
     attachInterrupt(MIDDLE_BUTTON, interruptHandle2, FALLING);
-    #endif
 
     // set right button interrupt
     //pinMode(RIGHT_BUTTON, INPUT);
@@ -1625,6 +1649,46 @@ void nrf52loop()
         }
     }
 
+    // RX-silence tracker. Counters run always; prints and chip reads only under --loradebug.
+    {
+        static uint32_t rxs_seq_seen = 0;
+        uint32_t seq = g_rxs_ev_seq;
+        if(seq != rxs_seq_seen)
+        {
+            rxs_seq_seen = seq;
+            bool _hq = g_rxs_ev_has_q;
+            int16_t _rssi = g_rxs_ev_rssi;
+            int8_t _snr = g_rxs_ev_snr;
+            if(g_rxs.noteRx(g_rxs_ev_ms) && bLORADEBUG)
+            {
+                // Age of the last CAD / own TX / RX restart before the end ("-" = none since last RX)
+                char sc[12], st[12], sr[12];
+                rxSilenceFmtSince(sc, sizeof(sc), g_rxs.end_since_cad_ms);
+                rxSilenceFmtSince(st, sizeof(st), g_rxs.end_since_tx_ms);
+                rxSilenceFmtSince(sr, sizeof(sr), g_rxs.end_since_restart_ms);
+                if(_hq)
+                    Serial.printf("[MC-DBG] RX_SILENCE_END dur=%lu by=%s since_cad=%s since_tx=%s since_restart=%s rssi=%d snr=%d\n",
+                        (unsigned long)g_rxs.end_dur_s, rxSilenceReasonName(g_rxs.end_reason), sc, st, sr, (int)_rssi, (int)_snr);
+                else
+                    Serial.printf("[MC-DBG] RX_SILENCE_END dur=%lu by=%s since_cad=%s since_tx=%s since_restart=%s rssi=na snr=na\n",
+                        (unsigned long)g_rxs.end_dur_s, rxSilenceReasonName(g_rxs.end_reason), sc, st, sr);
+            }
+        }
+        uint32_t _rxs_t = 0;
+        if(g_rxs.tick(millis(), &_rxs_t) && bLORADEBUG)
+        {
+            RadioDiag d;
+            taskENTER_CRITICAL();
+            radioDiagRead(&d);   // read-only SPI commands, RX stays armed; loop task only
+            taskEXIT_CRITICAL();
+            Serial.printf("[MC-DBG] RX_SILENCE t=%lu mode=%s drv=%s st=0x%02X irq=0x%04X err=0x%04X rssi_inst=%d cad=%lu/%lu restarts=%lu boosted=%d\n",
+                (unsigned long)_rxs_t, radioChipModeName(d.chip_mode), radioDrvModeName(d.drv_mode),
+                d.status, d.irq, d.err, (int)d.rssi_inst,
+                (unsigned long)g_rxs_cad_busy, (unsigned long)g_rxs_cad_scans,
+                (unsigned long)g_rxs_restarts, bBOOSTEDGAIN ? 1 : 0);
+        }
+    }
+
     if(iReceiveTimeOutTime > 0)
     {
         INSTR_SECTION("lora_rx_timeout");
@@ -1649,7 +1713,10 @@ void nrf52loop()
                     Serial.printf("[MC-DBG] RX_IRQ_STALE forced restart after %d deferrals\n", rx_irq_defer_count);
                 rx_irq_defer_count = 0;
                 iReceiveTimeOutTime = 0;
+                RadioDiag _rxs_before = {};
                 taskENTER_CRITICAL();
+                // Chip mode before the restart (read-only), only for the loradebug line below
+                if(bLORADEBUG) radioDiagRead(&_rxs_before);
                 startRadioReceive();
                 // RX-DEAF-02: startRadioReceive() aborted any reception, so a header latched by OnHeaderDetect()
                 // without a following OnRxDone/OnRxError/OnRxTimeout must not keep the TX gate shut. Cleared
@@ -1664,8 +1731,11 @@ void nrf52loop()
                 if(bLORADEBUG)
                 {
                     Serial.printf("[MC-SM] IDLE -> RX_LISTEN rc=0\n");
-                    Serial.printf("[MC-DBG] RX_RESTART src=timeout\n");
+                    Serial.printf("[MC-DBG] RX_RESTART src=timeout mode_before=%s\n",
+                        radioChipModeName(_rxs_before.chip_mode));
                 }
+                g_rxs_restarts++;
+                g_rxs.noteAction(RXS_BY_WATCHDOG, millis());
             }
         }
     }
@@ -1719,6 +1789,7 @@ void nrf52loop()
                 Radio.Standby();
                 Radio.StartCad();
                 taskEXIT_CRITICAL();
+                g_rxs.noteAction(RXS_BY_CAD, millis());
             }
             else if(_cad_df)
             {
@@ -1726,6 +1797,8 @@ void nrf52loop()
                 cad_in_progress = false;
                 cad_done_flag = false;
                 taskEXIT_CRITICAL();
+                g_rxs_cad_scans++;
+                if(_cad_cb) g_rxs_cad_busy++;
                 if(bLORADEBUG)
                     Serial.printf("[MC-DBG] CAD_SCAN result=%d\n", _cad_cb ? -702 : 0);
 
@@ -1752,6 +1825,7 @@ void nrf52loop()
                     { INSTR_SECTION("lora_tx"); _tx_ok = doTX(); }
                     if(_tx_ok)
                     {
+                        g_rxs.noteAction(RXS_BY_TX, millis());
                         ch_util_tx_start = millis();
                         if(bLORADEBUG)
                         {
@@ -1789,6 +1863,7 @@ void nrf52loop()
                     Radio.Standby();
                     Radio.StartCad();
                     taskEXIT_CRITICAL();
+                    g_rxs.noteAction(RXS_BY_CAD, millis());
                 }
                 else
                 {
@@ -2309,7 +2384,7 @@ void nrf52loop()
     {
         bTeleFirst = false;
 
-        { INSTR_SECTION("telemetry"); sendTelemetry(SOFTSER_APP_ID); }
+        { INSTR_SECTION("telemetry"); sendTelemetry(telemetryAppId(bSOFTSERON, SOFTSER_APP_ID)); }
 
         telemetry_timer = millis();
     }
@@ -2680,7 +2755,7 @@ void nrf52loop()
         if(bPendingRadioRx) { bPendingRadioRx = false; startRadioReceive(); }
     }
 
-if(bWEBSERVER || bEXTUDP)
+    if(bWEBSERVER || bEXTUDP)
     {
         if (web_timer == 0 || ((uint32_t)(millis() - web_timer) >= (uint32_t)(HEARTBEAT_INTERVAL * 1000 * 30)))   // repeat 15 minutes
         {
@@ -2688,7 +2763,7 @@ if(bWEBSERVER || bEXTUDP)
 
             web_timer = millis();
 
-            #if !defined(BOARD_RAK4630) && !defined(NRF52_SERIES) && !defined(ARDUINO_ARCH_NRF52)
+            #ifndef BOARD_RAK4630
                 // restart WEB-Client
                 stopWebserver();
 
@@ -2731,6 +2806,7 @@ if(bWEBSERVER || bEXTUDP)
             bSPI_ETH_Active = false;  // SPI guard: release bus
             if(bPendingRadioRx) { bPendingRadioRx = false; startRadioReceive(); }
         }
+
     }
 
     if (resendPing == 0)
@@ -2751,7 +2827,8 @@ if(bWEBSERVER || bEXTUDP)
 
                 // Fehlschlag außerhalb von bDisplayInfo sichtbar machen, sonst verstummt
                 // der Knoten für jeden, der mit Info aus läuft, ohne jede Meldung.
-                if(pingResult != PING_QUEUED)
+                // PING_INVALID_TARGET logs its own notice in sendPing().
+                if(pingResult != PING_QUEUED && pingResult != PING_INVALID_TARGET)
                     printfdeb("[PING]...FAILED Ping to %s\n", meshcom_settings.node_pingcall);
             }
         }
