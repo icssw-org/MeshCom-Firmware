@@ -48,11 +48,11 @@ uint32_t lora_t114_init(void)
 	_hwConfig.PIN_LORA_BUSY = 17;		   // LORA SPI BUSY
 	_hwConfig.PIN_LORA_MOSI = 22;		   // LORA SPI MOSI
 	_hwConfig.RADIO_TXEN = -1;			   // LORA ANTENNA TX ENABLE
-	_hwConfig.RADIO_RXEN = -1;			   // LORA ANTENNA RX ENABLE (power for antenna switch)
+	_hwConfig.RADIO_RXEN = 17;			   // LORA ANTENNA RX ENABLE (power for antenna switch)
 	_hwConfig.USE_DIO2_ANT_SWITCH = true;  // LORA DIO2 controls antenna
 	_hwConfig.USE_DIO3_TCXO = true;		   // LORA DIO3 controls oscillator voltage
 	_hwConfig.USE_DIO3_ANT_SWITCH = false; // LORA DIO3 controls antenna
-	_hwConfig.USE_RXEN_ANT_PWR = false;	   // RXEN is used as power for antenna switch
+	_hwConfig.USE_RXEN_ANT_PWR = true;	   // RXEN is used as power for antenna switch
 	_hwConfig.USE_LDO = false;			   // LORA usage of LDO or DCDC power regulator (defaults to DCDC)
 
 	TimerConfig();
@@ -106,11 +106,11 @@ uint32_t lora_t_echo_init(void)
 	_hwConfig.PIN_LORA_BUSY = 17;		   // LORA SPI BUSY
 	_hwConfig.PIN_LORA_MOSI = 22;		   // LORA SPI MOSI
 	_hwConfig.RADIO_TXEN = -1;			   // LORA ANTENNA TX ENABLE
-	_hwConfig.RADIO_RXEN = -1;			   // LORA ANTENNA RX ENABLE (power for antenna switch)
+	_hwConfig.RADIO_RXEN = 17;			   // LORA ANTENNA RX ENABLE (power for antenna switch)
 	_hwConfig.USE_DIO2_ANT_SWITCH = true;  // LORA DIO2 controls antenna
 	_hwConfig.USE_DIO3_TCXO = true;		   // LORA DIO3 controls oscillator voltage
 	_hwConfig.USE_DIO3_ANT_SWITCH = false; // LORA DIO3 controls antenna
-	_hwConfig.USE_RXEN_ANT_PWR = false;	   // RXEN is used as power for antenna switch
+	_hwConfig.USE_RXEN_ANT_PWR = true;	   // RXEN is used as power for antenna switch
 	_hwConfig.USE_LDO = false;			   // LORA usage of LDO or DCDC power regulator (defaults to DCDC)
 
 	TimerConfig();
@@ -166,11 +166,11 @@ _hwConfig.PIN_LORA_DIO_1 = 10;
 _hwConfig.PIN_LORA_BUSY = 29;
 _hwConfig.PIN_LORA_MOSI = 47;
 _hwConfig.RADIO_TXEN = -1;
-_hwConfig.RADIO_RXEN = -1;
+_hwConfig.RADIO_RXEN = 17;
 _hwConfig.USE_DIO2_ANT_SWITCH = true;
 _hwConfig.USE_DIO3_TCXO = true;
 _hwConfig.USE_DIO3_ANT_SWITCH = false;
-_hwConfig.USE_RXEN_ANT_PWR = false;
+_hwConfig.USE_RXEN_ANT_PWR = true;
 _hwConfig.USE_LDO = false;
 
 TimerConfig();
