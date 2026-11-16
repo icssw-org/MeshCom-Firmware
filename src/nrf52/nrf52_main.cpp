@@ -12,6 +12,7 @@
 #include <Arduino.h>
 #include "instrument.h"
 #if defined(BOARD_HELTEC_T114)
+#include "t114_backlight.h"
 #include "t114_beep.h"
 #endif
 #include "track_warning.h" // TRK-01: Warnhinweis bei aktivem Track
@@ -2540,6 +2541,7 @@ void nrf52loop()
                 bDisplayIsOff=true;
 
                 #if defined(BOARD_HELTEC_T114)
+                t114BacklightRelease(false);            // end of the dimmed phase, then off
                 digitalWrite(PIN_TFT_LEDA_CTL, HIGH);   // TFT OFF
                 #endif
 
@@ -2547,7 +2549,9 @@ void nrf52loop()
             }
         }
     }
+
     #if defined(BOARD_HELTEC_T114)
+    t114BacklightTick();   // dims in the second half of the off timer, back to full on activity
     {
         // Boot tones: started on the first main loop pass, not in setup(), so that their length is not
         // stretched by the rest of the setup (radio init etc.) before t114BeepTick() first runs.
