@@ -1,6 +1,9 @@
 // Issue 962 (docs/issue-962-deepsleep-verdict.md, section 6.4). See nrf52_sleep.h.
 
 #include "nrf52_sleep.h"
+#if defined(BOARD_HELTEC_T114)
+#include "t114_beep.h"
+#endif
 
 #include <Arduino.h>
 #include <SPI.h>
@@ -51,6 +54,11 @@ extern bool bButtonCheck;
 
 void nrf52EnterDeepSleep()
 {
+    // The beeper first, while everything else still runs: the power-on tones in reverse order (--beep on).
+    #if defined(BOARD_HELTEC_T114)
+    t114BeepSleep();
+    #endif
+
     // (a) Radio to sleep first, so it stops burning RX current while the rest
     // of this sequence runs. All three nRF52 boards use SX126x-Arduino and
     // share the same `Radio` global (nrf52_radio.cpp).
