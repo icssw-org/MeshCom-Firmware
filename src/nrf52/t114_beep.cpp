@@ -15,7 +15,7 @@
 
 #define BEEP_TOKEN    0x54424550u   // owner token of the PWM module ("TBEP")
 #define MORSE_HZ      3400
-#define MORSE_UNIT_MS 60            // one dot; a dash is 3 units
+#define MORSE_UNIT_MS 50            // one dot (120 characters per minute); a dash is 3 units
 #define MAX_STEPS     128
 
 struct BeepStep { uint16_t hz; uint16_t ms; };   // hz 0 = silence

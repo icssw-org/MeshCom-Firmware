@@ -92,9 +92,9 @@ All sounds play only when `--beep on` is set. A sound request is ignored while a
 | Position received | 3400 Hz, 50 ms (short) |
 | Group message | 3400 Hz, 400 ms (long) |
 | Message to all (`*`) | 3400 Hz, 120 ms |
-| Direct message to this node | the sender's callsign as Morse code, 3400 Hz, dot = 60 ms; the `-SSID` part is left out |
+| Direct message to this node | the sender's callsign as Morse code, 3400 Hz, dot = 50 ms (120 characters per minute); the `-SSID` part is left out |
 
-Morse code covers letters, digits and `/`. A callsign such as `DH1FR` takes about 3.5 s.
+Morse code covers letters, digits and `/`. A callsign such as `DH1FR` takes about 3 s.
 
 ## 4. Commands
 
