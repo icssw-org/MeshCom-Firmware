@@ -111,6 +111,92 @@ static uint32_t externQueueDropCount = 0;  // frames dropped because the ring wa
 // and is not part of the getExtern()/handleExternTelemetry() input path this
 // native build tests -- guarded out with it.
 #ifndef NATIVE_BUILD
+#if defined(ESP32)
+#include "lwip/dns.h"
+#include "esp32/mc_dns.h"
+
+// WiFi.hostByName() blocks loopTask for up to 16 s (task WDT is
+// 5 s), so the extern host is asked via lwIP directly and the result arrives
+// by callback; startExternUDP() is called every pass and polls the state.
+// Own instance, not the gateway server's s_dnsSrv in udp_functions.cpp.
+// nRF52 has no resolver: a hostname peer does not start the socket there (see startExternUDP).
+static struct
+{
+  char name[64];
+  IPAddress result;
+  volatile bool pending;
+  volatile bool done;
+} s_extDns = {{0}, IPAddress(0,0,0,0), false, false};
+
+static void extDnsCb(const char *name, const ip_addr_t *ipaddr, void *arg)
+{
+  if(ipaddr != NULL && ipaddr->u_addr.ip4.addr != 0)
+    s_extDns.result = IPAddress(ipaddr->u_addr.ip4.addr);
+  else
+    s_extDns.result = IPAddress(0,0,0,0);
+  s_extDns.pending = false;
+  s_extDns.done = true;
+}
+
+// true: ip holds the resolved address. false: pending or failed, caller
+// returns without latching hasExternIPaddress.
+static bool extDnsResolve(const char *host, IPAddress &ip)
+{
+  static uint32_t last_log = 0;
+  static uint32_t fail_ms = 0;
+  static bool failed = false;
+  uint32_t now = millis();
+
+  if(s_extDns.pending)
+    return false;
+
+  if(s_extDns.done && strncmp(s_extDns.name, host, sizeof(s_extDns.name)) == 0)
+  {
+    s_extDns.done = false;
+    if((uint32_t)s_extDns.result != 0)
+    {
+      failed = false;
+      ip = s_extDns.result;
+      return true;
+    }
+    failed = true;
+    fail_ms = now;
+    Serial.printf("[EXT] DNS lookup of %s failed, will retry\n", host);
+    return false;
+  }
+  s_extDns.done = false;
+
+  if(failed && (uint32_t)(now - fail_ms) < 10000)   // do not hammer the resolver
+    return false;
+
+  snprintf(s_extDns.name, sizeof(s_extDns.name), "%s", host);
+  s_extDns.result = IPAddress(0,0,0,0);
+
+  ip_addr_t addr;
+  err_t err = mcDnsGethostbyname(s_extDns.name, &addr, extDnsCb, NULL);   // runs in the tcpip thread
+  if(err == ERR_OK)
+  {
+    ip = IPAddress(addr.u_addr.ip4.addr);
+    failed = false;
+    return (uint32_t)ip != 0;
+  }
+  if(err == ERR_INPROGRESS)
+  {
+    s_extDns.pending = true;
+    if((uint32_t)(now - last_log) > 30000 || last_log == 0)
+    {
+      Serial.printf("[EXT] resolving %s ...\n", host);
+      last_log = now;
+    }
+    return false;
+  }
+  failed = true;
+  fail_ms = now;
+  Serial.printf("[EXT] DNS lookup of %s failed (err %d), will retry\n", host, (int)err);
+  return false;
+}
+#endif
+
 void startExternUDP()
 {
   #ifdef BOARD_T_ETH_ELITE
@@ -146,20 +232,6 @@ void startExternUDP()
   // no socket, no latch. Same threshold as the send path and resetExternUDP().
   if((int)strlen(meshcom_settings.node_extern) <= 7)
     return;
-
-  #if defined(ESP32)
-  // A peer name that did not resolve is retried after 30 s, not on every loop pass: WiFi.hostByName() blocks the
-  // loop task for up to the DNS timeout. A changed --extudpip retries at once.
-  static uint32_t s_dnsFailMs = 0;
-  static String s_dnsFailTarget;
-  if(s_dnsFailTarget.length() > 0)
-  {
-    if(s_dnsFailTarget != meshcom_settings.node_extern)
-      s_dnsFailTarget = "";
-    else if((uint32_t)(millis() - s_dnsFailMs) < 30000)
-      return;
-  }
-  #endif
 
   #ifdef BOARD_T_ETH_ELITE
   extern_node_ip = ETH.localIP();
@@ -197,6 +269,24 @@ void startExternUDP()
   // (nrf52_main.cpp:2467 / esp32_main.cpp:4002) tests !hasExternIPaddress on
   // every pass, so leaving the flag clear IS the retry. The log is rate-limited
   // so a node that genuinely has no socket left does not flood the console.
+  // The hostname lookup runs before begin(), so a pending or
+  // failed lookup returns cheaply instead of re-opening the socket each pass.
+  // A literal IP needs no lookup (path below); nRF52 has no resolver, so a
+  // hostname peer is refused there at the address parse below (EXT-PEER-01).
+  #if defined(ESP32)
+  bool extByName = false;
+  if(WiFi.isConnected())
+  {
+    IPAddress extLit;
+    if(!extLit.fromString(meshcom_settings.node_extern))
+    {
+      if(!extDnsResolve(meshcom_settings.node_extern, apip))
+        return;
+      extByName = true;
+    }
+  }
+  #endif
+
   if(UdpExtern.begin(EXTERN_PORT) == 0)
   {
       static uint32_t last_fail_log = 0;
@@ -231,7 +321,8 @@ void startExternUDP()
 
   Serial.println("WiFI is open");
   
-  if(WiFi.hostByName(meshcom_settings.node_extern, apip) == 1)
+  // Hostname already resolved above (apip); literal IPs take the else path.
+  if(extByName)
   {
     Serial.printf("[EXT] URL:%s to IP:%s\n", meshcom_settings.node_extern, apip.toString().c_str());
     // str_ip feeds the "now sending to IP" line below; it was only set in
@@ -252,16 +343,8 @@ void startExternUDP()
       if(s_unparsed != str_ip)
       {
         s_unparsed = str_ip;
-        #if defined(ESP32)
-        Serial.printf("[EXT] target %s did not resolve (DNS), retry every 30 s\n", str_ip.c_str());
-        #else
         Serial.printf("[EXT] target %s is not an IP address and cannot be resolved here -- set --extudpip to a dotted IP\n", str_ip.c_str());
-        #endif
       }
-      #if defined(ESP32)
-      s_dnsFailTarget = meshcom_settings.node_extern;
-      s_dnsFailMs = millis();
-      #endif
       UdpExtern.stop();   // no latch means no RESET later: do not hold a W5100S socket without a reader
       return;   // hasExternIPaddress stays false
     }
