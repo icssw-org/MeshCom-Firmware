@@ -629,17 +629,25 @@ static bool bleStackStart(bool startAdv)
     {
         pAdvertising->setManufacturerData(strBLEManufData);
         pAdvertising->addServiceUUID(SERVICE_UUID);
+        pAdvertising->enableScanResponse(true);
     }
     else
     {
-        // For short adverts we skip adding the 128-bit service UUID which
-
-    }
-
-    if (bBLElong)
+        // For short adverts we skip adding the 128-bit service UUID: the name already fills the 31-byte
+        // advert. The callsign goes as manufacturer data into the scan response instead, so a phone app
+        // can name the node without the GAP name iOS cached from an earlier connection (the app prefers
+        // this field). "MCM" + dev name + "-xxxx-" + call is at most 27 bytes; the AD fits in 31.
         pAdvertising->enableScanResponse(true);
-    else
-        pAdvertising->enableScanResponse(false);
+        if (strBLEManufData.size() <= 29)
+        {
+            NimBLEAdvertisementData scanResp;
+            scanResp.setManufacturerData(strBLEManufData);
+            pAdvertising->setScanResponseData(scanResp);
+        }
+        else
+            printfdeb("[BLE ]...scan response without callsign: manufacturer data %u bytes > 29\n",
+                      (unsigned)strBLEManufData.size());
+    }
 
     if(startAdv)
         pAdvertising->start();
