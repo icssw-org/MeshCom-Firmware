@@ -2441,8 +2441,8 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 // Pfad (Server erkennt den Empfaenger); msg_source_path bleibt unveraendert
                                 // ohne Bericht-Segment auch kein Gateway-Call im Pfad (NULL)
                                 size = encodeHeyUpload(RcvBuffer, aprsmsg, bRepOk ? meshcom_settings.node_call : NULL);
-                                if(size + 2 > UDP_TX_BUF_SIZE)
-                                    size = UDP_TX_BUF_SIZE - 2;
+                                if(size > UDP_TX_BUF_SIZE - 1)
+                                    size = UDP_TX_BUF_SIZE - 1;
                             }
 
                             // SL-06: Upload zum Server, unmittelbar vor
@@ -2581,12 +2581,21 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 if(aprsmsg.payload_type == '@' && !bHeyReportAppended)
                                     appendHeySignalReport(aprsmsg, rssi, snr, nbrNcntAir(nbrMatrix, uptimeMin16()));
                                 
+                                // a relay never changes the payload: no room for the longer frame, no relay
+                                if(!aprsFrameFits(aprsmsg))
+                                {
+                                    if(bLORADEBUG)
+                                        printfdeb("[MC-DBG] RELAY_TOO_LONG\n");
+                                    rly_reason = "toolong";
+                                    goto skip_relay;
+                                }
+
                                 memset(RcvBuffer, 0x00, UDP_TX_BUF_SIZE);
 
                                 size = encodeAPRS(RcvBuffer, aprsmsg);
 
-                                if(size + 2 > UDP_TX_BUF_SIZE)
-                                    size = UDP_TX_BUF_SIZE - 2;
+                                if(size > UDP_TX_BUF_SIZE - 1)
+                                    size = UDP_TX_BUF_SIZE - 1;
 
                                 // FIX: Relay messages are fire-and-forget.
                                 // Only the ORIGINATING node should retransmit.
