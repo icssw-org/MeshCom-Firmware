@@ -25,7 +25,8 @@ static uint8_t  g_n = 0;
 static uint8_t  g_i = 0;
 static bool     g_run = false;
 static bool     g_pwm = false;
-static uint32_t g_until = 0;
+static uint32_t g_start = 0;   // millis() when the current step began
+static uint32_t g_dur = 0;     // length of the current step in ms
 
 static void pwmOff()
 {
@@ -74,7 +75,8 @@ static void startStep()
 {
     pwmOff();
     pwmOn(g_seq[g_i].hz);
-    g_until = millis() + g_seq[g_i].ms;
+    g_start = millis();
+    g_dur = g_seq[g_i].ms;
 }
 
 static void add(uint16_t hz, uint16_t ms)
@@ -102,7 +104,7 @@ void t114BeepTick()
     if(!g_run)
         return;
 
-    if((int32_t)(millis() - g_until) < 0)
+    if((uint32_t)(millis() - g_start) < g_dur)
         return;
 
     g_i++;
@@ -189,7 +191,9 @@ void t114BeepGroup()
         return;
 
     g_n = 0;
-    add(3400, 400);   // long
+    add(3400, 30);    // the position tone, twice
+    add(0, 50);
+    add(3400, 30);
     begin();
 }
 
@@ -199,7 +203,7 @@ void t114BeepPos()
         return;
 
     g_n = 0;
-    add(3400, 50);   // short
+    add(3400, 30);   // short
     begin();
 }
 

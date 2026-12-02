@@ -89,8 +89,8 @@ All sounds play only when `--beep on` is set. A sound request is ignored while a
 | Power-on / any reset except wake-up | 3000 Hz, 200 ms (dark), then 3400 Hz, 200 ms (bright) |
 | Wake-up from deep sleep | 2600 Hz, 150 ms, then 3400 Hz, 150 ms |
 | Before deep sleep | 3400 Hz, 200 ms (bright), then 3000 Hz, 200 ms (dark): the power-on tones reversed |
-| Position received | 3400 Hz, 50 ms (short) |
-| Group message | 3400 Hz, 400 ms (long) |
+| Position received | 3400 Hz, 30 ms (short) |
+| Group message | the position tone twice: 3400 Hz, 30 ms, 50 ms pause, 3400 Hz, 30 ms |
 | Message to all (`*`) | 3400 Hz, 120 ms |
 | Direct message to this node | the sender's callsign as Morse code, 3400 Hz, dot = 50 ms (120 characters per minute); the `-SSID` part is left out |
 
