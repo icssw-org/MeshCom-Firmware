@@ -102,8 +102,15 @@ function callfunction(functionname,functionparameter){fetch("/callfunction/?"+fu
 // CS-03: config restore. Lives here and not in the setup page, because the
 // sub-pages are injected with innerHTML -- a <script> inside them never runs.
 function uploadconfig(){var e=document.getElementById("cfgfile");if(!e||e.files.length==0){alert("choose a config file first");return;}if(!confirm("Restore this configuration and reboot the node?"))return;var r=new FileReader();r.onload=function(){fetch("/config",{method:"POST",headers:{"Content-Type":"application/json"},body:r.result}).then(function(x){return x.text().then(function(t){var m=t.replace(/<[^>]*>/g," ").trim();if(x.ok){alert("config imported: "+m);}else{alert("import failed: "+m);}});}).catch(function(err){alert("upload failed: "+err);});};r.readAsText(e.files[0]);}
-// This function is used to toggle a css class so setup cars can collapse / expand
-function togglecard(element){element.parentElement.classList.toggle("cardopen");}
+// CARDS-JS-BEGIN
+// WEB-CARD-01: collapsible cards open / close; the open ones are kept per browser in localStorage ('mcCards',
+// key "<page>:<card title>") and reopened by mcCardsApply(), which loadPage() calls after every fragment load
+// (a refused or refreshing setvalue() reloads the page and used to close every card).
+function mcCardKey(c){var l=c.querySelector('.cardlabel');return (typeof cpage!=='undefined'?cpage:'')+':'+(l?l.textContent.trim():'');}
+function mcCardsGet(){try{var o=JSON.parse(localStorage.getItem('mcCards')||'{}');return (o&&typeof o==='object')?o:{};}catch(e){return {};}}
+function togglecard(element){var c=element.parentElement;c.classList.toggle("cardopen");var o=mcCardsGet(),k=mcCardKey(c);if(c.classList.contains('cardopen'))o[k]=1;else delete o[k];try{localStorage.setItem('mcCards',JSON.stringify(o));}catch(e){}}
+function mcCardsApply(){var o=mcCardsGet(),cs=document.querySelectorAll('#content_layer .collapsablecard');for(var i=0;i<cs.length;i++){if(o[mcCardKey(cs[i])])cs[i].classList.add('cardopen');}}
+// CARDS-JS-END
 // Remote Admin card of the Settings page (sub_page_setup()): scripts of sub-pages never run, so the logic lives here;
 // loadPage() calls raSt() after the setup fragment is in. Password only in the POST body, never in a URL.
 // RA-JS-BEGIN
@@ -335,7 +342,7 @@ inp.oninput=function(){inp.setAttribute('data-dirty','1');};
 var note=document.createElement('span'),hint=document.createElement('span'),msg=document.createElement('span');
 hint.id='pn_asg_h_'+f.id;hint.className='font-small';inp.setAttribute('aria-describedby',hint.id);
 msg.setAttribute('role','status');
-var sb=pnBtn('set',function(){
+var sb=pnOkBtn(function(){
 inp.removeAttribute('data-dirty');msg.textContent='';
 var t=inp.value.trim();
 if(!/^[0-9]{1,3}$/.test(t)){msg.textContent='Enter a pin number.';return;}
@@ -344,7 +351,7 @@ if(!pnPinOk(pnAsgOk[f.id],v,f.id)){msg.textContent='Refused by pin policy.';retu
 pnSet(f.param,v,function(m){msg.textContent=m;});
 });
 sb.setAttribute('aria-label','Set the pin of '+(pnAsgName[f.id]||f.id));
-tp.appendChild(inp);tp.appendChild(sb);tn.appendChild(note);tn.appendChild(document.createTextNode(' '));tn.appendChild(hint);tn.appendChild(document.createTextNode(' '));tn.appendChild(msg);
+tp.appendChild(pnInline(inp,sb));tn.appendChild(note);tn.appendChild(document.createTextNode(' '));tn.appendChild(hint);tn.appendChild(document.createTextNode(' '));tn.appendChild(msg);
 tr.appendChild(th);tr.appendChild(tp);tr.appendChild(td);tr.appendChild(te);tr.appendChild(tn);
 pnEl('pn_asg_body').appendChild(tr);
 r=pnAsg[f.id]={inp:inp,sb:sb,def:td,eff:te,note:note,hint:hint};return r;
@@ -427,6 +434,9 @@ function pinsLed(m){pnSet('boardled',m);}
 function pinsGpioCtl(m){pnSet('gpioctl',m);}
 function pinsChg(m){pnSet('chargeled',m=='auto'?'on':'off');}
 function pnBtn(txt,fn,cls){var b=document.createElement('button');b.type='button';b.className=cls||'mctab';b.textContent=txt;b.onclick=fn;return b;}
+// WEB-PINS-01: input plus checkmark button on one line, as on the Settings page
+function pnOkBtn(fn){var b=document.createElement('button');b.type='button';var i=document.createElement('i');i.className='btncheckmark';b.appendChild(i);b.onclick=fn;return b;}
+function pnInline(inp,btn){var g=document.createElement('span');g.className='mcinline';g.appendChild(inp);g.appendChild(btn);return g;}
 // maxLength counts characters; the store takes 15 bytes, so pnCut() caps by UTF-8 bytes
 function pnRow(id){
 var r=pnRows[id];if(r)return r;
@@ -434,9 +444,9 @@ var tr=document.createElement('tr'),th=document.createElement('th'),tn=document.
 th.scope='row';th.textContent=id;
 var inp=document.createElement('input');inp.type='text';inp.maxLength=15;inp.setAttribute('aria-label','Name of pin '+id);
 inp.oninput=function(){var v=pnCut(inp.value);if(v!=inp.value)inp.value=v;inp.setAttribute('data-dirty','1');};
-var sb=pnBtn('set',function(){inp.removeAttribute('data-dirty');pnSet('mcpname'+id,pnCut(inp.value));});
+var sb=pnOkBtn(function(){inp.removeAttribute('data-dirty');pnSet('mcpname'+id,pnCut(inp.value));});
 sb.setAttribute('aria-label','Set the name of pin '+id);
-tn.appendChild(inp);tn.appendChild(sb);
+tn.appendChild(pnInline(inp,sb));
 var db=pnBtn('',function(){pnSet('mcpio'+id,db.getAttribute('data-d')=='out'?'in':'out');},'mctab mcledbtn');
 td.appendChild(db);
 var lb=pnBtn('',function(){pnSet('mcpout'+id,lb.getAttribute('aria-pressed')=='true'?'off':'on');},'mctab mcledbtn');
