@@ -60,6 +60,7 @@
 #include "regex_functions.h"
 #include "ping_target.h"   // One ping-target rule
 #include "lora_setchip.h"
+#include "country_profile.h"   // RF-EU-RETIRE-01: countryCanonical()
 #include "spectral_scan.h"
 #include "rtc_functions.h"
 #include "time_functions.h" // W4b: convertUNIXtoString() fuer --mheard
@@ -5463,6 +5464,9 @@ void commandAction(char *umsg_text, bool ble)
         {
             sscanf(_owner_c, "%d", &iVar);
         }
+
+        // RF-EU-RETIRE-01: EU is retired, --setctry EU sets EU8.
+        iVar = countryCanonical(iVar);
 
         if(getCountry(iVar) == "none")
         {

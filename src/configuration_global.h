@@ -238,7 +238,10 @@ static inline bool flashLayoutCompatible(int stored)
 #define MC_HAS_U8G2 0
 #endif
 
-#define DEFAULT_PREAMPLE_LENGTH 32
+// RF-EU-RETIRE-01 (2026-12-02): 8 symbols everywhere, like EU8. The 32-symbol
+// preamble of the retired EU profile does not come back; this also covers MAN
+// and the default row of countryProfile().
+#define DEFAULT_PREAMPLE_LENGTH 8
 
 // R3-11/D2-09 -- EIN Schalter fuer die Feld-Diagnose.
 //

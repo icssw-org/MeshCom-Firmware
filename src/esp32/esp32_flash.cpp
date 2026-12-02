@@ -595,7 +595,7 @@ void init_flash(void)
     meshcom_settings.node_power = -20;
     meshcom_settings.node_owgpio = 0;
     meshcom_settings.node_utcoff = 1.0f;
-    meshcom_settings.node_preamplebits = 32;
+    meshcom_settings.node_preamplebits = 8;   // RF-EU-RETIRE-01: 8, not 32 (DEFAULT_PREAMPLE_LENGTH; the header is not in every native env)
     snprintf(meshcom_settings.node_ssid, sizeof(meshcom_settings.node_ssid), "none");
     snprintf(meshcom_settings.node_pwd, sizeof(meshcom_settings.node_pwd), "none");
     snprintf(meshcom_settings.node_parm, sizeof(meshcom_settings.node_parm), "none");

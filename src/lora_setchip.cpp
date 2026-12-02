@@ -208,6 +208,13 @@ void lora_setcountry(int iCtry)
 {
     float dec_bandwith = 0;
 
+    // RF-EU-RETIRE-01: EU (0) runs as EU8, and the stored code follows.
+    if(countryCanonical(iCtry) != iCtry)
+    {
+        iCtry = countryCanonical(iCtry);
+        meshcom_settings.node_country = iCtry;
+    }
+
     CountryProfile p;
 
     if(countryProfile(iCtry, p))
