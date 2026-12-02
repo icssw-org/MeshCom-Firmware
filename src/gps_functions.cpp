@@ -13,6 +13,7 @@
 #include "configuration.h"
 
 #include "gps_functions.h"
+#include "cet_restamp.h"   // CET-RESTAMP-01: gpsStampFromSentence(), gpsStampNowMs(), GPS_NMEA_LATENCY_MS
 
 // GSV (satellites in view) feeds the graphic GPS page: Heltec T114 and T-Deck / T-Deck Plus
 #if defined(BOARD_HELTEC_T114) || defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
@@ -1039,6 +1040,16 @@ void WZ_GPS_Init()
 }
 
 
+// CET-RESTAMP-01: last time sentence with the millis() it completed at (see WZ_GPS_Feed()).
+static GpsTimeStamp s_gpsStamp = {false, 0, 0};
+
+// UTC ms now from the GPS time sentence, for the {CET} TX restamp: needs a fix and a sentence younger
+// than GPS_STAMP_MAX_AGE_MS. Read-only; GPS_NMEA_LATENCY_MS (default 0) is added, see cet_restamp.h.
+bool gpsNowUtcMs(uint64_t *out)
+{
+    return gpsStampNowMs(&s_gpsStamp, WZ_GPS_HasFix(), (uint32_t)millis(), (uint32_t)GPS_NMEA_LATENCY_MS, out);
+}
+
 /**
  * @brief GPS-01: UART leeren und in den Parser fuettern. In JEDEM
  *        loop()-Durchlauf aufrufen.
@@ -1068,7 +1079,21 @@ void WZ_GPS_Feed()
         int ic = GPSSerial.read();
         #endif
 
-        if (gps.encode(char(ic))) { updateGPSdata = true; }
+        if (gps.encode(char(ic)))
+        {
+            updateGPSdata = true;
+
+            // CET-RESTAMP-01: stamp the time sentence the moment it completes (RMC/GGA), not once per
+            // 3 s evaluation. value() clears the "updated" flag so only the first sentence of a new time
+            // is stamped; WZ_GPS_Loop() reads hour()/minute() before its own isUpdated() test, so the
+            // flag was already cleared there. gpsData and MyClock are not touched.
+            if (gps.time.isUpdated() && gps.date.isValid())
+            {
+                const uint32_t tv = gps.time.value();
+                gpsStampFromSentence(&s_gpsStamp, gps.date.year(), gps.date.month(), gps.date.day(),
+                                     tv, (uint32_t)millis());
+            }
+        }
 
         #if defined(GPS_SKY_FEED)
         gpsSkyFeed(char(ic), millis());   // satellites in view for the GPS page

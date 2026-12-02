@@ -109,6 +109,10 @@
 #include <loop_functions_extern.h>
 #define CET_AGE_WITH_CLOCK
 #include "cet_age.h"
+#include "cet_restamp.h"   // CET-RESTAMP-01: TX restamp of {CET} (#1340, Option B)
+#if !(defined(NRF52_SERIES) && !(defined(HAS_NRF_ETH) && HAS_NRF_ETH))
+#include "ntp_async.h"     // CET-RESTAMP-01: timeClient.nowUtcMs() (nRF52 without Ethernet has no NTP client)
+#endif
 #include "aprs_functions.h"
 #include <batt_functions.h>
 #include <udp_functions.h>
@@ -3013,6 +3017,45 @@ bool doTX()
                     int cetTr = cetAgeText(cetAge, sizeof(cetAge), cetOk, cetUtc);
                     Serial.printf("[CET];tx;age_s;%s;trusted;%d;wait_ms;%lu;prio;%d;ms;%lu\n",
                                   cetAge, cetTr, (unsigned long)latency, (int)prio, (unsigned long)millis());
+                }
+            }
+        }
+
+        // CET-RESTAMP-01 (#1340, Option B): a node with NTP or GPS-with-fix writes its own time at the end
+        // of the airtime into the {CET} TX copy (ring slot, retries and msg_id stay; 0 bytes on air).
+        // Not behind INSTRUMENT or any board guard: every board and every build.
+        if(ringBuffer[txSlot][2] == MSG_TYPE_TEXT && sendlng > 0 &&
+           memchr(lora_tx_buffer, '{', sendlng) != NULL)
+        {
+            uint32_t cetNowS = 0;
+            const bool cetSet = cetNowUtc(&cetNowS);   // old_age_s of the log line, and "clock was set"
+            const int cetRk = bNTPDateTimeValid ? (int)TR_NTP : (posinfo_fix ? (int)TR_GPS : (int)TR_NONE);
+            if(cetRestampAllowed(cetRk, posinfo_fix, cetSet))
+            {
+                // UTC ms from the sources themselves (NTP reply fraction + rtt/2, GPS time sentence
+                // stamp), never from the whole-second system clock
+                uint64_t cetNtpMs = 0, cetGpsMs = 0, cetNowMs = 0;
+                bool cetNtpOk = false, cetGpsOk = false;
+                #if !(defined(NRF52_SERIES) && !(defined(HAS_NRF_ETH) && HAS_NRF_ETH))
+                extern NtpAsync timeClient;
+                cetNtpOk = timeClient.nowUtcMs(&cetNtpMs);
+                #endif
+                #if defined(ENABLE_GPS) || defined(ENABLE_RAK_GPS)
+                cetGpsOk = gpsNowUtcMs(&cetGpsMs);   // declared in cet_restamp.h
+                #endif
+                if(cetRestampNowMs(cetRk, cetNtpOk, cetNtpMs, cetGpsOk, cetGpsMs, &cetNowMs))
+                {
+                    const uint32_t cetAir = (uint32_t)lora_time_on_air_ms((int)sendlng);
+                    uint32_t cetOld = 0;
+                    if(cetRestampFrame(lora_tx_buffer, (uint16_t)sendlng, cetNowMs, cetAir, &cetOld))
+                        Serial.printf("[CET];restamp;old_age_s;%ld;airtime_ms;%lu;ms;%lu\n",
+                                      (long)cetAgeS(cetNowS, cetOld), (unsigned long)cetAir, (unsigned long)millis());
+                }
+                else
+                {
+                    uint32_t cetSkipUtc = 0;   // only a real {CET} beacon is worth the line
+                    if(cetFindInFrame(lora_tx_buffer, (uint16_t)sendlng, &cetSkipUtc))
+                        Serial.printf("[CET];restamp;skip;nosrc;rank;%d;ms;%lu\n", cetRk, (unsigned long)millis());
                 }
             }
         }

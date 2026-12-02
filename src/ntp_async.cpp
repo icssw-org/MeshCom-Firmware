@@ -135,8 +135,20 @@ bool NtpAsync::tryConsume(IPAddress remoteIp, uint16_t remotePort, const uint8_t
     uint32_t now = millis();
     uint32_t rtt = (_pendingSince != 0) ? (uint32_t)(now - _pendingSince) : 0;
 
+    // CET-RESTAMP-01: transmit-timestamp fraction (bytes 44..47) for the millisecond view
+    const uint32_t frac = ((uint32_t)buf[44] << 24) | ((uint32_t)buf[45] << 16) |
+                          ((uint32_t)buf[46] << 8) | (uint32_t)buf[47];
+
     _epoch = secsSince1900 - NTP_ASYNC_SEVENTY_YEARS;
     _epochAtMs = now;
+    // a reply harvested late would put the ms anchor early by rtt/2; a reply without a known send time
+    // (after the timeout, or a duplicate) has no path delay at all
+    if(_pendingSince != 0 && ntpRttUsable(rtt))
+    {
+        _epochMs = ntpReplyEpochMs((uint32_t)_epoch, frac, rtt);
+        _msAtMs = now;
+        _haveMs = true;
+    }
     _haveTime = true;
     _pendingSince = 0;
     _fails = 0;
@@ -153,6 +165,11 @@ unsigned long NtpAsync::getEpochTime() const
         return 0;
 
     return _epoch + (unsigned long)(((uint32_t)(millis() - _epochAtMs)) / 1000UL);
+}
+
+bool NtpAsync::nowUtcMs(uint64_t *out) const
+{
+    return ntpNowMs(_haveMs, _epochMs, _msAtMs, (uint32_t)millis(), out);
 }
 
 String NtpAsync::getFormattedTime() const

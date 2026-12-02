@@ -403,6 +403,13 @@ int direction_S_N = 0;  //0--S, 1--N
 int direction_E_W = 0;  //0--E, 1--W
 
 #if defined(ENABLE_RAK_GPS)
+#include "cet_restamp.h"   // CET-RESTAMP-01: GPS time stamp for the {CET} TX restamp
+// CET-RESTAMP-01: earliest-arrival stamp of the time sentences getGPS() reads (1 s tight read loop)
+static GpsTimeStamp s_rakGpsStamp = {};
+bool gpsNowUtcMs(uint64_t *out)
+{
+    return gpsStampNowMs(&s_rakGpsStamp, posinfo_fix, (uint32_t)millis(), (uint32_t)GPS_NMEA_LATENCY_MS, out);
+}
 unsigned int getGPS(void);
 void SetupUBLOX();
 void SetupL76K();
@@ -3279,7 +3286,16 @@ unsigned int getGPS(void)
             Serial.write(c);
 
         if (tinyGPSPlus.encode(c))// Did a new valid sentence come in?
+        {
           newData = true;
+          // CET-RESTAMP-01: stamp the completed time sentence (see WZ_GPS_Feed() for the ESP32 side)
+          if (tinyGPSPlus.time.isUpdated() && tinyGPSPlus.date.isValid())
+          {
+            const uint32_t tv = tinyGPSPlus.time.value();
+            gpsStampFromSentence(&s_rakGpsStamp, tinyGPSPlus.date.year(), tinyGPSPlus.date.month(),
+                                 tinyGPSPlus.date.day(), tv, (uint32_t)millis());
+          }
+        }
       }
     }
 
