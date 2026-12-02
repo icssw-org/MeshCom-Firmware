@@ -1,6 +1,5 @@
-// RM GUI: every request of the page carries `X-MC: 1`. The node refuses state-changing requests
-// (setparam, callfunction, sendmessage, every POST) without it or without a same-host Origin: a foreign
-// web page cannot set a custom header without a CORS preflight, which the node does not answer.
+// RM GUI: every request of the page carries `X-MC: 1`. Since WEB-GUARD-OFF-01 (2026-12-02) the node no
+// longer checks it (no Host, Origin or X-MC rule); the header stays harmless and costs nothing.
 (function(){var f=window.fetch;if(f){window.fetch=function(u,o){o=o||{};var h=new Headers(o.headers||{});h.set('X-MC','1');o.headers=h;return f.call(window,u,o);};}var s=window.XMLHttpRequest&&XMLHttpRequest.prototype.send;if(s){XMLHttpRequest.prototype.send=function(b){try{this.setRequestHeader('X-MC','1');}catch(e){}return s.call(this,b);};}})();
 // these variables will hold the last loaded page name and sender in order to force a refresh
 cpage="info";csender=undefined;

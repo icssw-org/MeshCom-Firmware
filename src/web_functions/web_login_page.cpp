@@ -9,7 +9,7 @@
  *  - The JS carries no comments (they would cost bytes on every page load) and uses single quotes only.
  *  - tools/webgui_login_test.js extracts the literals between the LOGIN-JS / LOGIN-HTML markers and runs them in
  *    jsdom: keep the println string-literal form (only \\ \" \n escapes).
- *  - Every request of the page carries `X-MC: 1` (fetch wrapper of the scaffold), which web_guard.h requires.
+ *  - Every request of the page carries `X-MC: 1` (fetch wrapper of the scaffold); the node ignores it since WEB-GUARD-OFF-01.
  */
 #include <Arduino.h>
 #include "web_functions.h"

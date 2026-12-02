@@ -61,7 +61,7 @@
 #include "esp32/esp32_pmu.h"    // LED-02: effective charge-LED mode (RM override)
 #endif
 #include "web_auth.h"           // WEB-AUTH-01: nonce login + cookie sessions
-#include "web_guard.h"          // RM GUI W1c: Host allowlist (DNS rebinding) and Sec-Fetch-Site (CSRF), header-only
+#include "web_guard.h"          // webGuardCorsAllowed, webGuardSetparamAllowed (the guard itself is off, WEB-GUARD-OFF-01)
 #include "web_rm_util.h"       // RM GUI G1: rm_wipe / rm_wipe_string / rm_form_decode / rm_json_str shared with web_rm_page.cpp
 #include "web_rm_page.h"       // RM GUI W2b: sub_page_remote(), rmScaffoldJs()
 #include "web_rm_handlers.h"   // RM GUI W2a: /rmpasswd, /rmnodes, /rmheard, rmSendBySlot()
@@ -1094,10 +1094,9 @@ void work_webpage(void)
                 {
                     // Serial.println(web_header);
 
-                    // RM GUI W1c: refuse DNS-rebinding Hosts and cross-site browser requests before any
-                    // routing -- /setparam, /callfunction, /rmsend ... are plain GETs a foreign page could
-                    // fire with an <img>. curl/python tools send no Sec-Fetch-Site and an IP/.local Host.
-                    // Must run before the login routes below (WEB-AUTH-01), which wipe web_header.
+                    // WEB-GUARD-OFF-01 (2026-12-02): no request guard any more (Host allowlist, cross-site
+                    // and X-MC rules refused DynDNS names, reverse proxies and scripts; web_guard.h). The
+                    // request path is still derived here for the CORS flag.
                     String wg_path = "/";
                     {
                         int wa = web_header.indexOf(' ');
@@ -1105,24 +1104,7 @@ void work_webpage(void)
                         if (wa >= 0 && wb > wa)
                             wg_path = web_header.substring(wa + 1, wb);
                     }
-                    // MC_WEB_GUARD=1 (default) guards every path; with 0 only requests the router sends to
-                    // an RM handler are guarded and the rest is unchecked. Decided on the
-                    // header, the way the router matches (web_guard.h).
-                    const bool wg_on = webGuardRequestApplies(web_header.c_str(), web_header.length(), wg_path.c_str());
-                    const WebGuardVerdict wgv = wg_on ? webGuardCheck(web_header.c_str(), web_header.length(), wg_path.c_str(), meshcom_settings.node_webhost) : WG_OK; // #1323: + --webhost name
-                    web_cors_ok = wg_on ? webGuardCorsAllowed(wg_path.c_str(), web_header.startsWith("POST")) : true;
-                    if (wgv != WG_OK)
-                    {
-                        if (bDEBUG)
-                            Serial.printf("[WEB];guard;%s\n", wgv == WG_BAD_HOST ? "bad_host" : "cross_site");
-                        rm_wipe_string(web_header);
-                        rm_wipe_string(web_currentLine);
-                        web_cors_ok = false;
-                        send_http_header(403, RESPONSE_TYPE_JSON);
-                        web_client.println("{\"ok\":false,\"err\":\"forbidden\"}");
-                        web_client.stop();
-                        continue;
-                    }
+                    web_cors_ok = webGuardCorsAllowed(wg_path.c_str(), web_header.startsWith("POST"));
 
 #if defined(ESP32)
                     // OTA-LOWHEAP-01 A4: while an AU session runs (gate to TLS end) only /austatus and the GUI assets
@@ -3544,8 +3526,6 @@ void sub_page_setup()
     _create_setup_textinput_element("ownntp", "NTP", String(meshcom_settings.node_ownntp), "192.168.2.1", "setownntp", 50, false, true);          // create Textinput-Element including Label and Button
 
     _create_setup_textinput_element("extudpip", "ext. UDP IP", String(meshcom_settings.node_extern), "192.168.100.100", "extudpip", 50, false, false); // create Textinput-Element including Label and Button
-    // #1323: public hostname (DynDNS behind a port forward) the web server accepts besides the LAN names; empty = none
-    _create_setup_textinput_element("webhost", "Public web host", String(meshcom_settings.node_webhost), "node.dyndns.org", "webhost", WEB_GUARD_EXT_HOST_MAX, false, true);
 
     web_client.println("</div><div class=\"grid grid2\">");
     #if defined(HAS_ETHERNET)
@@ -4568,8 +4548,8 @@ static void __attribute__((noinline)) sub_pin_assign()
 /**
  * ###########################################################################################################################
  * GET /gpiostatus -- the free GPIOs with owner, direction and level (src/gpio_status_json.h documents the shape). Read-only,
- * GET only, node-local. Switching goes through /setparam/?gpio<N>=on|off|in|release (web_setup.cpp, needs X-MC); the master
- * switch has one web path, /setparam/?gpioctl=on|off (X-MC), besides the console --gpiocontrol. nRF52: always the empty document.
+ * GET only, node-local. Switching goes through /setparam/?gpio<N>=on|off|in|release (web_setup.cpp); the master
+ * switch has one web path, /setparam/?gpioctl=on|off, besides the console --gpiocontrol. nRF52: always the empty document.
  */
 static void __attribute__((noinline)) sub_gpio_status()
 {
@@ -4969,7 +4949,6 @@ static void sub_au_status()
  */
 void call_function(String web_header)
 {
-    const String full_header = web_header; // the X-MC check below needs the header lines
     web_header = web_header.substring(web_header.indexOf("/callfunction/?") + 15, web_header.indexOf("HTTP/1.1"));
     web_header.trim();
     funCallStruct functionData;
@@ -4983,18 +4962,6 @@ void call_function(String web_header)
     {
         functionData.functionName = decodeURLPercentCoding(web_header);
         functionData.functionParameter = "";
-    }
-
-    // AU web GUI: the update actions need the page's own `X-MC: 1` request header (people yes, foreign web pages no).
-    // Checked on the full header, before anything runs; independent of MC_WEB_GUARD.
-    if (!webGuardCallAllowed(functionData.functionName.c_str(), full_header.c_str(), full_header.length()))
-    {
-        if (bDEBUG)
-            Serial.println("[WEB];guard;upd_no_xmc");
-        web_cors_ok = false;
-        send_http_header(403, RESPONSE_TYPE_JSON);
-        web_client.println("{\"ok\":false,\"err\":\"forbidden\"}");
-        return;
     }
 
 #if defined(ENABLE_MSGSTORE)
@@ -5043,22 +5010,19 @@ void call_function(String web_header)
  */
 void setparam(String web_header)
 {
-    const String full_header = web_header; // the X-MC check below needs the header lines
+    const String full_header = web_header; // no longer read by the check below (WEB-GUARD-OFF-01)
 
     web_header = web_header.substring(web_header.indexOf("/setparam/?") + 11, web_header.indexOf(" HTTP/1.1"));
     String param_name = decodeURLPercentCoding(web_header.substring(0, web_header.indexOf("=")));
     String param_value = decodeURLPercentCoding(web_header.substring(web_header.indexOf("=") + 1));
     param_name.toLowerCase();
 
-    // AU web GUI: no setparam name may run an update command for a foreign page (every value lands in a
-    // "--<cmd> %s" line that commandAction() splits on "--"), and aumode/autoupdate/updchan change the update
-    // mode or channel: the upd* gate of call_function() would be a bypass otherwise. Same X-MC proof,
-    // independent of MC_WEB_GUARD.
-    // The install schedule settings (audelay, auday, autime) run --autoupdate sub-commands: webGuardIsUpdParam covers them.
+    // GPIO-01: the GPIO master has one web path, the name gpioctl; a --gpiocontrol chained into any value is refused.
+    // No X-MC gate any more (WEB-GUARD-OFF-01: update names, gpio<N>, gpioctl and chained update commands needed it).
     if (!webGuardSetparamAllowed(param_name.c_str(), param_value.c_str(), full_header.c_str(), full_header.length()))
     {
         if (bDEBUG)
-            Serial.println("[WEB];guard;setparam_upd_no_xmc");
+            Serial.println("[WEB];guard;setparam_gpioctl_chain");
         web_cors_ok = false;
         send_http_header(403, RESPONSE_TYPE_JSON);
         web_client.println("{\"ok\":false,\"err\":\"forbidden\"}");

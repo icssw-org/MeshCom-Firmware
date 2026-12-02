@@ -1,5 +1,14 @@
 // web_guard.h -- pure request guard for the node web server (RM GUI, contract C3).
 //
+// WEB-GUARD-OFF-01 (2026-12-02): the guard is NOT enforced any more. The Host allowlist, the cross-site
+// rules (X-MC / Origin / Sec-Fetch-Site) and the X-MC gate of the update and GPIO actions refused too many
+// legitimate setups (DynDNS names, reverse proxies, scripts). The firmware calls neither webGuardCheck()
+// nor webGuardRequestApplies() / webGuardCallAllowed() any more; those two answer "not applicable" /
+// "allowed". webGuardSetparamAllowed() keeps only the input rule that is not about the caller (no
+// --gpiocontrol chained into a setparam value). webGuardCheck() stays as a pure function. The --webhost
+// setting (#1323) is gone; the settings field node_webhost stays in the flash layout, unused.
+// The rest of this comment describes the guard as it was enforced before.
+//
 // Header-only, no Arduino, C++11-clean, const char* + length only. The firmware calls
 // webGuardCheck() with the raw request header text (web_header: request line plus header
 // lines, as the server accumulates it, CR bytes included) BEFORE any routing, and answers
@@ -520,63 +529,11 @@ inline bool webGuardAppliesToRequest(const char *header, size_t len, const char 
     return guardAll || webGuardIsRmRoute(header, len) || webGuardAppliesTo(path, false);
 }
 
-// Is `s` (n bytes) acceptable as the operator's public hostname (--webhost, #1323)? Checked
-// before the value is stored. Dotted DNS name only: labels [A-Za-z0-9-]{1,63}, no leading or
-// trailing '-', at least two labels, at most WEB_GUARD_EXT_HOST_MAX characters, no trailing dot.
-// Refused: IP literals, ports, wildcards, URLs, and a last label a browser would parse as a
-// number (all digits, or 0x + hex), which would make the name an IPv4 spelling.
-#ifndef WEB_GUARD_EXT_HOST_MAX
-#define WEB_GUARD_EXT_HOST_MAX 63 // node_webhost is char[64]
-#endif
-inline bool webGuardExtHostValid(const char *s, size_t n)
-{
-    if (s == NULL || n < 3 || n > (size_t)WEB_GUARD_EXT_HOST_MAX)
-        return false;
-    size_t labels = 0, start = 0;
-    for (size_t i = 0; i <= n; i++)
-    {
-        if (i < n && s[i] != '.')
-        {
-            char c = s[i];
-            bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-';
-            if (!ok)
-                return false;
-            continue;
-        }
-        size_t len = i - start;
-        if (len == 0 || len > 63 || s[start] == '-' || s[i - 1] == '-')
-            return false;
-        labels++;
-        if (i == n)
-        {
-            // last label must not read as a number
-            bool allDigits = true;
-            for (size_t k = start; k < i; k++)
-                if (!(s[k] >= '0' && s[k] <= '9'))
-                    allDigits = false;
-            if (allDigits)
-                return false;
-            if (len >= 2 && s[start] == '0' && (s[start + 1] == 'x' || s[start + 1] == 'X'))
-            {
-                bool hex = true;
-                for (size_t k = start + 2; k < i; k++)
-                {
-                    char c = s[k];
-                    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
-                        hex = false;
-                }
-                if (hex)
-                    return false;
-            }
-        }
-        start = i + 1;
-    }
-    return labels >= 2;
-}
-
+// WEB-GUARD-OFF-01: the guard applies to no request.
 inline bool webGuardRequestApplies(const char *header, size_t len, const char *path)
 {
-    return webGuardAppliesToRequest(header, len, path, MC_WEB_GUARD != 0);
+    (void)header; (void)len; (void)path;
+    return false;
 }
 
 // Judge one request. `header` is the raw request text (request line + headers, `len` bytes),
@@ -850,10 +807,12 @@ inline bool webGuardIsUpdAction(const char *fn)
     return fn != NULL && (strncmp(fn, "upd", 3) == 0 || strcmp(fn, "otaupdate") == 0 || strcmp(fn, "reboot") == 0);
 }
 
-// The decision call_function() makes: update actions need X-MC, everything else is unchanged.
+// WEB-GUARD-OFF-01: every /callfunction action is allowed without X-MC (was: update actions needed X-MC).
+// The firmware no longer calls it.
 inline bool webGuardCallAllowed(const char *fn, const char *header, size_t len)
 {
-    return !webGuardIsUpdAction(fn) || webGuardHasXmc(header, len);
+    (void)fn; (void)header; (void)len;
+    return true;
 }
 
 // /setparam manualcommand runs a whole command line through commandAction(), which also chains several
@@ -933,27 +892,15 @@ inline bool webGuardHasChainedCommand(const char *text, const char *tok)
     return false;
 }
 
-// The decision setparam() makes (name already lower-cased, value percent-decoded). Refused ALWAYS, even with X-MC:
-// - a value that carries the chained console command --gpiocontrol: the GPIO master now has exactly one web path,
-//   the X-MC-gated name gpioctl (webGuardIsGpioCtlParam, docs/concept-gpio-pins-20261106.md); it is never reachable
-//   chained through the value of another name (or of gpioctl itself).
-// X-MC is needed for
-// - the update names (webGuardIsUpdParam),
-// - the free-GPIO switch names gpio<N> (webGuardIsGpioParam) and the master name gpioctl (webGuardIsGpioCtlParam), and
-// - an update command or a --gpio command (prefix match "gpio": "--gpio 13 on", "--gpio13") in the value of ANY
-//   name: every setparam branch pastes the value into "--<cmd> %s" and commandAction() splits on each "--" (the web
-//   translates only a leading "&&" of manualcommand into "--", web_setup.cpp), so setcall=X%20--update%20install runs --update install too and setcall=X%20--gpio%2013%20on would
-//   drive a pin.
-// Everything else is unchanged (no "--"/"&&" in the value: untouched).
+// The decision setparam() makes (name already lower-cased, value percent-decoded). WEB-GUARD-OFF-01: no X-MC any more
+// (update names, gpio<N>, gpioctl and chained update or --gpio commands were X-MC-gated before). One input rule
+// stays, independent of the caller: a value that carries the chained console command --gpiocontrol is refused,
+// because the GPIO master has exactly one web path, the name gpioctl (webGuardIsGpioCtlParam).
+// `header`/`len` are no longer read.
 inline bool webGuardSetparamAllowed(const char *name, const char *value, const char *header, size_t len)
 {
-    if (webGuardHasChainedCommand(value, "gpiocontrol"))
-        return false;
-    if (!webGuardIsUpdParam(name) && !webGuardIsGpioParam(name) && !webGuardIsGpioCtlParam(name) &&
-        !webGuardHasUpdCommand(value) &&
-        !webGuardHasChainedCommand(value, "gpio"))
-        return true;
-    return webGuardHasXmc(header, len);
+    (void)name; (void)header; (void)len;
+    return !webGuardHasChainedCommand(value, "gpiocontrol");
 }
 
 #endif // WEB_GUARD_H

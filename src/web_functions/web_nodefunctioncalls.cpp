@@ -44,7 +44,6 @@ void webFunctionCall(funCallStruct* functionData) {
     #endif
     #ifdef ESP32
     // AU-09 (#1187) / AU web GUI: firmware update actions of the Info page row, routed through "--update <verb>".
-    // The caller (web_functions.cpp call_function) has already required the request header X-MC: 1 for every upd*.
     // OKAY when the job started (or the image is already staged), FAIL otherwise.
     if(functionData->functionName.compareTo("updcheck")==0) {
         // "Pause Bluetooth and check" (state G, campaign section 7): only right after a lowheap_phone result and while
