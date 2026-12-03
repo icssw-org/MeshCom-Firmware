@@ -1,7 +1,7 @@
 /* basic definitions */
 /* WEB-DARK-01/WEB-A11Y-01: light palette on :root, dark palette overrides the same names below (follows the OS). */
 /* --mcgray is the ink colour (text, borders). Contrast pairs are pinned by tools/webgui_theme_test.js. */
-:root {color-scheme:light;--fs-s:.85rem;--fs-m:1rem;--fs-l:1.25rem;--fs-xl:1.6rem;--mcbg:#FFFFFF;--mcgray:#252323;--mcred:#A2182F;--mclightred:#FCEDF0;--mcmidred:#FFA5B4;--mclightblue:#CADFEA;--mclightgreen:#CBFBD4;--widthfactor:1.0;--fscale:1;}
+:root {color-scheme:light;--fs-s:.85rem;--fs-m:1rem;--fs-l:1.25rem;--fs-xl:1.6rem;--mcbg:#FFFFFF;--mcgray:#252323;--mcred:#A2182F;--mclightred:#FCEDF0;--mcmidred:#FFA5B4;--mclightblue:#CADFEA;--mclightgreen:#CBFBD4;--widthfactor:1.0;--navicon:24px;--fscale:1;}
 :root {--mcbord:#767676;--mcline:#E0E0E0;--mcmute:#595959;--mcok:#1A7733;--mcyel:#F6E7B8;--mcredbtn:#A2182F;--mctbl:#F9F9F9;--mceven:#F0F0F0;--mcempty:#ECECEC;--mcsw0:#767676;--mcswf:#C8C8C8;--mcswb:#767676;--mcswk:#FFFFFF;--mcswkb:#595959;--mcsw1:#1A7F37;--mcsw2:#8A5A00;--mcp2:#E07B39;--mcp3:#3B7DD8;--mcp4:#6FA96F;--mcp5:#9E9E9E;}
 :root {--navbg:#252323;--navfg:#FFFFFF;--navhov:#4A4545;--navselbg:#FFFFFF;--navselfg:#252323;--navinv:invert(1);}
 @media (prefers-color-scheme:dark) {:root:not([data-theme=light]) {color-scheme:dark;--mcbg:#14161A;--mcgray:#E8E8E8;--mcred:#FF8A9B;--mclightred:#3A1D24;--mcmidred:#6B2A37;--mclightblue:#1F3A4D;--mclightgreen:#1D4A2B;}}
@@ -17,8 +17,8 @@
 /* WEB-LOOK-01: font size S/M/L of this page scales the root size (every rem and --fs-* token follows) */
 html[data-font=s] {--fscale:.85;}
 html[data-font=l] {--fscale:1.2;}
-@media screen and (max-width:600px) {html {font-size:calc(12px*var(--fscale));} :root{--widthfactor:0.7;}}
-@media screen and (min-width:601px) {html {font-size:calc(14px*var(--fscale));} :root{--widthfactor:0.7;}}
+@media screen and (max-width:600px) {html {font-size:calc(12px*var(--fscale));} :root{--widthfactor:0.7;--navicon:20px;}}
+@media screen and (min-width:601px) {html {font-size:calc(14px*var(--fscale));} :root{--widthfactor:1.0;}}
 @media screen and (min-width:801px) {html {font-size:calc(14px*var(--fscale));} :root{--widthfactor:1.0;}}
 h1,h2,h3,h4,h5,h6,small,code,pre,kbd,samp,button,input,select,textarea {font-size:inherit;}
 body {font-size:var(--fs-m);background:var(--mcbg);padding:0px;margin:0px 0px;height:100%;width:100%;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;color:var(--mcgray);font-family:sans-serif;}
@@ -29,12 +29,13 @@ body {font-size:var(--fs-m);background:var(--mcbg);padding:0px;margin:0px 0px;he
 .no-wrap {white-space:nowrap;}
 .mw-600 {max-width:600px;}
 /* nav-bar definitions */
-/* WEB-NAV-01: the bar scrolls without a visible scrollbar (a shown bar ate up to 15 of its 42-60 px); the buttons are 75 % of the bar, right-aligned so the active one joins the content area; border and padding scale with the bar, or the icon shrinks to 7 px at --widthfactor 0.7 */
+/* WEB-NAV-01: the bar scrolls without a visible scrollbar (a shown bar ate up to 15 of its 42-60 px). WEB-NAV-03: the button fills the bar up to a 6 px left inset, right-aligned so the active one joins the content area; no colour border; the icon has a fixed size (--navicon 24 px, 20 px on phones) */
 #nav_layer {height:100%;width:calc(60px*var(--widthfactor));background-color:var(--navbg);position:fixed !important;overflow-x:hidden;overflow-y:auto;scrollbar-width:none;top:0px;}
 #nav_layer::-webkit-scrollbar {display:none;}
 #mc_logo {width:100%;aspect-ratio:1/1;margin:0px auto 75px auto;padding:5px 0px;display:block;background-color:#000;}
-.nav_button {background-color:var(--navbg);color:var(--navfg);border:solid calc(6px*var(--widthfactor)) var(--navbg);padding:calc(1px*var(--widthfactor)) calc(6px*var(--widthfactor));box-shadow:none;border-radius:10px 0px 0px 10px;cursor:pointer; box-sizing:border-box; width:75%; aspect-ratio:1/1; margin:calc(20px*var(--widthfactor)) 0 calc(20px*var(--widthfactor)) auto; display:block;}
-.nav_button>svg {display:block;width:90%;height:90%;margin:auto auto;}
+.nav_button {background-color:var(--navbg);color:var(--navfg);border:0;padding:0;box-shadow:none;border-radius:10px 0px 0px 10px;cursor:pointer; box-sizing:border-box; width:calc(100% - 6px*var(--widthfactor)); aspect-ratio:1/1; margin:calc(14px*var(--widthfactor)) 0 calc(14px*var(--widthfactor)) auto; display:block;}
+/* WEB-NAV-04: the setup cog is an <img> (SVG data URI without its own size); it needs the same fixed size or it fills the button */
+.nav_button>svg,.nav_button>img {display:block;width:var(--navicon);height:var(--navicon);margin:auto auto;}
 .nav_button:hover {background-color:var(--navhov);border-color:var(--navhov);}
 .nav_button.nbactive {background-color:var(--navselbg);color:var(--navselfg);-webkit-transition:0.5s;transition:0.5s; border-color:var(--navselbg);}
 .nav_button.nbactive>img {filter:var(--navinv);}
@@ -77,6 +78,7 @@ select:focus,input:focus,textarea:focus {border:solid 1px var(--mcred);backgroun
 /* content definitions -> commonly used cards */
 .cardlayout {min-height:20px;border:solid 1px var(--mcgray);border-radius:7px;padding:7px;padding-top:16px;margin:30px 0px;position:relative;max-width:600px;}
 .cardlabel {position:absolute;font-weight:bold;margin:0 5px;left:6px;top:-1px;transform:translateY(-50%);z-index:10;background-color:var(--mcbg);padding:0 2px;}
+.mcinline {display:inline-flex;align-items:center;gap:8px;white-space:nowrap;}
 .grid {display:grid;align-items:center;grid-column-gap:8px;grid-row-gap:7px;margin:7px;}
 .grid3{grid-template-columns:minmax(min-content,400px) minmax(min-content,150px) minmax(min-content,50px)}
 .grid2 {grid-template-columns:minmax(min-content,550px) minmax(min-content,50px)}

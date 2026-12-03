@@ -84,7 +84,7 @@
 #endif
 
 #ifndef LORA_CR
-#define LORA_CR 6                               // [1: 4/5, 2: 4/6, 3: 4/7, 4: 4/8]
+#define LORA_CR 6                               // [5: 4/5, 6: 4/6, 7: 4/7, 8: 4/8] (nRF52 stores node_cr as index 1..4, radio_units.h)
 #endif
 
 // Niedrigster SNR, bei dem eine Strecke mit der Modulation oben (SF11 /

@@ -6,6 +6,7 @@
 #include "ElegantOTA.h"
 #include "ota_state.h"
 #include "fw_apply.h"
+#include "app_check.h"
 #include <WiFi.h>
 #include <esp_wifi.h>
 
@@ -41,15 +42,6 @@ SafebootTee SafebootSerial;
 #endif
 
 #define TAG "SafeBoot"
-
-// 0: validate ota_0 via esp_image_verify() (bootloader_support, linked in by
-//    esp_ota_ops.c) without touching the boot pointer -- the normal path.
-// 1: fallback for a toolchain where esp_image_verify() does not link --
-//    validate by attempting esp_ota_set_boot_partition() itself and reading
-//    its verdict (see checkAppImageValid()).
-#ifndef SAFEBOOT_APP_VALID_VIA_SET_BOOT_PARTITION
-#define SAFEBOOT_APP_VALID_VIA_SET_BOOT_PARTITION 0
-#endif
 
 const unsigned int port = 80;
 AsyncWebServer webServer(port);
@@ -388,10 +380,42 @@ void wifiConnect() {
      Serial.println("[SAFEBOOT];fallback;result;app_invalid;rc;-1");
      return false;
    }
+   // SB-06: esp_ota_set_boot_partition() only checks the image structure, which
+   // the release bootloader.bin also passes -- so every route to ota_0 (success
+   // switch, timeout/cancel RebootToApp) is gated by the identity check here.
+   if (!checkAppImageValid())
+   {
+     Serial.println("[SAFEBOOT];fallback;result;app_invalid;rc;259");
+     return false;
+   }
    esp_err_t rc = esp_ota_set_boot_partition(partition);
    bool ok = (rc == ESP_OK);
    Serial.printf("[SAFEBOOT];fallback;result;%s;rc;%d\n", ok ? "ok" : "app_invalid", (int)rc);
    return ok;
+ }
+
+ // Points the boot pointer back at this (factory) Safeboot partition. Used
+ // when the OTA verify step refuses an image after Update.end() already
+ // moved the pointer to ota_0 (the Updater activates the slot itself): the
+ // reboot that follows must land in Safeboot, not in a non-app image.
+ bool setBootPartition_SAFEBOOT()
+ {
+   const esp_partition_t *partition = esp_partition_find_first(esp_partition_type_t::ESP_PARTITION_TYPE_APP, esp_partition_subtype_t::ESP_PARTITION_SUBTYPE_APP_FACTORY, nullptr);
+   esp_err_t rc = partition ? esp_ota_set_boot_partition(partition) : ESP_ERR_NOT_FOUND;
+   Serial.printf("[SAFEBOOT];boot;pointer;safeboot;rc;%d\n", (int)rc);
+   return rc == ESP_OK;
+ }
+
+ // Erases the first 4 KB sector of ota_0 so a refused image can never boot,
+ // even if setBootPartition_SAFEBOOT() failed and ota_0 stays the boot
+ // partition: the header magic is gone, so the boot check reports "hdr" and
+ // the bootloader rejects the slot. A later upload writes from offset 0 and
+ // re-creates the sector. Called only after a refusal, never on a valid slot.
+ void eraseAppSlotHead()
+ {
+   const esp_partition_t *partition = esp_partition_find_first(esp_partition_type_t::ESP_PARTITION_TYPE_APP, esp_partition_subtype_t::ESP_PARTITION_SUBTYPE_APP_OTA_0, nullptr);
+   esp_err_t rc = partition ? esp_partition_erase_range(partition, 0, 4096) : ESP_ERR_NOT_FOUND;
+   Serial.printf("[SAFEBOOT];ota;slot;erased;rc;%d\n", (int)rc);
  }
 
  // Validates the ota_0 image without switching the boot pointer (bench
@@ -400,11 +424,7 @@ void wifiConnect() {
  // abort that landed after chunks were written is exactly the case that
  // invalidates the single app slot. esp_image_verify() comes from
  // bootloader_support, which esp_ota_ops.c already links into every
- // arduino-esp32 app -- if that ever stops being true in this toolchain,
- // the fallback below (attempting the real esp_ota_set_boot_partition() and
- // reading its verdict, undoing it immediately) is exactly the check the
- // fallback-to-app path would perform anyway, just run early instead of at
- // reboot time.
+ // arduino-esp32 app.
  bool checkAppImageValid()
  {
    const esp_partition_t *partition = esp_partition_find_first(esp_partition_type_t::ESP_PARTITION_TYPE_APP, esp_partition_subtype_t::ESP_PARTITION_SUBTYPE_APP_OTA_0, nullptr);
@@ -414,24 +434,37 @@ void wifiConnect() {
      return false;
    }
 
-#if SAFEBOOT_APP_VALID_VIA_SET_BOOT_PARTITION
-   // Fallback path: esp_image_verify() did not link. The boot-partition
-   // switch validates the image as its own side effect (ESP_ERR_OTA_
-   // VALIDATE_FAILED on a half-written image), so use that verdict directly
-   // -- this is exactly what the fallback-to-app reboot would do anyway,
-   // just performed here instead of at reboot time so the state machine can
-   // stay quiet in the meantime.
-   esp_err_t rc = esp_ota_set_boot_partition(partition);
-   bool valid = (rc == ESP_OK);
-#else
    esp_partition_pos_t pos;
    pos.offset = partition->address;
    pos.size = partition->size;
    esp_image_metadata_t data;
    esp_err_t rc = esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &data);
    bool valid = (rc == ESP_OK);
+   // SB-06: identity checks on top of the structural verdict (src/safeboot/
+   // app_check.h). The first 36 bytes of the slot (image header, first
+   // segment header, the word at 0x20 where esp_app_desc_t.magic_word sits)
+   // are read from flash and judged as raw bytes, the same view the "--id"
+   // reader (safeboot_id.h) takes. A structurally valid image without an app
+   // desc (the release bootloader.bin, bench 2026-11-15) is refused here.
+   safeboot::AppCheck why = safeboot::AppCheck::Ok;
+   if (valid)
+   {
+     uint8_t head[safeboot::APP_CHECK_HEAD_LEN];
+     bool headOk = (esp_partition_read(partition, 0, head, sizeof(head)) == ESP_OK);
+#if CONFIG_IDF_TARGET_ESP32S3
+     const uint16_t expectedChip = ESP_CHIP_ID_ESP32S3;
+#else
+     const uint16_t expectedChip = ESP_CHIP_ID_ESP32;
 #endif
-   Serial.printf("[SAFEBOOT];app;image;%s;rc;%d\n", valid ? "valid" : "invalid", (int)rc);
+     why = headOk ? safeboot::checkAppImageHead(head, sizeof(head), expectedChip) : safeboot::AppCheck::BadHeader;
+     valid = (why == safeboot::AppCheck::Ok);
+   }
+   if (valid)
+     Serial.printf("[SAFEBOOT];app;image;valid;rc;%d\n", (int)rc);
+   else if (why != safeboot::AppCheck::Ok)
+     Serial.printf("[SAFEBOOT];app;image;invalid;rc;%d;why;%s\n", (int)rc, safeboot::appCheckWhy(why));
+   else
+     Serial.printf("[SAFEBOOT];app;image;invalid;rc;%d\n", (int)rc);
    return valid;
  }
 
@@ -441,7 +474,11 @@ void wifiConnect() {
  // actual g_ota bookkeeping (docs/safeboot-ota-contract.md).
  unsigned long ota_progress_millis = 0;
 
- void onOTAStart() {
+ static void fwStageDrop(bool dropLast);
+
+void onOTAStart() {
+  // A web upload supersedes any staged record; keep 'last' (reinstall guard).
+  fwStageDrop(false);
    Serial.println("OTA update started!");
    Serial.println("[SAFEBOOT];ota;start");
  }

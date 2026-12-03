@@ -4821,6 +4821,18 @@ void bpPollDrain(void)
     bpRoute(bp_state.poll(txRingDepth(), millis()));
 }
 
+// Visible refusal of a too long text: console line by the caller, the notice on the
+// transport the text came from (bpDeliver(): phone, web, EXTUDP, T-Deck screen).
+static void textTooLongNotice(int maxlen, const char *dst)
+{
+    if(bp_origin == ORIGIN_SERIAL)
+        return;
+
+    char cNotice[48];
+    snprintf(cNotice, sizeof(cNotice), "Text too long, not sent (max %d)", maxlen < 0 ? 0 : maxlen);
+    bpDeliver(cNotice, bp_origin, dst);
+}
+
 int sendMessage(char *msg_text, int len, const char *src_override, unsigned int *out_msg_id)
 {
     if(memcmp(msg_text, "-", 1) == 0)
@@ -4971,6 +4983,11 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
     if(strMsg.length() < 1 || strMsg.length() > 160)
     {
         printfdeb("sendMessage wrong text length:%i\n", strMsg.length());
+        if(strMsg.length() > 160)
+        {
+            Serial.printf("[MC] text too long: %d > 160, not sent\n", (int)strMsg.length());
+            textTooLongNotice(160, "*");
+        }
         return BP_SEND_INVALID;
     }
 
@@ -5120,6 +5137,27 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
     mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), strDestinationCall.c_str());  //Later FW insert PATH from HEY! collecting
 
     mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), strMsg.c_str());
+
+    // WIRE-02: the frame may grow by one call per hop on its way (path), and a DM adds "{NNN".
+    // Refuse here, before anything with side effects (msg id, DM statistics, ring, BP accounting).
+    // checkVia() is idempotent (finalizeAndSendAPRS() calls it again).
+    checkVia(aprsmsg);
+    {
+        const int iHops = aprsmsg.max_hop & 0x0F;
+        // a DM gets "{NNN" below (an RM1 frame does not; 4 bytes conservative there)
+        const uint16_t uReserve = (uint16_t)(iHops * MC_HOP_PATH_RESERVE + (bDM ? 4 : 0));
+        if(!aprsFrameFits(aprsmsg, uReserve))
+        {
+            int iBase = 6 + (int)strlen(aprsmsg.msg_source_path) + 1 + (int)strlen(aprsmsg.msg_destination_path) + 1;
+            int iMax = (UDP_TX_BUF_SIZE - 10) - (int)uReserve - iBase;
+            if(iMax > 160)
+                iMax = 160;
+            Serial.printf("[MC] text too long for %d hops: frame %d + reserve %d > %d, not sent\n",
+                          iHops, iBase + (int)strlen(aprsmsg.msg_payload), (int)uReserve, UDP_TX_BUF_SIZE - 10);
+            textTooLongNotice(iMax, bp_origin_dst);
+            return BP_SEND_INVALID;
+        }
+    }
 
     // ACK add request only DM Calls
     if(bDM)

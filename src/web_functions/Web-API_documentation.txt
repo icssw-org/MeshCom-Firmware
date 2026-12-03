@@ -26,9 +26,9 @@ When a web password is set (--webpwd), every request except the three below need
 	/?logout						drops the session of the request cookie
 
 	Example (bash, openssl):
-	n=$(curl -s -H 'X-MC: 1' http://<node>/?loginnonce)
+	n=$(curl -s http://<node>/?loginnonce)
 	m=$(printf %s "$n" | openssl dgst -sha256 -hmac '<password>' | sed 's/.* //')
-	curl -s -H 'X-MC: 1' -c jar "http://<node>/?login=$n.$m"; curl -s -b jar -H 'X-MC: 1' 'http://<node>/setparam/?onewire=on'
+	curl -s -c jar "http://<node>/?login=$n.$m"; curl -s -b jar 'http://<node>/setparam/?onewire=on'
 
 	The old /?nodepassword=<password> (plaintext) is refused with 403 {"ok":false,"err":"plaintext"}.
 	Five failed logins within a minute block logins for 60 s. Sessions end after 4 h without a request.
@@ -38,18 +38,10 @@ Setting Parameters
 ============================================
 To set a parameter to the node, use:
 
-	NOTE (request guard): by default (build flag MC_WEB_GUARD=1; -D MC_WEB_GUARD=0 limits the guard to the
-	remote-management endpoints /rm*, /?page=remote, /setparam/?rm= and /setparam/?rmstrict=) every
-	state-changing request (/setparam, /callfunction, /?sendmessage,
-	/?login=, /?logout and any POST) must carry
-	the header "X-MC: 1" (the web page adds it itself), for example
-	curl -H 'X-MC: 1' 'http://<node>/setparam/?onewire=on'. The callfunction actions upd*, otaupdate and
-	reboot always need X-MC. Every request needs a Host that is an IP address, a single-label name or a
-	*.local / *.fritz.box / *.lan / *.home.arpa / *.internal / *.speedport.ip / *.localdomain / *.home name
-	(public FQDNs and reverse-proxy names are refused, except the one name set with
-	--webhost <name> or /setparam/?webhost=<name>, exact match, #1323); otherwise, or without X-MC,
-	the node answers 403.
-	Typing a /setparam URL into the browser bar is refused for the same reason. The node sends no CORS headers.
+	NOTE (no request guard, WEB-GUARD-OFF-01, 2026-12-02): the node checks neither the Host name, nor Origin,
+	nor the header X-MC. Any name works (IP, .local, DynDNS, reverse proxy), and scripts need no extra header:
+	curl 'http://<node>/setparam/?onewire=on'. With a web password set, a session (login above) is still needed.
+	The web page still sends "X-MC: 1"; the node ignores it. The node sends no CORS headers.
 
 	/setparam/?setcall=AB1CDE-12		Sets the nodes call-sign 
 	/setparam/?onewiregpio=XX			Sets the GPIO to be used for the 1-Wire bus
@@ -344,13 +336,13 @@ GET /gpiostatus
 	dir		in | out = held by gpio control; "-" = untouched
 	lvl		0 | 1 = level of a held pin; -1 = unknown (untouched pins are never read)
 
-	Switch: /setparam/?gpio<N>=on|off|in|release (N = pin number). Needs the header X-MC: 1 (HTTP 403 without it). The answer
+	Switch: /setparam/?gpio<N>=on|off|in|release (N = pin number). The answer
 	is the setparam answer: returncode 0 / HTTP 200 when done, returncode 1 / HTTP 422 when refused (master off, pin not free,
 	or a value other than on|off|in|release). Release of a pin gpio control does not hold changes nothing and answers 0.
-	Master: /setparam/?gpioctl=on|off (ESP32; nRF52 answers 422). Needs X-MC: 1 (HTTP 403 without it). Sets the persisted
+	Master: /setparam/?gpioctl=on|off (ESP32; nRF52 answers 422). Sets the persisted
 	master like --gpiocontrol; off releases every held pin. Any other value: returncode 1 / HTTP 422. Nothing else
 	switches the master through /setparam: a value carrying a chained "--gpiocontrol" / "&&gpiocontrol" is always
-	refused (403, even with X-MC), a chained "--gpio" / "&&gpio" in any value needs X-MC like the update commands.
+	refused (403).
 	Levels live in RAM only: nothing is stored, after a reboot every pin is an untouched input. The Pins page shows the
 	table ("Free GPIO") only when the board offers a free pin, polls /gpiostatus after /pinassign every 5 s and, with
 	master 0, lists the rows read-only with the note "GPIO control is off. Turn it on above to switch the pins; every pin returns to input after a restart.".

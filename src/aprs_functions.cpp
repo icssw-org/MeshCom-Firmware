@@ -1173,6 +1173,26 @@ uint16_t encodeAPRS(uint8_t msg_buffer[UDP_TX_BUF_SIZE], struct aprsMessage &apr
     return inext;
 }
 
+// true if encodeAPRS() would not have to cut: start part, (filtered) payload and the
+// 9 byte trailer fit into the 254 byte frame. Same lengths as encodeStartAPRS()/encodePayloadAPRS().
+bool aprsFrameFits(struct aprsMessage &aprsmsg, uint16_t reserve)
+{
+    size_t lstart = strlen(aprsmsg.msg_source_path) + 1 + strlen(aprsmsg.msg_destination_path) + 1;
+    if(lstart > UDP_TX_BUF_SIZE - 6)
+        return false;
+
+    size_t lpay = strlen(aprsmsg.msg_payload);
+    if(lpay >= UDP_TX_BUF_SIZE)
+        return false;
+
+    char cFiltered[UDP_TX_BUF_SIZE];
+    memcpy(cFiltered, aprsmsg.msg_payload, lpay);
+    size_t filtered_len = charset_filter_apply(cFiltered, lpay, CHARSET_FILTER_PLAIN);
+
+    // encodeAPRS() cuts when (inext + 10) >= UDP_TX_BUF_SIZE and inext > UDP_TX_BUF_SIZE - 10
+    return (6 + lstart + filtered_len + reserve) <= (UDP_TX_BUF_SIZE - 10);
+}
+
 // Append the per-hop HEY signal report "NCT,RSSI,SNR;" to a '@' payload.
 // NCT = neighbour count as sent on air (nbrNcntAir(), capped at two digits),
 // RSSI as positive number, SNR in dB.

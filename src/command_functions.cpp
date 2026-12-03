@@ -40,7 +40,6 @@
 #include "gw_servers.h"   // GWU: gwCodes(), gwSelectNet() for --setnet / --gateway srv
 #include "radio_units.h"   // RF-01..RF-03 unit conversions
 #include "web_functions/web_auth.h" // WEB-AUTH-01: webAuthReset()
-#include "web_functions/web_guard.h" // #1323: webGuardExtHostValid() for --webhost
 #include "extudp_functions.h"
 #include "ntp_async.h"
 #include "ble_json_frame.h"
@@ -60,6 +59,7 @@
 #include "regex_functions.h"
 #include "ping_target.h"   // One ping-target rule
 #include "lora_setchip.h"
+#include "country_profile.h"   // RF-EU-RETIRE-01: countryCanonical()
 #include "spectral_scan.h"
 #include "rtc_functions.h"
 #include "time_functions.h" // W4b: convertUNIXtoString() fuer --mheard
@@ -1780,7 +1780,7 @@ void commandAction(char *umsg_text, bool ble)
                 gwCodesList(_gwl, sizeof(_gwl), '/');
                 printfdeb("--gateway srv %s  gateway server, reboots\n", _gwl);
             }
-            printdeb("--setudpcall <call>     UDP callsign\n--setnet auto/inet/hamnet  gateway network (auto: Hamnet if own IP is 44.x)\n--setnet                show network mode\n--sethamnet on/off      deprecated alias of --setnet hamnet/inet\n--setinet on/off        deprecated alias of --setnet inet/hamnet\n--extudp on/off         external UDP\n--extudpip a.b.c.d/none external UDP peer\n--nopmother on/off      no foreign DMs to EXTUDP peer\n--webserver on/off      web server\n--webpwd <pwd>/none     web password\n--webhost <name>/none   public hostname the web server accepts (DynDNS)\n--webtimer 0            reset web session timer\n");
+            printdeb("--setudpcall <call>     UDP callsign\n--setnet auto/inet/hamnet  gateway network (auto: Hamnet if own IP is 44.x)\n--setnet                show network mode\n--sethamnet on/off      deprecated alias of --setnet hamnet/inet\n--setinet on/off        deprecated alias of --setnet inet/hamnet\n--extudp on/off         external UDP\n--extudpip a.b.c.d/none external UDP peer\n--nopmother on/off      no foreign DMs to EXTUDP peer\n--webserver on/off      web server\n--webpwd <pwd>/none     web password\n--webtimer 0            reset web session timer\n");
             #ifndef DISABLE_NET_CONSOLE
             printdeb("--netconsole on/off     console on TCP 2323\n");
             #endif
@@ -3632,41 +3632,6 @@ void commandAction(char *umsg_text, bool ble)
         bReturn = true;
     }
     else
-    if(commandCheck(msg_text+2, (char*)"webhost ") == 0 || commandCheck(msg_text+2, (char*)"webhost") == 0)
-    {
-        // #1323: one public hostname (DynDNS name behind a port forward) the web guard accepts in
-        // the Host header, exact match only. "none" clears it; a bare --webhost shows it.
-        snprintf(_owner_c, sizeof(_owner_c), "%s", (strlen(msg_text) > 10) ? msg_text+10 : "");
-        if(_owner_c[0] != 0 && _owner_c[strlen(_owner_c)-1] == 0x0a)
-            _owner_c[strlen(_owner_c)-1] = 0x00;
-        sVar = _owner_c;
-        sVar.trim();
-
-        if(sVar.length() > 0)
-        {
-            if(sVar.equalsIgnoreCase("none"))
-                sVar = "";
-            else if(!webGuardExtHostValid(sVar.c_str(), sVar.length()))
-            {
-                printfdeb("[WEB];webhost;invalid (DNS name, max %d chars, no IP, port or wildcard)\n", WEB_GUARD_EXT_HOST_MAX);
-                return;
-            }
-            sVar.toLowerCase();
-            snprintf(meshcom_settings.node_webhost, sizeof(meshcom_settings.node_webhost), "%s", sVar.c_str());
-
-            if(ble)
-            {
-                addBLECommandBack((char*)msg_text);
-            }
-
-            save_settings();
-        }
-
-        printfdeb("[WEB];webhost;%s\n", meshcom_settings.node_webhost[0] ? meshcom_settings.node_webhost : "none");
-
-        return;
-    }
-    else
     if(commandCheck(msg_text+2, (char*)"webpwd ") == 0)
     {
         snprintf(_owner_c, sizeof(_owner_c), "%s", msg_text+9);
@@ -5463,6 +5428,9 @@ void commandAction(char *umsg_text, bool ble)
         {
             sscanf(_owner_c, "%d", &iVar);
         }
+
+        // RF-EU-RETIRE-01: EU is retired, --setctry EU sets EU8.
+        iVar = countryCanonical(iVar);
 
         if(getCountry(iVar) == "none")
         {
@@ -7906,6 +7874,27 @@ void commandAction(char *umsg_text, bool ble)
             wdoc["VAMP"] = meshcom_settings.node_vcurrent;
             wdoc["VPOW"] = meshcom_settings.node_vpower;
              
+            // BLE-FB-01: live values for the app, read only (the telemetry windows belong to wx_telemetry.h and are
+            // never reset here). A key is absent when the sensor is off or has no sample yet:
+            //   UVI   UV index mean (--uv on, LTR390)
+            //   WSPD  wind speed mean in km/h (--wind on)
+            //   WGST  wind gust in km/h (--wind on)
+            // W is ~139 JSON bytes typical; it must stay <= BLE_JSON_PAYLOAD_MAX 244 in the worst case.
+            {
+                float wxv = 0.0f;
+                #if defined(ENABLE_LTR390)
+                if(bUVON && wxMeanGet(&wx_uv_mean, &wxv))
+                    wdoc["UVI"] = roundf(wxv * 10.0f) / 10.0f;
+                #endif
+                #if defined(ENABLE_WIND)
+                if(bWINDON && wxMeanGet(&wx_wind_mean, &wxv))
+                    wdoc["WSPD"] = roundf(wxv * 10.0f) / 10.0f;
+                if(bWINDON && wxGustGet(&wx_wind_gust, &wxv))
+                    wdoc["WGST"] = roundf(wxv * 10.0f) / 10.0f;
+                #endif
+                (void)wxv;
+            }
+
             sendBleJsonRegister(wdoc); // JSN-01
         }
 
@@ -8555,7 +8544,7 @@ void commandAction(char *umsg_text, bool ble)
         sensdoc1["226F"] = ina226_found;
         #endif
         // WX-01: UV and wind keys sit in S1, not SE: SE alone is 241 of the BLE_JSON_PAYLOAD_MAX 244 JSON bytes in
-        // the worst case, so +47..56 there would make bleJsonFrameFailSoft drop USERPIN. S1 with these keys: 199.
+        // the worst case, so +47..56 there would make bleJsonFrameFailSoft drop USERPIN. S1 with these keys: 199, 219 with WINDC (BLE-FB-01).
         // The sizes are re-computed from this source by test_command_setters (no ArduinoJson in that env).
         #if defined(ESP32)
         sensdoc1["UV"] = bUVON;
@@ -8566,6 +8555,7 @@ void commandAction(char *umsg_text, bool ble)
         #endif
         sensdoc1["WIND"] = bWINDON;
         sensdoc1["WINDP"] = meshcom_settings.node_wind_pin;
+        sensdoc1["WINDC"] = meshcom_settings.node_wind_cal;   // BLE-FB-01: --windcal km/h per Hz of reed pulses
         #endif
 
         sendBleJsonRegister(sensdoc1); // JSN-01
@@ -8778,9 +8768,16 @@ void sendNodeSetting()
     #if defined(ESP32) && !defined(DISABLE_KISS_TCP)
     nsetdoc1["KISS"] = (bKISS ? 1 : 0) | (bKISSTX ? 2 : 0) | (bKISSMETA ? 4 : 0) | (bKISSAUTH ? 8 : 0);
     #endif
+    // BLE-FB-01: true = steady, false = flash; meaningful only while BLED (SN) is true (--board led steady|flash).
+    // Lives in SN1, not SN: SN is at 228 and 252 in the worst case, no room. Before LEDNF, which is dropped first.
+    // Worst case SN1 without LEDNF: 167 + 71 (MHOP..KISS) + 14 = 252, i.e. 8 over: only when VIACALL, WSPWD and TZ
+    // are all within 8 chars of their maximum (39/19/39) does fail-soft drop BLEDS too; the app treats a missing
+    // BLEDS as "mode unknown". Placed after KISS on purpose so no existing key is displaced.
+    if(ledfit.board)
+        nsetdoc1["BLEDS"] = (meshcom_settings.node_sset4 & BOARD_LED_STEADY_BIT) != 0;
     char ledNf[16];   // "BLED,CHGLED" = 11 chars + NUL
     if(ledNotFittedList(ledfit, ledNf, sizeof(ledNf)) > 0)
-        nsetdoc1["LEDNF"] = ledNf;   // LED-10: worst case SN1 167 + 56 (MHOP..KISS) + 22 = 245, only with VIACALL 39 + WSPWD 19 + TZ 39 together; LEDNF is dropped first then
+        nsetdoc1["LEDNF"] = ledNf;   // LED-10: worst case SN1 167 + 71 (MHOP..KISS) + 14 (BLEDS) + 22 = 274, only with VIACALL 39 + WSPWD 19 + TZ 39 together; LEDNF is dropped first then
 
     sendBleJsonRegister(nsetdoc1); // JSN-01
 }

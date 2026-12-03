@@ -330,6 +330,7 @@ bool udpEndRaw_esp32()
 #define WIFI_OFFLINE_MAX_MS  900000  // laengste Zeit ohne got_ip, bevor der 5-min-Pfad den Funk zyklisch neu startet
 
 #include "lwip/dns.h"
+#include "esp32/mc_dns.h"       // lwIP DNS lookup in the tcpip thread
 
 // Interne Treibersymbole (libnet80211.a, esp_wifi_driver.h des Supplicant,
 // nicht in den oeffentlichen Headern): nur fuer die Protokollzeile, welcher
@@ -575,7 +576,7 @@ static void wifiDnsStart(WifiDns *d, const char *host)
   ip_addr_t addr;
   d->t0 = millis();
   err_t err;
-  { WifiStall st("dns"); err = dns_gethostbyname(host, &addr, wifiDnsCb, d); }
+  { WifiStall st("dns"); err = mcDnsGethostbyname(host, &addr, wifiDnsCb, d); }
   if(err == ERR_OK)
   {
     d->result = IPAddress(addr.u_addr.ip4.addr);
@@ -592,13 +593,38 @@ static void wifiDnsStart(WifiDns *d, const char *host)
   }
 }
 
+// The server name is otherwise resolved once per boot; called on
+// the stage-2 heartbeat timeout to pick up a changed address. At most once per
+// 10 min. The cache is dropped first, wifiDnsStart() would return it otherwise.
+static bool s_dnsKeepOld = false;   // set only for the refresh of an unchanged name
+
+void wifiDnsRefreshServer()
+{
+  static bool first = true;
+  static uint32_t last = 0;
+  uint32_t now = millis();
+  if(s_dnsSrv.pending || s_dnsSrv.name[0] == 0)
+    return;
+  if(!first && (uint32_t)(now - last) < 600000UL)
+    return;
+  first = false;
+  last = now;
+  s_dnsSrv.result = IPAddress(0,0,0,0);
+  s_dnsKeepOld = true;
+  wifiDnsStart(&s_dnsSrv, s_dnsSrv.name);
+}
+
 // Aus der Hauptschleife: aufgeloeste Adressen anwenden.
 void wifiDnsPoll()
 {
   if(s_dnsSrv.done && !s_dnsSrv.applied)
   {
     s_dnsSrv.applied = true;
-    node_hostip = s_dnsSrv.result;
+    // a failed re-resolve (result 0) must not discard a working address
+    // (only for that refresh: a failed lookup of a changed name must still zero it)
+    if(!s_dnsKeepOld || (uint32_t)s_dnsSrv.result != 0 || (uint32_t)node_hostip == 0)
+      node_hostip = s_dnsSrv.result;
+    s_dnsKeepOld = false;
     // TM-31 bench hook: after the server selection, so it is not overwritten
     if(bench_srvip != IPAddress(0,0,0,0))
     {

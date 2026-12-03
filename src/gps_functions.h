@@ -46,6 +46,10 @@ String WZ_GPS_GetMaidenhead();  // Maidenhead-Locator (fuer Amateurfunk)
 // evaluation stays in WZ_GPS_Loop() on its own timer.
 void WZ_GPS_Feed();
 
+// CET-RESTAMP-01: UTC ms now from the last GPS time sentence (stamped in WZ_GPS_Feed()), for the {CET}
+// TX restamp. False without a fix or when the sentence is older than 3 s. Read-only.
+bool gpsNowUtcMs(uint64_t *out);
+
 // GPS-03: altitude filter access. --setalt seeds the estimate (x = alt, P = P0).
 void WZ_GPS_AltSeed(float alt);
 bool WZ_GPS_AltConverged();

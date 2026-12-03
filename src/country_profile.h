@@ -31,3 +31,9 @@ struct CountryProfile
 // already stored rather than assigning literals, so it stays with the caller.
 // Unknown codes fall to the EU default and return true, as the switch did.
 bool countryProfile(int iCtry, CountryProfile &out);
+
+// RF-EU-RETIRE-01 (2026-12-02): EU (0) is retired, every request for it runs
+// as EU8 (8). Returns the code a node really uses; all other codes pass
+// through unchanged. Boot has mapped a stored 0 to 8 since 4.34w; this covers
+// --setctry EU and every other path through lora_setcountry().
+int countryCanonical(int iCtry);

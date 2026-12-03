@@ -128,7 +128,8 @@
     A(char, node_ownms, [20], {0})                                                                       \
     A(char, node_name, [20], {0})                                                                        \
     A(char, node_webpwd, [20], {0})                                                                      \
-    /* #1323: public hostname the web guard accepts in Host (--webhost), "" = none. Persisted. */      \
+    /* #1323: was the public hostname for the web guard (--webhost). Unused since WEB-GUARD-OFF-01   \
+     * (2026-12-02); kept so the flash layout and FLASH_STRUCT_VERSION do not change. */           \
     A(char, node_webhost, [64], {0})                                                                     \
     A(char, node_ssid, [33], {0})                                                                        \
     A(char, node_pwd, [64], {0})                                                                         \
