@@ -1912,6 +1912,7 @@ void oledStat()
 #if defined(BOARD_HELTEC_T114)
 #include "t114_gps_page.h"
 #include "t114_pos_list.h"
+#include "t114_beep.h"
 extern bool nrf52LastRxQuality(int16_t *rssi, int8_t *snr);   // nrf52_main.cpp
 #endif
 
@@ -3241,6 +3242,13 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     }
 
     #if defined(BOARD_HELTEC_T114)
+    // beeper (--beep on): a message gives one tone, a DM to this node gives the sender's callsign in Morse code
+    if(strcmp(aprsmsg.msg_destination_call, meshcom_settings.node_call) == 0)
+        t114BeepMorse(aprsmsg.msg_source_call);
+    else if(CheckGroup(aprsmsg.msg_destination_call))
+        t114BeepGroup();
+    else
+        t114BeepMsg();
     t114GpsPageClose();   // draws nothing: the GPS page must be inactive so the next click shows the message
     t114PosPageClose();
     #endif
@@ -3662,6 +3670,7 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
 
     #if defined(BOARD_HELTEC_T114)
     t114PosListStore(aprsmsg, rssi);   // kept for the button list, whatever the display state is
+    t114BeepPos();   // --beep on: one short tone for every received position
     #endif
 
     //printfdeb("bPosDisplay:%i DisplayOffWait:%i bSetDisplay:%i pageHold:%i bDisplayTrack:%i bDisplayIsOff:%i\n", bPosDisplay, DisplayOffWait, bSetDisplay, pageHold, bDisplayTrack, bDisplayIsOff);

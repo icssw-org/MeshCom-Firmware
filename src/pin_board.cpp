@@ -322,6 +322,9 @@ constexpr int kHard[] = {
     // T114 SX1262, hard-wired in lora_t114_init() (src/nrf52/api_functions.cpp, USE_HELTEC_T114), no variant macros:
     // BUSY 17, SCLK 19, DIO1 20, MOSI 22, MISO 23, NSS 24, RESET 25
     , 17, 19, 20, 22, 23, 24, 25
+    // piezo beeper (variants/heltec_t114/configuration.h): driven at every wake-up from deep sleep
+    , 45
+    , 47   // second lead of the piezo
     #endif
 };
 

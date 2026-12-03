@@ -114,6 +114,8 @@ size_t fieldCount();
     /* SENS-04: one-wire DHT type (11 or 22), --dht; persisted, not exported. */                  \
     X("node_dht",       CFG_INT, node_dht_type,   11.0, 22.0, CFG_NOESC)                         \
     X("node_gwrc",      CFG_STR, node_gwrc,       CFG_NORANGE, CFG_NOESC)                        \
+    /* T114 piezo beeper (--beep): persisted, not exported. */                    \
+    X("node_beep",      CFG_BOOL, node_beep,      CFG_NORANGE, CFG_NOESC)                        \
     SETTINGS_PERSIST_ONLY_LIST_PLATFORM(X)
 
 /* Platform-only persisted-but-not-exported fields: the 13 T-Deck device

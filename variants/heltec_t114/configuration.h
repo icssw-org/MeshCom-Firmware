@@ -57,6 +57,11 @@ definitions for RAK4631
 #define PIN_VEXT_CTL      21
 #define VEXT_ENABLE       1
 
+// Piezo beeper (optional): header GPIO45 -> 330 ohm -> piezo -> GPIO47, see docs/t114-beeper.md
+#define PIN_BEEPER        45
+// Second lead of the piezo (instead of GND): driven in antiphase, so the piezo sees +/-3.3 V = twice the swing
+#define PIN_BEEPER2       47
+
 #define PIN_SPI1_MISO         (43)
 #define PIN_SPI1_MOSI         (41)
 #define PIN_SPI1_SCK          (40)
