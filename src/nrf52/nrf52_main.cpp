@@ -2634,12 +2634,29 @@ void nrf52loop()
         {
             //if (tx_is_active == false && is_receiving == false)
             {
+                // The DS18 is read in two steps (loop_onewire_ds18): the first call starts a conversion and
+                // returns false, the next call reads it and returns true. As on the ESP32 (esp32_main.cpp),
+                // reset one_start after a read so the next cycle starts a new conversion, and come back
+                // 1 s after a start (12 bit conversion: 750 ms) instead of 30 s. Without the reset only the
+                // very first conversion ever ran and the temperature never changed again.
+                unsigned long lreduction = 0;
+
                 if(one_found)
-                    loop_onewire_ds18();
+                {
+                    if(loop_onewire_ds18())
+                    {
+                        one_start = 0;
+                    }
+                    else
+                    {
+                        if(one_start > 0)
+                            lreduction = 29000;
+                    }
+                }
 
                 loop_onewire_dht();   // DHT-PROBE-01: probes itself (three tries), then reads only a found DHT
 
-                onewireTimeWait = millis();
+                onewireTimeWait = millis() - lreduction;
 
                 if(wx_shot)
                 {
