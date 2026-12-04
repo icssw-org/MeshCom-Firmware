@@ -199,6 +199,7 @@ static inline bool flashLayoutCompatible(int stored)
 #define ESP32_LORAPRS_E22 59
 #define ESP32_LORAPRS_RA01 60
 #define T_WATCH_S3 61
+#define FAKETEC_V4_HW 62
 
 // Boards mit dem 2.13"-E-Ink-Panel (E0213A367/SSD1680) UND dem gemeinsamen WP-Display-Pfad:
 // Wireless Paper + Vision Master E213. Beide nutzen identisches Layout, fette 9pt-Schrift,
@@ -321,7 +322,7 @@ static inline bool flashLayoutCompatible(int stored)
 #define RING_BYTES_UDP 2048                // Byte-Ring UDP-Ausgang (war 20 x 256)
 #define NBR_FAMILY_CLASSIC                 // MeshCom-5-Topologie: E22_XML zaehlt zur klassischen Familie (64 Zeilen), docs/meshcom5-topologie 4.2
 #elif defined(CONFIG_IDF_TARGET_ESP32S3) || defined(BOARD_RAK4630)
-// ESP32-S3 (320 KB SRAM) and nRF52840 (256 KB RAM) — full buffer sizes
+// ESP32-S3 (320 KB SRAM) and nRF52840 (256 KB RAM) â€” full buffer sizes
 // Store node role (docs/dm-stage3-wave-plan-20260914.md): only boards with
 // the full buffer set host a mailbox. Classic ESP32 (~6.6 kB headroom) is
 // sender/receiver only; nothing of msgstore is compiled there.
@@ -342,7 +343,7 @@ static inline bool flashLayoutCompatible(int stored)
 #define RING_BYTES_UDP 1024                // Byte-Ring UDP-Ausgang (war 10 x 256)
 #define NBR_FAMILY_DEV                     // MeshCom-5-Topologie: Entwickler-Variante, 32 Zeilen
 #else
-// ESP32 original (~160 KB DRAM) — reduced buffer sizes due to RAM constraints
+// ESP32 original (~160 KB DRAM) â€” reduced buffer sizes due to RAM constraints
 // MEM-01 (2026-08-30): 30/25 -> 20/20, same as every other board. MAX_RING
 // feeds five static rings (ringBuffer, both BLE*toPhoneBuff, retry/prio) --
 // at 30 the classic-ESP32 dram0_0_seg had 0.5 kB (T-Beam) / 1.7 kB (E22)

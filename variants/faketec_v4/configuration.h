@@ -7,7 +7,7 @@ definitions for FakeTec v4 (nRF52840 + SX1262 HT-RA62)
 #include <Arduino.h>
 #include <configuration_global.h>
 
-#define MODUL_HARDWARE RAK4631
+#define MODUL_HARDWARE 62
 #define RF_FREQUENCY 433175000
 #define LORA_APRS_FREQUENCY 433775000
 #define TX_POWER_MIN 2

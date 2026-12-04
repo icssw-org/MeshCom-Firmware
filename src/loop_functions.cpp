@@ -650,6 +650,9 @@ U8G2 *u8g2;
     // Wire selbst haengt auf diesen Boards an den Sensoren (I2C_SDA/I2C_SCL).
     U8G2_SSD1306_128X64_NONAME_F_2ND_HW_I2C u8g2_1(U8G2_R0, 21);
     U8G2_SH1106_128X64_NONAME_F_2ND_HW_I2C u8g2_2(U8G2_R0, 21);
+#elif defined(BOARD_FAKETEC_V4)
+    U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2_1(U8G2_R0, U8X8_PIN_NONE, 11, 36);
+    U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2_2(U8G2_R0, U8X8_PIN_NONE, 11, 36);
 #elif defined(BOARD_RAK4630)
     U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2_1(U8G2_R0);  //RESET CLOCK DATA
     U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2_2(U8G2_R0);  //RESET CLOCK DATA
@@ -1027,7 +1030,7 @@ void addBLECommandBack(char text[UDP_TX_BUF_SIZE])
     mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), "response");
     mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), text);
 
-    aprsmsg.msg_app_offline = true; // Rückmeldungen niemals annoucen
+    aprsmsg.msg_app_offline = true; // RÄ‚Ä˝ckmeldungen niemals annoucen
 
     checkVia(aprsmsg);
 
@@ -1197,6 +1200,9 @@ bool bShowHead = false;;
 // see https://github.com/olikraus/u8g2/discussions/2088
 int esp32_isSSD1306(int address)
 {
+    #if defined(BOARD_FAKETEC_V4)
+        return 1; // 0.96 cala SSD1306 dla Faketec v4
+    #endif
     byte buffer[1];
 
     #if defined (BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4)
@@ -1749,7 +1755,7 @@ void sendDisplay1306(bool bClear, bool bTransfer, int x, int y, char *text)
             if(pageLastPointer >= PAGE_MAX)
                 pageLastPointer=0;
 
-            pageLastLineAnz[pageLastPointer] = 0;   // nächsten Ringplatz frei machen
+            pageLastLineAnz[pageLastPointer] = 0;   // nÄ‚Â¤chsten Ringplatz frei machen
         }
     }
 
@@ -2048,7 +2054,7 @@ void sendDisplayWX()
     #if MC_HAS_U8G2   // CHARS-01: u8g2 drawStr takes Latin-1 bytes, the degree sign is 0xB0 (not UTF-8 C2 B0)
     snprintf(msg_text, sizeof(msg_text), "TEMP : %.1f \xB0" "C", meshcom_settings.node_temp);
     #else
-    snprintf(msg_text, sizeof(msg_text), "TEMP : %.1f °C", meshcom_settings.node_temp);
+    snprintf(msg_text, sizeof(msg_text), "TEMP : %.1f Ă‚Â°C", meshcom_settings.node_temp);
     #if defined(BOARD_E290) || defined(WP_DISP)
     // CHARS-01: the WX page draws in a 12pt font (0x20..0x7E, no extended glyphs) -> "degC"
     epaper_status_ascii(msg_text, sizeof(msg_text));
@@ -2133,7 +2139,7 @@ void sendDisplayTime()
 
     #if defined(XPOWERS_CHIP_AXP192) || defined(HAS_EPAPER) || defined(BOARD_TBEAM_1W) || defined(BOARD_T_CONNECT_PRO)
     // [OE3WAS] 2S-Akku nom. 7.4V (LiPo = 5.0 .. 8.4 V)
-    // wenn USB aber kein Akku, dann wird eine Spannung ≈>2V gemessen, durch Fehlströme erzeugt
+    // wenn USB aber kein Akku, dann wird eine Spannung Ă˘â€°Â>2V gemessen, durch FehlstrÄ‚Â¶me erzeugt
     if(global_batt == 0.0)
         snprintf(cbatt, sizeof(cbatt), "   USB");
     #endif
@@ -2221,7 +2227,7 @@ void sendDisplayMainline()
 
     #if defined(XPOWERS_CHIP_AXP192) || defined(HAS_EPAPER) || defined(BOARD_TBEAM_1W) || defined(BOARD_T_CONNECT_PRO)
     // [OE3WAS] 2S-Akku nom. 7.4V (LiPo = 5.0 .. 8.4 V)
-    // wenn USB aber kein Akku, dann wird eine Spannung ≈>2V gemessen, durch Fehlströme erzeugt
+    // wenn USB aber kein Akku, dann wird eine Spannung Ă˘â€°Â>2V gemessen, durch FehlstrÄ‚Â¶me erzeugt
     if(global_batt == 0.0)
         snprintf(cbatt, sizeof(cbatt), "   USB");
     #endif
@@ -2861,7 +2867,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     if(mcStartsWith(aprsmsg.msg_payload, "{CET}") > 0)
     {
         // CET Meldungen nur annehmen wenn nichr GPS, RTC oder Handyverbindung vorhanden ist
-        if(!bRTCON && !posinfo_fix && !bNTPDateTimeValid) // !!!! erst aktivieren wenn PHone regelmässig zeit liefert  && !bPhoneTimeValid)
+        if(!bRTCON && !posinfo_fix && !bNTPDateTimeValid) // !!!! erst aktivieren wenn PHone regelmÄ‚Â¤ssig zeit liefert  && !bPhoneTimeValid)
         {
             uint16_t Year=2000;
             uint16_t Month=1;
@@ -3942,7 +3948,7 @@ PingResult sendPing(char msg_call[10])
     aprsmsg.msg_len = 0;
 
     // MSG ID zusammen setzen
-    // bei Text beginnend mit {ping} und {pong} keine MSB für repeat markieren
+    // bei Text beginnend mit {ping} und {pong} keine MSB fÄ‚Ä˝r repeat markieren
     // [DK5EN] Passt so: diese Meldung wird gar nicht wiederholt (Ring-Status 0xFF beim
     // [DK5EN] Einreihen), die msg_id bleibt unveraendert. Eine Wiederholungs-id bekommt nur eine
     // [DK5EN] eigene PN (Text an Rufzeichen, endet auf {NNN), in updateRetransmissionStatus().
@@ -4072,17 +4078,17 @@ void SendPong(String msg_call, unsigned int msg_id)
 }
 
 // ===========================================================================
-// BP-01 (BACKLOG) / TM-37 — back-pressure to the sender, in Q-codes.
+// BP-01 (BACKLOG) / TM-37 Ă˘â‚¬â€ť back-pressure to the sender, in Q-codes.
 //
 // Until now sendMessage() threw addTxRingEntry()'s return value away: a user
 // could type into a full ring and the message vanished without a word. The
 // state machine lives in src/backpressure.h (Arduino-free, unit-tested in
-// test/test_backpressure); everything below is only the wiring — which
+// test/test_backpressure); everything below is only the wiring Ă˘â‚¬â€ť which
 // transport gets told, and when.
 //
 // Two rules the operator set that shape this code:
 //   * the notice goes back on the transport the message came from and NEVER
-//     over the air — a notice that is radiated adds to the congestion it
+//     over the air Ă˘â‚¬â€ť a notice that is radiated adds to the congestion it
 //     reports, so nothing here ever touches addTxRingEntry()/sendMessage().
 //   * only locally originated user messages are refused. Relay traffic, ACKs
 //     and beacons never pass through sendMessage() and never set an origin,
@@ -4090,7 +4096,7 @@ void SendPong(String msg_call, unsigned int msg_id)
 // ===========================================================================
 
 // Thresholds come from MAX_RING, which differs per board (10 / 20, MEM-01,
-// configuration_global.h) — a hardcoded 16 would warn at 160 % on a T-Beam.
+// configuration_global.h) Ă˘â‚¬â€ť a hardcoded 16 would warn at 160 % on a T-Beam.
 static BackPressure bp_state(MAX_RING);
 
 // WQ-01 (2026-09-05): queue panel on the rxlog web page -- read-only getters
@@ -4210,7 +4216,7 @@ uint32_t bpNextMsgId(void)
  * BP notice to phone app / web GUI, framed under the node's own callsign.
  *
  * Not addBLECommandBack(): that frames with source "response", which is not
- * a valid callsign — McApp files such senders under its spam class (group
+ * a valid callsign Ă˘â‚¬â€ť McApp files such senders under its spam class (group
  * 9999) and the notice never reaches the operator. Command responses keep
  * the "response" framing; only the back-pressure notices travel as
  * <node_call>>*:<text>. The framing itself lives in bp_notice_frame.h,
@@ -4261,7 +4267,7 @@ static void bpDeliver(const char *text, MsgOrigin origin, const char *dst)
             // sender.
             //
             // If the transport dropped off meanwhile, skip rather than queue
-            // it — a notice/nack that arrives with the next connect is
+            // it Ă˘â‚¬â€ť a notice/nack that arrives with the next connect is
             // noise, not information.
             if((origin == ORIGIN_BLE && g_ble_uart_is_connected) ||
                (origin == ORIGIN_WEB && bWEBSERVER))
@@ -4450,10 +4456,10 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
     // Adafruit-Core, nicht per Build-Flag ueberschreibbar). Der Pfad
     // checkSerialCommand() -> sendMessage() -> sendExtern() lief mit
     // Stack-Watermark 0 (auf Hardware gemessen, 2026-08-21) und zerstoerte
-    // Nachbar-RAM — Absturz Sekunden spaeter (SREQ). Grosse Puffer deshalb
+    // Nachbar-RAM Ă˘â‚¬â€ť Absturz Sekunden spaeter (SREQ). Grosse Puffer deshalb
     // in BSS; sendMessage() laeuft auf nRF52 ausschliesslich im Loop-Task
     // (Aufrufer: checkSerialCommand, hasMsgFromPhone-Zweig in nrf52loop,
-    // getExtern — alle Loop-Kontext). Gleiches Muster wie Commit 1951aa7d
+    // getExtern Ă˘â‚¬â€ť alle Loop-Kontext). Gleiches Muster wie Commit 1951aa7d
     // in sendExtern(). Die memset()-Aufrufe direkt darunter initialisieren
     // beide Puffer ohnehin bei jedem Aufruf.
 #if defined(NRF52_SERIES)
@@ -4678,7 +4684,7 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
     // ueber addTxRingEntryOnce() entscheidet dmTextSendOnce() weiter unten.
     const bool bPingMsg = strMsg.startsWith("{ping}");
 
-    // N-22: siehe Kommentar bei msg_text_check oben — auf nRF52 in BSS,
+    // N-22: siehe Kommentar bei msg_text_check oben Ă˘â‚¬â€ť auf nRF52 in BSS,
     // encodeAPRS() beschreibt den Puffer bei jedem Aufruf vollstaendig.
 #if defined(NRF52_SERIES)
     static uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
@@ -4693,13 +4699,13 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
     aprsmsg.msg_len = 0;
 
     // MSG ID zusammen setzen
-    // bei Text beginnend mit {ping} und {pong} keine MSB für repeat markiereb 
+    // bei Text beginnend mit {ping} und {pong} keine MSB fÄ‚Ä˝r repeat markiereb 
     // [DK5EN] Passt so: die msg_id bleibt hier unveraendert. Ob wiederholt wird, entscheidet
     // [DK5EN] erst updateRetransmissionStatus() -- nur eine eigene PN (Text an Rufzeichen, endet auf {NNN)
     // [DK5EN] bekommt eine Wiederholungs-id (src/pn_retry.h), alles andere geht 1:1 wie heute raus.
     aprsmsg.msg_id = ((_GW_ID & 0x3FFFFF) << 10) | (meshcom_settings.node_msgid & 0x3FF);   // MAC-address + 3FF = 1023 max in real only 0-999
 
-    // MSG-ID für repeat Bits frei machen
+    // MSG-ID fÄ‚Ä˝r repeat Bits frei machen
     // NSB start with 00 .. repeater 1 = 01 .. repeater 2 = 10 .. repeater 3 = 11
     //discussion ongoing aprsmsg.msg_id  = aprsmsg.msg_id & 0x3FFFFFFF;
     // [DK5EN] Die Erstsendung bleibt byte-gleich, es muss nichts frei gemacht werden: die Wiederholung k
@@ -4811,7 +4817,7 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
     if(bDisplayRetx && w >= 0)
     {
         unsigned int ring_msg_id = (ringBuffer[w][6]<<24) | (ringBuffer[w][5]<<16) | (ringBuffer[w][4]<<8) | ringBuffer[w][3];
-        printfdeb("einfügen retid:%i status:%02X lng;%02X msg-id: %c-%08X\n", w, ringBuffer[w][1], ringBuffer[w][0], ringBuffer[w][2], ring_msg_id);
+        printfdeb("einfÄ‚Ä˝gen retid:%i status:%02X lng;%02X msg-id: %c-%08X\n", w, ringBuffer[w][1], ringBuffer[w][0], ringBuffer[w][2], ring_msg_id);
     }
 
     if(w < 0)
@@ -4966,7 +4972,7 @@ unsigned int sendInjectedPosition(const char *srcCall, const char *posData)
 
     aprsmsg.msg_len = 0;
 
-    // bei Positionen keine MSB für repeat markiereb 
+    // bei Positionen keine MSB fÄ‚Ä˝r repeat markiereb 
     // [DK5EN] Passt so: diese Meldung wird gar nicht wiederholt (Ring-Status 0xFF beim
     // [DK5EN] Einreihen), die msg_id bleibt unveraendert. Eine Wiederholungs-id bekommt nur eine
     // [DK5EN] eigene PN (Text an Rufzeichen, endet auf {NNN), in updateRetransmissionStatus().
@@ -5300,13 +5306,13 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     strncat(strconcat, cdigital, sizeof(strconcat) - strlen(strconcat) - 1);
     strncat(strconcat, ctele, sizeof(strconcat) - strlen(strconcat) - 1);
 
-    // wenn die concatenation zu lang ist, dann catxt und cname löschen
+    // wenn die concatenation zu lang ist, dann catxt und cname lÄ‚Â¶schen
     if((strlen(strconcat) + strlen(catxt) + strlen(cname)) > 100)
     {
         catxt[0]=0x00;
     }
 
-    // wenn die concatenation zu lang ist, dann catxt und cname löschen
+    // wenn die concatenation zu lang ist, dann catxt und cname lÄ‚Â¶schen
     if((strlen(strconcat) + strlen(catxt) + strlen(cname)) > 100)
     {
         cname[0]=0x00;
@@ -5385,7 +5391,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
         bSendViaAPRS=true;
     }
 
-    if((uint32_t)(millis() - lastHeardTime) >= 15000 && (intervall == POSINFO_INTERVAL || intervall == 0x9999)) // wenn die letzte gehörte LoRa-Nachricht < 5sec dann auch via MeshCom
+    if((uint32_t)(millis() - lastHeardTime) >= 15000 && (intervall == POSINFO_INTERVAL || intervall == 0x9999)) // wenn die letzte gehÄ‚Â¶rte LoRa-Nachricht < 5sec dann auch via MeshCom
     {
         bSendViaMesh = true;
 
@@ -5535,7 +5541,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
                 addBLEOutBuffer(msg_buffer, aprsmsg.msg_len);
             }
 
-            // Sonderfall für langstrecken track - LoRa-Track mit Sonderrufzeichen bringt auch MeshCom-Track via Gateway
+            // Sonderfall fÄ‚Ä˝r langstrecken track - LoRa-Track mit Sonderrufzeichen bringt auch MeshCom-Track via Gateway
             if(bGATEWAY)
             {
                 if(bDisplayInfo)
@@ -5561,7 +5567,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
         aprsmsg.msg_len = 0;
 
         // MSG ID zusammen setzen
-        // bei Postionen keine MSB für repeat markiereb 
+        // bei Postionen keine MSB fÄ‚Ä˝r repeat markiereb 
         // [DK5EN] Passt so: diese Meldung wird gar nicht wiederholt (Ring-Status 0xFF beim
         // [DK5EN] Einreihen), die msg_id bleibt unveraendert. Eine Wiederholungs-id bekommt nur eine
         // [DK5EN] eigene PN (Text an Rufzeichen, endet auf {NNN), in updateRetransmissionStatus().
@@ -5651,7 +5657,7 @@ void sendAPPPosition(double lat, char lat_c, double lon, char lon_c, float temp2
     aprsmsg.msg_len = 0;
 
     // MSG ID zusammen setzen
-    // bei Postionen keine MSB für repeat markiereb 
+    // bei Postionen keine MSB fÄ‚Ä˝r repeat markiereb 
     // [DK5EN] Passt so: diese Meldung wird gar nicht wiederholt (Ring-Status 0xFF beim
     // [DK5EN] Einreihen), die msg_id bleibt unveraendert. Eine Wiederholungs-id bekommt nur eine
     // [DK5EN] eigene PN (Text an Rufzeichen, endet auf {NNN), in updateRetransmissionStatus().
@@ -5708,7 +5714,7 @@ unsigned int SendAckMessage(String dest_call, unsigned int iAckId, const char *s
     // MSG ID zusammen setzen
     aprsmsg.msg_id = ((_GW_ID & 0x3FFFFF) << 10) | (meshcom_settings.node_msgid & 0x3FF);   // MAC-address + 3FF = 1023 max in real only 0-999
 
-    // MSG-ID für repeat Bits frei machen
+    // MSG-ID fÄ‚Ä˝r repeat Bits frei machen
     // NSB start with 00 .. repeater 1 = 01 .. repeater 2 = 10 .. repeater 3 = 11
     // discussion ongoing aprsmsg.msg_id  = aprsmsg.msg_id & 0x3FFFFFFF;
     // [DK5EN] Gilt hier nicht: ein :ackNNN ist keine PN und wird nie wiederholt (Slot direkt
@@ -5815,7 +5821,7 @@ void sendHey()
     aprsmsg.msg_len = 0;
 
     // MSG ID zusammen setzen
-    // bei Hey keine MSB für repeat markiereb 
+    // bei Hey keine MSB fÄ‚Ä˝r repeat markiereb 
     // [DK5EN] Passt so: diese Meldung wird gar nicht wiederholt (Ring-Status 0xFF beim
     // [DK5EN] Einreihen), die msg_id bleibt unveraendert. Eine Wiederholungs-id bekommt nur eine
     // [DK5EN] eigene PN (Text an Rufzeichen, endet auf {NNN), in updateRetransmissionStatus().
@@ -6060,7 +6066,7 @@ void sendTelemetry(int ID)
     aprsmsg.msg_len = 0;
 
     // MSG ID zusammen setzen
-    // bei Text mit msg_destination_call 100001 keine MSB für repeat markiereb 
+    // bei Text mit msg_destination_call 100001 keine MSB fÄ‚Ä˝r repeat markiereb 
     // [DK5EN] Passt so: diese Meldung wird gar nicht wiederholt (Ring-Status 0xFF beim
     // [DK5EN] Einreihen), die msg_id bleibt unveraendert. Eine Wiederholungs-id bekommt nur eine
     // [DK5EN] eigene PN (Text an Rufzeichen, endet auf {NNN), in updateRetransmissionStatus().
@@ -6431,7 +6437,7 @@ unsigned int setSMartBeaconing(double dlat, double dlon)
     }
 
     if(iGPSDEBUG > 0)
-        printfdeb("%s [POSINFO]...dir:%.1lf° dist:%.1lf speed:%.1lf intervall:%.1lf\n", getTimeString().c_str(), posinfo_direction, distance, speed_mps, gps_refresh_intervall);
+        printfdeb("%s [POSINFO]...dir:%.1lfĂ‚Â° dist:%.1lf speed:%.1lf intervall:%.1lf\n", getTimeString().c_str(), posinfo_direction, distance, speed_mps, gps_refresh_intervall);
 
     // Moving Logic & Symbol Switching with Hysteresis
     static unsigned long last_car_speed_ts = 0;
@@ -6542,8 +6548,8 @@ unsigned int setSMartBeaconing(double dlat, double dlon)
             direction_diff=GetHeadingDifference((int)posinfo_last_direction, (int)posinfo_direction);
 
             // Variable turn threshold based on speed (SmartCornering)
-            // Slow: Needs large turn (25°) to trigger (avoid wobble)
-            // Fast: Needs small turn (10°) to trigger (highway curves)
+            // Slow: Needs large turn (25Ă‚Â°) to trigger (avoid wobble)
+            // Fast: Needs small turn (10Ă‚Â°) to trigger (highway curves)
             int turn_threshold = 25; 
             if (speed_mps > 15.0) turn_threshold = 10;      // > 54 km/h
             else if (speed_mps > 5.0) turn_threshold = 15;  // > 18 km/h

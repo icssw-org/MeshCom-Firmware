@@ -156,7 +156,7 @@ void init_ble(void)
 #else
 	ble_dis.setManufacturer("RAKwireless");
 
-	ble_dis.setModel("RAK4631");
+	ble_dis.setModel("FakeTec v4");
 #endif
 
 	snprintf(helper_string, sizeof(helper_string), "%d.%d.%d", g_sw_ver_1, g_sw_ver_2, g_sw_ver_3);
@@ -251,7 +251,7 @@ void connect_callback(uint16_t conn_handle)
 	Bluefruit.setTxPower(4);
 	DEBUG_MSG("BLE", "Connected");
 
-	// BLE link established — app auth not yet done.
+	// BLE link established Ă˘â‚¬â€ť app auth not yet done.
 	// isPhoneReady and config_to_phone_prepare are set only after
 	// successful app-layer PIN authentication via the hello message.
 	isPhoneReady = 0;
@@ -431,7 +431,7 @@ void nrf52BleServiceDisconnect(void)
 
 // CONC-17: settings_rx_callback() runs in the Bluefruit Ada callback task,
 // which can be preempted mid-write by a higher-priority task or, on a tick
-// wake-up, an equal-priority one — a torn image could put a beacon on the air
+// wake-up, an equal-priority one Ă˘â‚¬â€ť a torn image could put a beacon on the air
 // with a spliced callsign or frequency once applied.
 // The callback stages the wire bytes with the seqlock writer in
 // ble_settings_stage.h (counter odd, memcpy, counter even) and wakes the loop

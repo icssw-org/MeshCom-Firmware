@@ -50,7 +50,8 @@ uint32_t lora_t114_init(void)
 	_hwConfig.RADIO_TXEN = -1;			   // LORA ANTENNA TX ENABLE
 	_hwConfig.RADIO_RXEN = 17;			   // LORA ANTENNA RX ENABLE (power for antenna switch)
 	_hwConfig.USE_DIO2_ANT_SWITCH = true;  // LORA DIO2 controls antenna
-	_hwConfig.USE_DIO3_TCXO = true;		   // LORA DIO3 controls oscillator voltage
+	_hwConfig.USE_DIO3_TCXO = true;
+	_hwConfig.TCXO_CTRL_VOLTAGE = TCXO_CTRL_1_8V;		   // LORA DIO3 controls oscillator voltage
 	_hwConfig.USE_DIO3_ANT_SWITCH = false; // LORA DIO3 controls antenna
 	_hwConfig.USE_RXEN_ANT_PWR = true;	   // RXEN is used as power for antenna switch
 	_hwConfig.USE_LDO = false;			   // LORA usage of LDO or DCDC power regulator (defaults to DCDC)
@@ -108,7 +109,8 @@ uint32_t lora_t_echo_init(void)
 	_hwConfig.RADIO_TXEN = -1;			   // LORA ANTENNA TX ENABLE
 	_hwConfig.RADIO_RXEN = 17;			   // LORA ANTENNA RX ENABLE (power for antenna switch)
 	_hwConfig.USE_DIO2_ANT_SWITCH = true;  // LORA DIO2 controls antenna
-	_hwConfig.USE_DIO3_TCXO = true;		   // LORA DIO3 controls oscillator voltage
+	_hwConfig.USE_DIO3_TCXO = true;
+	_hwConfig.TCXO_CTRL_VOLTAGE = TCXO_CTRL_1_8V;		   // LORA DIO3 controls oscillator voltage
 	_hwConfig.USE_DIO3_ANT_SWITCH = false; // LORA DIO3 controls antenna
 	_hwConfig.USE_RXEN_ANT_PWR = true;	   // RXEN is used as power for antenna switch
 	_hwConfig.USE_LDO = false;			   // LORA usage of LDO or DCDC power regulator (defaults to DCDC)
@@ -169,6 +171,7 @@ _hwConfig.RADIO_TXEN = -1;
 _hwConfig.RADIO_RXEN = 17;
 _hwConfig.USE_DIO2_ANT_SWITCH = true;
 _hwConfig.USE_DIO3_TCXO = true;
+	_hwConfig.TCXO_CTRL_VOLTAGE = TCXO_CTRL_1_8V;
 _hwConfig.USE_DIO3_ANT_SWITCH = false;
 _hwConfig.USE_RXEN_ANT_PWR = true;
 _hwConfig.USE_LDO = false;
@@ -221,7 +224,8 @@ uint32_t lora_rak4630_meshcom_init(void)
 	_hwConfig.RADIO_TXEN = -1;			   // LORA ANTENNA TX ENABLE
 	_hwConfig.RADIO_RXEN = 37;			   // LORA ANTENNA RX ENABLE (power for antenna switch)
 	_hwConfig.USE_DIO2_ANT_SWITCH = true;  // LORA DIO2 controls antenna
-	_hwConfig.USE_DIO3_TCXO = true;		   // LORA DIO3 controls oscillator voltage
+	_hwConfig.USE_DIO3_TCXO = true;
+	_hwConfig.TCXO_CTRL_VOLTAGE = TCXO_CTRL_1_8V;		   // LORA DIO3 controls oscillator voltage
 	_hwConfig.USE_DIO3_ANT_SWITCH = false; // LORA DIO3 controls antenna
 	_hwConfig.USE_RXEN_ANT_PWR = true;	   // RXEN is used as power for antenna switch
 	_hwConfig.USE_LDO = false;			   // LORA usage of LDO or DCDC power regulator (defaults to DCDC)
@@ -366,6 +370,9 @@ void api_wake_loop(uint16_t reason)
 uint32_t api_init_lora(void)
 {
 #ifdef NRF52_SERIES
+#if defined(BOARD_FAKETEC_V4)
+	return lora_faketec_v4_init();
+#endif
 #ifdef _VARIANT_ISP4520_
 	return lora_isp4520_init(SX1262);
 #else

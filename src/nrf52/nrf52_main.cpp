@@ -87,7 +87,7 @@ uint32_t nrf52_getFreeHeap(void)
     return (uint32_t)(dbgHeapTotal() - dbgHeapUsed());
 }
 
-// Largest contiguous free block â€” binary search probe (fragmentation indicator)
+// Largest contiguous free block Ă˘â‚¬â€ť binary search probe (fragmentation indicator)
 uint32_t nrf52_getMaxFreeBlock(void)
 {
     uint32_t lo = 0, hi = nrf52_getFreeHeap();
@@ -174,7 +174,7 @@ void sendHeartbeat();
 #include <SparkFun_u-blox_GNSS_Arduino_Library.h>
 SFE_UBLOX_GNSS myGPS;
 
-// UBLOX Modul auf Factory-Set zurĂĽck setzen
+// UBLOX Modul auf Factory-Set zurÄ‚Ä˝ck setzen
 // derzeit nur im esp32_gps realisiert
 // nrf52 fehlt diese Funktion noch
 // Diese Variablen werden durch das Command --gps reset gesetzt und solten im GPS Modul abgehandelt werden
@@ -1089,6 +1089,7 @@ void nrf52setup()
 
     // I2C init
     #if not defined(USE_HELTEC_T114)
+        Wire.setPins(PIN_WIRE_SDA, PIN_WIRE_SCL);
         Wire.begin();
     #endif
 
@@ -1160,10 +1161,10 @@ void nrf52setup()
     Serial.println("[INIT]...CLIENT STARTED");
 
     // Reset-Ursache loggen (POWER->RESETREAS, vom Core beim Start gesichert):
-    // 0x1 Reset-Pin, 0x2 Watchdog, 0x4 Soft-Reset (SREQ â€” auch der Weg, den
+    // 0x1 Reset-Pin, 0x2 Watchdog, 0x4 Soft-Reset (SREQ Ă˘â‚¬â€ť auch der Weg, den
     // der SoftDevice-Fault-Handler nach einem App-Absturz nimmt), 0x8 Lockup.
     // Unterscheidet nach einem unerwarteten Reboot sofort Absturz von
-    // Spannungsproblem â€” haette die N-22-Diagnose erheblich verkuerzt.
+    // Spannungsproblem Ă˘â‚¬â€ť haette die N-22-Diagnose erheblich verkuerzt.
     {
         extern uint32_t readResetReason(void);
         Serial.printf("[BOOT] RESETREAS=0x%08lX\n", (unsigned long)readResetReason());
@@ -1806,7 +1807,7 @@ void nrf52loop()
                 {
                     if(_cad_dc && bLORADEBUG)
                         Serial.printf("[MC-DBG] CAD_FALSE_POSITIVE\n");
-                    // Channel free â€” transmit
+                    // Channel free Ă˘â‚¬â€ť transmit
                     //
                     // Marker-Paritaet mit dem ESP32 (esp32_main.cpp:2688 und 2709):
                     // CAD_FREE meldet den freien Kanal VOR doTX(), TX_START den
@@ -1837,7 +1838,7 @@ void nrf52loop()
                     }
                     else
                     {
-                        // doTX() returned false (no ready slot) â€” restore RX
+                        // doTX() returned false (no ready slot) Ă˘â‚¬â€ť restore RX
                         // to prevent CAD spin loop where radio stays in standby
                         if(bLORADEBUG)
                             Serial.printf("[MC-DBG] CAD_FREE_NO_TX restoring RX\n");
@@ -1849,7 +1850,7 @@ void nrf52loop()
                 }
                 else if(!_cad_dc)
                 {
-                    // First scan busy â€” double-check
+                    // First scan busy Ă˘â‚¬â€ť double-check
                     if(bLORADEBUG)
                         Serial.printf("[MC-DBG] CAD_BUSY_1 attempt=%d, double-check...\n", cad_attempt);
 
@@ -1867,7 +1868,7 @@ void nrf52loop()
                 }
                 else
                 {
-                    // Double-check confirmed busy â€” backoff
+                    // Double-check confirmed busy Ă˘â‚¬â€ť backoff
                     cad_attempt++;
                     csma_timeout = csma_compute_timeout_nofloor(cad_attempt); // CAD_BUSY: no age floor
 
@@ -1902,7 +1903,7 @@ void nrf52loop()
         }
         else
         {
-            // Nothing to send â€” restart timeout cycle (radio watchdog).
+            // Nothing to send Ă˘â‚¬â€ť restart timeout cycle (radio watchdog).
             // Matches ESP32 esp32_main.cpp behaviour: periodic Radio.Rx()
             // prevents silent SX1262 stall when queue is empty.
             iReceiveTimeOutTime = millis();
@@ -2175,7 +2176,7 @@ void nrf52loop()
                 }
                 else if (!conffin_sent)
                 {
-                    // both queues empty â€” send config finish once
+                    // both queues empty Ă˘â‚¬â€ť send config finish once
                     commandAction((char*)"--conffin", isPhoneReady, true);
                     conffin_sent = true;
                 }
@@ -2825,8 +2826,8 @@ void nrf52loop()
             {
                 PingResult pingResult = sendPing(meshcom_settings.node_pingcall);
 
-                // Fehlschlag auĂźerhalb von bDisplayInfo sichtbar machen, sonst verstummt
-                // der Knoten fĂĽr jeden, der mit Info aus lĂ¤uft, ohne jede Meldung.
+                // Fehlschlag auÄ‚Ĺşerhalb von bDisplayInfo sichtbar machen, sonst verstummt
+                // der Knoten fÄ‚Ä˝r jeden, der mit Info aus lÄ‚Â¤uft, ohne jede Meldung.
                 // PING_INVALID_TARGET logs its own notice in sendPing().
                 if(pingResult != PING_QUEUED && pingResult != PING_INVALID_TARGET)
                     printfdeb("[PING]...FAILED Ping to %s\n", meshcom_settings.node_pingcall);
@@ -2900,11 +2901,11 @@ void getPRESSURE(void)
         Serial.println("");
     }
     
-    //double home_alt=meshcom_settings.node_alt;    // HĂ¶he des Standorts
+    //double home_alt=meshcom_settings.node_alt;    // HÄ‚Â¶he des Standorts
     //double temperature_gradient = 0.0065;           // Standard-Temperaturgradient
     //double temperatureK = temp.temperature + 273.15;     // Temperatur in Kelvin
     
-    // barometrische HĂ¶henformel
+    // barometrische HÄ‚Â¶henformel
     //meshcom_settings.node_press = pressure.pressure * pow((temperatureK / (temperatureK + home_alt * temperature_gradient)) , -5.255);
     if(bLPS33)
     {
@@ -2952,7 +2953,7 @@ void sendUBXCommand(String cmd)
   #else
   Serial1.println(cmd);
   #endif
-  delay(100); // Kurze Pause fĂĽr das Modul
+  delay(100); // Kurze Pause fÄ‚Ä˝r das Modul
 }
 
 uint32_t startTimeout;
@@ -2967,7 +2968,7 @@ void WaitPause() {
   #endif
   if(iGPSDEBUG >= 2)
     Serial.printf("[GPS ]...wait");
-  startTimeout = millis() + 50;  // fĂĽr Serial Sync Zeichenblock lesen und Pause von 50ms abwarten
+  startTimeout = millis() + 50;  // fÄ‚Ä˝r Serial Sync Zeichenblock lesen und Pause von 50ms abwarten
   while ((int32_t)(millis() - startTimeout) < 0) {
     #if defined(USE_HELTEC_T114) or defined(BOARD_T_ECHO)
     if (Serial1.available()) {
@@ -3000,7 +3001,7 @@ uint8_t ubx_cfg_gnss [] = {// GPS + GALILEO + GLONASS wo / SBAS
 0x06,0x00,0x10,0x00,0x01,0x00,0x01,0x01,
 0xF5,0x8A};
 
-void sendUBX_MON_VER() {  // BinĂ¤res Paket senden
+void sendUBX_MON_VER() {  // BinÄ‚Â¤res Paket senden
   
   if(iGPSDEBUG >= 2)
     Serial.println("[GPS ]...Sende UBX_MON_VER");
@@ -3010,10 +3011,10 @@ void sendUBX_MON_VER() {  // BinĂ¤res Paket senden
     Serial1.write(UBX_MON_VER_RAK[i]);
   }
 
-  delay(100); // Kurze Pause fĂĽr das Modul
+  delay(100); // Kurze Pause fÄ‚Ä˝r das Modul
 }
 
-void sendUBX_SET_GNSS() {  // BinĂ¤res Paket senden
+void sendUBX_SET_GNSS() {  // BinÄ‚Â¤res Paket senden
   
   if(iGPSDEBUG >= 2)
     Serial.println("[GPS ]...Sende UBX_SET_GNSS");
@@ -3023,7 +3024,7 @@ void sendUBX_SET_GNSS() {  // BinĂ¤res Paket senden
     Serial1.write(ubx_cfg_gnss[i]);
   }
 
-  delay(100); // Kurze Pause fĂĽr das Modul
+  delay(100); // Kurze Pause fÄ‚Ä˝r das Modul
 }
 
 String readUBXbin() {
@@ -3038,7 +3039,7 @@ String readUBXbin() {
       int c = Serial1.read();
     #endif
 
-      if ((ver.length() > 500) || (c == 0x0D)) { break; }  //TODO: mehr Zeichen fĂĽr ganzen Versions-String
+      if ((ver.length() > 500) || (c == 0x0D)) { break; }  //TODO: mehr Zeichen fÄ‚Ä˝r ganzen Versions-String
       if (c == 0xB5) { c = 0x75; }
       if ((c < 0x20) || (c > 0x7E)) { c = 0x2E; }
       ver = ver + char(c);
@@ -3060,7 +3061,7 @@ void SetupUBLOX()
   sendUBXCommand("$PUBX,40,GGA,0,1,0,0,0,0*5B");
   sendUBXCommand("$PUBX,40,RMC,0,1,0,0,0,0*47");
 
-  WaitPause(); // Pause zwischen BlĂ¶cken erreicht
+  WaitPause(); // Pause zwischen BlÄ‚Â¶cken erreicht
 
   sendUBX_SET_GNSS();
 
