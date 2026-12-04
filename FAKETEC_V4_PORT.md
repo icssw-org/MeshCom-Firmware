@@ -1,12 +1,12 @@
 # TECHNICAL PORT SPECIFICATION & INTEGRATION REPORT
-## Target Board: FakeTec v4 (Nordic nRF52840 + Semtech SX1262 HT-RA62) for MeshCom 4.x
+## Target Board: FakeTec v4 (Nordic nRF52840 + Semtech SX1262 HT-RA62) - Official HW ID 62
 
 ---
 
-### 1. Introduction & Scope
+### 1. Overview & Scope
 This document consolidates the complete development efforts for integrating native hardware support for the **FakeTec v4** board (Pro Micro nRF52840 / Nice!Nano footprint + Heltec HT-RA62 LoRa module + 0.96" SSD1306 OLED + GPS) into the MeshCom codebase. 
 
-It unifies the **low-level hardware enablement layer** (solving power gating, clock sources, NFC pin unmasking, SPI routing, and TCXO voltages) with the **upstream refactoring introduced by the fork maintainer** (preprocessor encapsulation, regional PL frequencies, and companion app integration).
+It unifies the **low-level hardware enablement layer** (solving power gating, clock sources, NFC pin unmasking, SPI routing, and TCXO voltages) with the **upstream refactoring and official Hardware ID 62 allocation** (approved by OE1KFR).
 
 The port has been fully verified on physical hardware over the air: successful two-way APRS frame exchange, multi-hop mesh digipeating, stable BLE mobile companion connection, and U8g2 OLED page cycling.
 
@@ -43,8 +43,7 @@ The port has been fully verified on physical hardware over the air: successful t
      _hwConfig.USE_DIO3_TCXO = true;
      _hwConfig.TCXO_CTRL_VOLTAGE = TCXO_CTRL_1_8V;
      ```
-     The default 1.6V RAK configuration resulted in reference frequency drift on Heltec modules.
-   * **RF Switch (DIO2 & RXEN):** Internal RF switching is driven automatically by `DIO2` (`USE_DIO2_ANT_SWITCH = true`). In addition, pin `P0.17` (`RADIO_RXEN = 17`, `USE_RXEN_ANT_PWR = true`) must be asserted `HIGH` to power the front-end LNA path during reception.
+   * **RF Switch (DIO2 & RXEN):** Internal RF switching is driven automatically by `DIO2` (`USE_DIO2_ANT_SWITCH = true`). In addition, pin `P0.17` (`RADIO_RXEN = 17`, `USE_RXEN_ANT_PWR = true`) is asserted `HIGH` exclusively for the FakeTec target.
 5. **Dedicated SPI Instance (`SPI_LORA` on `SPIM2`):**
    * Configured dedicated hardware SPI to avoid bus contention:
      ```cpp
@@ -56,10 +55,7 @@ The port has been fully verified on physical hardware over the air: successful t
      Wire.setPins(PIN_WIRE_SDA, PIN_WIRE_SCL); // SDA: 36 (P1.04), SCL: 11 (P0.11)
      Wire.begin();
      ```
-   * Enforced type `1` in `esp32_isSSD1306()` to support write-only panels, passing SCL/SDA directly into the U8g2 constructor:
-     ```cpp
-     U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2_1(U8G2_R0, U8X8_PIN_NONE, 11, 36);
-     ```
+   * Enforced type `1` in `esp32_isSSD1306()` under `#if defined(BOARD_FAKETEC_V4)` to support write-only panels, passing SCL/SDA directly into the U8g2 constructor.
 7. **Peripherals (GPS & Battery):**
    * Enabled the GPS P-MOSFET gate on `P0.24`.
    * Configured battery voltage monitoring on analog input `P0.31` (AIN7).
@@ -90,30 +86,21 @@ The port has been fully verified on physical hardware over the air: successful t
 
 ---
 
-### 3. Part II: Upstream Refactoring & Fork Integration (Maintainer Additions)
-
-To merge the FakeTec port cleanly without introducing regressions, the fork maintainer implemented the following refinements:
+### 3. Part II: Upstream Integration & Official HW ID 62 Allocation
 
 1. **Preprocessor Isolation (Zero-Regression Policy):**
-   * All shared-code changes are strictly enclosed within **`#if defined(BOARD_FAKETEC_V4)`**.
-   * Preserved original configurations for other targets: RAK4631, Heltec T114, and LilyGO T-Echo maintain their distinct TCXO voltages and pin configs without global side-effects.
-2. **Display & Font Stack Integrity:**
-   * Retained standard T-Deck font configurations (`lv_conf`).
-   * The neighbor hardware table (`nbrHwNames`) preserves standard `"RAK4631"` entries for remote nodes, while FakeTec identifies locally via BLE DIS as **`"RAK4631 FakeTec"`**.
-3. **Protocol & Server Compatibility (HWID):**
-   * Preserved on-air hardware identifier as **`HWID = 9`**, ensuring uninterrupted interoperability with central MeshCom servers, HAMNET gateways, and APRS routers.
-4. **Polish Regional RF Defaults:**
-   * Configured regional frequencies:
-     * **MeshCom PL Frequency:** `433.175 MHz`
-     * **LoRa APRS PL Frequency:** `434.855 MHz`
-5. **New Companion App Integration:**
-   * **FakeTec v4** has been added as a supported target in the new companion mobile application, enabling direct target selection and seamless OTA updates.
+   * All shared-code modifications are strictly encapsulated within `#if defined(BOARD_FAKETEC_V4)`.
+   * RAK4631, Heltec T114, and LilyGO T-Echo remain fully isolated and execute their original initialization paths.
+2. **Official Hardware ID 62 Allocation:**
+   * Allocated official **`MODUL_HARDWARE 62`** (registered in `nbr_views.cpp` as `"FAKETEC_V4"`), ensuring flawless interoperability with central MeshCom servers and HAMNET gateways.
+3. **Companion App & Updater Target:**
+   * Added to the companion application target list, allowing seamless management and OTA updates.
 
 ---
 
 ### 4. Part III: Field Verification Results
-* **Binary Footprint:** Flash: **84.3%** (706 kB / 815 kB), RAM: **39.5%** (98 kB / 248 kB).
-* **Boot & Power:** Flashing via `.uf2` executes a one-time UICR reboot and comes up permanently stable.
-* **RF Link Performance:** Reliable 22 dBm transmission; clean two-way communication established with a rooftop gateway (`SP6TSE-1`, 300 m away) with **`RSSI: -63 dBm, SNR: 5 dB`**; zero CAD lockups (`CAD_FREE`).
-* **Mesh Routing:** Confirmed automated digipeating (`RELAY_QUEUED`), MHeard list population, and end-to-end multi-hop Direct Messaging (DM received from remote station `SQ5FNF-1`).
-* **UI & Connectivity:** 0.96" OLED operates smoothly with page scrolling via UBTN (`P1.00`), and BLE link with the mobile app runs without handshake timeouts.
+* **Binary Footprint:** Flash: **84.3%** (706,680 B / 815,104 B), RAM: **39.5%** (98,464 B / 248,832 B).
+* **Boot & Power:** Stable boot via UF2; automatic one-time UICR reboot verified.
+* **RF Link Performance:** Reliable 22 dBm transmission; clean two-way communication established with a rooftop gateway (`SP6TSE-1`, 300 m distance) with **`RSSI: -63 dBm, SNR: 5 dB`**; zero CAD lockups (`CAD_FREE`).
+* **Mesh Routing:** Automated digipeating (`RELAY_QUEUED`), MHeard list registration, and multi-hop Direct Messaging verified.
+* **UI & Connectivity:** 0.96" SSD1306 OLED page cycling and BLE mobile app link operate without dropouts.
