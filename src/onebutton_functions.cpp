@@ -22,6 +22,7 @@
 #include "t114_gps_page.h"
 #include "t114_pos_list.h"
 #include "t114_dm_list.h"
+#include "t114_wx_page.h"
 #endif
 
 #if defined(BOARD_T_ECHO)
@@ -81,6 +82,12 @@ void singleClick()
       if(t114DmPageActive())
       {
           t114DmPageRedraw();    // the click only wakes the display
+          return;
+      }
+
+      if(t114WxPageActive())
+      {
+          t114WxPageRedraw();    // the click only wakes the display
           return;
       }
   }
@@ -153,14 +160,33 @@ void singleClick()
         return;
       }
 
+      if(t114WxPageActive())
+      {
+        // click on the weather page: back to the status page
+        t114WxPageClose();
+        t114StatusAt = 0;
+        pageHold = 0;
+        pagePointer = pageLastPointer - 1;
+        if(pagePointer < 0)
+          pagePointer = PAGE_MAX - 1;
+        sendDisplayHead(true);
+        return;
+      }
+
       if(t114PosPageActive())
       {
-        // click on the position list: next sender; after the last one leave it, back to the status page
+        // click on the position list: next sender; after the last one the weather page if a sensor
+        // delivers values, else back to the status page
         if(t114PosPageNext())
           return;
 
         t114PosPageClose();
         t114StatusAt = 0;
+        if(t114WxAvailable())
+        {
+          t114WxPageOpen();
+          return;
+        }
         pageHold = 0;
         pagePointer = pageLastPointer - 1;
         if(pagePointer < 0)
@@ -171,12 +197,17 @@ void singleClick()
 
       if(t114GpsPageActive())
       {
-        // click on the GPS page: the heard positions if there are any, else back to the status page
+        // click on the GPS page: the heard positions if there are any, else the weather page, else the status page
         t114GpsPageClose();
         t114StatusAt = 0;
         if(t114PosListCount() > 0)
         {
           t114PosPageOpen();
+          return;
+        }
+        if(t114WxAvailable())
+        {
+          t114WxPageOpen();
           return;
         }
         pageHold = 0;
@@ -384,6 +415,7 @@ void tripleClick()
   t114GpsPageClose();                    // the track page replaces the GPS page
   t114PosPageClose();
   t114DmPageClose();
+  t114WxPageClose();
   pageHold = 0;
   #endif
 

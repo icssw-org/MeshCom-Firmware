@@ -1913,6 +1913,7 @@ void oledStat()
 #include "t114_gps_page.h"
 #include "t114_pos_list.h"
 #include "t114_dm_list.h"
+#include "t114_wx_page.h"
 #include "t114_beep.h"
 extern bool nrf52LastRxQuality(int16_t *rssi, int8_t *snr);   // nrf52_main.cpp
 #endif
@@ -2317,6 +2318,19 @@ void sendDisplayTime()
             return;
         }
         t114DmPageClose();
+        sendDisplayHead(true);
+        return;
+    }
+
+    // weather page: header stays, the values are redrawn when one of them changed
+    if(t114WxPageActive())
+    {
+        if(pageHold > 0)
+        {
+            t114WxPageUpdate();
+            return;
+        }
+        t114WxPageClose();
         sendDisplayHead(true);
         return;
     }
@@ -3282,6 +3296,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     t114GpsPageClose();   // draws nothing: the GPS page must be inactive so the next click shows the message
     t114PosPageClose();
     t114DmPageClose();
+    t114WxPageClose();
     #endif
 
     #if defined(WP_DISP)
