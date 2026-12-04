@@ -81,7 +81,7 @@
 #define LORA_DIO1 45
 #define LORA_DIO2 32 //?
 #define LORA_CS 9
-#define LED 2 // ?
+//#define LED 2 // ? KBC Fehler GPIO 2 ist Trackball-Button
 
 // trackball
 #define TDECK_BOOT_PIN      0
