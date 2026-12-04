@@ -146,7 +146,7 @@
     M(float, node_specstep, 0.025)                                                                       \
     M(int, node_specsamples, 2048)                                                                       \
     M(float, node_analog_batt_faktor, 0.0) /* persisted on ESP32 only */                                 \
-    M(int, node_wifi_power, 60)                                                                          \
+    M(int, node_wifi_power, 15)                                                                          \
     A(char, node_lora_call, [10], {0x00})                                                                \
     M(float, node_analog_alpha, 0.0)                                                                     \
     M(float, node_analog_slope, MC_PLATFORM_DEFAULT(1.0, 0.0))                                           \

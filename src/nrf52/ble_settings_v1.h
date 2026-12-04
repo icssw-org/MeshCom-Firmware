@@ -191,7 +191,7 @@ struct s_ble_settings_v1
 
 	int node_parm_time = 15;
 
-	int node_wifi_power = 60;
+	int node_wifi_power = 15;
 	char node_lora_call[10] = {0x00};
 
 	float node_analog_alpha = 0.0;

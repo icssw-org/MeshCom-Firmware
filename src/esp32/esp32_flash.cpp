@@ -250,6 +250,10 @@ bool sanitize_loaded_settings(void)
     if(sanitize_dht_type(meshcom_settings.node_dht_type, sanitize_log))
         fixed++;
 
+    // #1353: node_wifi_power is dBm 2..20; the old default 60 (0.25 dBm units) becomes 15
+    if(sanitize_wifi_power(meshcom_settings.node_wifi_power, sanitize_log))
+        fixed++;
+
     // Ping target must be a plain callsign (no group, special target, own call)
     if(sanitize_ping_target(meshcom_settings.node_pingcall, sizeof(meshcom_settings.node_pingcall), meshcom_settings.node_call, sanitize_log))
         fixed++;
