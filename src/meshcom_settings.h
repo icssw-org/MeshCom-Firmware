@@ -102,6 +102,7 @@
     A(char, node_atxt, [40], {0})                                                                        \
     M(int, node_sset2, 0x0000)                                                                           \
     M(int, node_owgpio, MC_PLATFORM_DEFAULT(36, 16))                                                     \
+    M(int, node_dht_type, 11) /* SENS-04: one-wire DHT type, 11 (DHT11) or 22 (DHT22), --dht */          \
     M(float, node_temp2, 0)                                                                              \
     M(float, node_utcoff, MC_PLATFORM_DEFAULT(2, 0))                                                     \
     M(float, node_gas_res, 0) /* BME680 */                                                               \
@@ -127,6 +128,9 @@
     A(char, node_ownms, [20], {0})                                                                       \
     A(char, node_name, [20], {0})                                                                        \
     A(char, node_webpwd, [20], {0})                                                                      \
+    /* #1323: was the public hostname for the web guard (--webhost). Unused since WEB-GUARD-OFF-01   \
+     * (2026-12-02); kept so the flash layout and FLASH_STRUCT_VERSION do not change. */           \
+    A(char, node_webhost, [64], {0})                                                                     \
     A(char, node_ssid, [33], {0})                                                                        \
     A(char, node_pwd, [64], {0})                                                                         \
     M(int, node_analog_pin, 99)                                                                          \
@@ -172,6 +176,7 @@
     A(char, node_pingcall, [10], {0})                                                                    \
     M(int, node_pingmax, 0)                                                                              \
     M(int, node_ethmtu, 1280) /* user MTU 1280..1500, default 1280, --mtu (alias --ethmtu), issues #1183/#1190 */          \
+    M(bool, node_beep, false) /* T114 piezo beeper on/off, --beep */                              \
     /* ---- runtime state, never persisted ("nicht im Flash" in the old headers) ---- */                 \
     M(int, node_press_alt, 0)                                                                            \
     M(float, node_press_asl, 0)                                                                          \
@@ -208,6 +213,12 @@
     M(int, node_autoupd, MC_PLATFORM_DEFAULT(1, 0))                                                      \
     /* AU-03 (#1187): update channel, 0 prod (icssw-org) / 1 dev (DK5EN); default 0. Persisted. */           \
     M(int, node_updchan, 0)                                                                              \
+    /* AU schedule (src/fw_schedule.h): days after the release 0..7 (default 3), weekday 0 none / 1 Mon .. 7 Sun */ \
+    /* (replaces the delay), install time as minute of day 0..1439 (default 03:00). Persisted. A key missing from */ \
+    /* stored data keeps these defaults. ESP32 acts on them; nRF52 only carries them. Nothing installs by itself. */ \
+    M(int, node_audelay, 3)                                                                              \
+    M(int, node_auday, 0)                                                                                \
+    M(int, node_autime, 180)                                                                             \
     /* gateway registration state (src/gw_reg_runtime.cpp): flag + callsign at entry. Persisted, not exported. */ \
     M(int, node_gwrf, 0)                                                                                 \
     A(char, node_gwrc, [10], {0})
@@ -222,6 +233,16 @@
         M(int, node_wx_flags, 0)                                                                     \
         M(int, node_wind_pin, 0)                                                                     \
         M(float, node_wind_cal, 2.4f)                                                                \
+        /* MCFW-WX1: APRS-IS weather over Wi-Fi: on/off, interval in min (5..1440), WX call (empty = node_call), */ \
+        /* IS server/port and IS passcode (never printed or exported). Persisted, not exported. */      \
+        M(int, node_aprswx, 0)                                                                       \
+        M(int, node_aprswxint, 10)                                                                   \
+        A(char, node_aprswxcall, [10], {0})                                                          \
+        A(char, node_aprsisserver, [40], "euro.aprs2.net")                                           \
+        M(int, node_aprsisport, 14580)                                                               \
+        A(char, node_aprsispass, [16], {0})                                                          \
+        /* GPIO-01 Part B: master switch of --gpio (0 = off, default); levels are never persisted */ \
+        M(int, node_gpioctl, 0)                                                                      \
         /* runtime: the NTP host in use, recopied from node_ownntp on every connect */              \
         A(char, node_ntp, [40], {0})
 #else
@@ -252,7 +273,13 @@
         /* TD-23 backlight: day and night level 1..16 (SYM+B), auto day/night switch */             \
         M(int, node_bl_day, 16)                                                                      \
         M(int, node_bl_night, 4)                                                                     \
-        M(bool, node_bl_auto, false)
+        M(bool, node_bl_auto, false)                                                                 \
+        /* TD-THEME-01: 0 auto, 1 dark, 2 light (--theme). Shared block incl. T-Deck Pro (harmless there) */ \
+        M(uint8_t, node_tdeck_theme, 0)                                                              \
+        /* 0 S (12 px), 1 M (14 px), 2 L (16 px) chat body text (--chatfont) */                      \
+        M(uint8_t, node_tdeck_chatfont, 0)                                                           \
+        /* Display mode night: with node_bl_auto off, 1 = fixed night level (0 = day level) */      \
+        M(uint8_t, node_bl_fnight, 0)
 #else
     #define MESHCOM_SETTINGS_MEMBERS_TDECK(M, A)
 #endif

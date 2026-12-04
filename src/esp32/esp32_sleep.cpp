@@ -4,17 +4,21 @@
 
 #include <Arduino.h>
 #include <esp_sleep.h>
+#include <esp_task_wdt.h>
 #include <driver/gpio.h>
+#include <driver/rtc_io.h>
 #if !ARDUINO_USB_CDC_ON_BOOT
 #include <driver/uart.h>
 #endif
 
 #include "configuration.h"
+#include "gps_functions.h"   // GPSV4-01: WZ_GPS_Deactivate() before deep sleep
 #include "printfdeb_functions.h"
 #include "lora_functions.h"
 #include "esp32_pmu.h"
 #include "batt_functions.h"
 #include "loop_functions_extern.h"   // remoteLedForceOff()
+#include "sleep_wake_pull.h"   // #1341: wake pin pull-up also with --button off
 #include "loop_breadcrumb.h"   // INS-05: loopCrumbClear() right before the sleep
 
 // Runtime wake-button GPIO (loop_functions.cpp:186). Seeded from the
@@ -70,7 +74,10 @@ void esp32WaitButtonRelease()
 
     uint32_t t0 = millis();
     while (digitalRead(iButtonPin) == LOW && millis() - t0 < 10000)
+    {
+        esp_task_wdt_reset();   // up to 10 s held (T-Beam 3 s press): keep the loop-task WDT fed
         delay(10);
+    }
     delay(100);   // contact bounce after release
 }
 
@@ -155,7 +162,16 @@ void esp32EnterDeepSleep()
     // have called this function") so it is harmless to call unconditionally
     // on the boards that need it; released on the wake side alongside each
     // pin's own gpio_hold_dis().
-    #if defined(RADIO_LDO_EN) || defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+    // Heltec V4 (GPSV4-01): GNSS off (enable HIGH, its TX/reset lines released) and the enable held;
+    // GPIO34 is not an RTC pad, so it needs the deep-sleep hold too. Released in WZ_GPS_Reset()/Deactivate().
+    // Note: on the S3, gpio_deep_sleep_hold_en() latches EVERY digital pad (22-48) at its pre-sleep state,
+    // not only the gpio_hold_en() ones; that also keeps V4 Vext (36) HIGH = off through the sleep.
+    #if defined(BOARD_HELTEC_V4) && defined(HV4_GPS_EN_PIN)
+    WZ_GPS_Deactivate();
+    gpio_hold_en((gpio_num_t) HV4_GPS_EN_PIN);
+    #endif
+
+    #if defined(RADIO_LDO_EN) || defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_HELTEC_V4)
     gpio_deep_sleep_hold_en();
     #endif
 
@@ -222,6 +238,28 @@ void esp32EnterDeepSleep()
     if (iButtonPin != 99)
     {
         esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
+
+        // #1341: the pull-up --button on gives this pin (init_onebutton), also with --button off.
+        // The pad is an RTC IO while asleep, so the RTC pull is set as well (ESP-IDF ext1 notes).
+        #if defined(BOARD_E290) || defined(BOARD_WIRELESS_PAPER) || defined(BOARD_E213)
+        const bool extPullup = true;    // init_onebutton() uses plain INPUT on these boards
+        #else
+        const bool extPullup = false;
+        #endif
+        #if CONFIG_IDF_TARGET_ESP32
+        const bool classicEsp32 = true;    // GPIO12 (MTDI) strapping rule applies
+        #else
+        const bool classicEsp32 = false;
+        #endif
+        if (sleepWakeNeedsPullup(iButtonPin, extPullup, classicEsp32))
+        {
+            pinMode(iButtonPin, INPUT_PULLUP);
+            if (rtc_gpio_is_valid_gpio((gpio_num_t)iButtonPin))
+            {
+                rtc_gpio_pullup_en((gpio_num_t)iButtonPin);
+                rtc_gpio_pulldown_dis((gpio_num_t)iButtonPin);
+            }
+        }
 
         #if CONFIG_IDF_TARGET_ESP32
         esp_sleep_enable_ext1_wakeup((1ULL << iButtonPin), ESP_EXT1_WAKEUP_ALL_LOW);

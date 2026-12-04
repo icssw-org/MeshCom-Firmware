@@ -1,16 +1,24 @@
 // web_guard.h -- pure request guard for the node web server (RM GUI, contract C3).
 //
+// WEB-GUARD-OFF-01 (2026-12-02): the guard is NOT enforced any more. The Host allowlist, the cross-site
+// rules (X-MC / Origin / Sec-Fetch-Site) and the X-MC gate of the update and GPIO actions refused too many
+// legitimate setups (DynDNS names, reverse proxies, scripts). The firmware calls neither webGuardCheck()
+// nor webGuardRequestApplies() / webGuardCallAllowed() any more; those two answer "not applicable" /
+// "allowed". webGuardSetparamAllowed() keeps only the input rule that is not about the caller (no
+// --gpiocontrol chained into a setparam value). webGuardCheck() stays as a pure function. The --webhost
+// setting (#1323) is gone; the settings field node_webhost stays in the flash layout, unused.
+// The rest of this comment describes the guard as it was enforced before.
+//
 // Header-only, no Arduino, C++11-clean, const char* + length only. The firmware calls
 // webGuardCheck() with the raw request header text (web_header: request line plus header
 // lines, as the server accumulates it, CR bytes included) BEFORE any routing, and answers
-// 403 on anything but WG_OK. Host-testable.
+// 403 on anything but WG_OK. Host test: test/test_web_guard (env native_web_guard).
 //
-// Scope (compile flag MC_WEB_GUARD, default 0): by default the guard applies ONLY to the remote
-// management paths (/rm*, and the remote page /?page=remote); every other path passes unchecked,
-// like upstream (which also always sends Access-Control-Allow-Origin: *). Build with
-// -D MC_WEB_GUARD=1 to guard every path as described below. See webGuardApplies().
+// Scope (compile flag MC_WEB_GUARD, default 1): the guard applies to every path as described
+// below. Build with -D MC_WEB_GUARD=0 to restrict it to the remote management paths (/rm*, and
+// the remote page /?page=remote) like before. See webGuardApplies().
 //
-// What it stops:
+// What it stops (docs/rm-gui/verdict-security.md):
 //   - DNS rebinding: an attacker page whose name resolves to the node is "same-origin" for
 //     the browser and can send any header. The Host header still carries the attacker name.
 //   - Cross-site request forgery (<img src=http://node/setparam/?manualcommand=--passwd x>,
@@ -30,11 +38,13 @@
 //       [A-Za-z0-9-]{1,63} (not all digits, not `0x...`: numeric host spellings), and dotted
 //       names ending in .local .fritz.box .lan .home.arpa .internal .speedport.ip .localdomain .home (router DNS names).
 //       `attacker.com`, `evil.local.attacker.com`, `192.168.68.71.evil.com` are refused.
+//     - plus, when configured, the operator's public hostname (`--webhost <name>`, #1323):
+//       exact, case-insensitive match of the whole name, no suffix or wildcard match.
 //     - everything else, a duplicate or an obs-folded Host header: WG_BAD_HOST.
 //     - MISSING Host: refused (WG_BAD_HOST) for HTTP/1.1 and for anything truncated. Accepted
 //       only for a complete request whose request line ends in exactly `HTTP/1.0` (legacy
 //       tools; no browser can produce that). Decision rationale: every browser, urllib,
-//       requests, http.client and curl send Host on HTTP/1.1, so no client tool is hurt,
+//       requests, http.client and curl send Host on HTTP/1.1, so nothing in tools/ is hurt,
 //       and a missing Host is exactly what a truncated header looks like.
 //   State-changing requests (webGuardIsStateChanging: /setparam, /callfunction, /?sendmessage,
 //     /?nodepassword, /rmsend, /rmpasswd, and ANY POST incl. POST /rmnodes and POST /config).
@@ -82,9 +92,9 @@
 #define WEB_GUARD_PAGE_ALLOW_EMPTY_DEST 0
 #endif
 
-// 0 (default): guard only /rm* and the remote page. 1: guard all paths.
+// 1 (default): guard all paths. 0: guard only /rm* and the remote page.
 #ifndef MC_WEB_GUARD
-#define MC_WEB_GUARD 0
+#define MC_WEB_GUARD 1
 #endif
 
 enum WebGuardVerdict
@@ -296,8 +306,10 @@ inline bool isPort(Span s)
     return v <= 65535;
 }
 
-// Host header VALUE (already trimmed) -> acceptable node address?
-inline bool hostValueOk(Span v)
+// Host header VALUE (already trimmed) -> acceptable node address? `ext` is the operator's
+// public hostname (--webhost, #1323) or NULL/"": accepted by exact, case-insensitive match of the
+// whole name (port and one trailing dot stripped as above), never as a suffix or wildcard.
+inline bool hostValueOk(Span v, const char *ext = NULL)
 {
     if (v.n == 0)
         return false;
@@ -332,6 +344,8 @@ inline bool hostValueOk(Span v)
         name.n--; // one trailing dot (FQDN form)
     if (name.n == 0)
         return false;
+    if (ext != NULL && ext[0] != '\0' && ieqSpan(name, mk(ext, strlen(ext))))
+        return true;
     return isIPv4(name) || ieq(name, "localhost") || isSingleLabel(name) || isDottedLanName(name);
 }
 
@@ -515,14 +529,18 @@ inline bool webGuardAppliesToRequest(const char *header, size_t len, const char 
     return guardAll || webGuardIsRmRoute(header, len) || webGuardAppliesTo(path, false);
 }
 
+// WEB-GUARD-OFF-01: the guard applies to no request.
 inline bool webGuardRequestApplies(const char *header, size_t len, const char *path)
 {
-    return webGuardAppliesToRequest(header, len, path, MC_WEB_GUARD != 0);
+    (void)header; (void)len; (void)path;
+    return false;
 }
 
 // Judge one request. `header` is the raw request text (request line + headers, `len` bytes),
 // `path` the route the caller derived from the request line ("/setparam/", "/", "/?page=x").
-inline WebGuardVerdict webGuardCheck(const char *header, size_t len, const char *path)
+// `extHost`: the operator's public hostname (node_webhost, #1323), NULL or "" for none. It only
+// widens the Host allowlist by that one exact name; Origin, X-MC and Sec-Fetch rules are unchanged.
+inline WebGuardVerdict webGuardCheck(const char *header, size_t len, const char *path, const char *extHost = NULL)
 {
     using namespace webguard_detail;
 
@@ -678,7 +696,7 @@ inline WebGuardVerdict webGuardCheck(const char *header, size_t len, const char 
     }
     else
     {
-        if (hostCount > 1 || hostFolded || !hostValueOk(hostVal))
+        if (hostCount > 1 || hostFolded || !hostValueOk(hostVal, extHost))
             return WG_BAD_HOST;
     }
 
@@ -782,13 +800,19 @@ inline bool webGuardHasXmc(const char *header, size_t len)
     return count > 0 && !bad;
 }
 
-// True for the update actions of /callfunction (name already percent-decoded).
-inline bool webGuardIsUpdAction(const char *fn) { return fn != NULL && strncmp(fn, "upd", 3) == 0; }
+// True for the update actions of /callfunction (name already percent-decoded): "upd*" plus the
+// explicit "otaupdate" and "reboot".
+inline bool webGuardIsUpdAction(const char *fn)
+{
+    return fn != NULL && (strncmp(fn, "upd", 3) == 0 || strcmp(fn, "otaupdate") == 0 || strcmp(fn, "reboot") == 0);
+}
 
-// The decision call_function() makes: update actions need X-MC, everything else is unchanged.
+// WEB-GUARD-OFF-01: every /callfunction action is allowed without X-MC (was: update actions needed X-MC).
+// The firmware no longer calls it.
 inline bool webGuardCallAllowed(const char *fn, const char *header, size_t len)
 {
-    return !webGuardIsUpdAction(fn) || webGuardHasXmc(header, len);
+    (void)fn; (void)header; (void)len;
+    return true;
 }
 
 // /setparam manualcommand runs a whole command line through commandAction(), which also chains several
@@ -818,23 +842,65 @@ inline bool webGuardHasUpdCommand(const char *text)
     return false;
 }
 
-// The /setparam names that set the update mode or channel (aumode, autoupdate, updchan): they do what the
-// X-MC-gated console commands --autoupdate / --updchan do (name already lower-cased, exact match).
+// The /setparam names that set the update mode, channel or install schedule (aumode, autoupdate, updchan, audelay,
+// auday, autime): they do what the X-MC-gated console commands --autoupdate / --updchan do (name already
+// lower-cased, exact match).
 inline bool webGuardIsUpdParam(const char *name)
 {
-    return name != NULL && (strcmp(name, "aumode") == 0 || strcmp(name, "autoupdate") == 0 || strcmp(name, "updchan") == 0);
+    return name != NULL && (strcmp(name, "aumode") == 0 || strcmp(name, "autoupdate") == 0 || strcmp(name, "updchan") == 0 ||
+                             strcmp(name, "audelay") == 0 || strcmp(name, "auday") == 0 || strcmp(name, "autime") == 0);
 }
 
-// The decision setparam() makes (name already lower-cased, value percent-decoded). X-MC is needed for
-// - the update names (webGuardIsUpdParam), and
-// - an update command in the value of ANY name: every setparam branch pastes the value into "--<cmd> %s" and
-//   commandAction() splits on each "--", so setcall=X%20--update%20install runs --update install too.
-// Everything else is unchanged.
+// GPIO-01 Part B: the /setparam name that switches a free GPIO, "gpio" + 1 or more digits and nothing else (exact:
+// gpio, gpioctl, gpio1x, gpiocontrol are no match).
+inline bool webGuardIsGpioParam(const char *name)
+{
+    if (name == NULL || strncmp(name, "gpio", 4) != 0 || name[4] == 0) return false;
+    for (const char *c = name + 4; *c; c++)
+        if (*c < '0' || *c > '9') return false;
+    return true;
+}
+
+// GPIO-01 web switch (operator decision 2026-11-07): the /setparam name of the free-GPIO master, exactly "gpioctl"
+// (name already lower-cased). Needs X-MC; web_setup.cpp accepts only the values on / off.
+inline bool webGuardIsGpioCtlParam(const char *name)
+{
+    return name != NULL && strcmp(name, "gpioctl") == 0;
+}
+
+// True if the text carries a chained console command whose name starts with `tok` (lower-case) after a "--" or
+// "&&" prefix, case-insensitive, blanks/tabs between prefix and name skipped. Prefix match on purpose (no
+// end-of-token check): "--gpio13 on", "--gpio<TAB>13" and "--gpiocontrol on" all hit "gpio".
+inline bool webGuardHasChainedCommand(const char *text, const char *tok)
+{
+    using namespace webguard_detail;
+    if (text == NULL || tok == NULL)
+        return false;
+    for (size_t i = 0; text[i] != 0; i++)
+    {
+        if (!((text[i] == '-' && text[i + 1] == '-') || (text[i] == '&' && text[i + 1] == '&')))
+            continue;
+        size_t j = i + 2;
+        while (text[j] == ' ' || text[j] == '\t')
+            j++;
+        size_t k = 0;
+        while (tok[k] != 0 && text[j + k] != 0 && lc(text[j + k]) == tok[k])
+            k++;
+        if (tok[k] == 0)
+            return true;
+    }
+    return false;
+}
+
+// The decision setparam() makes (name already lower-cased, value percent-decoded). WEB-GUARD-OFF-01: no X-MC any more
+// (update names, gpio<N>, gpioctl and chained update or --gpio commands were X-MC-gated before). One input rule
+// stays, independent of the caller: a value that carries the chained console command --gpiocontrol is refused,
+// because the GPIO master has exactly one web path, the name gpioctl (webGuardIsGpioCtlParam).
+// `header`/`len` are no longer read.
 inline bool webGuardSetparamAllowed(const char *name, const char *value, const char *header, size_t len)
 {
-    if (!webGuardIsUpdParam(name) && !webGuardHasUpdCommand(value))
-        return true;
-    return webGuardHasXmc(header, len);
+    (void)name; (void)header; (void)len;
+    return !webGuardHasChainedCommand(value, "gpiocontrol");
 }
 
 #endif // WEB_GUARD_H

@@ -290,6 +290,18 @@ uint16_t decodeAPRS(uint8_t RcvBuffer[UDP_TX_BUF_SIZE], uint16_t rsize, struct a
             bCallsignOk=false;
         }
 
+        // QA-RX-07: routing/group marks are destinations only, never a source
+        // (a DM from "*" would make the receiver broadcast an :ack).
+        if(isSpecialTargetCall(aprsmsg.msg_source_call))
+        {
+            if(bLORADEBUG)
+            {
+                Serial.printf("APRS decode - Source-CallSign is a routing mark [%s]\n", aprsmsg.msg_source_call);
+            }
+
+            bCallsignOk=false;
+        }
+
         if(!bCallsignOk)
         {
             return 0x00;
@@ -681,6 +693,14 @@ static void aprsExtractTag(const String &PayloadBuffer, unsigned int istarttext,
     }
 }
 
+// sscanf("%lf") also reads an exponent, "inf" and "nan", so a lat/lon field such as "1e99" gave a value whose
+// (int)(x / 100.0) at the end of decodeAPRSPOS() is undefined behaviour. A value is usable when x / 100 fits an
+// int; 2e11 keeps every 11-digit field without exponent (at most 99999999999), NaN fails both comparisons.
+static bool aprsPosRawInRange(double x)
+{
+    return x > -2.0e11 && x < 2.0e11;
+}
+
 uint16_t decodeAPRSPOS(String PayloadBuffer, struct aprsPosition &aprspos)
 {
     initAPRSPOS(aprspos);
@@ -708,7 +728,11 @@ uint16_t decodeAPRSPOS(String PayloadBuffer, struct aprsPosition &aprspos)
 
             decode_text[ipt]=0x00;
 
-            sscanf(decode_text, "%lf", &aprspos.lat);
+            double raw = 0.0; // aprspos.lat is 0.0 from initAPRSPOS(), sscanf() without a number leaves it so
+            sscanf(decode_text, "%lf", &raw);
+            if (!aprsPosRawInRange(raw))
+                return 0x00;
+            aprspos.lat = raw;
 
             aprspos.lat_c = PayloadBuffer.charAt(itxt);
             itxt++;
@@ -740,7 +764,11 @@ uint16_t decodeAPRSPOS(String PayloadBuffer, struct aprsPosition &aprspos)
 
             decode_text[ipt]=0x00;
 
-            sscanf(decode_text, "%lf", &aprspos.lon);
+            double raw = 0.0; // aprspos.lon is 0.0 from initAPRSPOS(), sscanf() without a number leaves it so
+            sscanf(decode_text, "%lf", &raw);
+            if (!aprsPosRawInRange(raw))
+                return 0x00;
+            aprspos.lon = raw;
             aprspos.lon_c = PayloadBuffer.charAt(itxt);
             itxt++;
             aprspos.aprs_symbol = PayloadBuffer.charAt(itxt);
@@ -1048,8 +1076,12 @@ uint16_t encodeStartAPRS(uint8_t msg_buffer[UDP_TX_BUF_SIZE], struct aprsMessage
 
     uint16_t ilng=strlen(aprsmsg.msg_source_path) + 1 + strlen(aprsmsg.msg_destination_path) + 1;
     
-    if(ilng >= UDP_TX_BUF_SIZE)
-        ilng = UDP_TX_BUF_SIZE - 1;
+    // With the current path width the cap below never truncates; a truncated frame would lose the payload-type
+    // byte and encodeAPRS would append behind it. Widening MC_PATH_LEN must fail here, not at runtime.
+    static_assert(2 * (MC_PATH_LEN - 1) + 2 <= UDP_TX_BUF_SIZE - 6, "MC_PATH_LEN too wide for encodeStartAPRS");
+    // The copy lands at msg_buffer+6, so the cap is the room behind the 6-byte header.
+    if(ilng > UDP_TX_BUF_SIZE - 6)
+        ilng = UDP_TX_BUF_SIZE - 6;
 
     memcpy(msg_buffer+6, msg_start, ilng);
 
@@ -1139,6 +1171,26 @@ uint16_t encodeAPRS(uint8_t msg_buffer[UDP_TX_BUF_SIZE], struct aprsMessage &apr
     aprsmsg.msg_len = inext;
 
     return inext;
+}
+
+// true if encodeAPRS() would not have to cut: start part, (filtered) payload and the
+// 9 byte trailer fit into the 254 byte frame. Same lengths as encodeStartAPRS()/encodePayloadAPRS().
+bool aprsFrameFits(struct aprsMessage &aprsmsg, uint16_t reserve)
+{
+    size_t lstart = strlen(aprsmsg.msg_source_path) + 1 + strlen(aprsmsg.msg_destination_path) + 1;
+    if(lstart > UDP_TX_BUF_SIZE - 6)
+        return false;
+
+    size_t lpay = strlen(aprsmsg.msg_payload);
+    if(lpay >= UDP_TX_BUF_SIZE)
+        return false;
+
+    char cFiltered[UDP_TX_BUF_SIZE];
+    memcpy(cFiltered, aprsmsg.msg_payload, lpay);
+    size_t filtered_len = charset_filter_apply(cFiltered, lpay, CHARSET_FILTER_PLAIN);
+
+    // encodeAPRS() cuts when (inext + 10) >= UDP_TX_BUF_SIZE and inext > UDP_TX_BUF_SIZE - 10
+    return (6 + lstart + filtered_len + reserve) <= (UDP_TX_BUF_SIZE - 10);
 }
 
 // Append the per-hop HEY signal report "NCT,RSSI,SNR;" to a '@' payload.
@@ -1265,14 +1317,11 @@ uint16_t encodeLoRaAPRS(uint8_t msg_buffer[UDP_TX_BUF_SIZE], char cSourceCall[10
     msg_buffer[2]=0x01;
 
     // CHR-02: strip APRS structure separators and truncate on a UTF-8
-    // boundary at the same 25-byte cap decodeAPRSPOS() applies on receive
-    // (aprs_functions.cpp:632), so a receiver's byte-counting parser never
-    // inherits a split multi-byte sequence.
+    // boundary at APRS_ATXT_WIRE_MAX bytes (the cap decodeAPRSPOS() applies on
+    // receive), so a receiver's byte-counting parser never inherits a split
+    // multi-byte sequence.
     char catxt[sizeof(meshcom_settings.node_atxt)];
-    snprintf(catxt, sizeof(catxt), "%s", meshcom_settings.node_atxt);
-    size_t iatxt = charset_filter_apply(catxt, strlen(catxt), CHARSET_FILTER_STRIP_SEPARATORS);
-    iatxt = charset_utf8_safe_truncate(catxt, iatxt, 25);
-    catxt[iatxt] = 0x00;
+    charset_wire_field(meshcom_settings.node_atxt, catxt, sizeof(catxt), APRS_ATXT_WIRE_MAX, nullptr);
 
     snprintf(msg_start, sizeof(msg_start), "%s>APLT00-1,WIDE1-1:!%07.2lf%c%c%08.2lf%c%c%s", cSourceCall, slat, lat_c, meshcom_settings.node_symid, slon, lon_c, meshcom_settings.node_symcd, catxt);
 
@@ -1380,13 +1429,10 @@ uint16_t encodeLoRaAPRScompressed(uint8_t msg_buffer[UDP_TX_BUF_SIZE], char cSou
     strtmp.trim();
 
     // CHR-02: strip APRS structure separators and truncate on a UTF-8
-    // boundary -- replaces the previous byte-blind substring(0,16), which
-    // could cut a multi-byte sequence in half.
+    // boundary at APRS_ATXT_WIRE_MAX bytes (APRS-TXT-01: was 16, now the same
+    // cap as the mesh position; no #name in this frame, D2).
     char catxt[sizeof(meshcom_settings.node_atxt)];
-    snprintf(catxt, sizeof(catxt), "%s", strtmp.c_str());
-    size_t iatxt = charset_filter_apply(catxt, strlen(catxt), CHARSET_FILTER_STRIP_SEPARATORS);
-    iatxt = charset_utf8_safe_truncate(catxt, iatxt, 16);
-    catxt[iatxt] = 0x00;
+    charset_wire_field(strtmp.c_str(), catxt, sizeof(catxt), APRS_ATXT_WIRE_MAX, nullptr);
 
     // WIDE1-1 wie in encodeLoRaAPRS()/encodeLoRaAPRSText(): LoRa-APRS-Digipeater
     // wiederholen nur Frames mit diesem Alias (#1174).

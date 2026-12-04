@@ -16,6 +16,7 @@
 #include <Arduino.h>
 #include <IPAddress.h>
 #include <Udp.h>
+#include "ntp_frac.h"   // CET-RESTAMP-01: pure fraction/accessor arithmetic
 
 #define NTP_ASYNC_PACKET_SIZE 48
 #define NTP_ASYNC_SERVER_PORT 123
@@ -54,6 +55,11 @@ public:
 
     bool isTimeSet() const { return _haveTime; }
     unsigned long getEpochTime() const;
+
+    // CET-RESTAMP-01: UTC ms since 1970 now, with the sub-second part of the last reply (transmit
+    // timestamp fraction + rtt/2, replies with rtt <= NTP_MS_MAX_RTT_MS only). False without such a reply or when it is older than
+    // NTP_NOW_MAX_AGE_MS. getEpochTime() and the whole-second view stay as they were.
+    bool nowUtcMs(uint64_t *out) const;
     String getFormattedTime() const;
 
 private:
@@ -66,6 +72,9 @@ private:
 
     unsigned long _epoch = 0;   // seconds since 1970 at _epochAtMs
     uint32_t _epochAtMs = 0;
+    uint64_t _epochMs = 0;      // CET-RESTAMP-01: ms since 1970 at _msAtMs, fraction and rtt/2 included
+    uint32_t _msAtMs = 0;       //   millis() of that anchor (only replies with rtt <= NTP_MS_MAX_RTT_MS)
+    bool _haveMs = false;
 
     uint32_t _intervalMs = 15UL * 60UL * 1000UL;
     uint32_t _nextDueMs = 0;

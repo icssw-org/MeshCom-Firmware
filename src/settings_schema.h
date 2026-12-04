@@ -111,7 +111,11 @@ size_t fieldCount();
     X("node_cflash",    CFG_INT, node_cleanflash, CFG_NORANGE, CFG_NOESC)                        \
     /* gateway registration state (gw_reg_runtime.cpp): persisted, never exported/imported. */   \
     X("node_gwrf",      CFG_INT, node_gwrf,       CFG_NORANGE, CFG_NOESC)                        \
+    /* SENS-04: one-wire DHT type (11 or 22), --dht; persisted, not exported. */                  \
+    X("node_dht",       CFG_INT, node_dht_type,   11.0, 22.0, CFG_NOESC)                         \
     X("node_gwrc",      CFG_STR, node_gwrc,       CFG_NORANGE, CFG_NOESC)                        \
+    /* T114 piezo beeper (--beep): persisted, not exported. */                    \
+    X("node_beep",      CFG_BOOL, node_beep,      CFG_NORANGE, CFG_NOESC)                        \
     SETTINGS_PERSIST_ONLY_LIST_PLATFORM(X)
 
 /* Platform-only persisted-but-not-exported fields: the 13 T-Deck device
@@ -133,7 +137,15 @@ size_t fieldCount();
     #define SETTINGS_PERSIST_WX(X)                                                               \
         X("node_wxflags", CFG_INT, node_wx_flags, 0.0, 3.0,    CFG_NOESC)                        \
         X("node_windpin", CFG_INT, node_wind_pin, 0.0, 48.0,   CFG_NOESC)                        \
-        X("node_windcal", CFG_FLT, node_wind_cal, 0.1, 100.0,  CFG_NOESC)
+        X("node_windcal", CFG_FLT, node_wind_cal, 0.1, 100.0,  CFG_NOESC)                        \
+        /* MCFW-WX1: APRS-IS weather (NVS keys are limited to 15 chars) */                           \
+        X("node_aprswx",    CFG_INT, node_aprswx,       0.0, 1.0,       CFG_NOESC)                   \
+        X("node_aprswxint", CFG_INT, node_aprswxint,    5.0, 1440.0,    CFG_NOESC)                   \
+        X("node_aprswxcal", CFG_STR, node_aprswxcall,   CFG_NORANGE,    CFG_NOESC)                   \
+        X("node_aprsissrv", CFG_STR, node_aprsisserver, CFG_NORANGE,    CFG_NOESC)                   \
+        X("node_aprsisprt", CFG_INT, node_aprsisport,   1.0, 65535.0,   CFG_NOESC)                   \
+        X("node_aprsispas", CFG_STR, node_aprsispass,   CFG_NORANGE,    CFG_NOESC)                   \
+        X("node_gpioctl", CFG_INT, node_gpioctl, 0.0, 1.0,     CFG_NOESC)
     #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
         #define SETTINGS_PERSIST_ONLY_LIST_PLATFORM(X)                                           \
             SETTINGS_PERSIST_WX(X)                                                               \
@@ -152,7 +164,10 @@ size_t fieldCount();
             X("node_wifion",   CFG_BOOL, node_wifion,           CFG_NORANGE, CFG_NOESC)          \
             X("node_blday",    CFG_INT,  node_bl_day,           CFG_NORANGE, CFG_NOESC)          \
             X("node_blnight",  CFG_INT,  node_bl_night,         CFG_NORANGE, CFG_NOESC)          \
-            X("node_blauto",   CFG_BOOL, node_bl_auto,          CFG_NORANGE, CFG_NOESC)
+            X("node_blauto",   CFG_BOOL, node_bl_auto,          CFG_NORANGE, CFG_NOESC)          \
+            X("node_tdtheme",  CFG_CHR,  node_tdeck_theme,      CFG_NORANGE, CFG_NOESC)          \
+            X("node_tdchatf",  CFG_CHR,  node_tdeck_chatfont,   CFG_NORANGE, CFG_NOESC)         \
+            X("node_blfnight", CFG_CHR,  node_bl_fnight,        CFG_NORANGE, CFG_NOESC)
     #else
         #define SETTINGS_PERSIST_ONLY_LIST_PLATFORM(X) SETTINGS_PERSIST_WX(X)
     #endif

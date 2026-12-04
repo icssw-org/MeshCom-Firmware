@@ -1,19 +1,28 @@
 //2025-09-16 23:036
 #include "command_functions.h"
+#include "posinfo_next.h"   // POSINFO-NEXT-01: clamped NEXT countdown
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
+#include "netmode_label.h" // RAK-NETMODE-01: --info NETWORK label
 #include "capture_functions.h"
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
+#if defined(BOARD_HELTEC_T114)
+#include "nrf52/t114_beep.h"
+#endif
 #if defined(HAS_TFT)
 #include "tft_display_functions.h"   // #1182: tftBacklight()
 #endif
 #include "printfdeb_functions.h"
 #include "mc_board_id.h" // F4-1a: --id board marker
 #include "command_match.h" // D2-10: commandMatches(), the ladder's matching rule
+#include "command_dash.h"  // CMD-DASH-01: look-alike dashes (U+2212, U+2013, U+2014) -> "--"
 #include "blocked_calls.h" // BLK-01: --blockcall
 #include "command_toggles.h" // D2-06: the table-driven on/off toggles
 #include "command_setters.h" // D2-07: numeric argument parse/range/store
 #include "wx_pins.h"       // WX-01: wxPinAllowed() for --windpin
+#include "aprs_is_client.h" // MCFW-WX1: aprsWxSendNow(), aprsWxRearm(), aprsIsAbort()
+#include "aprs_is_format.h" // MCFW-WX1: aprsIsWxCall(), aprsIsCallValid()
+#include "wifi_start_gate.h" // MCFW-WX1: wifiAprsWxWantsStart() for the --aprswx on warning
 #ifdef ENABLE_LTR390
 #include "ltr390.h"        // WX-01: UV sensor driver
 #endif
@@ -40,6 +49,8 @@
 #include "board_led.h"       // LED-04/09/10: boardLedPinFree, ledFitted, ledNotFittedList
 #include "charge_led_mode.h"  // CHG-01/02: SSET2_CHGLED_CFG marker for the charge LED rows
 #include "rm_commands.h"      // RM_NAME_MAX / RM_ATXT_MAX: the --setname / --atxt clip lengths
+#include "pos_text_budget.h"  // APRS-TXT-03: --info beacon text drop line
+#include "charset_filter.h"   // charset_utf8_safe_truncate / charset_wire_field: the --atxt clip and the on-air notice
 #include "rm_validate.h"      // RM GUI W1b: one password validator for --passwd, the web field and the sender
 #include "i2c_scanner.h"
 #include "ArduinoJson.h"
@@ -48,6 +59,7 @@
 #include "regex_functions.h"
 #include "ping_target.h"   // One ping-target rule
 #include "lora_setchip.h"
+#include "country_profile.h"   // RF-EU-RETIRE-01: countryCanonical()
 #include "spectral_scan.h"
 #include "rtc_functions.h"
 #include "time_functions.h" // W4b: convertUNIXtoString() fuer --mheard
@@ -100,6 +112,7 @@ extern void rxSilenceGetStats(uint32_t *silences, uint32_t *longest_s, uint32_t 
 #include <onewire_functions.h>
 #include <onebutton_functions.h>
 #include "ina226_functions.h"
+#include "ina226_cal.h"
 
 // GPS
 #include "gps_functions.h"
@@ -136,11 +149,18 @@ extern TinyGPSPlus gps;
 #include <esp_partition.h>
 #endif
 
+// T114-DARK-01: --theme on the T114 reuses the T-Deck parser (pure header) and redraws the GPS page
+#if defined(HAS_TFT_114)
+#include <t-deck/tdeck_palette.h>
+#include "t114_gps_page.h"
+#endif
+
 // libs for T-Deck view refresh
 #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
 #include <t-deck/lv_obj_functions.h>
 #include <t-deck/tdeck_debug.h>
 #include <t-deck/tdeck_helpers.h>   // TD-23: --bl
+#include <t-deck/tdeck_theme.h>     // TD-THEME-01: --theme
 #include <SD.h>
 #include <esp32/esp32_audio.h>
 #ifdef HEAP_TEST
@@ -152,6 +172,8 @@ extern TinyGPSPlus gps;
 #include "gw_link_status.h"   // --info ...Server line
 #include "gw_reg_runtime.h"   // --info ...REGISTRATION line
 #include "nvs_diag.h"         // --info ...NVS line
+#include "pin_board.h"        // GPIO-01: pin policy with the board context (after the variant includes)
+#include "gpio_control.h"     // GPIO-01 Part B: --gpio / --gpiocontrol (state machine; hardware glue on ESP32 only)
 
 #if defined(BOARD_T5_EPAPER)
 #include <t5-epaper/t5epaper_extern.h>
@@ -194,7 +216,15 @@ static void sendBleJsonRegister(JsonDocument &doc)
     msg_buffer[0] = 0x44;
     uint16_t len = bleJsonFrameFailSoft(doc, msg_buffer, sizeof(msg_buffer), BLE_JSON_PAYLOAD_MAX);
     if (len > 1)
-        addBLEComToOutBuffer(msg_buffer, len);
+    {
+        // EXTUDP register query: the frame goes to the EXTUDP reply (through the
+        // secret filter), not to the BLE ring -- a connected phone must not see
+        // frames it did not ask for. Phone frames below are unchanged.
+        if (extRegSinkActive())
+            extRegSinkFrame(msg_buffer + 1, len - 1);
+        else
+            addBLEComToOutBuffer(msg_buffer, len);
+    }
 }
 
 // Both the case-insensitive compare and the matching rule now live in
@@ -267,6 +297,15 @@ bool auRebootToSafeboot(void)
     loopCrumbClear();   // INS-05: deliberate reboot into safeboot
     esp_restart();
     return true;   // not reached
+}
+
+// OTA-LOWHEAP-01 / AU-30: restart into the app for the verify boot (NVS "vfy" armed by the caller). Declared in
+// esp32/fw_update_net.h. The log line leaves before the restart.
+[[noreturn]] void auRestartForVerify(void)
+{
+    Serial.flush();
+    loopCrumbClear();   // INS-05: deliberate restart
+    esp_restart();
 }
 #endif
 
@@ -434,7 +473,25 @@ static void storeApplyMode(enum MsgStoreMode newMode)
 // ---------------------------------------------------------------------------
 
 static void tg_post_setlog_off() { memset(LogCallsign, 0x00, sizeof(LogCallsign)); }
-static void tg_post_button_on() { init_onebutton(); }
+// pinCanAssign()/pinRepairLoaded() (src/pin_policy.h) still take the 0 = "no default" sentinel; pinBoardDefault() now
+// returns -1 for none (0 is a real GPIO). Keep their behaviour: hand them the old value, never -1.
+static inline int pinBoardDefaultLegacy(PinFunc f) { const int d = pinBoardDefault(f); return d < 0 ? 0 : d; }
+// GPIO-01 Part B: function wins. A pin that gets assigned / enabled for 1-Wire, button, analog or anemometer is
+// released from --gpio control first (pinMode INPUT, state dropped). Nothing on nRF52.
+static void gpioFnWins(PinFunc f)
+{
+#if defined(ESP32)
+    // the stored pin and the one in use now (the button pin is read at boot, they differ until a restart)
+    const int p = pinBoardEffective(f);
+    if(p >= 0) gpioCtlReleasePin(p);   // -1 = none, 0 is GPIO 0
+    const int u = pinBoardInUse(f);
+    if(u >= 0 && u != p) gpioCtlReleasePin(u);
+#else
+    (void)f;
+#endif
+}
+static void tg_post_button_on() { gpioFnWins(PIN_FN_BUTTON); init_onebutton(); }
+static void tg_post_button_off() { deinit_onebutton(); }   // BTN-OFF-01 (#1294): detach now, not at the next reboot
 static void tg_post_680_off() { bme680_found = false; }
 static void tg_post_811_off() { mcu811_found = false; }
 // EXT-02 (second half): --extudp off used to leave hasExternIPaddress (and
@@ -458,7 +515,7 @@ static void tg_post_t5_on() { disp_next_power(true); }
 static void tg_post_t5_off() { disp_next_power(false); }
 #endif
 #if defined(ANALOG_PIN)
-static void tg_post_analog_check_on() { initAnalogPin(); }
+static void tg_post_analog_check_on() { gpioFnWins(PIN_FN_ANALOG); initAnalogPin(); }
 #endif
 #if defined (ENABLE_INA226)
 static void tg_post_ina226_on() { setupINA226(); }
@@ -475,6 +532,7 @@ static void tg_post_charge_led_off() { meshcom_settings.node_sset2 |= SSET2_CHGL
 #endif
 static void tg_post_board_led_off()
 {
+    meshcom_settings.node_sset4 &= ~BOARD_LED_STEADY_BIT;   // WEB-LED-01: off forgets steady
 #if defined(BOARD_LED)   // a NeoPixel-only board (LED_PIN/LED_PIXEL) has no plain pad to drive low
     if(!boardLedPinUsable()) return;   // OneWire/DHT owns the pad (T-Beam GPIO4): never write it
 #if defined(REMOTE_LED_PIN)
@@ -483,6 +541,9 @@ static void tg_post_board_led_off()
     digitalWrite(BOARD_LED, BOARD_LED_ACTIVE_LOW);
 #endif
 }
+// WEB-LED-01: "on" = flash, "steady" = persistent steady-on (node_sset4 0x4000); both run before the mask/save
+static void tg_post_board_led_flash() { meshcom_settings.node_sset4 &= ~BOARD_LED_STEADY_BIT; }
+static void tg_post_board_led_steady() { meshcom_settings.node_sset4 |= BOARD_LED_STEADY_BIT; }
 #endif
 #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
 static void tg_post_gps_on() { gpsInitDone = false; init_loop_function(); }
@@ -491,301 +552,49 @@ static void tg_post_gps_on() { gpsInitDone = false; init_loop_function(); }
 static void tg_post_uv_on() { wxMeanReset(&wx_uv_mean); ltr390_found = ltr390Begin(); }   // fresh window on switch-on
 static void tg_post_uv_off() { ltr390End(); ltr390_found = false; }
 #endif
+// GPIO-01: every setter that assigns one of the four pins asks the policy. Prints one line and returns true
+// when the pin is refused; the caller restores the old value. 0 = board default / off always passes, 99 is the
+// documented "no button" sentinel of --button gpio.
+static bool pinSetterRefuses(PinFunc f, const char *fn, int pin)
+{
+    if(f == PIN_FN_BUTTON && pin == 99) return false;
+    if(pinCanAssign(pinBoardContext(f), f, pin, pinBoardDefaultLegacy(f))) return false;
+    printfdeb("%s gpio %i refused: %s\n", fn, pin, pinClassName(pinClassify(pinBoardContext(f), pin)));
+    return true;
+}
+
 #if defined(ENABLE_WIND)
-// WX-01: pins the anemometer must not take: the radio (chip select, reset, busy, DIO/IRQ, RF switch, SPI bus),
-// ETH, SD card, I2C, GPS and button pins of the board (each macro only where the variant defines it), the
-// default SPI bus of the Arduino variant (SS/SCK/MISO/MOSI are constants there, not macros), the flash pins,
-// on the ESP32-S3 with octal PSRAM/flash GPIO 33-37, pins the chip does not have and, on the classic
-// ESP32, the input-only pins 34-39.
-// WX_RES(x) is safe for a macro that is defined EMPTY (LORA_DIO0 on the T-Beam Supreme: "+ 0" makes it 0, which
-// only reserves pin 0 = "off" anyway) and for one that is a runtime expression (SS, RST_LoRa: Arduino constants).
-#define WX_RES(x) , (int)(x + 0)
+// WX-01 / GPIO-01: may the anemometer take this pin? Thin wrapper over the pin policy (src/pin_policy.h) with the
+// board's real context (src/pin_board.h: reserved variant macros, other functions' pins, chip, octal PSRAM).
+// Refused: radio/ETH/SD/I2C/GPS/button/display/power pins of the board, flash, console, USB, octal PSRAM, pins
+// the chip does not have, strapping, claimed and (no pull-up) input-only pins. Pin 0 = off is always accepted.
 bool wxWindPinOk(int pin)
 {
-    const int reserved[] = {
-        -1
-    #if defined(LORA_CS)
-    WX_RES(LORA_CS)
-    #endif
-    #if defined(LORA_NSS)
-    WX_RES(LORA_NSS)
-    #endif
-    #if defined(LORA_RST)
-    WX_RES(LORA_RST)
-    #endif
-    #if defined(LORA_RESET)
-    WX_RES(LORA_RESET)
-    #endif
-    #if defined(LORA_DIO0)
-    WX_RES(LORA_DIO0)
-    #endif
-    #if defined(LORA_DIO1)
-    WX_RES(LORA_DIO1)
-    #endif
-    #if defined(LORA_DIO2)
-    WX_RES(LORA_DIO2)
-    #endif
-    #if defined(LORA_DIO3)
-    WX_RES(LORA_DIO3)
-    #endif
-    #if defined(LORA_SCK)
-    WX_RES(LORA_SCK)
-    #endif
-    #if defined(LORA_MISO)
-    WX_RES(LORA_MISO)
-    #endif
-    #if defined(LORA_MOSI)
-    WX_RES(LORA_MOSI)
-    #endif
-    #if defined(LORA_IRQ)
-    WX_RES(LORA_IRQ)
-    #endif
-    #if defined(LORA_IO0)
-    WX_RES(LORA_IO0)
-    #endif
-    #if defined(LORA_IO1)
-    WX_RES(LORA_IO1)
-    #endif
-    #if defined(LORA_IO2)
-    WX_RES(LORA_IO2)
-    #endif
-    #if defined(SX1262X_CS)
-    WX_RES(SX1262X_CS)
-    #endif
-    #if defined(SX1262X_IRQ)
-    WX_RES(SX1262X_IRQ)
-    #endif
-    #if defined(SX1262X_RST)
-    WX_RES(SX1262X_RST)
-    #endif
-    #if defined(SX1262X_GPIO)
-    WX_RES(SX1262X_GPIO)
-    #endif
-    #if defined(SX1268_CS)
-    WX_RES(SX1268_CS)
-    #endif
-    #if defined(SX1268_IRQ)
-    WX_RES(SX1268_IRQ)
-    #endif
-    #if defined(SX1268_RST)
-    WX_RES(SX1268_RST)
-    #endif
-    #if defined(SX1268_GPIO)
-    WX_RES(SX1268_GPIO)
-    #endif
-    #if defined(SX126x_CS)
-    WX_RES(SX126x_CS)
-    #endif
-    #if defined(SX126x_IRQ)
-    WX_RES(SX126x_IRQ)
-    #endif
-    #if defined(SX126x_RST)
-    WX_RES(SX126x_RST)
-    #endif
-    #if defined(SX126x_GPIO)
-    WX_RES(SX126x_GPIO)
-    #endif
-    #if defined(SX126x_BUSY)
-    WX_RES(SX126x_BUSY)
-    #endif
-    #if defined(RF95_SCK)
-    WX_RES(RF95_SCK)
-    #endif
-    #if defined(RF95_MISO)
-    WX_RES(RF95_MISO)
-    #endif
-    #if defined(RF95_MOSI)
-    WX_RES(RF95_MOSI)
-    #endif
-    #if defined(RF95_NSS)
-    WX_RES(RF95_NSS)
-    #endif
-    #if defined(RADIO_SCLK_PIN)
-    WX_RES(RADIO_SCLK_PIN)
-    #endif
-    #if defined(RADIO_MISO_PIN)
-    WX_RES(RADIO_MISO_PIN)
-    #endif
-    #if defined(RADIO_MOSI_PIN)
-    WX_RES(RADIO_MOSI_PIN)
-    #endif
-    #if defined(RADIO_CS_PIN)
-    WX_RES(RADIO_CS_PIN)
-    #endif
-    #if defined(RADIO_RST_PIN)
-    WX_RES(RADIO_RST_PIN)
-    #endif
-    #if defined(RADIO_IRQ_PIN)
-    WX_RES(RADIO_IRQ_PIN)
-    #endif
-    #if defined(RADIO_BUSY_PIN)
-    WX_RES(RADIO_BUSY_PIN)
-    #endif
-    #if defined(RADIO_DIO1_PIN)
-    WX_RES(RADIO_DIO1_PIN)
-    #endif
-    #if defined(RADIO_SCK)
-    WX_RES(RADIO_SCK)
-    #endif
-    #if defined(RADIO_MISO)
-    WX_RES(RADIO_MISO)
-    #endif
-    #if defined(RADIO_MOSI)
-    WX_RES(RADIO_MOSI)
-    #endif
-    #if defined(RADIO_CTRL)
-    WX_RES(RADIO_CTRL)
-    #endif
-    #if defined(RADIO_LDO_EN)
-    WX_RES(RADIO_LDO_EN)
-    #endif
-    #if defined(PIN_LORA_NSS)
-    WX_RES(PIN_LORA_NSS)
-    #endif
-    #if defined(PIN_LORA_DIO_1)
-    WX_RES(PIN_LORA_DIO_1)
-    #endif
-    #if defined(PIN_LORA_NRST)
-    WX_RES(PIN_LORA_NRST)
-    #endif
-    #if defined(PIN_LORA_BUSY)
-    WX_RES(PIN_LORA_BUSY)
-    #endif
-    #if defined(PIN_LORA_SCK)
-    WX_RES(PIN_LORA_SCK)
-    #endif
-    #if defined(PIN_LORA_MISO)
-    WX_RES(PIN_LORA_MISO)
-    #endif
-    #if defined(PIN_LORA_MOSI)
-    WX_RES(PIN_LORA_MOSI)
-    #endif
-    #if defined(E22_NSS)
-    WX_RES(E22_NSS)
-    #endif
-    #if defined(E22_BUSY)
-    WX_RES(E22_BUSY)
-    #endif
-    #if defined(E22_DIO1)
-    WX_RES(E22_DIO1)
-    #endif
-    #if defined(E22_NRST)
-    WX_RES(E22_NRST)
-    #endif
-    #if defined(E22_RXEN)
-    WX_RES(E22_RXEN)
-    #endif
-    #if defined(E22_TXEN)
-    WX_RES(E22_TXEN)
-    #endif
-    #if defined(E22_SCK)
-    WX_RES(E22_SCK)
-    #endif
-    #if defined(ETH_CS_PIN)
-    WX_RES(ETH_CS_PIN)
-    #endif
-    #if defined(ETH_INT_PIN)
-    WX_RES(ETH_INT_PIN)
-    #endif
-    #if defined(ETH_RST_PIN)
-    WX_RES(ETH_RST_PIN)
-    #endif
-    #if defined(ETH_SCLK_PIN)
-    WX_RES(ETH_SCLK_PIN)
-    #endif
-    #if defined(ETH_MISO_PIN)
-    WX_RES(ETH_MISO_PIN)
-    #endif
-    #if defined(ETH_MOSI_PIN)
-    WX_RES(ETH_MOSI_PIN)
-    #endif
-    #if defined(SDCARD_CS)
-    WX_RES(SDCARD_CS)
-    #endif
-    #if defined(SDCARD_SCLK)
-    WX_RES(SDCARD_SCLK)
-    #endif
-    #if defined(SDCARD_MISO)
-    WX_RES(SDCARD_MISO)
-    #endif
-    #if defined(SDCARD_MOSI)
-    WX_RES(SDCARD_MOSI)
-    #endif
-    #if defined(TDECK_SDCARD_CS)
-    WX_RES(TDECK_SDCARD_CS)
-    #endif
-    #if defined(TDECK_SPI_SCK)
-    WX_RES(TDECK_SPI_SCK)
-    #endif
-    #if defined(TDECK_SPI_MISO)
-    WX_RES(TDECK_SPI_MISO)
-    #endif
-    #if defined(TDECK_SPI_MOSI)
-    WX_RES(TDECK_SPI_MOSI)
-    #endif
-    #if defined(I2C_SDA)
-    WX_RES(I2C_SDA)
-    #endif
-    #if defined(I2C_SCL)
-    WX_RES(I2C_SCL)
-    #endif
-    #if defined(I2C1_SDA)
-    WX_RES(I2C1_SDA)
-    #endif
-    #if defined(I2C1_SCL)
-    WX_RES(I2C1_SCL)
-    #endif
-    #if defined(SDA_PIN)
-    WX_RES(SDA_PIN)
-    #endif
-    #if defined(SCL_PIN)
-    WX_RES(SCL_PIN)
-    #endif
-    #if defined(GPS_RX_PIN)
-    WX_RES(GPS_RX_PIN)
-    #endif
-    #if defined(GPS_TX_PIN)
-    WX_RES(GPS_TX_PIN)
-    #endif
-    #if defined(GPS_EN_PIN)
-    WX_RES(GPS_EN_PIN)
-    #endif
-    #if defined(GPS_PPS_PIN)
-    WX_RES(GPS_PPS_PIN)
-    #endif
-    #if defined(BUTTON_PIN)
-    WX_RES(BUTTON_PIN)
-    #endif
-        WX_RES(SS)
-        WX_RES(SCK)
-        WX_RES(MISO)
-        WX_RES(MOSI)
-    };
-    #if defined(CONFIG_IDF_TARGET_ESP32S3)
-    const bool is_s3 = true;
-    #else
-    const bool is_s3 = false;
-    #endif
-    // octal PSRAM/flash (qio_opi, opi_opi in the board JSON -> sdkconfig.h) takes GPIO 33-37
-    #if defined(CONFIG_SPIRAM_MODE_OCT) || defined(CONFIG_ESPTOOLPY_OCT_FLASH)
-    const bool octal = true;
-    #else
-    const bool octal = false;
-    #endif
-    // a pin the chip does not have (GPIO 22-25 on the S3, 20/24/28-31 on the classic ESP32)
-    if(pin != 0 && (pin < 0 || pin >= GPIO_NUM_MAX || !GPIO_IS_VALID_GPIO(pin))) return false;
-    return wxPinAllowed(pin, reserved, sizeof(reserved) / sizeof(reserved[0]), is_s3, octal);
+    return pinCanAssign(pinBoardContext(PIN_FN_WIND), PIN_FN_WIND, pin, pinBoardDefaultLegacy(PIN_FN_WIND));
 }
-#undef WX_RES
 static void tg_post_wind_on()
 {
-    wxMeanReset(&wx_wind_mean);   // fresh window on switch-on (telemetry may have been inactive)
+    wxMeanReset(&wx_wind_mean);   // fresh window on switch-on (telemetry may be inactive, see TLM-03)
     wxGustReset(&wx_wind_gust);
+    gpioFnWins(PIN_FN_WIND);
     if(meshcom_settings.node_wind_pin == 0) { printfdeb("wind on, but no pin set: use --windpin <gpio>\n"); return; }
-    if(!wxWindPinOk(meshcom_settings.node_wind_pin)) { printfdeb("wind pin %i not allowed on this board\n", meshcom_settings.node_wind_pin); return; }
+    if(!pinBoardLoadedUsable(PIN_FN_WIND, meshcom_settings.node_wind_pin)) { printfdeb("wind pin %i not allowed on this board\n", meshcom_settings.node_wind_pin); return; }
     windBegin(meshcom_settings.node_wind_pin);
 }
 static void tg_post_wind_off() { windEnd(); }
+#endif
+#if defined(ESP32)
+// Review findings 3/4: say at "--aprswx on" what would make every cycle fail, instead of logging
+// fail:login or skip:noip every interval.
+static void tg_post_aprswx_on()
+{
+    aprsWxRearm();
+    if(meshcom_settings.node_aprsispass[0] == 0x00)
+        printfdeb("[APRS-IS] warning: no passcode set (--aprsis pass N): login as -1, the server drops every report\n");
+    if(!wifiAprsWxWantsStart(true, bWIFIAP, meshcom_settings.node_ssid))
+        printfdeb("[APRS-IS] warning: no Wi-Fi SSID or AP mode: Wi-Fi is not started for aprswx (--setssid, --wifiap off)\n");
+}
+static void tg_post_aprswx_off() { aprsIsAbort(); }
 #endif
 #if defined(ENABLE_AHT20)
 static void tg_post_aht20_on() { aht20_found = false; setupAHT20(false); }
@@ -842,16 +651,16 @@ static const ToggleRow COMMAND_TOGGLES[] =
 {
     { "--setinfo off",        &bDisplayInfo,         nullptr,                         0xFFFFFFFF,   0x00000000,   nullptr,                       TG_DIRTY_NONE,   TG_ECHO_LN },
     { "--setinfo on",         &bDisplayInfo,         nullptr,                         0xFFFFFFFF,   0x00000000,   nullptr,                       TG_DIRTY_NONE,   TG_FLAG_TRUE | TG_ECHO_LN },
-    { "--setcont off",        &bDisplayCont,         &meshcom_settings.node_sset,     0x00003FFF,   0x00000000,   nullptr,                       TG_DIRTY_NONE,   TG_SAVE | TG_ECHO_F },
+    { "--setcont off",        &bDisplayCont,         &meshcom_settings.node_sset,     0x0000BFFF,   0x00000000,   nullptr,                       TG_DIRTY_NONE,   TG_SAVE | TG_ECHO_F },
     { "--setcont on",         &bDisplayCont,         &meshcom_settings.node_sset,     0xFFFFFFFF,   0x4000,       nullptr,                       TG_DIRTY_NONE,   TG_SAVE | TG_FLAG_TRUE | TG_ECHO_LN },
     { "--setlog off",         &bDisplayLog,          &meshcom_settings.node_sset4,    0x00007FFB,   0x00000000,   tg_post_setlog_off,            TG_DIRTY_NONE,   TG_SAVE | TG_ECHO_F | TG_POST_FIRST },
     { "--setlog on",          &bDisplayLog,          &meshcom_settings.node_sset4,    0xFFFFFFFF,   0x0004,       tg_post_setlog_off,            TG_DIRTY_NONE,   TG_SAVE | TG_FLAG_TRUE | TG_ECHO_LN | TG_POST_FIRST },
     { "--setretx off",        &bDisplayRetx,         nullptr,                         0xFFFFFFFF,   0x00000000,   nullptr,                       TG_DIRTY_NONE,   TG_ECHO_LN },
     { "--setretx on",         &bDisplayRetx,         nullptr,                         0xFFFFFFFF,   0x00000000,   nullptr,                       TG_DIRTY_NONE,   TG_FLAG_TRUE | TG_ECHO_LN },
-    { "--shortpath off",      &bSHORTPATH,           &meshcom_settings.node_sset,     0x00007BFF,   0x00000000,   nullptr,                       TG_DIRTY_NONE,   TG_SAVE | TG_ECHO_LN },
+    { "--shortpath off",      &bSHORTPATH,           &meshcom_settings.node_sset,     0x0000FBFF,   0x00000000,   nullptr,                       TG_DIRTY_NONE,   TG_SAVE | TG_ECHO_LN },
     { "--shortpath on",       &bSHORTPATH,           &meshcom_settings.node_sset,     0xFFFFFFFF,   0x0400,       nullptr,                       TG_DIRTY_NONE,   TG_SAVE | TG_FLAG_TRUE | TG_ECHO_F },
     { "--button on",          &bButtonCheck,         &meshcom_settings.node_sset,     0xFFFFFFFF,   0x0010,       tg_post_button_on,             TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN | TG_FLAG_TRUE },
-    { "--button off",         &bButtonCheck,         &meshcom_settings.node_sset,     0x00007FEF,   0x00000000,   nullptr,                       TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN },
+    { "--button off",         &bButtonCheck,         &meshcom_settings.node_sset,     0x0000FFEF,   0x00000000,   tg_post_button_off,            TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN },
     { "--nomsgall on",        &bNoMSGtoALL,          &meshcom_settings.node_sset3,    0xFFFFFFFF,   0x0002,       nullptr,                       TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN | TG_FLAG_TRUE },
     { "--390 off",            &bBMP3ON,              &meshcom_settings.node_sset3,    0xFFFFFFEF,   0x00000000,   nullptr,                       TG_DIRTY_SENS,   TG_SAVE | TG_BRETURN },
     { "--680 off",            &bBME680ON,            &meshcom_settings.node_sset2,    0xFFFFFFFB,   0x00000000,   tg_post_680_off,               TG_DIRTY_SENS,   TG_SAVE | TG_BRETURN },
@@ -888,6 +697,12 @@ static const ToggleRow COMMAND_TOGGLES[] =
     { "--nbrreport off",      &bNBRRPTOFF,           &meshcom_settings.node_sset4,    0xFFFFFCFF,   0x0100,       tg_post_nbrreport_off,         TG_DIRTY_NONE,   TG_SAVE | TG_FLAG_TRUE | TG_BLE_ECHO },
     { "--nbrreport auto",     nullptr,               &meshcom_settings.node_sset4,    0xFFFFFCFF,   0x00000000,   tg_post_nbrreport_auto,        TG_DIRTY_NONE,   TG_SAVE | TG_BLE_ECHO },
     { "--nbrreport on",       &bNBRRPTON,            &meshcom_settings.node_sset4,    0xFFFFFCFF,   0x0200,       tg_post_nbrreport_on,          TG_DIRTY_NONE,   TG_SAVE | TG_FLAG_TRUE | TG_BLE_ECHO },
+    // --msgwake on|off (T114-DARK-01, D3): 0x8000 in node_sset, inverted ("off" sets the bit), so an
+    // existing node starts with msgwake on = today's behaviour. Off: a message does not light a display
+    // that is switched off (dispMsgWakes(), sendDisplayText()); it is still stored and read by button/app.
+    // Every literal AND-mask on node_sset keeps bit 15 for this reason (0x7xxx -> 0xFxxx).
+    { "--msgwake on",         &bMsgWake,             &meshcom_settings.node_sset,     0xFFFF7FFF,   0x00000000,   nullptr,                       TG_DIRTY_NODE,   TG_SAVE | TG_FLAG_TRUE },
+    { "--msgwake off",        &bMsgWake,             &meshcom_settings.node_sset,     0xFFFFFFFF,   0x8000,       nullptr,                       TG_DIRTY_NODE,   TG_SAVE },
     { "--viadebug on",        &bDisplayVia,          nullptr,                         0xFFFFFFFF,   0x00000000,   nullptr,                       TG_DIRTY_NONE,   TG_FLAG_TRUE | TG_BLE_ECHO },
     { "--viadebug off",       &bDisplayVia,          nullptr,                         0xFFFFFFFF,   0x00000000,   nullptr,                       TG_DIRTY_NONE,   TG_BLE_ECHO },
     // Upstream d93c05a0/31ef8648: the phone gets SN + SN1, not a text echo the
@@ -919,11 +734,17 @@ static const ToggleRow COMMAND_TOGGLES[] =
     { "--charge led off",     &bCHARGE_LED,          &meshcom_settings.node_sset3,    0xFFFFFFFE,   0x00000000,   tg_post_charge_led_off,        TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN | TG_POST_FIRST },
 #endif
 #if defined(BOARD_LED) || (defined(LED_PIN) && defined(LED_PIXEL) && LED_PIXEL > 0)
-    { "--board led on",       &bUSER_BOARD_LED,      &meshcom_settings.node_sset3,    0xFFFFFFFF,   0x0080,       nullptr,                       TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN | TG_FLAG_TRUE },
+    { "--board led on",       &bUSER_BOARD_LED,      &meshcom_settings.node_sset3,    0xFFFFFFFF,   0x0080,       tg_post_board_led_flash,       TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN | TG_FLAG_TRUE | TG_POST_FIRST },
+    { "--board led steady",   &bUSER_BOARD_LED,      &meshcom_settings.node_sset3,    0xFFFFFFFF,   0x0080,       tg_post_board_led_steady,      TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN | TG_FLAG_TRUE | TG_POST_FIRST },
     { "--board led off",      &bUSER_BOARD_LED,      &meshcom_settings.node_sset3,    0xFFFFFF7F,   0x00000000,   tg_post_board_led_off,         TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN | TG_POST_FIRST },
 #endif
 #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
     { "--gps on",             &bGPSON,               &meshcom_settings.node_sset,     0xFFFFFFFF,   0x0040,       tg_post_gps_on,                TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN | TG_FLAG_TRUE | TG_POST_FIRST },
+#endif
+#if defined(ESP32)
+    // MCFW-WX1: APRS-IS weather. node_aprswx is a plain 0/1 int; Wi-Fi comes up through the service block in esp32loop()
+    { "--aprswx on",          &bAPRSWX,              &meshcom_settings.node_aprswx,   0xFFFFFFFF,   0x0001,       tg_post_aprswx_on,             TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN | TG_FLAG_TRUE },
+    { "--aprswx off",         &bAPRSWX,              &meshcom_settings.node_aprswx,   0xFFFFFFFE,   0x00000000,   tg_post_aprswx_off,            TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN },
 #endif
 #if defined(ENABLE_LTR390)
     { "--uv on",              &bUVON,                &meshcom_settings.node_wx_flags, 0xFFFFFFFF,   0x0001,       tg_post_uv_on,                 TG_DIRTY_SENS,   TG_SAVE | TG_BRETURN | TG_FLAG_TRUE },
@@ -1006,6 +827,105 @@ void nodePasswdApply(const char *pw)
     save_settings();
 }
 
+#if defined(ESP32)
+// Install schedule (src/fw_schedule.h): the three settings and the plan. Shown only; nothing installs by itself.
+static __attribute__((noinline)) void auSchedPrint(void)
+{
+    static const char *const dayName[] = {"off", "mon", "tue", "wed", "thu", "fri", "sat", "sun"};
+    const int day = (meshcom_settings.node_auday >= 0 && meshcom_settings.node_auday <= 7) ? meshcom_settings.node_auday : 0;
+    const int tm = (meshcom_settings.node_autime >= 0 && meshcom_settings.node_autime <= 1439) ? meshcom_settings.node_autime : FWSCHED_TIME_DEFAULT;
+    const int dl = (meshcom_settings.node_audelay >= 0 && meshcom_settings.node_audelay <= FWSCHED_DELAY_MAX) ? meshcom_settings.node_audelay : FWSCHED_DELAY_DEFAULT;
+    // one Serial.print of a stack buffer: Print::printf mallocs above 64 B, which starves NimBLE on the classic ESP32
+    char ln[220];
+    snprintf(ln, sizeof(ln), "[AU];sched;delay;%d;day;%s;time;%02d:%02d\n", dl, dayName[day], tm / 60, tm % 60);
+    Serial.print(ln);
+    FwSchedView v;
+    if(fwNetSchedGet(v))
+    {
+        static const char *const stn[] = {"none", "clock", "waiting", "due"};
+        snprintf(ln, sizeof(ln), "[AU];sched;state;%s;install;%s;left;%dd%dh;tag;%s\n", stn[v.out.state], v.when, (int)v.out.daysLeft, (int)v.out.hoursLeft, v.tag);
+        Serial.print(ln);
+        snprintf(ln, sizeof(ln), "[AU];sched;notice;%s\n", v.text);
+        Serial.print(ln);
+    }
+    else
+        Serial.printf("[AU];sched;state;none\n");
+}
+// verb alone or verb + blanks + value; *val points at the value ("" when absent)
+static bool auSchedVerb(const char *arg, const char *verb, const char **val)
+{
+    const size_t n = strlen(verb);
+    if(strncasecmp(arg, verb, n) != 0 || (arg[n] != '\0' && arg[n] != ' '))
+        return false;
+    const char *p = arg + n;
+    while(*p == ' ')
+        p++;
+    *val = p;
+    return true;
+}
+// "--autoupdate delay|day|time <v>" and "--autoupdate status": the install schedule (src/fw_schedule.h). Persisted;
+// nothing installs by itself (D14). True when the argument was one of these (answered, valid or not).
+// noinline: its locals stay out of the (already large) commandAction frame.
+static __attribute__((noinline)) bool auSchedCommand(const char *arg)
+{
+    const char *av = nullptr;
+    int sv = 0;
+    if(auSchedVerb(arg, "delay", &av))
+    {
+        if(*av == '\0')
+        {
+            Serial.printf("[ERR];autoupdate;delay needs a value 0-7 (days after the release)\n");
+            return true;
+        }
+        if(!fwSchedParseDelay(av, &sv))
+        {
+            Serial.printf("[ERR];autoupdate;delay must be 0-7 (days after the release)\n");
+            return true;
+        }
+        meshcom_settings.node_audelay = sv;
+    }
+    else if(auSchedVerb(arg, "day", &av))
+    {
+        if(*av == '\0')
+        {
+            Serial.printf("[ERR];autoupdate;day needs a value: off, mon, tue, wed, thu, fri, sat or sun\n");
+            return true;
+        }
+        if(!fwSchedParseDay(av, &sv))
+        {
+            Serial.printf("[ERR];autoupdate;day must be off, mon, tue, wed, thu, fri, sat or sun\n");
+            return true;
+        }
+        meshcom_settings.node_auday = sv;
+    }
+    else if(auSchedVerb(arg, "time", &av))
+    {
+        if(*av == '\0')
+        {
+            Serial.printf("[ERR];autoupdate;time needs a value HH:MM (00:00-23:59)\n");
+            return true;
+        }
+        if(!fwSchedParseTime(av, &sv))
+        {
+            Serial.printf("[ERR];autoupdate;time must be HH:MM (00:00-23:59)\n");
+            return true;
+        }
+        meshcom_settings.node_autime = sv;
+    }
+    else if(strcasecmp(arg, "status") == 0)
+    {
+        Serial.printf("[AU];mode;%s\n", meshcom_settings.node_autoupd == 2 ? "auto" : "notify");
+        auSchedPrint();
+        return true;
+    }
+    else
+        return false;
+    save_settings();
+    auSchedPrint();
+    return true;
+}
+#endif
+
 void commandAction(char *msg_text, int iphone, bool rxFromPhone)
 {
     bRxFromPhone = rxFromPhone;
@@ -1014,6 +934,10 @@ void commandAction(char *msg_text, int iphone, bool rxFromPhone)
     
     if(iphone == 1)
         ble=true;
+
+    // CMD-DASH-01: before the splitter looks for "--". Writes only when a non-ASCII dash is present,
+    // so the (char*)"--..." literals some callers pass are never touched.
+    commandFoldDashes(msg_text);
 
     // loop more commands from one string
     // --setcall OE3WAS-10 --setpwd 12345678 --setssid Drei_H288A_24G_yAFG --webserver on --button gpio 12 --button on ......
@@ -1180,6 +1104,8 @@ void commandAction(char *umsg_text, bool ble)
                            // src/command_setters.h.
     float fVar=0.0;
 
+    commandFoldDashes(umsg_text);   // CMD-DASH-01: callers that skip the splitter (web GUI, RM, T-Deck)
+
     String sVar = umsg_text;
     sVar.trim();
 
@@ -1199,7 +1125,12 @@ void commandAction(char *umsg_text, bool ble)
     bool bAnalogSetting=false;
 
     if(bBLEDEBUG && ble)
-        printfdeb("commandAction [%s] ble:%i\n", sVar.c_str(), ble);
+    {
+        if(sVar.startsWith("--aprsis pass"))
+            printfdeb("commandAction [--aprsis pass ***] ble:%i\n", ble);
+        else
+            printfdeb("commandAction [%s] ble:%i\n", sVar.c_str(), ble);
+    }
 
     if(memcmp(sVar.c_str(), "--", 2) != 0)
     {
@@ -1228,6 +1159,23 @@ void commandAction(char *umsg_text, bool ble)
     {
         printfdeb("\n--board led refused: LED pin is used by OneWire/DHT (see --info, --owgpio)\n");
         return;
+    }
+    if(commandMatches(msg_text+2, "board led steady") && !boardLedPinUsable())   // WEB-LED-01: same refusal as "on"
+    {
+        printfdeb("\n--board led refused: LED pin is used by OneWire/DHT (see --info, --owgpio)\n");
+        return;
+    }
+#endif
+#if defined(ESP32)
+    // MCFW-WX1 (review finding 2, option B): the WX call must be set and differ from the node call. Refuse before the row saves.
+    if(commandMatches(msg_text+2, "aprswx on"))
+    {
+        char wxc[16];
+        if(!aprsIsWxCall(wxc, sizeof(wxc), meshcom_settings.node_aprswxcall, meshcom_settings.node_call))
+        {
+            printfdeb("\n--aprswx refused: set a separate WX call first (--aprswxcall CALL-SSID, not the node call)\n");
+            return;
+        }
     }
 #endif
     // Production lock: locked settings and the never-settable auto update mode are refused here,
@@ -1443,6 +1391,7 @@ void commandAction(char *umsg_text, bool ble)
 
             if(Year > 2023)
             {
+                CLK_SRC("CMD");
                 MyClock.setCurrentTime(meshcom_settings.node_utcoff, Year, Month, Day, Hour, Minute, Second);
                 snprintf(cTimeSource, sizeof(cTimeSource), (char*)"HAND");
             }
@@ -1534,7 +1483,7 @@ void commandAction(char *umsg_text, bool ble)
     {
         bDisplayVolt = false;
 
-        meshcom_settings.node_sset = meshcom_settings.node_sset & 0x7FFE;
+        meshcom_settings.node_sset = meshcom_settings.node_sset & 0xFFFE;
 
         if(ble)
         {
@@ -1560,7 +1509,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(!checkRegexCall(sVar))
         {
-            printfdeb("\n[ERR]..Callsign <%s> not valid\n", sVar.c_str());
+            printfdeb("\n[ERR]..Callsign <%s> not valid%s\n", sVar.c_str(), callRejectHint(sVar).c_str());
             return;
         }
 
@@ -1628,8 +1577,8 @@ void commandAction(char *umsg_text, bool ble)
     else
     #endif
     #if defined(NRF52_SERIES)
-    // --dumpsettings: print the raw contents of the nRF52 keyed settings
-    // store file to the console. Bench diagnostic for the boot-2 settings
+    // --dumpsettings: print the contents of the nRF52 keyed settings
+    // store file to the console (passwords and bt_code masked, SEC-DUMP-01). Bench diagnostic for the boot-2 settings
     // loss investigated in docs/w3-settings-verdict.md -- DO_DEBUG 0
     // compiles out every DEBUG_MSG on the migration/save/load path, so this
     // is currently the only way to see what actually reached flash, as
@@ -1698,6 +1647,21 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"ota-update") == 0)
     {
+        // OTA-SAFEBOOT-01 (#1300), operator D1 (b): an old Safeboot is reported, the update proceeds
+        if(fwManualOtaDecide(fwNetSafebootVersion(), AU_SAFEBOOT_MIN, fwNetSafebootOld()) == FWOTA_WARN_OLD)
+        {
+            Serial.printf("[AU];ota-update;note;safeboot_too_old;ver;%d;need;%d;nocap;%d;proceeding\n", fwNetSafebootVersion(), AU_SAFEBOOT_MIN, fwNetSafebootOld() ? 1 : 0);
+            Serial.printf("[AU];note;flash once with the web flasher to install the new Safeboot\n");
+        }
+        // AU-30: Safeboot applies any record it finds; one whose dry run is still pending must not reach it unproven
+        {
+            FwStageRecord _vrec;
+            if(fwNetLoadRecord(_vrec) && fwNetVerifyPending(_vrec.tag))
+            {
+                fwNetClearRecord();
+                Serial.printf("[AU];ota-update;dropped_unverified;%s\n", _vrec.tag);
+            }
+        }
         auRebootToSafeboot();   // returns only without a safeboot partition (or AU-16: DIO bootloader, already reported)
 
         return;
@@ -1729,7 +1693,7 @@ void commandAction(char *umsg_text, bool ble)
             printdeb("--wifistat              WiFi link/counters\n--udpstat               MeshCom UDP RX/TX counters\n");
             #endif
             #if defined(NRF52_SERIES)
-            printdeb("--ethstat               Ethernet link/counters\n--dumpsettings          dump raw settings store\n");
+            printdeb("--ethstat               Ethernet link/counters\n--dumpsettings          dump settings store (secrets masked)\n");
             #endif
             delay(100);
 
@@ -1745,7 +1709,7 @@ void commandAction(char *umsg_text, bool ble)
             printdeb("--ota-update            reboot into safeboot OTA\n");
             #endif
             #if defined(ESP32)
-            printdeb("--autoupdate notify      firmware update mode (ESP32)\n--updchan " AU_UPDCHAN_HELP "\n");
+            printdeb("--autoupdate notify      firmware update mode (ESP32)\n--autoupdate status      mode and planned install\n--autoupdate delay 0-7   planned install: days after the release (default 3)\n--autoupdate day off|mon..sun  planned install on a weekday (replaces the delay)\n--autoupdate time HH:MM  planned install time (default 03:00); shown only, nothing installs by itself\n--updchan " AU_UPDCHAN_HELP "\n");
             printdeb("--update check/install/status/apply  firmware update now (ESP32)\n");
             #endif
             printdeb("--conffin               send config-finished to app\n");
@@ -1788,7 +1752,7 @@ void commandAction(char *umsg_text, bool ble)
             printdeb("\n== Neighbour matrix ==\n--nbrreset              clear matrix\n--nbrcheck              consistency check\n--nbrrelay off/count/on relay decision: off / log only / active\n--nbrsym on/off         assume symmetric links\n--nbrreport off/auto/on HN neighbour report\n");
             delay(100);
 
-            printdeb("\n== APRS ==\n--symid <c>             symbol table\n--symcd <c>             symbol code\n--aprscomment <t>/none  comment (alias --atxt)\n--aprsmc <call>         APRS destination call (default APRSMC)\n--track on/off          SmartBeaconing\n");
+            printdeb("\n== APRS ==\n--symid <c>             symbol table\n--symcd <c>             symbol code\n--aprscomment <t>/none  comment (alias --atxt), up to 39 bytes stored, first 25 bytes go on air\n--aprsmc <call>         APRS destination call (default APRSMC)\n--track on/off          SmartBeaconing\n");
             #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
             printdeb("--gps on/off            GPS chip\n");
             #ifndef BOARD_T_DECK_PRO
@@ -1855,11 +1819,15 @@ void commandAction(char *umsg_text, bool ble)
             printdeb("--wind on/off           anemometer\n");
             #endif
             printdeb("--windpin 99            anemometer GPIO (ESP32)\n--windcal 2.4           km/h per Hz (ESP32)\n");
+            #if defined(ESP32)
+            printdeb("--aprswx on/off         APRS-IS weather over Wi-Fi (--aprswx = status)\n--aprswxint 10          minutes between reports (5..1440)\n--aprswxcall X          WX call-SSID, required, not the node call (- = clear)\n--aprsis server H|port P|pass N   APRS-IS server/port/passcode\n--sendaprswx            send one report now\n");
+            #endif
+            printdeb("--gpiocontrol on/off    free GPIO control master (ESP32)\n--gpio list            free GPIOs and levels\n--gpio 13 on/off/in/release  drive, read, free a pin\n");
             #if defined(LPS33)
             printdeb("--lps33 on/off          LPS33\n");
             #endif
             #ifdef OneWire_GPIO
-            printdeb("--onewire on/off        1-Wire DSxxxx\n--onewire gpio 99       1-Wire pin\n");
+            printdeb("--onewire on/off        1-Wire DSxxxx\n--onewire gpio 99       1-Wire pin\n--dht 11|22            1-Wire DHT type\n");
             #endif
             #if defined (ENABLE_INA226)
             printdeb("--ina226 on/off         INA226\n--shunt 9.999           INA226 shunt ohms\n--imax 9.9              INA226 max current A\n--isamp 9               INA226 sample count\n");
@@ -1877,7 +1845,13 @@ void commandAction(char *umsg_text, bool ble)
             printdeb("\n== Telemetry ==\n--parm tm1,..,tm5       value names (unused: blank)\n--unit tm1,..,tm5       units (unused: blank)\n--format 1,1,1,1,1      decimals (unused: 0)\n--eqns 0,1,0,...        equations, 15 values\n--values press,hum,temp,onewire,co2  value sources\n--ptime 5..120          telemetry interval min\n");
             delay(100);
 
-            printdeb("\n== Display ==\n--display on/off        display\n--nomsgall on/off       hide '*' messages\n--contrast 1-255        OLED contrast\n");
+            printdeb("\n== Display ==\n--display on/off        display\n--nomsgall on/off       hide '*' messages\n--contrast 1-255        OLED contrast\n--msgwake on/off        message wakes an off display\n");
+            #if defined(BOARD_HELTEC_T114)
+            printdeb("--beep on/off          piezo: tone for a message, DM = callsign in Morse\n--beeptest <Hz> [ms]  test tone\n");
+            #endif
+            #if defined(HAS_TFT_114)
+            printdeb("--theme auto|dark|light  display theme (auto = light)\n");
+            #endif
             #if defined(WP_DISP) or defined(BOARD_E290)
             printdeb("--rotate 0/90/180/270   e-ink rotation\n");
             #endif
@@ -1890,10 +1864,10 @@ void commandAction(char *umsg_text, bool ble)
             printdeb("--persiststat           NVS-only values\n");
             #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
             printdeb("--keylock on/off        SYM+K lock\n");
-            printdeb("--bl                    backlight state\n--bl auto on/off        day/night switch\n--bl day|night 1-16     saved level\n");
+            printdeb("--bl                    backlight state\n--bl auto on/off        day/night switch\n--bl mode auto|day|night  display mode\n--bl day|night 1-16     saved level\n--theme auto|dark|light  display theme\n--chatfont s|m|l        chat text 12/14/16 px\n");
             #endif
             #if defined(BOARD_LED) || (defined(LED_PIN) && defined(LED_PIXEL) && LED_PIXEL > 0)
-            printdeb("--board led on/off      board LED\n");
+            printdeb("--board led off|on|steady  board LED: off, flash (on) or steady\n");
             #endif
             #if defined(XPOWERS_CHIP_AXP192) || defined(XPOWERS_CHIP_AXP2101)
             printdeb("--charge led on/off     charge indicator LED\n");
@@ -1997,7 +1971,7 @@ void commandAction(char *umsg_text, bool ble)
 
         bPosDisplay=false;
         
-        meshcom_settings.node_sset = meshcom_settings.node_sset & 0x7FFB;
+        meshcom_settings.node_sset = meshcom_settings.node_sset & 0xFFFB;
 
         if(ble)
         {
@@ -2017,7 +1991,7 @@ void commandAction(char *umsg_text, bool ble)
         bDisplayIsOff=false;
         bPosDisplay=true;
 
-        meshcom_settings.node_sset = (meshcom_settings.node_sset & 0x7FFD) | 0x0004;   // both off + set bDisplyOff
+        meshcom_settings.node_sset = (meshcom_settings.node_sset & 0xFFFD) | 0x0004;   // both off + set bDisplyOff
 
         if(ble)
         {
@@ -2053,6 +2027,8 @@ void commandAction(char *umsg_text, bool ble)
         bReturn = true;
 
         save_settings();
+
+        pageHold = 0;   // DISP-PAGE (#1294): a browse click holds the page for 5 s; --display off must not wait for it
 
         sendDisplayHead(false);
 
@@ -2221,6 +2197,26 @@ void commandAction(char *umsg_text, bool ble)
             return;
         }
 
+        #if defined(NRF52_SERIES)
+        if(meshcom_settings.node_button_pin != 0 && mcPinReservedNrf52840(meshcom_settings.node_button_pin))
+        {
+            printlndeb("BUTTON GPIO refused: reserved on nRF52 (32 kHz crystal or reset)");
+
+            meshcom_settings.node_button_pin = ibt;
+
+            return;
+        }
+        #endif
+
+        if(pinSetterRefuses(PIN_FN_BUTTON, "button", meshcom_settings.node_button_pin))
+        {
+            meshcom_settings.node_button_pin = ibt;
+
+            return;
+        }
+
+        gpioFnWins(PIN_FN_BUTTON);
+
         save_settings();
 
         if(ble)
@@ -2230,9 +2226,9 @@ void commandAction(char *umsg_text, bool ble)
 
         bReturn = true;
 
-        iButtonPin = ibt;
-
-        init_onebutton();
+        // GPIO-02: OneButton reads iButtonPin once at boot; the running button stays on its pin,
+        // the new pin applies after a restart (/pinassign shows restart=1).
+        printlndeb("BUTTON GPIO stored, restart needed to apply");
     }
     #endif
     else
@@ -2251,6 +2247,26 @@ void commandAction(char *umsg_text, bool ble)
 
             return;
         }
+
+        #if defined(NRF52_SERIES)
+        if(mcPinReservedNrf52840(meshcom_settings.node_analog_pin))
+        {
+            printfdeb("ANALOG GPIO refused: reserved on nRF52 (32 kHz crystal or reset)");
+
+            meshcom_settings.node_analog_pin = iap;
+
+            return;
+        }
+        #endif
+
+        if(pinSetterRefuses(PIN_FN_ANALOG, "analog", meshcom_settings.node_analog_pin))
+        {
+            meshcom_settings.node_analog_pin = iap;
+
+            return;
+        }
+
+        gpioFnWins(PIN_FN_ANALOG);
 
         save_settings();
 
@@ -2390,15 +2406,26 @@ void commandAction(char *umsg_text, bool ble)
 
         //printf("_owner_c:%s fVar:%f\n", _owner_c, dVar);
 
-        if(dVar < INA226_MINIMAL_SHUNT_OHM || dVar > 0.5)
+        if(!ina226cal::shuntInRange((float)dVar))
         {
-            printfdeb("INA226 Rs (shunt) not > %.3f and < 0.500 Ω\n", INA226_MINIMAL_SHUNT_OHM);
+            printfdeb("INA226 Rs (shunt) %.3f .. %.3f Ω\n", ina226cal::kMinShuntOhm, ina226cal::kMaxShuntOhm);
             return;
         }
 
         meshcom_settings.node_shunt=dVar;
 
+        // INA226-CAL-01: the shunt is hardware and wins; lower imax so imax * shunt <= 81.9 mV,
+        // otherwise the chip stays uncalibrated and reads 0 mA
+        if(!ina226cal::pairOk(meshcom_settings.node_imax, meshcom_settings.node_shunt))
+        {
+            meshcom_settings.node_imax = ina226cal::effectiveImax(meshcom_settings.node_imax, meshcom_settings.node_shunt);
+            printfdeb("INA226 imax lowered to %.2f A to fit R(shunt) %.3f Ω\n", meshcom_settings.node_imax, meshcom_settings.node_shunt);
+        }
+
         save_settings();
+
+        if(bINA226ON)
+            setupINA226();
 
         if(ble)
         {
@@ -2416,15 +2443,20 @@ void commandAction(char *umsg_text, bool ble)
 
         //printf("_owner_c:%s fVar:%f\n", _owner_c, dVar);
 
-        if(dVar < 0 || dVar > 20)
+        // INA226-CAL-01: imax * shunt must stay <= 81.9 mV for the configured shunt
+        float imaxLim = ina226cal::imaxLimit(meshcom_settings.node_shunt);
+        if(!ina226cal::pairOk((float)dVar, meshcom_settings.node_shunt))
         {
-            printfdeb("INA226 maxCurrent 20 A\n");
+            printfdeb("INA226 maxCurrent %.2f .. %.2f A for R(shunt) %.3f Ω\n", ina226cal::kMinImaxA, imaxLim, meshcom_settings.node_shunt);
             return;
         }
 
         meshcom_settings.node_imax=dVar;
 
         save_settings();
+
+        if(bINA226ON)
+            setupINA226();   // apply the new calibration now, not after the next reboot
 
         if(ble)
         {
@@ -2547,7 +2579,7 @@ void commandAction(char *umsg_text, bool ble)
 
         bDisplayTrack=false;
         
-        meshcom_settings.node_sset = meshcom_settings.node_sset & 0x7FDF;
+        meshcom_settings.node_sset = meshcom_settings.node_sset & 0xFFDF;
 
         if(ble)
         {
@@ -2626,7 +2658,7 @@ void commandAction(char *umsg_text, bool ble)
 
         bBLElong=false;
         
-        meshcom_settings.node_sset = meshcom_settings.node_sset & 0x77FF;
+        meshcom_settings.node_sset = meshcom_settings.node_sset & 0xF7FF;
 
         save_settings();
 
@@ -2687,7 +2719,7 @@ void commandAction(char *umsg_text, bool ble)
             bmx_found = false;
             
             meshcom_settings.node_sset |= 0x0080;
-            meshcom_settings.node_sset = meshcom_settings.node_sset & 0x7EFF;   // BME280 off
+            meshcom_settings.node_sset = meshcom_settings.node_sset & 0xFEFF;   // BME280 off
 
             save_settings();
 
@@ -2718,7 +2750,7 @@ void commandAction(char *umsg_text, bool ble)
             bmx_found = false;
             
             meshcom_settings.node_sset |= 0x0100;
-            meshcom_settings.node_sset = meshcom_settings.node_sset & 0x7F7F;   // BMP280 off
+            meshcom_settings.node_sset = meshcom_settings.node_sset & 0xFF7F;   // BMP280 off
 
             save_settings();
 
@@ -2814,7 +2846,7 @@ void commandAction(char *umsg_text, bool ble)
         bmx_found=false;
         bmp3_found=false;
         
-        meshcom_settings.node_sset = meshcom_settings.node_sset & 0x7E7F;   // BME280/BMP280 off
+        meshcom_settings.node_sset = meshcom_settings.node_sset & 0xFE7F;   // BME280/BMP280 off
         meshcom_settings.node_sset3 &= ~0x0010;   // BMP390 off (only bit 0x0010; 0x8000 NOPMOTHER and the upper bits stay)
 
         // N-28: "--bmx" ist das Sammelkommando, und die Hilfe sagt seit jeher
@@ -2841,6 +2873,91 @@ void commandAction(char *umsg_text, bool ble)
 
         save_settings();
     }
+    // GPIO-01 Part B: --gpiocontrol / --gpio. Every board answers; only ESP32 has the code (nRF52: "not on this board").
+    else
+    if(commandCheck(msg_text+2, (char*)"gpiocontrol ") == 0)
+    {
+    #if defined(ESP32)
+        const char *ga = msg_text+14;
+        // exact tokens like --gpio: "on" | "off", nothing after ("on foo", "onx" are refused)
+        char ctok[4] = {0};
+        char cextra[4] = {0};
+        const int gn = sscanf(ga, "%3s %3s", ctok, cextra);
+        if(gn == 1 && strcasecmp(ctok, "on") == 0)
+        {
+            meshcom_settings.node_gpioctl = 1;
+            gpioCtlSetMaster(true);
+        }
+        else
+        if(gn == 1 && strcasecmp(ctok, "off") == 0)
+        {
+            meshcom_settings.node_gpioctl = 0;
+            gpioCtlSetMaster(false);
+        }
+        else
+        {
+            printfdeb("gpiocontrol: use on or off\n");
+            return;
+        }
+        printfdeb("\ngpiocontrol:%s\n", meshcom_settings.node_gpioctl ? "on" : "off");
+        bReturn = true;
+        save_settings();
+    #else
+        printfdeb("gpio control: not on this board\n");
+        return;
+    #endif
+    }
+    else
+    if(commandCheck(msg_text+2, (char*)"gpio ") == 0)
+    {
+    #if defined(ESP32)
+        const char *ga = msg_text+7;
+        bReturn = true;
+        // exact tokens: "list" | "<n> on|off|in|release", nothing after (no "listen", "13on", trailing garbage)
+        char gtok[12] = {0};
+        char gop[10] = {0};
+        char gextra[4] = {0};
+        const int gn = sscanf(ga, "%11s %9s %3s", gtok, gop, gextra);
+        if(gn == 1 && strcasecmp(gtok, "list") == 0)
+        {
+            GpioPinRow rows[8];
+            const size_t n = gpioCtlSnapshot(rows, 8);
+            printfdeb("gpio control: %s\n", gpioCtlMaster() ? "on" : "off");
+            if(n == 0) printfdeb("gpio: no pin offered on this board\n");
+            for(size_t i = 0; i < n; i++)
+            {
+                if(rows[i].level < 0) printfdeb("gpio %i %s %s -\n", (int)rows[i].pin, pinClassName((PinClass)rows[i].cls), gpioDirName((GpioDir)rows[i].dir));
+                else printfdeb("gpio %i %s %s %i\n", (int)rows[i].pin, pinClassName((PinClass)rows[i].cls), gpioDirName((GpioDir)rows[i].dir), (int)rows[i].level);
+            }
+            return;
+        }
+        bool gdigits = gtok[0] != 0 && strlen(gtok) <= 3;
+        for(const char *d = gtok; *d && gdigits; d++)
+            if(*d < '0' || *d > '9') gdigits = false;
+        if(gn != 2 || !gdigits)
+        {
+            printfdeb("gpio: use list, <n> on/off/in/release\n");
+            return;
+        }
+        const int gpin = atoi(gtok);
+        GpioOp op;
+        if(strcasecmp(gop, "on") == 0) op = GPIO_OP_ON;
+        else if(strcasecmp(gop, "off") == 0) op = GPIO_OP_OFF;
+        else if(strcasecmp(gop, "in") == 0) op = GPIO_OP_IN;
+        else if(strcasecmp(gop, "release") == 0) op = GPIO_OP_RELEASE;
+        else { printfdeb("gpio: use list, <n> on/off/in/release\n"); return; }
+        PinClass why = PIN_FORBIDDEN;
+        int lvl = -1;
+        const GpioRes gr = gpioCtlCommand(gpin, op, &why, &lvl);
+        if(gr == GPIO_REFUSED_MASTER) printfdeb("gpio %i refused: master off\n", gpin);
+        else if(gr == GPIO_REFUSED_CLASS) printfdeb("gpio %i refused: %s\n", gpin, pinClassName(why));
+        else if(gr == GPIO_NOT_HELD) printfdeb("gpio %i not held\n", gpin);
+        else if(op == GPIO_OP_IN) printfdeb("gpio %i in: %i\n", gpin, lvl);
+        else printfdeb("gpio %i %s\n", gpin, gop);
+    #else
+        printfdeb("gpio control: not on this board\n");
+    #endif
+    }
     // WX-01 (upstream #999): outside the OneWire block, so every board answers
     else
     if(commandCheck(msg_text+2, (char*)"windpin ") == 0)
@@ -2857,13 +2974,12 @@ void commandAction(char *umsg_text, bool ble)
             return;
         }
 
-        if(!wxWindPinOk(newPin))
-        {
-            printfdeb("windpin %i not allowed (LoRa, I2C, GPS, button, flash or input-only pin), ignored\n", newPin);
+        if(pinSetterRefuses(PIN_FN_WIND, "windpin", newPin))
             return;
-        }
 
         meshcom_settings.node_wind_pin = newPin;
+
+        gpioFnWins(PIN_FN_WIND);
 
         if(ble)
         {
@@ -2918,6 +3034,164 @@ void commandAction(char *umsg_text, bool ble)
         return;
     #endif
     }
+    // MCFW-WX1: APRS-IS weather over Wi-Fi (ESP32 only). The passcode is stored but never echoed.
+    #if defined(ESP32)
+    else
+    if(commandMatchesBare(msg_text+2, "aprswx"))   // bare status only: "aprswx on/off" are TG_BRETURN toggle rows (#1288)
+    {
+        char wxc[16];
+        bool callok = aprsIsWxCall(wxc, sizeof(wxc), meshcom_settings.node_aprswxcall, meshcom_settings.node_call);
+        printfdeb("\naprswx:%s int:%i min call:%s server:%s:%i pass:%s\n", bAPRSWX ? "on" : "off", meshcom_settings.node_aprswxint,
+                  callok ? wxc : "(not set: --aprswxcall CALL-SSID)", meshcom_settings.node_aprsisserver, meshcom_settings.node_aprsisport,
+                  meshcom_settings.node_aprsispass[0] ? "***" : "(none: server drops reports)");
+        return;
+    }
+    else
+    if(commandCheck(msg_text+2, (char*)"aprswxint ") == 0)
+    {
+        int newInt = meshcom_settings.node_aprswxint;
+        CmdSetResult setres = cmdStoreInt(msg_text+12, &newInt, 5.0, 1440.0, &iVar);
+
+        if(setres == CMD_SET_NAN) { cmdArgNotNumber("aprswxint", msg_text+12); return; }
+
+        if(setres == CMD_SET_RANGE)
+        {
+            printfdeb("aprswxint %i out of range (5..1440 min), ignored\n", iVar);
+            return;
+        }
+
+        meshcom_settings.node_aprswxint = newInt;
+        printfdeb("\naprswxint:%i min\n", newInt);
+        bReturn = true;
+        save_settings();
+    }
+    else
+    if(commandCheck(msg_text+2, (char*)"aprswxcall ") == 0)
+    {
+        // "-" (or nothing) clears it; aprswx then refuses to start a cycle (skip:nocall)
+        const char *arg = msg_text+13;
+        while(*arg == ' ') arg++;
+
+        if(arg[0] == 0x00 || strcmp(arg, "-") == 0)
+        {
+            meshcom_settings.node_aprswxcall[0] = 0x00;
+        }
+        else
+        {
+            size_t n = strlen(arg);
+            while(n > 0 && arg[n-1] == ' ') n--;
+
+            // Review finding 1: only a call that survives the APRS-IS header ("CALL>APRS,TCPIP*:") is stored
+            char wxc[16];
+            if(n == 0 || n >= sizeof(meshcom_settings.node_aprswxcall) || n >= sizeof(wxc))
+            {
+                printfdeb("aprswxcall: 1..9 characters (CALL or CALL-SSID), ignored\n");
+                return;
+            }
+            for(size_t i = 0; i < n; i++)
+                wxc[i] = (char)toupper((unsigned char)arg[i]);
+            wxc[n] = 0x00;
+
+            if(!aprsIsCallValid(wxc))
+            {
+                printfdeb("aprswxcall: letters/digits only, 1..6 plus optional -SSID (1..2), ignored\n");
+                return;
+            }
+            if(strcmp(wxc, meshcom_settings.node_call) == 0)
+            {
+                printfdeb("aprswxcall: must differ from the node call %s (the MeshCom server already reports that call), ignored\n", meshcom_settings.node_call);
+                return;
+            }
+            memcpy(meshcom_settings.node_aprswxcall, wxc, n + 1);
+        }
+
+        printfdeb("\naprswxcall:%s\n", meshcom_settings.node_aprswxcall[0] ? meshcom_settings.node_aprswxcall : "(not set)");
+        bReturn = true;
+        save_settings();
+    }
+    else
+    if(commandCheck(msg_text+2, (char*)"aprsis server ") == 0)
+    {
+        const char *arg = msg_text+16;
+        while(*arg == ' ') arg++;
+        size_t n = strlen(arg);
+        while(n > 0 && arg[n-1] == ' ') n--;
+
+        if(n == 0 || n >= sizeof(meshcom_settings.node_aprsisserver) || memchr(arg, ' ', n) != NULL)
+        {
+            printfdeb("aprsis server: 1..39 characters, no spaces\n");
+            return;
+        }
+        memcpy(meshcom_settings.node_aprsisserver, arg, n);
+        meshcom_settings.node_aprsisserver[n] = 0x00;
+
+        printfdeb("\naprsis server:%s\n", meshcom_settings.node_aprsisserver);
+        bReturn = true;
+        save_settings();
+    }
+    else
+    if(commandCheck(msg_text+2, (char*)"aprsis port ") == 0)
+    {
+        int newPort = meshcom_settings.node_aprsisport;
+        CmdSetResult setres = cmdStoreInt(msg_text+14, &newPort, 1.0, 65535.0, &iVar);
+
+        if(setres == CMD_SET_NAN) { cmdArgNotNumber("aprsis port", msg_text+14); return; }
+
+        if(setres == CMD_SET_RANGE)
+        {
+            printfdeb("aprsis port %i out of range (1..65535), ignored\n", iVar);
+            return;
+        }
+
+        meshcom_settings.node_aprsisport = newPort;
+        printfdeb("\naprsis port:%i\n", newPort);
+        bReturn = true;
+        save_settings();
+    }
+    else
+    if(commandCheck(msg_text+2, (char*)"aprsis pass ") == 0)
+    {
+        // digits, optionally a leading '-' ("-1" = receive only); never echoed or logged
+        const char *arg = msg_text+14;
+        while(*arg == ' ') arg++;
+        size_t n = strlen(arg);
+        while(n > 0 && arg[n-1] == ' ') n--;
+
+        bool ok = n > 0 && n < sizeof(meshcom_settings.node_aprsispass);
+        for(size_t i = 0; ok && i < n; i++)
+            ok = isdigit((unsigned char)arg[i]) || (i == 0 && arg[i] == '-' && n > 1);
+
+        if(!ok)
+        {
+            printfdeb("aprsis pass: expected the numeric APRS-IS passcode (max 15 characters)\n");
+            return;
+        }
+        memcpy(meshcom_settings.node_aprsispass, arg, n);
+        meshcom_settings.node_aprsispass[n] = 0x00;
+
+        printfdeb("\naprsis pass:***\n");
+        bReturn = true;
+        save_settings();
+    }
+    else
+    if(commandCheck(msg_text+2, (char*)"sendaprswx") == 0)
+    {
+        if(aprsWxSendNow())
+            printfdeb("aprswx: sending\n");
+        return;
+    }
+    #else
+    // Not a commandCheck() rung on purpose (toggle_table_lint.py ignores #if guards)
+    else
+    if(commandMatches(msg_text+2, "aprswx on") || commandMatches(msg_text+2, "aprswx off") || commandMatches(msg_text+2, "aprswx")
+       || commandMatches(msg_text+2, "sendaprswx") || commandMatches(msg_text+2, "aprsis server ")
+       || commandMatches(msg_text+2, "aprsis port ") || commandMatches(msg_text+2, "aprsis pass ")
+       || commandMatches(msg_text+2, "aprswxint ") || commandMatches(msg_text+2, "aprswxcall "))
+    {
+        printfdeb("aprswx not supported on this board\n");
+        return;
+    }
+    #endif
     #if !defined(ENABLE_WIND)
     // Not a commandCheck() rung on purpose: toggle_table_lint.py ignores #if guards, and the
     // COMMAND_TOGGLES rows for this command exist only when the sensor code is built, so the
@@ -2948,6 +3222,8 @@ void commandAction(char *umsg_text, bool ble)
         one_found=false;
         dht_found=false;
 
+        gpioFnWins(PIN_FN_ONEWIRE);
+
         meshcom_settings.node_sset2 |= 0x0001;
 
         if(ble)
@@ -2971,6 +3247,7 @@ void commandAction(char *umsg_text, bool ble)
         bONEWIRE=false;
         one_found=false;
         dht_found=false;
+        dht_probe_left = 0;   // DHT-PROBE-01: no probe while one-wire is off
         
         meshcom_settings.node_sset2 &= ~0x0001;
 
@@ -2986,6 +3263,7 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"onewire gpio ") == 0)
     {
+        const int iowold = meshcom_settings.node_owgpio;
         CmdSetResult setres = cmdStoreInt(msg_text+15, &meshcom_settings.node_owgpio, 0.0, 99.0, &iVar);
 
         if(setres == CMD_SET_NAN) { cmdArgNotNumber("onewire gpio", msg_text+15); return; }
@@ -3001,9 +3279,18 @@ void commandAction(char *umsg_text, bool ble)
         if(meshcom_settings.node_owgpio <= 2)
         {
             printfdeb("GPIO 0-2 not supported on RAK4630 (reserved)");
+            meshcom_settings.node_owgpio = iowold;
             return;
         }
         #endif
+
+        if(pinSetterRefuses(PIN_FN_ONEWIRE, "onewire", meshcom_settings.node_owgpio))
+        {
+            meshcom_settings.node_owgpio = iowold;
+            return;
+        }
+
+        gpioFnWins(PIN_FN_ONEWIRE);
 
         if(ble)
         {
@@ -3019,6 +3306,39 @@ void commandAction(char *umsg_text, bool ble)
         if(bONEWIRE)
         {
             init_onewire_ds18();
+            init_onewire_dht();
+        }
+    }
+    else
+    if(commandCheck(msg_text+2, (char*)"dht ") == 0)
+    {
+        // SENS-04: DHT type, 11 or 22; anything else is refused and the stored value stays.
+        int idht = 0;
+        CmdSetResult setres = cmdStoreInt(msg_text+6, &idht, 0.0, 99.0, &iVar);
+
+        if(setres == CMD_SET_NAN) { cmdArgNotNumber("dht", msg_text+6); return; }
+
+        if(setres == CMD_SET_RANGE || !dht_type_valid(idht))
+        {
+            printfdeb("dht type must be 11 or 22, ignored\n");
+            return;
+        }
+
+        meshcom_settings.node_dht_type = idht;
+
+        if(ble)
+        {
+            bSensSetting = true;
+        }
+
+        printfdeb("\ndht type:%i\n", meshcom_settings.node_dht_type);
+
+        bReturn = true;
+
+        save_settings();
+
+        if(bONEWIRE)
+        {
             init_onewire_dht();
         }
     }
@@ -3437,6 +3757,7 @@ void commandAction(char *umsg_text, bool ble)
             {
                 printfdeb("\nEXTERNAL-IP:%s refused - %s\n", meshcom_settings.node_extern, extudp_target_reason(tv));
                 snprintf(meshcom_settings.node_extern, sizeof(meshcom_settings.node_extern), "%s", "");
+                extudpRequestPeerRefresh();   // EXT-PEER-01: the field is empty now, stop sending to the old peer
                 return;
             }
         }
@@ -3447,6 +3768,8 @@ void commandAction(char *umsg_text, bool ble)
         }
 
         save_settings();
+
+        extudpRequestPeerRefresh();   // EXT-PEER-01: socket task re-resolves apip, see extudp_functions.cpp
 
         bReturn = true;
     }
@@ -4138,10 +4461,20 @@ void commandAction(char *umsg_text, bool ble)
         if(sVar == "none")
             sVar = "";
 
+        // APRS-TXT-02: byte cap, but never inside a UTF-8 sequence
         if(sVar.length() > RM_ATXT_MAX)
-            sVar = sVar.substring(0, RM_ATXT_MAX);
+            sVar = sVar.substring(0, charset_utf8_safe_truncate(sVar.c_str(), sVar.length(), RM_ATXT_MAX));
 
         snprintf(meshcom_settings.node_atxt, sizeof(meshcom_settings.node_atxt), "%s", sVar.c_str());
+
+        // APRS-TXT-02 (D3 A): up to 39 bytes are stored, APRS_ATXT_WIRE_MAX go on air
+        {
+            char cwire[sizeof(meshcom_settings.node_atxt)];
+            size_t icut = 0;
+            charset_wire_field(meshcom_settings.node_atxt, cwire, sizeof(cwire), APRS_ATXT_WIRE_MAX, &icut);
+            if(icut > 0)
+                printfdeb("\n[ATXT] %u bytes stored, only the first %u bytes go on air\n", (unsigned)strlen(meshcom_settings.node_atxt), (unsigned)strlen(cwire));
+        }
 
         if(ble)
         {
@@ -4165,7 +4498,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(!checkRegexCall(sVar))
         {
-            printfdeb("\n[ERR]..Callsign <%s> not valid\n", sVar.c_str());
+            printfdeb("\n[ERR]..Callsign <%s> not valid%s\n", sVar.c_str(), callRejectHint(sVar).c_str());
             return;
         }
 
@@ -4186,7 +4519,7 @@ void commandAction(char *umsg_text, bool ble)
 
         String sShort = convertCallToShort(meshcom_settings.node_call);
         bSameCall = bSameCall && sShort.equals(meshcom_settings.node_short);
-        snprintf(meshcom_settings.node_short, sizeof(meshcom_settings.node_short), "%s", sShort.c_str());
+        snprintf(meshcom_settings.node_short, sizeof(meshcom_settings.node_short), "%.5s", sShort.c_str());
 
         printfdeb("Call:%s Short:%s set\n", meshcom_settings.node_call, meshcom_settings.node_short);
 
@@ -4214,7 +4547,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(!checkRegexCall(sVar))
         {
-            printfdeb("\n[ERR]..UDP-Callsign <%s> not valid\n", sVar.c_str());
+            printfdeb("\n[ERR]..UDP-Callsign <%s> not valid%s\n", sVar.c_str(), callRejectHint(sVar).c_str());
             return;
         }
 
@@ -4274,6 +4607,42 @@ void commandAction(char *umsg_text, bool ble)
         return;
     }
     else
+    #if defined(BOARD_HELTEC_T114)
+    // --beep on|off: piezo beeper (tone for a new message, the callsign in Morse code for a DM to this node)
+    if(commandCheck(msg_text+2, (char*)"beep on") == 0)
+    {
+        meshcom_settings.node_beep = true;
+        save_settings();
+        printdeb("--beep on\n");
+        if(ble)
+            sendNodeSetting();
+        return;
+    }
+    else
+    if(commandCheck(msg_text+2, (char*)"beep off") == 0)
+    {
+        meshcom_settings.node_beep = false;
+        save_settings();
+        printdeb("--beep off\n");
+        if(ble)
+            sendNodeSetting();
+        return;
+    }
+    else
+    // --beeptest <Hz> [ms]: one test tone on the piezo beeper (PIN_BEEPER), to find out which pitches it plays well
+    if(commandCheck(msg_text+2, (char*)"beeptest ") == 0)
+    {
+        int bf = 0, bd = 200;
+        if(sscanf(msg_text+11, "%d %d", &bf, &bd) < 1 || bf < 100 || bf > 8000 || bd < 1 || bd > 2000)
+        {
+            printdeb("--beeptest <100..8000 Hz> [1..2000 ms]\n");
+            return;
+        }
+        t114BeepTone((uint16_t)bf, (uint16_t)bd);
+        return;
+    }
+    else
+    #endif
     if(commandCheck(msg_text+2, (char*)"pingtime ") == 0)
     {
         bArgOk = cmdArgInt(msg_text+11, &iVar);
@@ -4298,6 +4667,7 @@ void commandAction(char *umsg_text, bool ble)
         bReturn = true;
 
         meshcom_settings.node_pingcount = meshcom_settings.node_pingmax;
+        bPingSend = false;   // PING-STOP-01: no stale in-flight ping -> no spurious PONG FAILED on the first tick
 
         if(bDisplayTrack)
         {
@@ -4310,6 +4680,7 @@ void commandAction(char *umsg_text, bool ble)
     if(commandCheck(msg_text+2, (char*)"ping stop") == 0)
     {
         meshcom_settings.node_pingcount = 0;
+        bPingSend = false;   // PING-STOP-01
 
         bReturn = true;
     }
@@ -5058,6 +5429,9 @@ void commandAction(char *umsg_text, bool ble)
             sscanf(_owner_c, "%d", &iVar);
         }
 
+        // RF-EU-RETIRE-01: EU is retired, --setctry EU sets EU8.
+        iVar = countryCanonical(iVar);
+
         if(getCountry(iVar) == "none")
         {
             printfdeb("Country not allowed <%i>\n", iVar);
@@ -5567,6 +5941,10 @@ void commandAction(char *umsg_text, bool ble)
     {
         snprintf(_owner_c, sizeof(_owner_c), "%s", msg_text+13);
 
+        // install schedule: delay / day / time / status (auSchedCommand above commandAction)
+        if(auSchedCommand(_owner_c))
+            return;
+
         if(casecmp(_owner_c, (char*)"off") == 0)
         {
             // D1: off no longer exists; notify is the lowest mode. Nothing is changed or saved.
@@ -5618,6 +5996,7 @@ void commandAction(char *umsg_text, bool ble)
     if(commandCheck(msg_text+2, (char*)"autoupdate") == 0)
     {
         Serial.printf("[AU];mode;%s\n", meshcom_settings.node_autoupd == 2 ? "auto" : "notify");
+        auSchedPrint();
 
         return;
     }
@@ -5694,7 +6073,7 @@ void commandAction(char *umsg_text, bool ble)
             else if(_au.staged && _au.availTag[0] != '\0' && strcmp(_au.stagedTag, _au.availTag) == 0)
             {
                 // before the availNewer test: staging records the tag as installed, so the
-                // next CHECK reports "not newer" and this case would otherwise be unreachable
+                // next CHECK can report "not newer" (undated running image) and this case would otherwise be unreachable
                 Serial.printf("[AU];install;already_staged;%s\n", _au.stagedTag);
             }
             else if(_auNewer && !_au.installable)
@@ -5711,6 +6090,15 @@ void commandAction(char *umsg_text, bool ble)
             }
             else
             {
+#if AU_BLE_PAUSE
+                // OTA-LOWHEAP-01 / AU-30: one user action, one BLE pause. With no phone on BLE the CHECK runs under the
+                // guard with the DOWNLOAD chained (auGuardTick starts it only for an installable newer release), so the
+                // heap freed by the pause and the AU buffer carry over instead of a second pause and a second click.
+                // Loop task (console and the web "updinstall" button both run here), as auBleGuardRequest requires.
+                if(!fwNetPhoneHeld() && !auBleGuardActive() && auBleGuardRequest(true))
+                    Serial.printf("[AU];install;check_first;chain\n");
+                else
+#endif
                 // nothing known to be newer yet: check first, the user retries when it is done
                 if(fwNetStart(FWJ_CHECK, (uint8_t)meshcom_settings.node_updchan))
                     Serial.printf("[AU];install;check_first;retry_when_done\n");
@@ -5720,8 +6108,9 @@ void commandAction(char *umsg_text, bool ble)
         }
         else if(casecmp(_owner_c, (char*)"apply") == 0)
         {
-            // operator action (bench): hand over now, no update window, no idle / phone / battery
-            // test. Needs a valid staged record; fwNetLoadRecord() drops a stale one.
+            // operator action (bench): hand over now, no update window, no idle / phone
+            // test; the battery floor still applies (QA-AU-09). Needs a valid staged
+            // record; fwNetLoadRecord() drops a stale one.
             FwStageRecord _rec;
             if(_auBusy)
             {
@@ -5740,10 +6129,29 @@ void commandAction(char *umsg_text, bool ble)
                     Serial.printf("[ERR];safeboot;bootloader_dio;renew with the web flasher\n");
                     return;
                 }
+                if(!fwBattOk(battHardwarePresent(), global_batt))
+                {
+                    // QA-AU-09: the erase + rewrite of ota_0 must not start on a weak battery
+                    Serial.printf("[AU];apply;refuse;battery\n");
+                    return;
+                }
                 if(fwNetSafebootOld())
                     Serial.printf("[AU];apply;note;old_safeboot_flag_set_trying_anyway\n");
                 else if(!fwNetSafebootCapable())
                     Serial.printf("[AU];apply;note;safeboot_too_old;ver;%d;trying_anyway\n", fwNetSafebootVersion());
+                if(fwNetVerifyPending(_rec.tag))
+                {
+                    // AU-30: the dry run was deferred (no memory after the download): run it on a verify boot first,
+                    // which hands over itself when it passes
+                    if(!fwNetArmVerifyBoot(_rec.tag))
+                        Serial.printf("[ERR];update;nvs\n");
+                    else
+                    {
+                        Serial.printf("[AU];apply;verify_boot;%s\n", _rec.tag);
+                        auRestartForVerify();
+                    }
+                }
+                else
                 if(!fwNetMarkHandover(_rec.tag))   // before the reboot, as in the auto path
                 {
                     Serial.printf("[ERR];update;nvs\n");
@@ -6150,6 +6558,8 @@ void commandAction(char *umsg_text, bool ble)
                       meshcom_settings.node_cleanflash,
                       meshcom_settings.node_fwversion);
 
+        Serial.printf("[PERSIST];sens;dht;%d\n", meshcom_settings.node_dht_type);
+
         Serial.printf("[PERSIST];gw;gwrf;%d;gwrc;%s\n", meshcom_settings.node_gwrf, meshcom_settings.node_gwrc);
 
         #if defined(ESP32) && (defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO))
@@ -6159,7 +6569,7 @@ void commandAction(char *umsg_text, bool ble)
                       meshcom_settings.node_immediate_save ? 1 : 0,
                       meshcom_settings.node_mute ? 1 : 0);
 
-        Serial.printf("[PERSIST];ui;kblock;%d;bllock;%d;kllock;%d;kblsync;%d;map;%d;modus;%d;wifion;%d;blday;%d;blnight;%d;blauto;%d\n",
+        Serial.printf("[PERSIST];ui;kblock;%d;bllock;%d;kllock;%d;kblsync;%d;map;%d;modus;%d;wifion;%d;blday;%d;blnight;%d;blauto;%d;theme;%d;chatfont;%d;blfnight;%d\n",
                       meshcom_settings.node_keyboardlock ? 1 : 0,
                       meshcom_settings.node_backlightlock ? 1 : 0,
                       meshcom_settings.node_kbllightlock ? 1 : 0,
@@ -6169,7 +6579,10 @@ void commandAction(char *umsg_text, bool ble)
                       meshcom_settings.node_wifion ? 1 : 0,
                       meshcom_settings.node_bl_day,
                       meshcom_settings.node_bl_night,
-                      meshcom_settings.node_bl_auto ? 1 : 0);
+                      meshcom_settings.node_bl_auto ? 1 : 0,
+                      (int)meshcom_settings.node_tdeck_theme,
+                      (int)meshcom_settings.node_tdeck_chatfont,
+                      (int)meshcom_settings.node_bl_fnight);
 
         // One path per line: these are free-text char[128] and a ';' inside a
         // path would otherwise split a field of the line above.
@@ -6179,6 +6592,48 @@ void commandAction(char *umsg_text, bool ble)
 
         return;
     }
+    #if defined(HAS_TFT_114)
+    // T114-DARK-01 (D1): --theme auto|dark|light on the T114. Same parser as the T-Deck (tdeck_theme_parse,
+    // exact lower case); auto = light (no light sensor). Stored as node_sset2 0x2000 (set = dark), applied
+    // live: the GPS page is redrawn, a clock/status page on the next draw.
+    if(commandCheck(msg_text+2, (char*)"theme ") == 0)
+    {
+        char arg[16];
+        size_t n = 0;
+        const char *a = msg_text + 2 + 6;
+        while(*a == ' ')
+            a++;
+        while(*a && *a != ' ' && *a != '\r' && *a != '\n' && n < sizeof(arg) - 1)
+            arg[n++] = *a++;
+        arg[n] = 0;
+        const int t = tdeck_theme_parse(arg);
+        if(t < 0)
+        {
+            printfdeb("[TFT];theme;error;arg;%s;allowed;auto|dark|light\n", arg);
+            return;
+        }
+        bDisplayDark = (t == THEME_DARK);
+        if(bDisplayDark)
+            meshcom_settings.node_sset2 |= 0x2000;
+        else
+            meshcom_settings.node_sset2 &= ~0x2000;
+        save_settings();
+        if(t114GpsPageActive())
+            t114GpsPageRedraw();
+        else
+            if(!bDisplayIsOff && iDisplayType != 0)
+                sendDisplayHead(false);
+        // auto = light on the T114 (no light sensor): echo what is applied, the same word a later bare --theme prints
+        printfdeb("[TFT];theme;%s;dark;%d\n", (t == THEME_AUTO) ? "auto (light)" : tdeck_theme_name((uint8_t)t), bDisplayDark ? 1 : 0);
+        return;
+    }
+    else
+    if(commandCheck(msg_text+2, (char*)"theme") == 0)
+    {
+        printfdeb("[TFT];theme;%s;dark;%d\n", bDisplayDark ? "dark" : "light", bDisplayDark ? 1 : 0);
+        return;
+    }
+    #endif
     #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
     // T-Deck field switches: mute and the three position-persistence flags.
     // Until 2026-09-13 they sat in the INSTRUMENT_ENABLED block below and were
@@ -6248,7 +6703,33 @@ void commandAction(char *umsg_text, bool ble)
     if(commandCheck(msg_text+2, (char*)"bl auto on") == 0 ||
        commandCheck(msg_text+2, (char*)"bl auto off") == 0)
     {
-        meshcom_settings.node_bl_auto = (commandCheck(msg_text+2, (char*)"bl auto on") == 0);
+        // on = mode auto, off = mode day (fixed day level)
+        brightness_mode_flags(commandCheck(msg_text+2, (char*)"bl auto on") == 0 ? BL_MODE_AUTO : BL_MODE_DAY,
+                              &meshcom_settings.node_bl_auto, &meshcom_settings.node_bl_fnight);
+        save_settings();
+        brightnessTick(true);
+        tdeck_refresh_SET_view();
+        return;
+    }
+    else
+    // --bl mode auto|day|night (exact lower case): auto = day/night switching, day = fixed day level, night = fixed night level
+    if(commandCheck(msg_text+2, (char*)"bl mode ") == 0)
+    {
+        char arg[16];
+        size_t n = 0;
+        const char *a = msg_text + 2 + 8;
+        while(*a == ' ')
+            a++;
+        while(*a && *a != ' ' && *a != '\r' && *a != '\n' && n < sizeof(arg) - 1)
+            arg[n++] = *a++;
+        arg[n] = 0;
+        const int m = brightness_mode_parse(arg);
+        if(m < 0)
+        {
+            Serial.printf("[TFT];bl;error;mode;%s;allowed;auto|day|night\n", arg);
+            return;
+        }
+        brightness_mode_flags(m, &meshcom_settings.node_bl_auto, &meshcom_settings.node_bl_fnight);
         save_settings();
         brightnessTick(true);
         tdeck_refresh_SET_view();
@@ -6268,12 +6749,76 @@ void commandAction(char *umsg_text, bool ble)
         }
         save_settings();
         brightnessTick(true);
+        tdeck_refresh_SET_view();
         return;
     }
     else
     if(commandCheck(msg_text+2, (char*)"bl") == 0)
     {
         brightnessLogState("show");
+        return;
+    }
+    else
+    // TD-THEME-01: --theme auto|dark|light. Stored, saved and applied live; bare --theme shows it.
+    // The argument is matched exactly in lower case (tdeck_theme_parse); anything else is an error.
+    if(commandCheck(msg_text+2, (char*)"theme ") == 0)
+    {
+        char arg[16];
+        size_t n = 0;
+        const char *a = msg_text + 2 + 6;
+        while(*a == ' ')
+            a++;
+        while(*a && *a != ' ' && *a != '\r' && *a != '\n' && n < sizeof(arg) - 1)
+            arg[n++] = *a++;
+        arg[n] = 0;
+        int t = tdeck_theme_parse(arg);
+        if(t < 0)
+        {
+            Serial.printf("[TFT];theme;error;arg;%s;allowed;auto|dark|light\n", arg);
+            return;
+        }
+        meshcom_settings.node_tdeck_theme = (uint8_t)t;
+        save_settings();
+        tdeck_theme_reapply();
+        tdeck_refresh_SET_view();
+        Serial.printf("[TFT];theme;%s;dark;%d\n", tdeck_theme_name(meshcom_settings.node_tdeck_theme), tdeck_theme_is_dark() ? 1 : 0);
+        return;
+    }
+    else
+    if(commandCheck(msg_text+2, (char*)"theme") == 0)
+    {
+        Serial.printf("[TFT];theme;%s;dark;%d\n", tdeck_theme_name(meshcom_settings.node_tdeck_theme), tdeck_theme_is_dark() ? 1 : 0);
+        return;
+    }
+    else
+    // --chatfont s|m|l: chat bubble body text 12/14/16 px. Exact lower-case (tdeck_chatfont_parse); bare shows it.
+    if(commandCheck(msg_text+2, (char*)"chatfont ") == 0)
+    {
+        char arg[16];
+        size_t n = 0;
+        const char *a = msg_text + 2 + 9;
+        while(*a == ' ')
+            a++;
+        while(*a && *a != ' ' && *a != '\r' && *a != '\n' && n < sizeof(arg) - 1)
+            arg[n++] = *a++;
+        arg[n] = 0;
+        int t = tdeck_chatfont_parse(arg);
+        if(t < 0)
+        {
+            Serial.printf("[TFT];chatfont;error;arg;%s;allowed;s|m|l\n", arg);
+            return;
+        }
+        meshcom_settings.node_tdeck_chatfont = (uint8_t)t;
+        save_settings();
+        tdeck_chatfont_apply();
+        tdeck_refresh_SET_view();
+        Serial.printf("[TFT];chatfont;%s\n", tdeck_chatfont_name(meshcom_settings.node_tdeck_chatfont));
+        return;
+    }
+    else
+    if(commandCheck(msg_text+2, (char*)"chatfont") == 0)
+    {
+        Serial.printf("[TFT];chatfont;%s\n", tdeck_chatfont_name(meshcom_settings.node_tdeck_chatfont));
         return;
     }
     #endif
@@ -6861,7 +7406,7 @@ void commandAction(char *umsg_text, bool ble)
             char distTxt[12];
             bool haveOwnPos = !(meshcom_settings.node_lat == 0.0 && meshcom_settings.node_lon == 0.0);
             if(nbrPosKnown(v.lat, v.lon) && haveOwnPos)
-                snprintf(distTxt, sizeof(distTxt), "%.1f", gps.distanceBetween(v.lat, v.lon, meshcom_settings.node_lat, meshcom_settings.node_lon) / 1000.0);
+                snprintf(distTxt, sizeof(distTxt), "%.1f", gps.distanceBetween(v.lat, v.lon, nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c), nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c)) / 1000.0);
             else
                 snprintf(distTxt, sizeof(distTxt), "NA");
 
@@ -7329,6 +7874,27 @@ void commandAction(char *umsg_text, bool ble)
             wdoc["VAMP"] = meshcom_settings.node_vcurrent;
             wdoc["VPOW"] = meshcom_settings.node_vpower;
              
+            // BLE-FB-01: live values for the app, read only (the telemetry windows belong to wx_telemetry.h and are
+            // never reset here). A key is absent when the sensor is off or has no sample yet:
+            //   UVI   UV index mean (--uv on, LTR390)
+            //   WSPD  wind speed mean in km/h (--wind on)
+            //   WGST  wind gust in km/h (--wind on)
+            // W is ~139 JSON bytes typical; it must stay <= BLE_JSON_PAYLOAD_MAX 244 in the worst case.
+            {
+                float wxv = 0.0f;
+                #if defined(ENABLE_LTR390)
+                if(bUVON && wxMeanGet(&wx_uv_mean, &wxv))
+                    wdoc["UVI"] = roundf(wxv * 10.0f) / 10.0f;
+                #endif
+                #if defined(ENABLE_WIND)
+                if(bWINDON && wxMeanGet(&wx_wind_mean, &wxv))
+                    wdoc["WSPD"] = roundf(wxv * 10.0f) / 10.0f;
+                if(bWINDON && wxGustGet(&wx_wind_gust, &wxv))
+                    wdoc["WGST"] = roundf(wxv * 10.0f) / 10.0f;
+                #endif
+                (void)wxv;
+            }
+
             sendBleJsonRegister(wdoc); // JSN-01
         }
 
@@ -7359,11 +7925,11 @@ void commandAction(char *umsg_text, bool ble)
                 snprintf(cSHT21, sizeof(cSHT21), " (%s)",  (sht21_found?"found":"error"));
 
             char cone[10]={0};
-            char cdht[10]={0};
+            char cdht[16]={0};
             if(bONEWIRE)
             {
                 snprintf(cone, sizeof(cone), " (%s)",  (one_found?"found":"error"));
-                snprintf(cdht, sizeof(cdht), " (%s)",  (dht_found?"found":"error"));
+                snprintf(cdht, sizeof(cdht), " (%s)",  dht_status_word(dht_found, dht_ok, dht_probe_left));
             }
 
             printfdeb("\n\nMeshCom %-4.4s%-1.1s\n...BMP280: %s / BME280: %s%s\n...BMP390: %s%s\n...BME680: %s%s\n...MCU811: %s%s\n...AHT20: %s%s\n...SHT21: %s%s\n...INA226: %s\n...LPS33: %s (RAK)\n", SOURCE_VERSION, SOURCE_VERSION_SUB,
@@ -7379,7 +7945,7 @@ void commandAction(char *umsg_text, bool ble)
                 printfdeb("...WIND: off\n");
             #endif
 
-            printfdeb("...ONEWIRE: %s (%i) DS18%s DHT%s\n", (bONEWIRE?"on":"off"), meshcom_settings.node_owgpio, cone, cdht);
+            printfdeb("...ONEWIRE: %s (%i) DS18%s DHT%i%s\n", (bONEWIRE?"on":"off"), meshcom_settings.node_owgpio, cone, meshcom_settings.node_dht_type, cdht);
 
             #ifdef NTC_PIN
                 printfdeb("...NTC-TEMP: %.1f °C  ...FAN: %s\n", meshcom_settings.node_ntctemp, meshcom_settings.node_fanon ? "on" : "off");
@@ -7580,7 +8146,7 @@ void commandAction(char *umsg_text, bool ble)
             // LED-09: LED readback (charge LED shows the effective mode, "(RM x)" while an RM override is active)
             {
                 const LedFitted lf = ledFittedNow();
-                const char *bledTxt = !lf.board ? "not fitted" : !bUSER_BOARD_LED ? "off" : boardLedPinUsable() ? "on" : "on (pin busy)";   // OneWire/DHT holds the pad
+                const char *bledTxt = !lf.board ? "not fitted" : !bUSER_BOARD_LED ? "off" : boardLedPinUsable() ? boardLedModeName(boardLedModeGet()) : (boardLedModeGet() == BOARD_LED_MODE_STEADY ? "steady (pin busy)" : "flash (pin busy)");   // WEB-LED-01; OneWire/DHT holds the pad
                 printfdeb("...BOARD LED: %s\n", bledTxt);
                 if(!lf.charge)
                     printfdeb("...CHARGE LED: not fitted\n");
@@ -7648,6 +8214,21 @@ void commandAction(char *umsg_text, bool ble)
             printfdeb("...APRSMC: %s\n...ATXT: %s\n...NAME: %s\n...BLE : %s %s\n...DISPLAY %s\n...CTRY %s\n...FREQ %.4f MHz TXPWR %i dBm RXBOOST %s\n",
                     meshcom_settings.node_aprsmc, meshcom_settings.node_atxt, meshcom_settings.node_name, (bBLElong?"long":"short"), bleTxStats, (bDisplayOff?"off":"on"),
                     getCountry(meshcom_settings.node_country).c_str() , getFreq(), getPower(), (bBOOSTEDGAIN?"on":"off"));
+
+            printfdeb("...MSGWAKE %s\n", (bMsgWake?"on":"off"));   // T114-DARK-01
+            #if defined(BOARD_HELTEC_T114)
+            printfdeb("...BEEP %s\n", (meshcom_settings.node_beep?"on":"off"));
+            #endif
+            #if defined(HAS_TFT_114)
+            printfdeb("...THEME %s\n", (bDisplayDark?"dark":"light"));
+            #endif
+
+            // APRS-TXT-03 (D4 B0): only while the beacon is dropping comment and/or name
+            {
+                char _ptxt[80];
+                if(posTextInfoLine(_ptxt, sizeof(_ptxt), POS_TEXT_BUDGET) > 0)
+                    printfdeb("...%s\n", _ptxt);
+            }
 
             // BLC-03: BLE link counters (connects, disconnects by class, failed connects, advertising restarts).
             char bleLinkStats[128];
@@ -7814,11 +8395,16 @@ void commandAction(char *umsg_text, bool ble)
             }
 
             printdeb("...NETWORK Mode:");
-            if(meshcom_settings.node_netmode == 0)
-                printlndeb("WiFi");
-            else
-            if(meshcom_settings.node_netmode == 1)
-                printlndeb("ETH");
+            // RAK-NETMODE-01 (#1289): on nRF52 the uplink is fixed by the build, not node_netmode.
+#if defined(NRF52_SERIES)
+#if defined(BOARD_RAK4630) && !defined(BOARD_HELTEC_T114) && !defined(BOARD_T_ECHO)   // RAK4631 (+ RAK13800)
+            printlndeb(infoNetModeLabel(meshcom_settings.node_netmode, true, true));
+#else
+            printlndeb(infoNetModeLabel(meshcom_settings.node_netmode, true, false));
+#endif
+#else
+            printlndeb(infoNetModeLabel(meshcom_settings.node_netmode, false, false));
+#endif
 
             printfdeb("...hasIpAddress: %s\n", (meshcom_settings.node_hasIPaddress?"yes":"no"));
             printfdeb("...MTU          : %i (MSS %i)\n", meshcom_settings.node_ethmtu, meshcom_settings.node_ethmtu - 40);
@@ -7899,7 +8485,7 @@ void commandAction(char *umsg_text, bool ble)
             {
                 printfdeb("\n\nMeshCom %-4.4s%-1.1s\n...LAT: %.4lf %c\n...LON: %.4lf %c\n...ALT: %i\n...SAT: %i - %s - HDOP %.1f\n...RATE: %i postime..%i\n...NEXT: %i sec\n...DIST: %.0lfm\n...DIRn:  %i°\n...DIRo:  %i°\n...DATE: %04i.%02i.%02i %02i:%02i:%02i %s [%s]\n", SOURCE_VERSION, SOURCE_VERSION_SUB,
                 meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, meshcom_settings.node_alt,
-                (int)posinfo_satcount, (posinfo_fix?"fix":"nofix"), fposinfo_hdop, (int)posinfo_interval, meshcom_settings.node_postime, (int)(((posinfo_timer + (posinfo_interval * 1000)) - millis())/1000), posinfo_distance, (int)posinfo_direction, (int)posinfo_last_direction,
+                (int)posinfo_satcount, (posinfo_fix?"fix":"nofix"), fposinfo_hdop, (int)posinfo_interval, meshcom_settings.node_postime, posinfoNextSeconds(millis(), (uint32_t)posinfo_timer, (uint32_t)posinfo_interval), posinfo_distance, (int)posinfo_direction, (int)posinfo_last_direction,
                 meshcom_settings.node_date_year, meshcom_settings.node_date_month, meshcom_settings.node_date_day,meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second, getTimeZone().c_str(), cTimeSource);
 
                 printfdeb("...SYMB: %c %c ..Auto %s\n...GPS: %s\n...Track: %s\n...SOFTSER: %s APP:%i\n...SOFTSERREAD: %s\n", meshcom_settings.node_symid, meshcom_settings.node_symcd, (bGPSAutosymbol?"on":"off"), (bGPSON?"on":"off"), (bDisplayTrack?"on":"off"), (bSOFTSERON?"on":"off"), SOFTSER_APP_ID, (bSOFTSERREAD?"on":"off"));
@@ -7958,7 +8544,7 @@ void commandAction(char *umsg_text, bool ble)
         sensdoc1["226F"] = ina226_found;
         #endif
         // WX-01: UV and wind keys sit in S1, not SE: SE alone is 241 of the BLE_JSON_PAYLOAD_MAX 244 JSON bytes in
-        // the worst case, so +47..56 there would make bleJsonFrameFailSoft drop USERPIN. S1 with these keys: 199.
+        // the worst case, so +47..56 there would make bleJsonFrameFailSoft drop USERPIN. S1 with these keys: 199, 219 with WINDC (BLE-FB-01).
         // The sizes are re-computed from this source by test_command_setters (no ArduinoJson in that env).
         #if defined(ESP32)
         sensdoc1["UV"] = bUVON;
@@ -7969,6 +8555,7 @@ void commandAction(char *umsg_text, bool ble)
         #endif
         sensdoc1["WIND"] = bWINDON;
         sensdoc1["WINDP"] = meshcom_settings.node_wind_pin;
+        sensdoc1["WINDC"] = meshcom_settings.node_wind_cal;   // BLE-FB-01: --windcal km/h per Hz of reed pulses
         #endif
 
         sendBleJsonRegister(sensdoc1); // JSN-01
@@ -8065,7 +8652,7 @@ void sendGpsJson()
     pdoc["SFIX"] = posinfo_fix;
     pdoc["HDOP"] = (int)fposinfo_hdop;
     pdoc["RATE"] = (int)posinfo_interval;
-    pdoc["NEXT"] = (int)(((posinfo_timer + (posinfo_interval * 1000)) - millis()) / 1000);
+    pdoc["NEXT"] = posinfoNextSeconds(millis(), (uint32_t)posinfo_timer, (uint32_t)posinfo_interval);
     pdoc["DIST"] = posinfo_distance;
     pdoc["DIRn"] = (int)posinfo_direction;
     pdoc["DIRo"] = (int)posinfo_last_direction;
@@ -8156,6 +8743,8 @@ void sendNodeSetting()
     //   MHOP  text hop limit (--maxhop)
     //   MTU   Ethernet/WiFi MTU (--mtu)
     //   VOLT  true = display shows the battery voltage, false = percent (--volt / --proz)
+    //   MWAKE    true = a message wakes a display that is switched off, false = it stays dark (--msgwake)
+    //   BEEP     true = the piezo beeper is on (--beep), only on the Heltec T114
     //   NCON  net console on (--netconsole), only with net console in the build
     //   KISS  KISS/TCP bit mask: 1 on, 2 TX, 4 RxMeta, 8 Auth (--kiss ...), only ESP32 with KISS
     JsonDocument nsetdoc1;
@@ -8169,15 +8758,26 @@ void sendNodeSetting()
     nsetdoc1["MHOP"] = meshcom_settings.max_hop_text;
     nsetdoc1["MTU"] = meshcom_settings.node_ethmtu;
     nsetdoc1["VOLT"] = bDisplayVolt;
+    nsetdoc1["MWAKE"]   = bMsgWake;   // T114-DARK-01: --msgwake (true = a message wakes an off display), for the BLE hub
+    #if defined(BOARD_HELTEC_T114)
+    nsetdoc1["BEEP"] = meshcom_settings.node_beep;   // --beep, for the BLE hub
+    #endif
     #ifndef DISABLE_NET_CONSOLE
     nsetdoc1["NCON"] = bNETCONSOLE;
     #endif
     #if defined(ESP32) && !defined(DISABLE_KISS_TCP)
     nsetdoc1["KISS"] = (bKISS ? 1 : 0) | (bKISSTX ? 2 : 0) | (bKISSMETA ? 4 : 0) | (bKISSAUTH ? 8 : 0);
     #endif
+    // BLE-FB-01: true = steady, false = flash; meaningful only while BLED (SN) is true (--board led steady|flash).
+    // Lives in SN1, not SN: SN is at 228 and 252 in the worst case, no room. Before LEDNF, which is dropped first.
+    // Worst case SN1 without LEDNF: 167 + 71 (MHOP..KISS) + 14 = 252, i.e. 8 over: only when VIACALL, WSPWD and TZ
+    // are all within 8 chars of their maximum (39/19/39) does fail-soft drop BLEDS too; the app treats a missing
+    // BLEDS as "mode unknown". Placed after KISS on purpose so no existing key is displaced.
+    if(ledfit.board)
+        nsetdoc1["BLEDS"] = (meshcom_settings.node_sset4 & BOARD_LED_STEADY_BIT) != 0;
     char ledNf[16];   // "BLED,CHGLED" = 11 chars + NUL
     if(ledNotFittedList(ledfit, ledNf, sizeof(ledNf)) > 0)
-        nsetdoc1["LEDNF"] = ledNf;   // LED-10: worst case SN1 167 + 56 (MHOP..KISS) + 22 = 245, only with VIACALL 39 + WSPWD 19 + TZ 39 together; LEDNF is dropped first then
+        nsetdoc1["LEDNF"] = ledNf;   // LED-10: worst case SN1 167 + 71 (MHOP..KISS) + 14 (BLEDS) + 22 = 274, only with VIACALL 39 + WSPWD 19 + TZ 39 together; LEDNF is dropped first then
 
     sendBleJsonRegister(nsetdoc1); // JSN-01
 }

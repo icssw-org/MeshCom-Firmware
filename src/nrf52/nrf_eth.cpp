@@ -19,6 +19,7 @@
 #include <extudp_functions.h>
 
 #include "ntp_async.h"
+#include "eth_dns.h"   // RAK-ETH-DNS-01: own DNS on static IP
 #include <time.h>
 
 #include "printfdeb_functions.h"
@@ -30,6 +31,7 @@
 #include "gw_link_status.h"
 #include "gw_servers.h"      // central gateway server table
 #include "eth_recovery.h"   // ETH-04: F1 reopen-UDP / F2 W5100S hw reset decision
+#include "udp_hold.h"      // udpHoldNoteSynthetic()
 
 EthernetUDP Udp;
 
@@ -270,10 +272,7 @@ void NrfETH::initethfixIP()
   // händische IP Vergabe
   snprintf(meshcom_settings.node_ip, sizeof(meshcom_settings.node_ip), "%s", meshcom_settings.node_ownip);
   snprintf(meshcom_settings.node_gw, sizeof(meshcom_settings.node_gw), "%s", meshcom_settings.node_owngw);
-  if(memcmp(meshcom_settings.node_ownip, "44", 2) == 0)
-    snprintf(meshcom_settings.node_dns, sizeof(meshcom_settings.node_dns), "%s", (char*)"44.143.0.10");
-  else
-    snprintf(meshcom_settings.node_dns, sizeof(meshcom_settings.node_dns), "%s", (char*)"8.8.8.8");
+  snprintf(meshcom_settings.node_dns, sizeof(meshcom_settings.node_dns), "%s", ethStaticDns(meshcom_settings.node_owndns, meshcom_settings.node_ownip));
   snprintf(meshcom_settings.node_subnet, sizeof(meshcom_settings.node_subnet), "%s", meshcom_settings.node_ownms);
 
   // Set your Static IP address
@@ -323,6 +322,7 @@ void NrfETH::initethfixIP()
   s_leaseHeld = false;   // ETH-04: statische IP, kein Lease
 
   last_upd_timer = millis();
+  udpHoldNoteSynthetic((uint32_t)last_upd_timer);   // not a server frame: no sign of life for the outage hold
 
   // start the UDP service
   startFIXUDP();
@@ -640,10 +640,7 @@ static bool nrfStaticReapplyNoReset(const IPAddress &cfg, uint32_t link_wait_ms)
 {
   snprintf(meshcom_settings.node_ip, sizeof(meshcom_settings.node_ip), "%s", meshcom_settings.node_ownip);
   snprintf(meshcom_settings.node_gw, sizeof(meshcom_settings.node_gw), "%s", meshcom_settings.node_owngw);
-  if(memcmp(meshcom_settings.node_ownip, "44", 2) == 0)
-    snprintf(meshcom_settings.node_dns, sizeof(meshcom_settings.node_dns), "%s", (char*)"44.143.0.10");
-  else
-    snprintf(meshcom_settings.node_dns, sizeof(meshcom_settings.node_dns), "%s", (char*)"8.8.8.8");
+  snprintf(meshcom_settings.node_dns, sizeof(meshcom_settings.node_dns), "%s", ethStaticDns(meshcom_settings.node_owndns, meshcom_settings.node_ownip));
   snprintf(meshcom_settings.node_subnet, sizeof(meshcom_settings.node_subnet), "%s", meshcom_settings.node_ownms);
 
   IPAddress dns(8, 8, 8, 8);
@@ -725,6 +722,7 @@ int NrfETH::resetDHCP()
         hasIPaddress = true;
         s_leaseHeld = false;
         last_upd_timer = millis();
+        udpHoldNoteSynthetic((uint32_t)last_upd_timer);   // not a server frame: no sign of life for the outage hold
         startServerLink();
         Serial.printf("[ETH];event;reapply_static;mode;begin;stalled;%d;gap;%d;ip;%d;ms;%lu\n", si.reopen_stalled ? 1 : 0, si.hw_reset_allowed ? 0 : 1, hasIPaddress ? 1 : 0, (unsigned long)millis());
         return 0;
@@ -750,6 +748,7 @@ int NrfETH::resetDHCP()
       hasIPaddress = true;
       s_leaseHeld = false;
       last_upd_timer = millis();
+      udpHoldNoteSynthetic((uint32_t)last_upd_timer);   // not a server frame: no sign of life for the outage hold
       startServerLink();
     }
     Serial.printf("[ETH];event;reapply_static;mode;hw_reset;stalled;%d;ip;%d;ms;%lu\n", si.reopen_stalled ? 1 : 0, hasIPaddress ? 1 : 0, (unsigned long)millis());
@@ -821,6 +820,9 @@ int NrfETH::resetDHCP()
 void NrfETH::initETH_HW()
 {
   EthStall st("hw_init");
+  // ETH-06: the reset below wipes every socket in the chip. Drop the EXTUDP socket first, or the next datagram
+  // waits forever in socketSendUDP() (DB0AIS-12, 2026-11-14). No-op at boot (no socket open yet).
+  externUdpChipReset();
   pinMode(WB_IO2, OUTPUT);
   digitalWrite(WB_IO2, HIGH); // Enable power supply.
 
@@ -1071,6 +1073,7 @@ void NrfETH::startUDP()
   }
 
   last_upd_timer = millis();
+  udpHoldNoteSynthetic((uint32_t)last_upd_timer);   // not a server frame: no sign of life for the outage hold
 
 }
 

@@ -80,15 +80,23 @@ struct CountryRfProfile
     int8_t preamble;
 };
 
+// RF-UK-CR-01 (2026-12-02): UK (1) and UK8 (9) carried cr_nrf52 = 1, which is
+// CR 4/5 on the SX126x index scale, while ESP32 sends 4/6. Both now send 4/6
+// (index 2). The two still heard each other before, because the CR travels in
+// the explicit LoRa header.
+// RF-EA-PRE-01 (2026-12-02): EA (3) gets its own row with the 8-symbol
+// preamble, like EU8. It used to fall to the EU default with
+// LORA_PREAMBLE_LENGTH (32); all other values are the EU default's.
 static const CountryRfProfile kCountryRfProfiles[] = {
     // code  freq_esp32     freq_nrf52     bw_esp32  bw_nrf52  cr_esp32  cr_nrf52  sf        track_freq_esp32  track_freq_nrf52  preamble
-    {   1,   439.9125f,     439912500.f,   125.0f,   0.0f,     6,        1,        10,       (float)LORA_APRS_FREQUENCY, (float)LORA_APRS_FREQUENCY, 8 }, // UK
+    {   1,   439.9125f,     439912500.f,   125.0f,   0.0f,     6,        2,        10,       (float)LORA_APRS_FREQUENCY, (float)LORA_APRS_FREQUENCY, 8 }, // UK
     {   2,   (float)RF_FREQUENCY,  (float)RF_FREQUENCY,  125.0f,   0.0f,     6,        2,        10,       (float)LORA_APRS_FREQUENCY, (float)LORA_APRS_FREQUENCY, 8 }, // ON
+    {   3,   (float)RF_FREQUENCY,  (float)RF_FREQUENCY,  250.0f,   1.0f,     6,        2,        LORA_SF,  (float)LORA_APRS_FREQUENCY, (float)LORA_APRS_FREQUENCY, 8 }, // EA (preamble 8)
     {   4,   433.9250f,     433925000.f,   125.0f,   0.0f,     6,        2,        10,       (float)LORA_APRS_FREQUENCY, (float)LORA_APRS_FREQUENCY, 8 }, // LA
     {   5,   869.525f,      869525000.f,   250.0f,   1.0f,     6,        2,        LORA_SF,  TRACK_FREQ_NONE_SENTINEL, TRACK_FREQ_NONE_SENTINEL, 8 }, // 868
     {   6,   906.875f,      906875000.f,   250.0f,   1.0f,     6,        2,        LORA_SF,  (float)LORA_APRS_FREQUENCY, (float)LORA_APRS_FREQUENCY, 8 }, // 915
     {   8,   (float)RF_FREQUENCY,  (float)RF_FREQUENCY,  250.0f,   1.0f,     6,        2,        LORA_SF,  (float)LORA_APRS_FREQUENCY, (float)LORA_APRS_FREQUENCY, 8 }, // EU8 (preamble 8)
-    {   9,   439.9125f,     439912500.f,   125.0f,   0.0f,     6,        1,        10,       (float)LORA_APRS_FREQUENCY, (float)LORA_APRS_FREQUENCY, 8 }, // UK8
+    {   9,   439.9125f,     439912500.f,   125.0f,   0.0f,     6,        2,        10,       (float)LORA_APRS_FREQUENCY, (float)LORA_APRS_FREQUENCY, 8 }, // UK8
     {  10,   433.175f,      433175000.f,   250.0f,   1.0f,     6,        2,        11,       (float)LORA_APRS_FREQUENCY, (float)LORA_APRS_FREQUENCY, 8 }, // US
     {  11,   435.775f,      435775000.f,   250.0f,   1.0f,     6,        2,        11,       (float)LORA_APRS_FREQUENCY, (float)LORA_APRS_FREQUENCY, 8 }, // VR2
     {  12,   435.750f,      435750000.f,   250.0f,   1.0f,     6,        2,        11,       (float)LORA_APRS_FREQUENCY, (float)LORA_APRS_FREQUENCY, 8 }, // 435
@@ -97,15 +105,20 @@ static const CountryRfProfile kCountryRfProfiles[] = {
     {  15,   (float)RF_FREQUENCY,  (float)RF_FREQUENCY,  250.0f,   1.0f,     6,        2,        LORA_SF,  434.855f, 434855000.f, 8 }, // PL
 };
 
-// The switch's `default` (EU): whatever code has no row above -- 0, 3, 16,
-// and anything else out of range. Unlike every row, its preamble is
-// LORA_PREAMBLE_LENGTH, not the literal 8; that split is in the switch this
-// replaces and test_table_matches_the_committed_baseline pins it (codes 0/3/16
-// print preamble=32 in the stub configs, every table row prints 8).
+// The switch's `default` (EU): whatever code has no row above -- 0, 16,
+// and anything else out of range. Its preamble is LORA_PREAMBLE_LENGTH, not
+// a literal; since RF-EU-RETIRE-01 (2026-12-02) that is 8 like every row, so
+// the default now equals EU8. test_table_matches_the_committed_baseline pins
+// it.
 static const CountryRfProfile kCountryRfProfileDefault = {
     0, (float)RF_FREQUENCY, (float)RF_FREQUENCY, 250.0f, 1.0f, 6, 2,
     LORA_SF, (float)LORA_APRS_FREQUENCY, (float)LORA_APRS_FREQUENCY, LORA_PREAMBLE_LENGTH
 };
+
+int countryCanonical(int iCtry)
+{
+    return (iCtry == 0) ? 8 : iCtry;   // EU retired, EU8 instead
+}
 
 bool countryProfile(int iCtry, CountryProfile &out)
 {

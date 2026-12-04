@@ -1,6 +1,9 @@
 // Issue 962 (docs/issue-962-deepsleep-verdict.md, section 6.4). See nrf52_sleep.h.
 
 #include "nrf52_sleep.h"
+#if defined(BOARD_HELTEC_T114)
+#include "t114_beep.h"
+#endif
 
 #include <Arduino.h>
 #include <SPI.h>
@@ -51,6 +54,11 @@ extern bool bButtonCheck;
 
 void nrf52EnterDeepSleep()
 {
+    // The beeper first, while everything else still runs: the power-on tones in reverse order (--beep on).
+    #if defined(BOARD_HELTEC_T114)
+    t114BeepSleep();
+    #endif
+
     // (a) Radio to sleep first, so it stops burning RX current while the rest
     // of this sequence runs. All three nRF52 boards use SX126x-Arduino and
     // share the same `Radio` global (nrf52_radio.cpp).
@@ -149,6 +157,27 @@ void nrf52EnterDeepSleep()
             delay(10);
         delay(100);   // contact bounce after release
     }
+
+    #if defined(BOARD_HELTEC_T114)
+    // Waking from System OFF with the user button is a reset with the button still held.
+    // The Adafruit-based bootloader of the T114 takes a held button for "enter DFU" and
+    // starts in the boot/UF2 mode instead of the firmware (field report: press the button
+    // in deep sleep -> boot mode, only RESET starts the node). Tell the bootloader to skip
+    // the DFU check once: DFU_MAGIC_SKIP in GPREGRET, which survives System OFF.
+    {
+        uint8_t sdEnabled = 0;
+        (void)sd_softdevice_is_enabled(&sdEnabled);
+        if (sdEnabled)
+        {
+            sd_power_gpregret_clr(0, 0xFF);
+            sd_power_gpregret_set(0, 0x6D);   // DFU_MAGIC_SKIP
+        }
+        else
+        {
+            NRF_POWER->GPREGRET = 0x6D;
+        }
+    }
+    #endif
 
     if (iButtonPin < PINS_COUNT)
     {

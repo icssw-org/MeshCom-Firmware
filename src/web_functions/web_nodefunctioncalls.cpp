@@ -5,6 +5,7 @@ This file contains all web-based remotely callable functions
 #include <command_functions.h>
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
+#include <batt_functions.h> // QA-AU-09: battHardwarePresent
 #include <string> 
 #ifdef ESP32
 #include <esp_partition.h> // updapply: Safeboot partition present
@@ -43,7 +44,6 @@ void webFunctionCall(funCallStruct* functionData) {
     #endif
     #ifdef ESP32
     // AU-09 (#1187) / AU web GUI: firmware update actions of the Info page row, routed through "--update <verb>".
-    // The caller (web_functions.cpp call_function) has already required the request header X-MC: 1 for every upd*.
     // OKAY when the job started (or the image is already staged), FAIL otherwise.
     if(functionData->functionName.compareTo("updcheck")==0) {
         // "Pause Bluetooth and check" (state G, campaign section 7): only right after a lowheap_phone result and while
@@ -103,9 +103,26 @@ void webFunctionCall(funCallStruct* functionData) {
         FwNetStatus au;
         fwNetGetStatus(au);
         FwStageRecord rec;
+        if(!fwBattOk(battHardwarePresent(), global_batt)) {   // QA-AU-09
+            Serial.println("[AU];apply;refuse;battery");
+            functionData->returnCode = WF_RETURNCODE_FAIL;
+            return;
+        }
         if(au.state == FWS_BUSY || !fwNetLoadRecord(rec) || !fwNetSafebootCapable() ||
            esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, "safeboot") == nullptr) {
             functionData->returnCode = WF_RETURNCODE_FAIL;
+            return;
+        }
+        if(fwNetVerifyPending(rec.tag)) {
+            // AU-30: the dry run was deferred (no memory after the download): restart into the app for the verify
+            // boot, which hands over itself when it passes. Same answer-first timing as the handover.
+            if(!fwNetArmVerifyBoot(rec.tag)) {
+                functionData->returnCode = WF_RETURNCODE_FAIL;
+                return;
+            }
+            Serial.printf("[AU];apply;verify_boot;%s\n", rec.tag);
+            auRequestVerifyReboot();
+            functionData->returnCode = WF_RETURNCODE_OKAY;
             return;
         }
         if(!fwNetMarkHandover(rec.tag)) {   // before the reboot, as in --update apply

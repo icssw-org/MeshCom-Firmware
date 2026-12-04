@@ -11,6 +11,9 @@
  */
 #include <Arduino.h>
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
+#include "posinfo_timer.h"   // POSINFO-LAG-01: beacon due / spacing decision
+#include "beacon_rate.h"      // POSINFO_AUTO_MIN_MS
+#include "gps_interval.h"     // #1327: --postime while GPS gives no position
 #include <atomic>
 #include <configuration.h>
 #include "capture_functions.h"
@@ -21,6 +24,7 @@
 #include "loop_breadcrumb.h" // F3: always-on LAST_LOOP_SECTION breadcrumb for TASK_WDT forensics
 #include "track_warning.h" // TRK-01: Warnhinweis bei aktivem Track
 #include <maxhop.h>         // CS-01: plausibility of the persisted text hop limit
+#include "rf_pa.h"          // TBEAM1W-PWR-01: shared SX126x PA setup (boot + runtime)
 #include <RadioLib.h>
 
 #include <Wire.h>               
@@ -37,6 +41,7 @@ SPIClass ethSPI(FSPI);
 #include "esp32_flash.h"
 #include "fw_update.h"       // AU-05 (#1187): update policy (fwTick and friends)
 #include "wifi_start_gate.h" // D15: WiFi start rule for the auto update
+#include "aprs_is_client.h"  // MCFW-WX1: APRS-IS weather
 #include "fw_update_net.h"   // AU-05: CHECK / DOWNLOAD worker (own task)
 #include "rm_au_go.h"        // remote "upd go" state (rm_au_esp32.cpp)
 #include "safeboot/safeboot_ver.h" // AU-12: AU_SAFEBOOT_MIN for the boot demotion
@@ -467,7 +472,10 @@ class CharacteristicCallbacks : public NimBLECharacteristicCallbacks {
     }*/
 
     void onWrite(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo) override {
-        BleQueueItem item = {};
+        // off the 3072 B host stack: onWrite runs only in the single NimBLE host task (never re-entered,
+        // one connection) and xQueueSend copies the item before returning, so one static item is race free.
+        static BleQueueItem item;
+        item = {};
         item.length = pCharacteristic->getLength();
         if (item.length <= 0 || item.length > MAX_MSG_LEN_PHONE)
             return;
@@ -529,6 +537,11 @@ static inline void bleLifeUnlock(void)
 // Brings the whole NimBLE stack up: stack, security, server, service, both characteristics,
 // callbacks, advertising data. startAdv false = leave advertising off (BENCH_BLE_ADV_LATE boot).
 // False if NimBLEDevice::init() failed (the objects are then not created, the pointers stay NULL).
+// FORMAL-01 NimBLE #1: explicit attribute max length. The library default is 512 and its GATT
+// write handler puts a buffer of that size on the 3072 B host task stack. The longest legal
+// phone frame is MAX_MSG_LEN_PHONE (onWrite already dropped anything longer).
+#define BLE_CHR_MAX_LEN MAX_MSG_LEN_PHONE
+
 static bool bleStackStart(bool startAdv)
 {
     const std::string strBLEName = cBLEName;
@@ -559,22 +572,33 @@ static bool bleStackStart(bool startAdv)
     pServer->setCallbacks(&serverCallbacks, false);
     pServer->advertiseOnDisconnect(true);
 
-    // Create the BLE Service
-    pService = pServer->createService(SERVICE_UUID);
+    // Create the BLE Service and both characteristics. After a failed NimBLEDevice::deinit(true)
+    // (NB-04: the host stop failed, the library keeps the server and its GATT objects) the stack
+    // is still up and createServer() above returned that old server: reuse its service and
+    // characteristics, a second 6E400001 service would leave pTxCharacteristic on a copy the phone
+    // has not subscribed to. On the normal path (fresh server) all three are created as before.
+    pService = pServer->getServiceByUUID(SERVICE_UUID);
+    if(pService == NULL)
+        pService = pServer->createService(SERVICE_UUID);
 
     // Create a BLE Characteristic
-    pTxCharacteristic = pService->createCharacteristic(
+    pTxCharacteristic = pService->getCharacteristic(CHARACTERISTIC_UUID_TX);
+    if(pTxCharacteristic == NULL)
+        pTxCharacteristic = pService->createCharacteristic(
                         CHARACTERISTIC_UUID_TX,
-                        NIMBLE_PROPERTY::WRITE  |
+                        // No WRITE (F6, FORMAL-02 2026-11-27): the phone only subscribes to TX; writes go to RX.
                         // Require a secure connection for read and write access
                         //NIMBLE_PROPERTY::WRITE_AUTHEN |  // only allow writing if paired / encrypted
                         //NIMBLE_PROPERTY::WRITE_ENC |  // only allow writing if paired / encrypted
                         NIMBLE_PROPERTY::READ   |
                         //NIMBLE_PROPERTY::READ_ENC |  // only allow reading if paired / encrypted
                         //NIMBLE_PROPERTY::READ_AUTHEN |
-                        NIMBLE_PROPERTY::NOTIFY );
+                        NIMBLE_PROPERTY::NOTIFY,
+                        BLE_CHR_MAX_LEN );
 
-    NimBLECharacteristic* pRxCharacteristic = pService->createCharacteristic(
+    NimBLECharacteristic* pRxCharacteristic = pService->getCharacteristic(CHARACTERISTIC_UUID_RX);
+    if(pRxCharacteristic == NULL)
+        pRxCharacteristic = pService->createCharacteristic(
                         CHARACTERISTIC_UUID_RX,
                         NIMBLE_PROPERTY::WRITE  |
                         // Require a secure connection for read and write access
@@ -583,7 +607,8 @@ static bool bleStackStart(bool startAdv)
                         NIMBLE_PROPERTY::READ   |
                         //NIMBLE_PROPERTY::READ_ENC |  // only allow reading if paired / encrypted
                         //NIMBLE_PROPERTY::READ_AUTHEN |
-                        NIMBLE_PROPERTY::NOTIFY );
+                        NIMBLE_PROPERTY::NOTIFY,
+                        BLE_CHR_MAX_LEN );
 
     pRxCharacteristic->setCallbacks(&chrCallbacks);
 
@@ -604,17 +629,25 @@ static bool bleStackStart(bool startAdv)
     {
         pAdvertising->setManufacturerData(strBLEManufData);
         pAdvertising->addServiceUUID(SERVICE_UUID);
+        pAdvertising->enableScanResponse(true);
     }
     else
     {
-        // For short adverts we skip adding the 128-bit service UUID which
-
-    }
-
-    if (bBLElong)
+        // For short adverts we skip adding the 128-bit service UUID: the name already fills the 31-byte
+        // advert. The callsign goes as manufacturer data into the scan response instead, so a phone app
+        // can name the node without the GAP name iOS cached from an earlier connection (the app prefers
+        // this field). "MCM" + dev name + "-xxxx-" + call is at most 27 bytes; the AD fits in 31.
         pAdvertising->enableScanResponse(true);
-    else
-        pAdvertising->enableScanResponse(false);
+        if (strBLEManufData.size() <= 29)
+        {
+            NimBLEAdvertisementData scanResp;
+            scanResp.setManufacturerData(strBLEManufData);
+            pAdvertising->setScanResponseData(scanResp);
+        }
+        else
+            printfdeb("[BLE ]...scan response without callsign: manufacturer data %u bytes > 29\n",
+                      (unsigned)strBLEManufData.size());
+    }
 
     if(startAdv)
         pAdvertising->start();
@@ -674,7 +707,7 @@ bool esp32BlePause(void)
     xSemaphoreGive(s_bleLife);
 
     if(!stopped)
-        Serial.print("[AU];ble;pause;deinit;fail\n");   // the resume rebuilds the objects on the running stack
+        Serial.print("[AU];ble;pause;deinit;fail\n");   // stack still up, the library kept the server (NB-04): the resume reuses it (bleStackStart())
     Serial.printf("[AU];ble;pause;heap;%u;blk;%u\n", (unsigned)esp_get_free_heap_size(),
                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     return true;
@@ -1046,12 +1079,14 @@ bool is_new_packet(uint8_t compBuffer[4]);     // switch if we have a packet rec
 #include "gateway_service.h"
 #include "gw_reg_runtime.h"
 #include "wx_pins.h"
+#include "pin_board.h"   // GPIO-01
 #ifdef ENABLE_LTR390
 #include "ltr390.h"
 #endif
 #ifdef ENABLE_WIND
 #include "wind_counter.h"
 #endif
+#include "ping_budget.h"   // PING-NRF-01: pingBudgetOpen(), pingCountAfterSend()
 
 bool g_meshcom_initialized;
 bool init_flash_done=false;
@@ -1466,6 +1501,7 @@ void esp32setup()
     bGATEWAY =  meshcom_settings.node_sset & 0x1000;
     bEXTUDP =  meshcom_settings.node_sset & 0x2000;
     bDisplayCont = meshcom_settings.node_sset & 0x4000;
+    bMsgWake = (meshcom_settings.node_sset & 0x8000) == 0;   // T114-DARK-01: --msgwake, stored inverted (set = off)
 
     // TRK-01: Warnhinweis einmal beim Boot, wenn Track aus den Settings aktiv geladen wurde
     if(bDisplayTrack)
@@ -1496,7 +1532,7 @@ void esp32setup()
     // NOTE: externalRadioSetup() runs later, AFTER lora_setcountry() has applied
     // the effective freq/bw/sf/cr/preamble, so the bridge config snapshot is built
     // from the same effective radio settings the local radio path would use.
-    //xxxxxxx   = meshcom_settings.node_sset2 & 0x2000;
+    // node_sset2 0x2000 = T114 --theme dark (read in nrf52_main.cpp only; no ESP32 board uses it)
     bVIA = meshcom_settings.node_sset2 & 0x4000;
 
     // nicht mehr notwendig bMHONLY =  bMHONLY =  meshcom_settings.node_sset3 & 0x0001;
@@ -1506,6 +1542,7 @@ void esp32setup()
     bAnalogCheck = meshcom_settings.node_sset3 & 0x0008;
     bBMP3ON = meshcom_settings.node_sset3 & 0x0010;
     bAHT20ON = meshcom_settings.node_sset3 & 0x0020;
+    bAPRSWX = meshcom_settings.node_aprswx != 0;         // MCFW-WX1
     bUVON = meshcom_settings.node_wx_flags & 0x0001;     // WX-01: UV / wind switches
     bWINDON = meshcom_settings.node_wx_flags & 0x0002;
     bAnalogFilter = meshcom_settings.node_sset3 & 0x0040;
@@ -1824,7 +1861,18 @@ void esp32setup()
     #endif
 
     #if defined(ENABLE_WIND)
-        if(bWINDON && meshcom_settings.node_wind_pin != 0 && wxWindPinOk(meshcom_settings.node_wind_pin))
+        // GPIO-01: a stored forbidden pin is repaired (esp32_flash.cpp sanitize_loaded_settings); strapping/claimed
+        // pins of an existing setup keep working, input-only pins have no pull-up for the anemometer
+        {
+            const int wbd = pinBoardDefault(PIN_FN_WIND);   // -1 = none; pinRepairLoaded() wants the 0 sentinel
+            const int wp = pinRepairLoaded(pinBoardContext(PIN_FN_WIND), meshcom_settings.node_wind_pin, wbd < 0 ? 0 : wbd);
+            if(wp != meshcom_settings.node_wind_pin)
+            {
+                Serial.printf("[WIND]...gpio %i forbidden on this board, reset to off\n", meshcom_settings.node_wind_pin);
+                meshcom_settings.node_wind_pin = wp;
+            }
+        }
+        if(bWINDON && pinBoardLoadedUsable(PIN_FN_WIND, meshcom_settings.node_wind_pin))
             windBegin(meshcom_settings.node_wind_pin);
     #endif
 
@@ -2087,15 +2135,14 @@ void esp32setup()
         bRadio = false;
     #endif
 
-    //#if not defined(BOARD_T_DECK_PRO)
-    // extra source
+    #ifdef BOARD_COUNTRY
+        if(meshcom_settings.node_country == 0)
+            meshcom_settings.node_country = BOARD_COUNTRY;
+    #endif
+
     // > 4.34w we use EU8 instead of EU
     if(meshcom_settings.node_country == 0)
         meshcom_settings.node_country = 8;
-
-    #ifdef BOARD_COUNTRY
-        meshcom_settings.node_country = BOARD_COUNTRY;
-    #endif
 
     lora_setcountry(meshcom_settings.node_country);
 
@@ -2203,19 +2250,11 @@ void esp32setup()
         save_settings();
         printfdeb("[LoRa]...RF_POWER: %d dBm\n", tx_power);
 
-        #if defined(BOARD_T_DECK_PRO)
-        if (radio.setOutputPower(tx_power) == RADIOLIB_ERR_INVALID_OUTPUT_POWER) {
+        if (rfApplyOutputPower(radio, tx_power) == RADIOLIB_ERR_INVALID_OUTPUT_POWER) {
             printlndeb(F("Selected output power is invalid for this module!"));
             Serial.printf("[LoRa] radio config failed, restarting\n");
             esp_restart();
         }
-        #else
-        if (radio.setOutputPower(tx_power, false) == RADIOLIB_ERR_INVALID_OUTPUT_POWER) {
-            printlndeb(F("Selected output power is invalid for this module!"));
-            Serial.printf("[LoRa] radio config failed, restarting\n");
-            esp_restart();
-        }
-        #endif
 
         // set over current protection limit (accepted range is 0 - 140 mA)
         // NOTE: set value to 0 to disable overcurrent protection
@@ -2398,6 +2437,31 @@ void esp32setup()
         snprintf(meshcom_settings.node_call, sizeof(meshcom_settings.node_call), "%s", (char*)DEFAULT_CALL);
     }
 
+    // OTA-LOWHEAP-01 / AU-30: an apply of a record with a deferred dry run restarted into the app. Here, before BLE and
+    // WiFi, the big D/IRAM block is still whole (T-Beam 110,580 B) and the 32 KB + 11.4 KB dry run fits. The apply's
+    // checks (battery QA-AU-09, Safeboot capable, bootloader qio) already passed; the display is up for the OTA screen.
+    {
+        char vtag[24];
+        const FwVerifyBoot vb = fwNetVerifyBoot(vtag, sizeof(vtag));
+        if(vb == FWVB_OK)
+        {
+            if(!fwNetMarkHandover(vtag))
+                Serial.printf("[AU];fail;nvs\n");
+            else
+            {
+                Serial.printf("[AU];handover;%s\n", vtag);
+                if(!auRebootToSafeboot())   // returns only without a usable Safeboot partition
+                {
+                    // same as auHandoverRecord(): the (now verified) record stays, the handover is withdrawn, logged
+                    fwNetUnmarkHandover();
+                    if(fwNetBootloaderQio())   // AU-16: the DIO guard has reported itself
+                        Serial.printf("[ERR];update;no safeboot partition\n");
+                }
+            }
+        }
+        // FWVB_FAIL: record dropped, the reason is in the AU status; the boot goes on normally
+    }
+
     // Create the BLE Device & WiFiAP
     snprintf(cBLEName, sizeof(cBLEName), "M%s-%02x%02x-%s", g_ble_dev_name, dmac[1], dmac[0], meshcom_settings.node_call);
     snprintf(s_bleManuf, sizeof(s_bleManuf), "MCM%s-%02x%02x-%s", g_ble_dev_name,  dmac[1], dmac[0], meshcom_settings.node_call);
@@ -2451,7 +2515,7 @@ void esp32setup()
     // WIFI
     // AU-05 (#1187): the firmware auto update needs the STA link on its own, independent of the gateway flag.
     // D15: for AU alone only with an SSID set and not in AP mode (wifi_start_gate.h)
-    if(wifiStartWanted(bGATEWAY, bEXTUDP, bWEBSERVER, bNETCONSOLE, meshcom_settings.node_autoupd, bWIFIAP, meshcom_settings.node_ssid))
+    if(wifiStartWanted(bGATEWAY, bEXTUDP, bWEBSERVER, bNETCONSOLE, meshcom_settings.node_autoupd, bWIFIAP, meshcom_settings.node_ssid, bAPRSWX))
     {
         bAllStarted=false;
 
@@ -2624,10 +2688,18 @@ static bool s_auSkipLogged = false;     // D9: [AU];auto;skip / blocked printed 
 static volatile bool s_auApplyRebootReq = false;
 static volatile uint32_t s_auApplyRebootAtMs = 0;
 
+static volatile bool s_auApplyVerify = false;   // AU-30: the requested reboot is a verify boot into the app
+
 void auRequestApplyReboot(void)
 {
     s_auApplyRebootAtMs = millis();   // time first, flag second: the loop reads them in the other order
     s_auApplyRebootReq = true;
+}
+
+void auRequestVerifyReboot(void)
+{
+    s_auApplyVerify = true;   // before the request flag: auTick reads it after that one
+    auRequestApplyReboot();
 }
 
 // fwNetStart() refuses new jobs while the requested reboot is still waiting for its 500 ms.
@@ -2646,6 +2718,7 @@ static bool auTagSame(const char *a, const char *b)
 // ---------------------------------------------------------------------------
 static uint32_t s_guardSetMs = 0;
 static bool s_guardChain = false;       // the CHECK was requested with a chain and no DOWNLOAD started yet
+static uint8_t s_guardChainTries = 0;   // AU-30: refused DOWNLOAD starts of this chain (retried on the next ticks)
 static bool s_guardSawBusy = false;     // a job of this guard was started (BUSY is set synchronously by fwNetStart)
 static volatile uint8_t s_auShedMask = 0;   // spec 8.1 step 3: FW_SHED_* bits the loop keeps stopped (KISS TCP, net console)
 
@@ -2655,6 +2728,16 @@ bool auBleGuardActive(void)
     return s_bleGuard;
 #else
     return false;   // no guard off the classic ESP32 (forced NimBLE deinit is not safe on the S3)
+#endif
+}
+
+// OTA-LOWHEAP-01 / AU-30 (job task, read only): the CHECK of this guard has a DOWNLOAD chained that has not started yet.
+bool auBleGuardChainPending(void)
+{
+#if AU_BLE_PAUSE
+    return s_bleGuard && s_guardChain;
+#else
+    return false;
 #endif
 }
 
@@ -2750,6 +2833,7 @@ static void auBleGuardRelease(FwGuardAct act)
 {
     s_bleGuard = false;
     s_guardChain = false;
+    s_guardChainTries = 0;
     s_guardSawBusy = false;
     switch(act)
     {
@@ -2758,6 +2842,10 @@ static void auBleGuardRelease(FwGuardAct act)
     case FWG_REL_REFUSED:   Serial.printf("[AU];bleguard;off;refused\n"); break;
     default:                Serial.printf("[AU];bleguard;off;watchdog\n"); break;
     }
+    // AU-30: every guard end (done, fail, refused, watchdog, chain start refused) passes here and no job is BUSY then
+    // (fwGuardStep holds a busy guard): an AU buffer the CHECK kept for a DOWNLOAD that did not come is freed. A DOWNLOAD
+    // that did start has adopted it already (it is owned then and this is a no-op).
+    fwNetDropIdleBuf32();
     // the job task left BLE down while the guard was set; a failed resume is retried by the loop
     if(esp32BleDown())
         esp32BleResume();
@@ -2804,15 +2892,31 @@ static void auGuardTick(uint32_t now)
         return;
     if(act == FWG_CHAIN_DOWNLOAD)
     {
-        s_guardChain = false;
-        auNotifyCheck(st);   // the DOWNLOAD below turns BUSY before auTick reads the CHECK result
+        if(s_guardChainTries == 0)
+            auNotifyCheck(st);   // the DOWNLOAD below turns BUSY before auTick reads the CHECK result
         if(fwNetStart(FWJ_DOWNLOAD, (uint8_t)meshcom_settings.node_updchan))
         {
+            s_guardChain = false;
+            s_guardChainTries = 0;
             s_guardSawBusy = true;
             s_auSawBusy = true;
+            return;
         }
-        else
-            auBleGuardRelease(FWG_REL_FAIL);
+        // AU-30: a refused start is mostly a missing task stack right after the CHECK (the idle task frees the CHECK's
+        // stack a moment later; the kept AU buffer holds 32 KB). Retry on the next 1 Hz ticks; on the 3rd refusal drop
+        // the kept AU buffer (the DOWNLOAD then takes its own, as without the chain) and try once more; then give up.
+        s_guardChainTries++;
+        Serial.printf("[AU];bleguard;chain;retry;%u\n", (unsigned)s_guardChainTries);
+        if(s_guardChainTries < 3)
+            return;
+        if(s_guardChainTries == 3)
+        {
+            fwNetDropIdleBuf32();
+            return;
+        }
+        s_guardChain = false;
+        s_guardChainTries = 0;
+        auBleGuardRelease(FWG_REL_FAIL);
         return;
     }
     auBleGuardRelease(act);
@@ -2851,6 +2955,17 @@ static bool auHandoverRecord(const FwStageRecord &rec)
         Serial.printf("[AU];handover;blocked;bootloader_dio\n");
         return false;
     }
+    // AU-30: the dry run was deferred (no memory after the download): a verify boot runs it first and hands over itself
+    if(fwNetVerifyPending(rec.tag))
+    {
+        if(!fwNetArmVerifyBoot(rec.tag))
+        {
+            Serial.printf("[AU];fail;nvs\n");
+            return false;
+        }
+        Serial.printf("[AU];apply;verify_boot;%s\n", rec.tag);
+        auRestartForVerify();
+    }
     // the "hand" marker goes in BEFORE the reboot: it is how the next boot tells an old
     // Safeboot (record untouched) from a new one (marker consumed)
     if(!fwNetMarkHandover(rec.tag))
@@ -2861,12 +2976,14 @@ static bool auHandoverRecord(const FwStageRecord &rec)
     Serial.printf("[AU];handover;%s\n", rec.tag);
     if(!auRebootToSafeboot())
     {
-        // hopeless (no Safeboot partition, or it cannot be set as boot partition): drop the
-        // record so the next boot does not try again, and the staged flag no longer fires.
-        // AU-16: a DIO bootloader was already reported by the guard; the record is dropped the same way
+        // no Safeboot partition, or it cannot be set as boot partition. AU-30: the same as the verify boot in
+        // esp32setup() and the web apply in auTick(): the proven record stays, the handover marker is withdrawn,
+        // the failure is logged.
+        // No retry loop: s_auHandoverTag allows one attempt per tag and boot, and a failed reboot does not restart.
+        // AU-16: a DIO bootloader was already reported by the guard
         if(fwNetBootloaderQio())
             Serial.printf("[AU];fail;nosafeboot\n");
-        fwNetClearRecord();
+        fwNetUnmarkHandover();
     }
     return true;
 }
@@ -2883,11 +3000,18 @@ static void auTick(void)
         // request, this catches one that slipped in before it): do not reboot under a running job
         FwNetStatus auNow;
         fwNetGetStatus(auNow);
+        const bool verify = s_auApplyVerify;
+        s_auApplyVerify = false;
         if(fwApplyRebootAct(true, auNow.state == FWS_BUSY) == FWAPPLY_ABORT_BUSY)
         {
-            fwNetUnmarkHandover();
+            fwNetUnmarkHandover();   // AU-30: also withdraws an armed verify boot
             Serial.printf("[AU];apply;abort;busy\n");
             return;
+        }
+        if(verify)
+        {
+            Serial.printf("[AU];apply;reboot;verify\n");
+            auRestartForVerify();   // AU-30: the verify boot hands over itself
         }
         Serial.printf("[AU];apply;reboot\n");
         if(!auRebootToSafeboot())   // returns only without a usable Safeboot partition
@@ -2903,6 +3027,7 @@ static void auTick(void)
         return;
     s_auLastTickMs = now;
     auGuardTick(now);
+    fwNetSchedTick();   // install schedule: logs "[AU];sched;due;..." once when the plan is due; starts nothing
 
     // AU-12: boot demotion, once per boot at the first tick (settings are loaded long before). A node
     // that was in auto mode with a Safeboot too old to apply updates drops to notify and says so. Only
@@ -3196,7 +3321,9 @@ void esp32loop()
     static bool s_bootReadyLogged = false;
     if (!s_bootReadyLogged)
     {
-        bool network_wanted = bGATEWAY || bEXTUDP || bWEBSERVER || bNETCONSOLE;
+        // MCFW-WX1: aprswx counts only when it may start Wi-Fi on its own (SSID set, not AP), as at boot
+        const bool aprswx_net = wifiAprsWxWantsStart(bAPRSWX, bWIFIAP, meshcom_settings.node_ssid);
+        bool network_wanted = bGATEWAY || bEXTUDP || bWEBSERVER || bNETCONSOLE || aprswx_net;
         // hasIPaddress (global) kippt bei "now listening at IP"; die Kopie in
         // meshcom_settings wird erst spaeter nachgezogen -- beide pruefen.
         extern bool hasIPaddress;
@@ -4089,6 +4216,7 @@ void esp32loop()
             // check valid Date & Time
             if(Year > 2023 && strTime.compareTo("none") != 0)
             {
+                CLK_SRC("NTP");
                 MyClock.setCurrentTime(meshcom_settings.node_utcoff, Year, Month, Day, Hour, Minute, Second);
                 bNTPDateTimeValid = true;
 
@@ -4143,6 +4271,7 @@ void esp32loop()
             // check valid Date & Time
             if(Year > 2013)
             {
+                CLK_SRC("RTC");
                 MyClock.setCurrentTime(0.0, Year, Month, Day, Hour, Minute, Second);
                 snprintf(cTimeSource, sizeof(cTimeSource), (char*)"RTC");
 
@@ -4232,6 +4361,16 @@ void esp32loop()
     {
         #if defined(GPS_SWITCH)
             digitalWrite(GPS_SWITCH, LOW);
+        #endif
+        #if defined(BOARD_HELTEC_V4)
+            // GPSV4-01: GPS off -> GNSS enable driven inactive once, not left floating. This branch runs every
+            // loop pass, so a latch keeps it to one call per boot (a later --gps off deactivates by itself).
+            static bool s_hv4GpsOffApplied = false;
+            if(!s_hv4GpsOffApplied)
+            {
+                WZ_GPS_Deactivate();
+                s_hv4GpsOffApplied = true;
+            }
         #endif
     }
     #endif
@@ -4586,9 +4725,8 @@ void esp32loop()
             
         if(!bGPSON)
         {
-            #if defined (BOARD_T_DECK_PRO)
-            tdeck_set_gps(false);
-            #endif
+            // T-Deck Pro: no loop-side suspend of gps_task. bGPSON is forced false at boot, so this ran
+            // every 3 s and froze GPS screen 3 (GPS-SKY W4). entry3/exit3 start and stop the task.
 
             if(meshcom_settings.node_postime > 0)
             {
@@ -4658,7 +4796,7 @@ void esp32loop()
             no_gps_reset_counter++;
             if(no_gps_reset_counter > 10)
             {
-                posinfo_interval = POSINFO_INTERVAL;
+                posinfo_interval = gpsNoFixInterval(meshcom_settings.node_postime, POSINFO_INTERVAL);
                 no_gps_reset_counter = 0;
             }
         }
@@ -4706,24 +4844,15 @@ void esp32loop()
         gps_refresh_timer = millis();
     }
 
-    // check NCNT modified -- MeshCom 5 (Welle 4, Konzept 4.8): lokaler
-    // Vergleich, nicht die Sendefassung -- nbrNcnt(), nicht nbrNcntAir().
-    int incnt = nbrNcnt(nbrMatrix, uptimeMin16());
-    if(ncnt_hold != incnt)
-    {
-        // minimal alle 60 sec
-        if((uint32_t)(millis() - posinfo_timer_min) >= 60000)
-        {
-            posinfo_shot = true;
-            ncnt_hold = incnt;
-        }
-    }
+    // POSINFO-LAG-01: no position beacon on a neighbour count change. The beacon follows the configured
+    // interval; neighbour count and signal go out in the HEY frames. (The old 60 s NCNT trigger never fired:
+    // posinfo_timer_min was refreshed on every idle pass.)
 
     // posinfo_interval in Seconds
-    if (((uint32_t)(millis() - posinfo_timer) >= (posinfo_interval * 1000)) || (millis() > 100000 && millis() < 130000 && bPosFirst) || posinfo_shot)
+    if (posinfoDue(millis(), posinfo_timer, posinfo_interval, (millis() > 100000 && millis() < 130000 && bPosFirst), posinfo_shot))
     {
-        // minimal transmit time only max 30 sec
-        if((uint32_t)(millis() - posinfo_timer_min) >= 30000)
+        // automatic beacons: at least POSINFO_AUTO_MIN_MS after the last position TX of any kind (D6, aprs.fi)
+        if(posinfoAutoSpacingOk(millis(), posinfo_timer_min, haveOwnPosTx(), lastOwnPosTxMs(), POSINFO_AUTO_MIN_MS))
         {
             if(bDisplayInfo)
             {
@@ -4791,10 +4920,7 @@ void esp32loop()
             posinfo_timer_min = millis();
         }
     }
-    else
-    {
-        posinfo_timer_min = millis();
-    }
+    // POSINFO-LAG-01: posinfo_timer_min = time of the last send; not refreshed on idle passes
 
 
     // Trickle-HEY: adaptive interval (RFC 6206)
@@ -4894,6 +5020,12 @@ void esp32loop()
         akt_timer = 20 * 1000; // 20 Seconds PARM, UNIT, EQNS and 1st T-Message
     }
         
+    // MCFW-WX1: APRS-IS weather timer + client state machine. Off (default): not a single step is executed.
+    if(bAPRSWX)
+    {
+        aprsWxLoop();
+    }
+
     if (((uint32_t)(millis() - telemetry_timer) >= akt_timer) || (bTeleFirst && bAllStarted))
     {
         bTeleFirst=false;
@@ -4904,8 +5036,8 @@ void esp32loop()
         telemetry_timer = millis();
     }
 
-    if(meshcom_settings.node_pingcall[0] == 0x00 || meshcom_settings.node_pingtime == 0 || meshcom_settings.node_pingcount == 0)
-        { INSTR_SECTION("display_tick"); LOOP_SECTION(LSEC_DISPLAY); mainStartTimeLoop(); }
+    // CLK-PING-01: clock tick always; the clock line skips itself while a held frame is shown.
+    { INSTR_SECTION("display_tick"); LOOP_SECTION(LSEC_DISPLAY); mainStartTimeLoop(); }
 
     #if not defined(BOARD_T_DECK_PRO)
     if(DisplayOffWait > 0)
@@ -4921,8 +5053,7 @@ void esp32loop()
                 digitalWrite(PIN_TFT_LEDA_CTL, HIGH);   // TFT OFF
                 #endif
 
-                if(meshcom_settings.node_pingcall[0] == 0x00 || meshcom_settings.node_pingtime == 0 || meshcom_settings.node_pingcount == 0)
-                    sendDisplay1306(true, true, 0, 0, (char*)"#C");
+                sendDisplay1306(true, true, 0, 0, (char*)"#C");
             }
         }
     }
@@ -5029,8 +5160,7 @@ void esp32loop()
                     }
                 }
 
-                if(dht_found)
-                    loop_onewire_dht();
+                loop_onewire_dht();   // DHT-PROBE-01: gates itself (found or probe tries left)
 
                 onewireTimeWait = millis() - lreduction;
 
@@ -5223,7 +5353,9 @@ void esp32loop()
         stopNetConsole();   // no-op unless started
     #endif
 
-    if(bWEBSERVER || bEXTUDP || bGATEWAY || bNETCONSOLE || bKISS)
+    // MCFW-WX1: aprswx enters the service block under the boot rule (wifiAprsWxWantsStart: SSID set, not AP mode),
+    // so "--aprswx on" at runtime never asks startNetwork() for a STA link it cannot have (review finding 3).
+    if(bWEBSERVER || bEXTUDP || bGATEWAY || bNETCONSOLE || bKISS || wifiAprsWxWantsStart(bAPRSWX, bWIFIAP, meshcom_settings.node_ssid))
     {
         if (web_timer == 0 || (iWlanWait > 0 && ((uint32_t)(millis() - web_timer) >= 1000)) || ((uint32_t)(millis() - web_timer) >= (HEARTBEAT_INTERVAL * 1000 * 10)))   // repeat 5 minutes
         {
@@ -5318,7 +5450,23 @@ void esp32loop()
     if (resendPing == 0)
         resendPing = millis();
 
-    if(meshcom_settings.node_pingtime > 29 && meshcom_settings.node_pingcall[0] != 0x00 && meshcom_settings.node_pingcount > 0)
+    // LAST-PONG-01: armed after the last send; one more check tick gives it its fail verdict.
+    static bool pingFinalArmed = false;
+    const bool pingBudgetIsOpen = pingBudgetOpen(meshcom_settings.node_pingtime, meshcom_settings.node_pingcall, meshcom_settings.node_pingcount);
+
+    if(pingFailCheckDue(pingFinalArmed, pingBudgetIsOpen, (int32_t)(millis() - (resendPing + meshcom_settings.node_pingtime * 1000)) > 0))
+    {
+        pingFinalArmed = false;
+        // A target cleared since the last send (--pingcall none) gets no verdict.
+        if(bPingSend && meshcom_settings.node_pingcall[0] != 0x00)
+        {
+            printfdeb("[PONG]...fail from %s\n", meshcom_settings.node_pingcall);
+            PongFail(meshcom_settings.node_pingcall);
+        }
+        bPingSend = false;
+    }
+
+    if(pingBudgetIsOpen)
     {
         if((int32_t)(millis() - (resendPing + meshcom_settings.node_pingtime * 1000)) > 0)
         {
@@ -5332,6 +5480,13 @@ void esp32loop()
 
             PingResult pingResult = sendPing(meshcom_settings.node_pingcall);
 
+            // PING-FAIL-REPEAT-01: no new ping queued (refused ring, TRACK, invalid target): drop the
+            // stale flag so the unanswered ping is not reported again on the next tick. Cleared after
+            // sendPing(), not before: sendPing() draws "SENT" only while !bPingSend, and the
+            // "PONG FAILED" frame drawn just above must stay on the OLED.
+            if(pingResult != PING_QUEUED)
+                bPingSend = false;
+
             // PING_INVALID_TARGET logs its own once-per-episode notice in sendPing().
             if(pingResult != PING_INVALID_TARGET)
                 printfdeb("[PING]...%s Ping to %s <%i>\n", (pingResult == PING_QUEUED) ? "send" : "FAILED", meshcom_settings.node_pingcall, meshcom_settings.node_pingcount);
@@ -5341,8 +5496,9 @@ void esp32loop()
             // und der Knoten verstummt dauerhaft -- wirkt dann wie ein Einstellungsfehler.
             // Ein abgelehnter Ring ist dagegen ein echter Sendeversuch und zählt mit.
             // PING_INVALID_TARGET is no send attempt either.
-            if(pingResult != PING_SUPPRESSED_TRACK && pingResult != PING_INVALID_TARGET)
-                meshcom_settings.node_pingcount--;
+            const int pingCountBefore = meshcom_settings.node_pingcount;
+            meshcom_settings.node_pingcount = pingCountAfterSend(meshcom_settings.node_pingcount, pingResult == PING_SUPPRESSED_TRACK, pingResult == PING_INVALID_TARGET);
+            pingFinalArmed = pingFinalArmAfterSend(pingCountBefore, meshcom_settings.node_pingcount, pingResult == PING_QUEUED);
         }
     }
 

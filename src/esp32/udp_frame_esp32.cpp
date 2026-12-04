@@ -25,6 +25,7 @@
 #include "printfdeb_functions.h"
 #include "via_functions.h"
 #include "regex_functions.h"
+#include "gw_phone_route.h"   // GW-GROUP-01/GW-DM-01: phone/display follow the LoRa rule
 #include "conf_frame.h"
 #include "setlog_lines.h"
 #include "udp_frame.h"
@@ -378,10 +379,18 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
 
           checkVia(aprsmsg);
 
+          // a re-encode never cuts the payload: a frame that does not fit is not put on LoRa
+          const bool bFitsLora = aprsFrameFits(aprsmsg);
+
           uint16_t size = encodeAPRS(convBuffer, aprsmsg);
 
           if(size > UDP_TX_BUF_SIZE)
               size = UDP_TX_BUF_SIZE;
+
+          // GW-GROUP-01/GW-DM-01: decided once; gates only what the phone and the display get.
+          // The relay to LoRa, the dedup and the gateway ack do not depend on it.
+          const bool bForNode = (msg_type_b != 0x3A) ||
+                                gwUdpTextForNode(destination_call, meshcom_settings.node_call, bNoMSGtoALL);
 
           if(msg_type_b == 0x3A)
           {
@@ -419,7 +428,7 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
                 
                 if(iAckPos > 0 || iRefPos > 0)
                 {
-                    unsigned int iAckId = (unsigned int)mcSliceToLong(aprsmsg.msg_payload, (size_t)(iAckPos+4), strlen(aprsmsg.msg_payload));
+                    unsigned int iAckId = (unsigned int)mcSliceToLong(aprsmsg.msg_payload, (size_t)((iAckPos > 0 ? iAckPos : iRefPos)+4), strlen(aprsmsg.msg_payload));
                     msg_counter = ((_GW_ID & 0x3FFFFF) << 10) | (iAckId & 0x3FF);
 
                     uint8_t print_buff[30];
@@ -459,7 +468,8 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
                     if(bDisplayInfo)
                       printfdeb("[UDP-MSGID] ack_msg_id:%02X%02X%02X%02X ACK...%02X\n", print_buff[4], print_buff[3], print_buff[2], print_buff[1], print_buff[5]);
 
-                    addBLEOutBuffer(print_buff, plen);
+                    if(bForNode)   // an ack for a group or DM that is not ours stays off the phone
+                        addBLEOutBuffer(print_buff, plen);
 
                     // DR-18 part 2 (docs/ack-wer-hat-quittiert.md §6.3):
                     // mirror the BLE ack frame just built above to the
@@ -532,12 +542,16 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
                                                rmRxEnabled(meshcom_settings.node_rm, meshcom_settings.node_passwd),
                                                (uint32_t)aprsmsg.msg_id, (uint32_t)millis());
 
-                if(iAckPos <= 0 && bDmDedupNew && !bStoConsumed && !bRmConsumed)
+                if(iAckPos <= 0 && bDmDedupNew && !bStoConsumed && !bRmConsumed && bForNode)
                 {
                   sendDisplayText(aprsmsg, 99, 0);
                 }
 
-                aprsmsg.max_hop = aprsmsg.max_hop | 0x20;   // msg_app_offline true
+                // WIRE-05: app-offline marker only while no phone is connected (as in OnRxDone); the BLE copy is
+                // the only phone delivery of this text, a set bit would silence the app's notification
+                bool prev_app_offline = aprsmsg.msg_app_offline;
+                if(isPhoneReady == 0)
+                    aprsmsg.msg_app_offline = true;
 
                 uint8_t tempRcvBuffer[UDP_TX_BUF_SIZE];
 
@@ -548,7 +562,9 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
 
                 uint16_t tempsize = encodeAPRS(tempRcvBuffer, aprsmsg);
 
-                if(bDmDedupNew && !bStoConsumed && !bRmConsumed) addBLEOutBuffer(tempRcvBuffer, tempsize);
+                aprsmsg.msg_app_offline = prev_app_offline;
+
+                if(bDmDedupNew && !bStoConsumed && !bRmConsumed && bForNode) addBLEOutBuffer(tempRcvBuffer, tempsize);
 
                 bBLELoopOut=false;
 
@@ -617,9 +633,12 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
                 // store last message to compare later on
                 insertOwnTx(aprsmsg.msg_id);
 
-                gwUdpRxEnqueue(convBuffer, (uint16_t)size, aprsmsg.payload_type, srcPathAsRx, aprsmsg.msg_id); // 0xFF no retransmission for UDP relay messages (GWRX-01: text may become RING_KIND_RELAY)
+                if(bFitsLora)
+                    gwUdpRxEnqueue(convBuffer, (uint16_t)size, aprsmsg.payload_type, srcPathAsRx, aprsmsg.msg_id); // 0xFF no retransmission for UDP relay messages (GWRX-01: text may become RING_KIND_RELAY)
+                else if(bDisplayLog)
+                    Serial.println("[GW] frame too long for LoRa, not queued");
 
-                if(bDisplayLog)
+                if(bDisplayLog && bFitsLora)   // not queued: no GWI line
                 {
                     char buf[96];
                     setlogFormatGwi(buf, sizeof(buf), aprsmsg.msg_id, aprsmsg.payload_type,
@@ -638,7 +657,9 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
 
                 // add rcvMsg to BLE out Buff
                 // size message is int -> uint16_t buffer size
-                if(isPhoneReady == 1 && bBLELoopOut) // wird schon vorher abgehandelt
+                // Frames that went through the branch above are done (bBLELoopOut false). The rest
+                // (position, HEY, {SET}/{CET}) goes to the phone; a text frame not for this node does not.
+                if(isPhoneReady == 1 && bBLELoopOut && gwUdpPhoneWants(msg_type_b, aprsmsg.msg_payload, bForNode))
                 {
                     addBLEOutBuffer(convBuffer, size);
                 }

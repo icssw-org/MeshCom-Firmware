@@ -37,11 +37,18 @@ unsigned long detectBaudrate();
 //bool GPS_Init(int iGpsBaud);
 //unsigned int GPS_Loop();     // Non-blocking! In jedem loop()-Durchlauf aufrufen
 bool WZ_GPS_HasFix();
+// CET-SCATTER-01: true while the GPS module delivers a valid, plausible date and time that is
+// fresh (< 5 s), with or without a position fix. Only reads; sets no clock.
+bool WZ_GPS_TimeLive();
 String WZ_GPS_GetMaidenhead();  // Maidenhead-Locator (fuer Amateurfunk)
 
 // GPS-01: drain the GPS UART into the parser. Call every loop pass; the
 // evaluation stays in WZ_GPS_Loop() on its own timer.
 void WZ_GPS_Feed();
+
+// CET-RESTAMP-01: UTC ms now from the last GPS time sentence (stamped in WZ_GPS_Feed()), for the {CET}
+// TX restamp. False without a fix or when the sentence is older than 3 s. Read-only.
+bool gpsNowUtcMs(uint64_t *out);
 
 // GPS-03: altitude filter access. --setalt seeds the estimate (x = alt, P = P0).
 void WZ_GPS_AltSeed(float alt);

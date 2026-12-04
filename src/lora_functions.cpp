@@ -1,5 +1,6 @@
 #include "mc_text.h"
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
+#include "node_position.h"   // nodeSignedLat/Lon: own position as signed degrees (#1279)
 #include "csma_timing.h"   // W0.6: CSMA back-off arithmetic, native-tested
 #include "mesh_policy.h"   // BL-01: meshTxAllowed(), --mesh off = nur kein Repeat fremder Frames
 #include "Arduino.h"
@@ -108,6 +109,10 @@
 #include <loop_functions_extern.h>
 #define CET_AGE_WITH_CLOCK
 #include "cet_age.h"
+#include "cet_restamp.h"   // CET-RESTAMP-01: TX restamp of {CET} (#1340, Option B)
+#if !(defined(NRF52_SERIES) && !(defined(HAS_NRF_ETH) && HAS_NRF_ETH))
+#include "ntp_async.h"     // CET-RESTAMP-01: timeClient.nowUtcMs() (nRF52 without Ethernet has no NTP client)
+#endif
 #include "aprs_functions.h"
 #include <batt_functions.h>
 #include <udp_functions.h>
@@ -120,6 +125,7 @@
 #include "test_inject.h"   // TM-06: raw-inject drain / TX-burst ticker, serviced from OnRxDone()
 
 #include "via_functions.h"
+#include "gw_link_status.h"
 
 #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
 #include <t-deck/lv_obj_functions.h>
@@ -913,6 +919,9 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
     rxBufIndex = nextBuf;
     rxBufInUse[rxBufIndex] = true;
     memcpy(rxPayloadCopy[rxBufIndex], payload, rxSize);
+    // BL-02: zero the tail so a shorter frame never carries bytes of an older one
+    if(rxSize < UDP_TX_BUF_SIZE)
+        memset(rxPayloadCopy[rxBufIndex] + rxSize, 0, UDP_TX_BUF_SIZE - rxSize);
     payload = rxPayloadCopy[rxBufIndex];
     size = rxSize;
     taskEXIT_CRITICAL();
@@ -1067,11 +1076,18 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
         const bool rx_blocked = msg_type_b_lora != 0 &&
                                 isBlockedFrame(aprsmsg.msg_source_call, aprsmsg.msg_source_path);
 
+        // QA-RX-03: only a decoded frame that passed its FCS may release a ring
+        // slot; 5 junk bytes with a matching msg_id must not stop a retransmission.
+        // decodeAPRS() returns 0x41 before any check, and every plausible ACK was
+        // already consumed by handleACK() above, so a 0x41 here is junk.
+        const bool rx_decoded = msg_type_b_lora == 0x3A || msg_type_b_lora == 0x21 ||
+                                msg_type_b_lora == 0x40;
+
         // RX-OK do not need retransmission
         // RX-OK: find matching ring buffer slot and release it
         uint32_t dbg_msg_id = 0;
         int rxSlot = -1;
-        for(int i = 0; !rx_blocked && i < MAX_RING; i++)
+        for(int i = 0; rx_decoded && !rx_blocked && i < MAX_RING; i++)
         {
             if(ringBuffer[i][0] > 0 && ringBuffer[i][1] != RING_STATUS_DONE && ringBuffer[i][1] != RING_STATUS_READY &&
                ringBuffer[i][1] != RING_STATUS_INFLIGHT) // INFLIGHT: doTX() ends it (TXP W1b)
@@ -1263,8 +1279,9 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                 nbrInit(nbrMatrix, meshcom_settings.node_call, now_min_hn);
 
             if(!nbrRowHasFlag(nbrMatrix, 0, NBR_FLAG_POS) && meshcom_settings.node_lat != 0.0)
-                nbrNotePos(nbrMatrix, meshcom_settings.node_call, (float)meshcom_settings.node_lat,
-                           (float)meshcom_settings.node_lon, bMESH, 0, now_min_hn);
+                nbrNotePos(nbrMatrix, meshcom_settings.node_call,
+                           (float)nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c),
+                           (float)nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c), bMESH, 0, now_min_hn);
             if(bGATEWAY)
                 nbrRowSetFlag(nbrMatrix, 0, NBR_FLAG_GW);
             else
@@ -1542,8 +1559,9 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                 // bleibt die Reichweite der eigenen Zeile immer leer (Bench
                 // 2026-09-20, erste Seite nach dem Flash).
                 if(!nbrRowHasFlag(nbrMatrix, 0, NBR_FLAG_POS) && meshcom_settings.node_lat != 0.0)
-                    nbrNotePos(nbrMatrix, meshcom_settings.node_call, (float)meshcom_settings.node_lat,
-                               (float)meshcom_settings.node_lon, bMESH, 0, now_min);
+                    nbrNotePos(nbrMatrix, meshcom_settings.node_call,
+                               (float)nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c),
+                               (float)nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c), bMESH, 0, now_min);
                 if(bGATEWAY)
                     nbrRowSetFlag(nbrMatrix, 0, NBR_FLAG_GW);
                 else
@@ -1927,15 +1945,16 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 {
 
                                     int iAckPos=mcIndexOfStr(aprsmsg.msg_payload, ":ack");
+                                    int iRefPos=mcIndexOfStr(aprsmsg.msg_payload, ":rej");
                                     int iEnqPos=mcIndexOfStrFrom(aprsmsg.msg_payload, "{", 1);
                                     uint16_t stoNnn=0;   // stage 4: :sto custody notice NNN
 
-                                    if(iAckPos > 0 || mcIndexOfStr(aprsmsg.msg_payload, ":rej") > 0)
+                                    if(iAckPos > 0 || iRefPos > 0)
                                     {
                                         //
                                         // next sequence only to mark a massage to node_call with ACK
                                         //
-                                        unsigned int iAckId = (unsigned int)mcSliceToLong(aprsmsg.msg_payload, (size_t)(iAckPos+4), strlen(aprsmsg.msg_payload));
+                                        unsigned int iAckId = (unsigned int)mcSliceToLong(aprsmsg.msg_payload, (size_t)((iAckPos > 0 ? iAckPos : iRefPos)+4), strlen(aprsmsg.msg_payload));
                                         msg_counter = ((_GW_ID & 0x3FFFFF) << 10) | (iAckId & 0x3FF);
 
                                         uint16_t plen = buildAckPhoneFrame(print_buff, msg_counter, 0x02, aprsmsg.msg_source_call);
@@ -2136,7 +2155,9 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 // side-effect free, so computing them up front is safe.
                                 MboxDecision mboxDec = mboxClassify(aprsmsg.msg_source_call, destination_call, aprsmsg.msg_payload,
                                                                     CheckGroup(destination_call) != 0,
-                                                                    bMboxPeerDelivery,   // F6: don't store a peer's own delivery frame
+                                                                    // F6: don't store a peer's own delivery frame, nor a frame whose
+                                                                    // path already holds our call (echo of our own delivery)
+                                                                    bMboxPeerDelivery || mboxPathHasCall(aprsmsg.msg_source_path, meshcom_settings.node_call),
                                                                     rx_pn_repeat,        // E2: a repeat XOR copy must not push stored_ms out again
                                                                     msgstoreEligible(destination_call));
 
@@ -2424,8 +2445,8 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 // Pfad (Server erkennt den Empfaenger); msg_source_path bleibt unveraendert
                                 // ohne Bericht-Segment auch kein Gateway-Call im Pfad (NULL)
                                 size = encodeHeyUpload(RcvBuffer, aprsmsg, bRepOk ? meshcom_settings.node_call : NULL);
-                                if(size + 2 > UDP_TX_BUF_SIZE)
-                                    size = UDP_TX_BUF_SIZE - 2;
+                                if(size > UDP_TX_BUF_SIZE - 1)
+                                    size = UDP_TX_BUF_SIZE - 1;
                             }
 
                             // SL-06: Upload zum Server, unmittelbar vor
@@ -2492,8 +2513,8 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                             // MESH only max. hops (default 3...TEXT 1...POS)
                             if((aprsmsg.max_hop & 0x0F) > 0)   // nur das Hop-Nibble zaehlt, Flag-Bits oeffnen den Relay-Guard nicht
                             {
-                                // only set Serverflag if connection to MeshCom-Server
-                                if(bGATEWAY && meshcom_settings.node_hasIPaddress)
+                                // only set Serverflag if the MeshCom-Server really answers, not just router up (#1324)
+                                if(gwLinkServerAlive(bGATEWAY, meshcom_settings.node_hasIPaddress, millis()))
                                     aprsmsg.msg_server = true;  // signal to another gateway not to send to MESHCOM-Server
 
                                 aprsmsg.max_hop--;
@@ -2564,12 +2585,21 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 if(aprsmsg.payload_type == '@' && !bHeyReportAppended)
                                     appendHeySignalReport(aprsmsg, rssi, snr, nbrNcntAir(nbrMatrix, uptimeMin16()));
                                 
+                                // a relay never changes the payload: no room for the longer frame, no relay
+                                if(!aprsFrameFits(aprsmsg))
+                                {
+                                    if(bLORADEBUG)
+                                        printfdeb("[MC-DBG] RELAY_TOO_LONG\n");
+                                    rly_reason = "toolong";
+                                    goto skip_relay;
+                                }
+
                                 memset(RcvBuffer, 0x00, UDP_TX_BUF_SIZE);
 
                                 size = encodeAPRS(RcvBuffer, aprsmsg);
 
-                                if(size + 2 > UDP_TX_BUF_SIZE)
-                                    size = UDP_TX_BUF_SIZE - 2;
+                                if(size > UDP_TX_BUF_SIZE - 1)
+                                    size = UDP_TX_BUF_SIZE - 1;
 
                                 // FIX: Relay messages are fire-and-forget.
                                 // Only the ORIGINATING node should retransmit.
@@ -2987,6 +3017,45 @@ bool doTX()
                     int cetTr = cetAgeText(cetAge, sizeof(cetAge), cetOk, cetUtc);
                     Serial.printf("[CET];tx;age_s;%s;trusted;%d;wait_ms;%lu;prio;%d;ms;%lu\n",
                                   cetAge, cetTr, (unsigned long)latency, (int)prio, (unsigned long)millis());
+                }
+            }
+        }
+
+        // CET-RESTAMP-01 (#1340, Option B): a node with NTP or GPS-with-fix writes its own time at the end
+        // of the airtime into the {CET} TX copy (ring slot, retries and msg_id stay; 0 bytes on air).
+        // Not behind INSTRUMENT or any board guard: every board and every build.
+        if(ringBuffer[txSlot][2] == MSG_TYPE_TEXT && sendlng > 0 &&
+           memchr(lora_tx_buffer, '{', sendlng) != NULL)
+        {
+            uint32_t cetNowS = 0;
+            const bool cetSet = cetNowUtc(&cetNowS);   // old_age_s of the log line, and "clock was set"
+            const int cetRk = bNTPDateTimeValid ? (int)TR_NTP : (posinfo_fix ? (int)TR_GPS : (int)TR_NONE);
+            if(cetRestampAllowed(cetRk, posinfo_fix, cetSet))
+            {
+                // UTC ms from the sources themselves (NTP reply fraction + rtt/2, GPS time sentence
+                // stamp), never from the whole-second system clock
+                uint64_t cetNtpMs = 0, cetGpsMs = 0, cetNowMs = 0;
+                bool cetNtpOk = false, cetGpsOk = false;
+                #if !(defined(NRF52_SERIES) && !(defined(HAS_NRF_ETH) && HAS_NRF_ETH))
+                extern NtpAsync timeClient;
+                cetNtpOk = timeClient.nowUtcMs(&cetNtpMs);
+                #endif
+                #if defined(ENABLE_GPS) || defined(ENABLE_RAK_GPS)
+                cetGpsOk = gpsNowUtcMs(&cetGpsMs);   // declared in cet_restamp.h
+                #endif
+                if(cetRestampNowMs(cetRk, cetNtpOk, cetNtpMs, cetGpsOk, cetGpsMs, &cetNowMs))
+                {
+                    const uint32_t cetAir = (uint32_t)lora_time_on_air_ms((int)sendlng);
+                    uint32_t cetOld = 0;
+                    if(cetRestampFrame(lora_tx_buffer, (uint16_t)sendlng, cetNowMs, cetAir, &cetOld))
+                        Serial.printf("[CET];restamp;old_age_s;%ld;airtime_ms;%lu;ms;%lu\n",
+                                      (long)cetAgeS(cetNowS, cetOld), (unsigned long)cetAir, (unsigned long)millis());
+                }
+                else
+                {
+                    uint32_t cetSkipUtc = 0;   // only a real {CET} beacon is worth the line
+                    if(cetFindInFrame(lora_tx_buffer, (uint16_t)sendlng, &cetSkipUtc))
+                        Serial.printf("[CET];restamp;skip;nosrc;rank;%d;ms;%lu\n", cetRk, (unsigned long)millis());
                 }
             }
         }
