@@ -54,10 +54,16 @@ struct byte_fifo_t
     volatile uint16_t unread;    // davon ungelesen (von tail bis head)
     volatile uint16_t tail_gen;  // zaehlt jede Bewegung von tail
     volatile uint16_t evict_gen; // zaehlt jede Verdraengung
+    volatile uint32_t pushed;    // Frames, die je erfolgreich angehaengt wurden (Folgenummer)
+    // Lese-Hinweis fuer bf_read_seq: seq und Byte-Offset des Frames NACH dem zuletzt gelieferten,
+    // gueltig nur solange evict_gen == hint_gen. hint_seq 0 = kein Hinweis (seq ist 1-basiert).
+    volatile uint32_t hint_seq;
+    volatile uint16_t hint_pos;
+    volatile uint16_t hint_gen;
 };
 
 // Statische Initialisierung: byte_fifo_t ring = BYTE_FIFO_INIT(storage);
-#define BYTE_FIFO_INIT(storage) { (storage), (uint16_t)sizeof(storage), 0, 0, 0, 0, 0, 0, 0, 0 }
+#define BYTE_FIFO_INIT(storage) { (storage), (uint16_t)sizeof(storage), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
 
 // Alles auf leer, Speicher bleibt.
 void bf_reset(byte_fifo_t *f);
@@ -91,6 +97,29 @@ uint8_t bf_peek_gen(byte_fifo_t *f, uint8_t *out, uint16_t outmax, uint16_t *gen
 // und Entnahme unter einer Sperre. false: er wurde inzwischen verdraengt oder
 // entnommen, es wurde nichts entnommen.
 bool bf_pop_if(byte_fifo_t *f, uint16_t gen);
+
+// Folgenummern (seq): Der Frame mit dem n-ten erfolgreichen Push hat seq n (1-basiert).
+// `pushed` wird nie zurueckgesetzt (nicht von bf_reset, bf_attach, bf_detach), eine seq ist
+// also ueber den ganzen Boot eindeutig. Verdraengung nummeriert nicht um. Aelteste seq im
+// Verlauf = pushed - frames + 1, aelteste ungelesene = pushed - unread + 1. Der 32-Bit-Zaehler
+// braucht 4e9 Frames pro Boot zum Ueberlauf; ueber vorzeichenlose Arithmetik hinaus wird er
+// nicht behandelt.
+
+// seq des aeltesten Frames im Ring (= bf_seq_next, wenn leer).
+uint32_t bf_seq_oldest(byte_fifo_t *f);
+// seq des aeltesten UNGELESENEN Frames (= bf_seq_next, wenn nichts ungelesen ist).
+uint32_t bf_seq_tail(byte_fifo_t *f);
+// seq, die der naechste erfolgreiche Push bekommt.
+uint32_t bf_seq_next(byte_fifo_t *f);
+// bf_peek_gen plus die seq dieses Frames, in EINER Sperre (*seq bleibt unveraendert, wenn 0).
+uint8_t bf_peek_gen_seq(byte_fifo_t *f, uint8_t *out, uint16_t outmax, uint16_t *gen, uint32_t *seq);
+// Frame mit dieser seq kopieren, gelesen oder ungelesen; volle Laenge, 0 wenn verdraengt, noch
+// nicht angehaengt oder ohne Speicher.
+uint8_t bf_read_seq(byte_fifo_t *f, uint32_t seq, uint8_t *out, uint16_t outmax);
+#ifdef BF_TEST_LOCK_HOOK
+// Host-Test: Frame-Schritte, die bf_read_seq seit dem letzten Nullsetzen gegangen ist.
+extern uint32_t bf_test_scan_steps;
+#endif
 
 static inline bool bf_empty(const byte_fifo_t *f) { return f->unread == 0; }
 static inline uint16_t bf_unread(const byte_fifo_t *f) { return f->unread; }

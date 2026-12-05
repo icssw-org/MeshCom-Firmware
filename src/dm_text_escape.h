@@ -2,7 +2,7 @@
 #define _DM_TEXT_ESCAPE_H_
 
 // P15: Arduino-free core of the brace-escape exception for sendMessage()
-//. For a DM, sendMessage()
+// (natively testable, test/test_dm_text_escape). For a DM, sendMessage()
 // replaces every '{' in the text with '(' (comment there: "A '{' inside the
 // user text breaks the receiver's NNN parse"). {ping} and {SET} are not
 // free-text messages, though, but tags of their own:

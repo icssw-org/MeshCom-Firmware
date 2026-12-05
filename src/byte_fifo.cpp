@@ -67,6 +67,7 @@ void bf_reset(byte_fifo_t *f)
     f->used = f->frames = f->unread = 0;
     f->tail_gen++;
     f->evict_gen++;
+    f->hint_seq = 0;   // LIVE-HAZ-01 W7: no read hint (0 = none) after reset/attach/detach
     BF_UNLOCK();
 }
 
@@ -120,6 +121,7 @@ int bf_push2(byte_fifo_t *f, const uint8_t *a, uint8_t alen, const uint8_t *b, u
     f->used = (uint16_t)(f->used + need);
     f->frames++;
     f->unread++;
+    f->pushed++;
 
     BF_UNLOCK();
     return lost;
@@ -154,6 +156,47 @@ uint8_t bf_peek_gen(byte_fifo_t *f, uint8_t *out, uint16_t outmax, uint16_t *gen
     *gen = f->tail_gen;
     BF_UNLOCK();
     return l;
+}
+
+uint8_t bf_peek_gen_seq(byte_fifo_t *f, uint8_t *out, uint16_t outmax, uint16_t *gen, uint32_t *seq)
+{
+    uint8_t l = 0;
+    BF_LOCK();
+    if (f->cap && f->unread)
+    {
+        l = f->buf[f->tail];
+        uint16_t n = (l < outmax) ? l : outmax;
+        if (n)
+            bf_read_at(f, bf_adv(f, f->tail, 1), out, n);
+        *seq = f->pushed - f->unread + 1u;
+    }
+    *gen = f->tail_gen;
+    BF_UNLOCK();
+    return l;
+}
+
+uint32_t bf_seq_oldest(byte_fifo_t *f)
+{
+    BF_LOCK();
+    uint32_t s = f->pushed - f->frames + 1u;
+    BF_UNLOCK();
+    return s;
+}
+
+uint32_t bf_seq_tail(byte_fifo_t *f)
+{
+    BF_LOCK();
+    uint32_t s = f->pushed - f->unread + 1u;
+    BF_UNLOCK();
+    return s;
+}
+
+uint32_t bf_seq_next(byte_fifo_t *f)
+{
+    BF_LOCK();
+    uint32_t s = f->pushed + 1u;
+    BF_UNLOCK();
+    return s;
 }
 
 bool bf_pop_if(byte_fifo_t *f, uint16_t gen)
@@ -221,6 +264,52 @@ uint8_t bf_iter_next(byte_fifo_t *f, bf_iter_t *it, uint8_t *out, uint16_t outma
     return l;
 }
 
+#ifdef BF_TEST_LOCK_HOOK
+uint32_t bf_test_scan_steps = 0;
+#define BF_SCAN_STEP() (bf_test_scan_steps++)
+#else
+#define BF_SCAN_STEP() ((void)0)
+#endif
+
+// Cost: a read hint (hint_seq/hint_pos, valid for one evict_gen) remembers the frame after the one
+// returned last, so AppLink resume reading seq = from..to walks O(1) per call. Without a usable hint
+// (first call, seq before the hint, any eviction/reset/attach/detach: they all bump evict_gen) the walk
+// starts at the oldest frame, as before. pop never moves frames, so it leaves the hint alone.
+uint8_t bf_read_seq(byte_fifo_t *f, uint32_t seq, uint8_t *out, uint16_t outmax)
+{
+    uint8_t l = 0;
+    BF_LOCK();
+    uint32_t first = f->pushed - f->frames + 1u;
+    uint32_t skip = seq - first; // unsigned: seq < first wraps to a huge value
+    if (f->cap && f->frames && skip < f->frames)
+    {
+        // Same step as bf_iter_next (length byte, then 1+len), under the lock taken here.
+        uint16_t pos = f->oldest;
+        uint32_t cur = first;
+        // hint_seq >= first also rules out a stale hint after the 16-bit evict_gen wrapped.
+        if (f->hint_seq != 0 && f->hint_gen == f->evict_gen && f->hint_seq >= first &&
+            f->hint_seq <= seq && f->hint_seq - first < f->frames)
+        {
+            pos = f->hint_pos;
+            cur = f->hint_seq;
+        }
+        for (; cur != seq; cur++)
+        {
+            BF_SCAN_STEP();
+            pos = bf_adv(f, pos, (uint16_t)(1 + f->buf[pos]));
+        }
+        l = f->buf[pos];
+        uint16_t n = (l < outmax) ? l : outmax;
+        if (n)
+            bf_read_at(f, bf_adv(f, pos, 1), out, n);
+        f->hint_pos = bf_adv(f, pos, (uint16_t)(1 + l));
+        f->hint_seq = seq + 1u;
+        f->hint_gen = f->evict_gen;
+    }
+    BF_UNLOCK();
+    return l;
+}
+
 uint8_t *bf_detach(byte_fifo_t *f)
 {
     BF_LOCK();
@@ -231,6 +320,7 @@ uint8_t *bf_detach(byte_fifo_t *f)
     f->used = f->frames = f->unread = 0;
     f->tail_gen++;
     f->evict_gen++;
+    f->hint_seq = 0;   // LIVE-HAZ-01 W7: no read hint (0 = none) after reset/attach/detach
     BF_UNLOCK();
     return old;
 }
@@ -242,6 +332,7 @@ void bf_attach(byte_fifo_t *f, uint8_t *storage, uint16_t cap)
     f->used = f->frames = f->unread = 0;
     f->tail_gen++;
     f->evict_gen++;
+    f->hint_seq = 0;   // LIVE-HAZ-01 W7: no read hint (0 = none) after reset/attach/detach
     f->buf = storage;
     f->cap = cap;
     BF_UNLOCK();

@@ -1,5 +1,5 @@
-// NVS usage snapshot for diagnostics (RM-NVS-01). Header-only and pure: the formatter is
-// host-testable; nvsDiagRead() is supplied by the platform (esp32_flash.cpp, nvs_get_stats()).
+// NVS usage snapshot for diagnostics (RM-NVS-01). Header-only and pure: the formatter is covered by
+// test/test_nvs_diag; nvsDiagRead() is supplied by the platform (esp32_flash.cpp, nvs_get_stats()).
 #pragma once
 
 #include <stdint.h>

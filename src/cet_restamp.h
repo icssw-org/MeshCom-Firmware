@@ -9,16 +9,8 @@
 #include <string.h>
 #include "cet_age.h"          // cetParsePayload(), cetEpochFromFields()
 #include "time_rank.h"        // TR_NTP, TR_GPS
+#include "aprs_path_scan.h"   // aprsFcsSum(): the byte sum the RX check uses
 #include "pn_retry.h"         // pnFrameFcsOffset(): FCS field of a TX frame
-
-// Frame check sequence: the plain byte sum of frame[0..n), the same sum the RX check in decodeAPRS() builds.
-static inline unsigned int cetFcsSum(const uint8_t *buf, uint16_t n)
-{
-    unsigned int sum = 0;
-    for (uint16_t i = 0; i < n; i++)
-        sum += (unsigned int)buf[i];
-    return sum;
-}
 
 #ifndef GPS_NMEA_LATENCY_MS
 // Time from the second edge a GPS time sentence names until the sentence is complete in the feed, in ms.
@@ -94,7 +86,7 @@ static inline bool cetRestampFrame(uint8_t *frame, uint16_t len, uint64_t utc_ms
     w[13] = ':'; w[14] = (char)('0' + v[4] / 10); w[15] = (char)('0' + v[4] % 10);
     w[16] = ':'; w[17] = (char)('0' + v[5] / 10); w[18] = (char)('0' + v[5] % 10);
 
-    const unsigned int sum = cetFcsSum(frame, (uint16_t)fcs_off);
+    const unsigned int sum = aprsFcsSum(frame, (uint16_t)fcs_off);
     frame[fcs_off] = (uint8_t)((sum >> 8) & 0xFF);
     frame[fcs_off + 1] = (uint8_t)(sum & 0xFF);
     if(old_utc) *old_utc = old;

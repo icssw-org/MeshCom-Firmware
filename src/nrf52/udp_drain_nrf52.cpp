@@ -1,3 +1,4 @@
+#if !defined(NRF52_SERIES) || HAS_NRF_ETH   // Ethernet only; host twins do not define NRF52_SERIES
 #include <SPI.h>
 #include <RAK13800_W5100S.h>
 #include <Arduino.h>
@@ -8,6 +9,7 @@
 #include <debugconf.h>
 #include <nrf_eth.h>
 #include "udp_drain.h"
+#include "udp_hold.h"
 
 // C2/U2 carve of sendUDP() out of nrf52_main.cpp; see udp_drain.h for why it
 // moved and why the two platform copies are not merged. Moved unchanged.
@@ -29,7 +31,7 @@ void sendUDP()
     // to parity). ESP32 refuses to drain while the resolved gateway server
     // address is unset (udp_drain_esp32.cpp, node_hostip == 0); this is
     // nRF52's own equivalent concept, neth.udp_dest_addr (already read by
-    // udp_frame_nrf52.cpp's CONF guard, DR-08). ESP32's other two
+    // udp_frame.cpp's CONF guard, DR-08). ESP32's other two
     // preconditions do NOT port: hasIPaddress is already the sole caller's
     // gate (gateway_service_nrf52.cpp:28-34) and nRF52 has no AP mode, so
     // porting them would be vacuous or wrong, not just extra.
@@ -55,9 +57,18 @@ void sendUDP()
             static uint8_t udpSnapshot[UDP_TX_BUF_SIZE+64];
             memset(udpSnapshot, 0, sizeof(udpSnapshot));
             uint16_t myGen;
-            // Generation and frame in ONE lock section (bf_peek_gen).
+            // F2-5: Generation und Frame in EINER Sperre (bf_peek_gen).
             uint16_t msg_len = bf_peek_gen(&udpOutRing, udpSnapshot + 1, sizeof(udpSnapshot) - 1, &myGen);
             udpSnapshot[0] = (uint8_t)msg_len;
+
+            // Bench outage (--udphold outage on, INSTRUMENT builds): behave as if the
+            // server were dead, the frame is consumed without being sent. The flag is
+            // never set outside such a build (udp_hold.h).
+            if(udpHoldBenchOutage())
+            {
+                bf_pop_if(&udpOutRing, myGen); // F2-5: Vergleich und Entnahme in EINER Sperre
+                return;
+            }
 
             // send it over UDP
             // DR-24: nRF52's shape -- key on the one result NrfETH::sendUDP()
@@ -151,7 +162,7 @@ void sendUDP()
             // ring-full eviction path while we were sending.
             // Nur entnehmen, wenn es noch derselbe Frame ist (byte_fifo.h,
             // tail_gen) -- sonst hat der Schreiber ihn schon verdraengt.
-            bf_pop_if(&udpOutRing, myGen); // compare and pop in ONE lock section
+            bf_pop_if(&udpOutRing, myGen); // F2-5: Vergleich und Entnahme in EINER Sperre
 
         }
         else
@@ -160,3 +171,4 @@ void sendUDP()
         }
     }
 }
+#endif

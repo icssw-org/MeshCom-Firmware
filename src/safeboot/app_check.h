@@ -8,7 +8,8 @@
 // "arduino-lib-builder", and a framework switch would make every old Safeboot
 // refuse every new app.
 //
-// No ESP-IDF include: the caller passes plain integers/strings.
+// No ESP-IDF include: the caller passes plain integers/strings, so the
+// function builds under `pio test -e native_safeboot`.
 //
 // Both the boot check and the OTA verify step (ElegantOTA.cpp, after Update.end() and before the session is
 // declared verified) go through checkAppImageValid() in main.cpp; a refusal there also points the boot

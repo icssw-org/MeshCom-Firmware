@@ -13,7 +13,7 @@
 
 enum PinChip : uint8_t { PIN_CHIP_NONE = 0, PIN_CHIP_ESP32, PIN_CHIP_ESP32S3, PIN_CHIP_NRF52840 };
 enum PinClass : uint8_t { PIN_FORBIDDEN = 0, PIN_STRAPPING, PIN_INPUT_ONLY, PIN_CLAIMED, PIN_UNREVIEWED, PIN_FREE };
-enum PinFunc : uint8_t { PIN_FN_ONEWIRE = 0, PIN_FN_BUTTON, PIN_FN_ANALOG, PIN_FN_WIND, PIN_FN_COUNT };
+enum PinFunc : uint8_t { PIN_FN_ONEWIRE = 0, PIN_FN_BUTTON, PIN_FN_ANALOG, PIN_FN_WIND, PIN_FN_BUZZER, PIN_FN_BEEPLED, PIN_FN_COUNT };
 
 struct PinBoardTable
 {
@@ -187,6 +187,8 @@ inline const char *pinFuncName(PinFunc f)
     case PIN_FN_BUTTON: return "btn";
     case PIN_FN_ANALOG: return "an";
     case PIN_FN_WIND: return "wind";
+    case PIN_FN_BUZZER: return "buz";
+    case PIN_FN_BEEPLED: return "bled";
     default: return "";
     }
 }

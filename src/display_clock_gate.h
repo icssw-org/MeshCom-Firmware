@@ -1,12 +1,14 @@
-// Display clock -- redraw gate of
+// CLK-01 (docs/campaign-clk-01-20261107.md) -- redraw gate of
 // sendDisplayTime() as a pure decision, for host tests.
 // W2 contract: the clock line is redrawn every second (no 15 s gate, F2) on every page that HAS a
 // clock line. The message page (iDisplayType == 0) has none: pageText[0] / the TFT header bar carry
 // the sender header ("GM<grp> <CALL> <rssi>"), so the clock stays frozen there (SkipType0, F1
 // operator decision 2026-11-08) and is drawn again when the next clock page is built (every
 // sendDisplayHead/Position/Track/WX call sendDisplayMainline(), which draws the current time).
-// Returned: Draw, SkipNoDisplay, SkipOff, SkipHold, SkipType0, SkipSetDisplay. SkipGate15 is
-// no longer returned here; the enumerator and reason string stay for log lines. CLK-PING-01: a drawn held full-screen frame (holdActive = dispClkHeldFrame(), e.g.
+// Returned: Draw, SkipNoDisplay, SkipOff, SkipHold, SkipType0, SkipSetDisplay. SkipGate15 (F2) is
+// no longer returned here; the enumerator and reason string stay for the INSTRUMENT [DISPCLK]
+// contract (the WP_DISP "gate15" 10 s e-paper refresh is emitted by the caller in
+// loop_functions.cpp). CLK-PING-01: a drawn held full-screen frame (holdActive = dispClkHeldFrame(), e.g.
 // the ping/pong page from DisplayPong) has no clock line: SkipHold, no clock draw, no overwrite.
 // A merely configured ping does NOT skip the clock. The hold is decided here (one predicate), not
 // by gating the sendDisplayTime() call: that function also runs the button page-hold countdown.

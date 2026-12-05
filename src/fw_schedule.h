@@ -1,5 +1,5 @@
 // Auto update schedule: the planned install time and the countdown notice. Pure, header-only, no
-// Arduino, no heap, no libc time functions.
+// Arduino, no heap, no libc time functions (test/test_au_schedule).
 //
 // THIS MODULE NEVER STARTS AN INSTALL. It only computes a time and a sentence. AU_AUTO_INSTALL stays 0
 // (fw_update.h, decision D14); when the plan is due the caller logs "[AU];sched;due;blocked;auto_install_off"
@@ -53,7 +53,7 @@ struct FwSchedIn
     bool haveRelease;   // a candidate release exists
     int64_t releaseUtc; // its instant, UTC epoch seconds
     bool clockValid;
-    int64_t nowUtc;     // the clock used for the evaluation
+    int64_t nowUtc;     // the clock used for the evaluation (already includes a bench jump, if any)
     int delayDays;      // 0..7, clamped
     int weekday;        // 0 none, 1..7 Mon..Sun, other values count as none
     int minuteOfDay;    // 0..1439, clamped
@@ -220,6 +220,18 @@ inline bool fwSchedReleaseFromMd(unsigned month, unsigned day, int64_t nowUtc, i
     return false;
 }
 
+// UTC instant of a calendar date and time (bench injection: `--autest release YYYY-MM-DD HH:MM`, UTC).
+// False for an impossible date or time.
+inline bool fwSchedParseUtc(int y, int mo, int d, int hh, int mi, int64_t &out)
+{
+    using namespace fw_sched_detail;
+    if (y < 1970 || y > 2200 || mo < 1 || mo > 12 || d < 1 || (unsigned)d > monthDays(y, (unsigned)mo) || hh < 0 ||
+        hh > 23 || mi < 0 || mi > 59)
+        return false;
+    out = daysFromCivil(y, (unsigned)mo, (unsigned)d) * 86400 + hh * 3600 + mi * 60;
+    return true;
+}
+
 // "Sun 8 Nov 03:00" of a planned instant in local time.
 inline void fwSchedFormatWhen(const FwSchedIn &in, int64_t utc, char *buf, size_t n)
 {
@@ -237,9 +249,10 @@ inline void fwSchedFormatWhen(const FwSchedIn &in, int64_t utc, char *buf, size_
 }
 
 // The countdown notice. Empty without candidate. Honest while install is off (it always is): it names the
-// plan and says that nothing installs by itself. Returns the text length.
-#define FWSCHED_NOTICE_MAX 176 // size of the callers' buffers; the longest text fits
-inline size_t fwSchedNotice(const FwSchedIn &in, const FwSchedOut &o, char *buf, size_t n)
+// plan and says that nothing installs by itself. `simulated` (bench: simulated candidate or clock jump) prefixes
+// "[simulated] ". Returns the text length.
+#define FWSCHED_NOTICE_MAX 176 // size of the callers' buffers; test_notice_worst_case_fits pins the longest text
+inline size_t fwSchedNotice(const FwSchedIn &in, const FwSchedOut &o, char *buf, size_t n, bool simulated = false)
 {
     if (buf == nullptr || n == 0)
         return 0;
@@ -247,21 +260,22 @@ inline size_t fwSchedNotice(const FwSchedIn &in, const FwSchedOut &o, char *buf,
     if (o.state == FWSCHED_NO_CANDIDATE)
         return 0;
     static const char tail[] = "Automatic install is not active in this firmware; use Download or Install on the Info page.";
+    const char *pre = simulated ? "[simulated] " : "";
     char when[24];
     fwSchedFormatWhen(in, o.installUtc, when, sizeof(when));
     int len;
     if (o.state == FWSCHED_CLOCK_INVALID)
-        len = snprintf(buf, n, "Planned install: %s. The clock is not set yet. %s", when, tail);
+        len = snprintf(buf, n, "%sPlanned install: %s. The clock is not set yet. %s", pre, when, tail);
     else if (o.state == FWSCHED_DUE)
-        len = snprintf(buf, n, "Planned install time reached: %s. %s", when, tail);
+        len = snprintf(buf, n, "%sPlanned install time reached: %s. %s", pre, when, tail);
     else if (o.daysLeft >= 1)
-        len = snprintf(buf, n, "Planned install: %s (in %d day%s). %s", when, (int)o.daysLeft,
+        len = snprintf(buf, n, "%sPlanned install: %s (in %d day%s). %s", pre, when, (int)o.daysLeft,
                        o.daysLeft == 1 ? "" : "s", tail);
     else if (o.hoursLeft >= 1)
-        len = snprintf(buf, n, "Planned install: %s (in %d hour%s). %s", when, (int)o.hoursLeft,
+        len = snprintf(buf, n, "%sPlanned install: %s (in %d hour%s). %s", pre, when, (int)o.hoursLeft,
                        o.hoursLeft == 1 ? "" : "s", tail);
     else
-        len = snprintf(buf, n, "Planned install: %s (in less than 1 hour). %s", when, tail);
+        len = snprintf(buf, n, "%sPlanned install: %s (in less than 1 hour). %s", pre, when, tail);
     if (len < 0)
     {
         buf[0] = '\0';

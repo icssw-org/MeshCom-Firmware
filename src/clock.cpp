@@ -45,7 +45,8 @@
 #include <Arduino.h>
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 #include "clock.h"
-#include "clock_tick.h"   // tick arithmetic
+#include "clock_valid.h"   // LIVE-HAZ-01: build-year clock validity
+#include "clock_tick.h"   // CLK-01: tick arithmetic (test_clock_tick)
 
 #include <time.h>
 
@@ -55,6 +56,7 @@
 #include "tz_rule.h"      // TZ-01: POSIX TZ rule from node_tz
 #include "tz_anchor.h"    // TZ-01: tzReanchor() (test_tz_anchor)
 #include "rtc_offset.h"   // rtcOffsetSec(), rtcEpochFromFields()
+#include "clock_instrument.h"   // CLK-01 W0 (INSTRUMENT builds only)
 
 //----------------------------------------------------------------------------
 // TZ-01: parse cache. node_tz is re-parsed only when it differs from the copy
@@ -103,10 +105,17 @@ Clock::EEvent Clock::CheckEvent()
 		// next minute
 		u8Day      = suClock_m.tm_mday;
 		u8Hour     = suClock_m.tm_hour;
-		// Count the real elapsed whole seconds, carry the remainder
+		// CLK-01 F3: count the real elapsed whole seconds, carry the remainder
 		const uint32_t u32Now = millis();
-		// whole seconds + new start/next (start advanced by exactly secs*1000, remainder kept)
+		// whole seconds + new start/next (start advanced by exactly secs*1000, remainder kept);
+		// clock_tick.h clockTickStep() is the call test_clock_tick exercises
+#if INSTRUMENT_ENABLED
+		const uint32_t u32NextDue = u32Next_m;
+#endif
 		u32Diff    = clockTickStep(&u32Start_m, &u32Next_m, u32Now);
+#if INSTRUMENT_ENABLED
+		clockInstrOnTick(u32Now, u32NextDue, u32Diff);
+#endif
 		tsClock_m += u32Diff;
 		localtime_r(&tsClock_m, &suClock_m);
 #if defined(TEST)
@@ -165,6 +174,10 @@ Clock::EEvent Clock::CheckEvent()
 			tzApplyNow();
 		}
 	}
+
+#if INSTRUMENT_ENABLED
+	clockInstrStatPoll(tsClock_m, millis());
+#endif
 
 	// return event
 	return eEvent;
@@ -398,7 +411,7 @@ bool Clock::SetClock(/*const*/ time_t tsNow, /*const*/ bool boUseUTC /*= true*/)
 			struct tm suNew;
 			time_t    tsTmp = tsNow;
 			localtime_r(&tsTmp, &suNew);
-			if (suNew.tm_year + 1900 > 2023)
+			if (mcClockYearValid(suNew.tm_year + 1900, mcBuildYear(__DATE__)))
 				meshcom_settings.node_date_year = suNew.tm_year + 1900;
 			meshcom_settings.node_date_month  = suNew.tm_mon + 1;
 			meshcom_settings.node_date_day    = suNew.tm_mday;
@@ -408,6 +421,15 @@ bool Clock::SetClock(/*const*/ time_t tsNow, /*const*/ bool boUseUTC /*= true*/)
 		}
 	}
 
+#if INSTRUMENT_ENABLED
+	{
+		const time_t   tsOld  = tsClock_m;
+		const uint32_t u32Now = millis();
+		// ms already elapsed in the current clock second (0 before the first set)
+		const uint32_t u32Into = (u32Start_m == 0ul) ? 0ul : (u32Now - u32Start_m);
+		clockInstrOnSet(tsOld, tsNow, u32Into, u32Now);
+	}
+#endif
 	tsClock_m = tsNow;
 	(boUseUTC) ? gmtime_r(&tsClock_m, &suClock_m)
 	           : localtime_r(&tsClock_m, &suClock_m);
@@ -530,7 +552,14 @@ void Clock::setCurrentTime(float fUTC, uint16_t Year, uint16_t Month, uint16_t D
 
 	//Serial.printf("Date %i-%i-%i %02i:%02i:%02i\n", Year, Month, Day, Hour, Minute, Second);
 
-	struct tm suNow;
+#if INSTRUMENT_ENABLED
+	// CLK-01 W0: --timesrc gate (RAM only, default all)
+	if (!clockInstrAccept())
+		return;
+#endif
+
+	struct tm suNow = {};
+	suNow.tm_isdst = 0;   // LIVE-09
 
 	suNow.tm_year = Year - 1900;
 	suNow.tm_mon = Month - 1;
@@ -555,6 +584,16 @@ void Clock::setCurrentTime(float fUTC, uint16_t Year, uint16_t Month, uint16_t D
 //----------------------------------------------------------------------------
 Clock MyClock;
 
+void syncNodeDateFromClock()
+{
+	meshcom_settings.node_date_year = MyClock.Year();
+	meshcom_settings.node_date_month = MyClock.Month();
+	meshcom_settings.node_date_day = MyClock.Day();
+	meshcom_settings.node_date_hour = MyClock.Hour();
+	meshcom_settings.node_date_minute = MyClock.Minute();
+	meshcom_settings.node_date_second = MyClock.Second();
+}
+
 //----------------------------------------------------------------------------
 // TZ-01: see the contract in clock.h
 //----------------------------------------------------------------------------
@@ -565,7 +604,7 @@ bool tzApplyNow()
 
 	// clock never set (still at the 2023 default): nothing to anchor, the
 	// first real time source goes through the SetClock() funnel anyway
-	if (MyClock.Year() <= 2023)
+	if (!mcClockYearValid(MyClock.Year(), mcBuildYear(__DATE__)))
 		return false;
 
 	// current node epoch from the public clock fields (tsClock_m is protected;

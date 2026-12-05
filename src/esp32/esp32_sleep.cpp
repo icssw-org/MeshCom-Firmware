@@ -16,10 +16,16 @@
 #include "printfdeb_functions.h"
 #include "lora_functions.h"
 #include "esp32_pmu.h"
+#include "beep.h"   // NOTIFY-01: sleep tone and pin hold
 #include "batt_functions.h"
 #include "loop_functions_extern.h"   // remoteLedForceOff()
 #include "sleep_wake_pull.h"   // #1341: wake pin pull-up also with --button off
 #include "loop_breadcrumb.h"   // INS-05: loopCrumbClear() right before the sleep
+#if defined(BAT_UVLO_SUPPORT)
+#include <esp_attr.h>
+#include <esp_system.h>
+#include "batt_uvlo.h"   // TBEAM1W-UVLO-01: timer wake while the "low battery" flag is set
+#endif
 
 // Runtime wake-button GPIO (loop_functions.cpp:186). Seeded from the
 // compile-time BUTTON_PIN at boot but overridable via `--button <pin>` /
@@ -81,8 +87,114 @@ void esp32WaitButtonRelease()
     delay(100);   // contact bounce after release
 }
 
+// T-Beam 1W (review 2026-12-02): fan and GPS off for the whole deep sleep. FAN_CTRL (GPIO41) is a digital pad that
+// gpio_deep_sleep_hold_en() latches at its pre-sleep level, so a running fan would stay on. GPS_EN_PIN (GPIO16, LOW = off)
+// is an RTC pad: gpio_hold_en() keeps it low through the sleep and the wake reset; esp32setup() releases it after
+// battUvloBootCheck(), so a guard re-sleep keeps the GPS off without touching it.
+static void tbeam1wSleepPinsOff(void)
+{
+    #if defined(BOARD_TBEAM_1W)
+    #if defined(FAN_CTRL)
+    pinMode(FAN_CTRL, OUTPUT);
+    digitalWrite(FAN_CTRL, LOW);
+    #endif
+    #if defined(GPS_EN_PIN)
+    pinMode(GPS_EN_PIN, OUTPUT);
+    digitalWrite(GPS_EN_PIN, LOW);
+    gpio_hold_en((gpio_num_t) GPS_EN_PIN);
+    #endif
+    #endif
+}
+
+// (f) body, shared with the low-battery re-sleep (esp32LowBattResleep): arm the runtime wake button as ext1 source.
+// The long comment at the call site in esp32EnterDeepSleep() explains the pull-up and ext1 mode choices.
+static void armButtonWake(void)
+{
+    if (iButtonPin != 99)
+    {
+        esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
+
+        // #1341: the pull-up --button on gives this pin (init_onebutton), also with --button off.
+        // The pad is an RTC IO while asleep, so the RTC pull is set as well (ESP-IDF ext1 notes).
+        #if defined(BOARD_E290) || defined(BOARD_WIRELESS_PAPER) || defined(BOARD_E213)
+        const bool extPullup = true;    // init_onebutton() uses plain INPUT on these boards
+        #else
+        const bool extPullup = false;
+        #endif
+        #if CONFIG_IDF_TARGET_ESP32
+        const bool classicEsp32 = true;    // GPIO12 (MTDI) strapping rule applies
+        #else
+        const bool classicEsp32 = false;
+        #endif
+        if (sleepWakeNeedsPullup(iButtonPin, extPullup, classicEsp32))
+        {
+            pinMode(iButtonPin, INPUT_PULLUP);
+            if (rtc_gpio_is_valid_gpio((gpio_num_t)iButtonPin))
+            {
+                rtc_gpio_pullup_en((gpio_num_t)iButtonPin);
+                rtc_gpio_pulldown_dis((gpio_num_t)iButtonPin);
+            }
+        }
+
+        #if CONFIG_IDF_TARGET_ESP32
+        esp_sleep_enable_ext1_wakeup((1ULL << iButtonPin), ESP_EXT1_WAKEUP_ALL_LOW);
+        #else
+        esp_sleep_enable_ext1_wakeup((1ULL << iButtonPin), ESP_EXT1_WAKEUP_ANY_LOW);
+        #endif
+    }
+}
+
+#if defined(BAT_UVLO_SUPPORT)
+// TBEAM1W-UVLO-01: state that must survive the deep sleep. Set only by the low-battery guard
+// (esp32EnterLowBattSleep); a normal --deepsleep neither sets nor arms any of it.
+static const uint32_t LOWBATT_MAGIC = 0x4C425431u;   // "LBT1"
+RTC_DATA_ATTR static uint32_t rtcLowBattFlag = 0;
+RTC_DATA_ATTR static uint8_t  rtcLowBattButtonPin = 99;
+RTC_DATA_ATTR static uint8_t  rtcLowBattButtonCheck = 0;
+RTC_DATA_ATTR static float    rtcLowBattFactor = 1.0f;
+static bool guardSleep = false;   // this esp32EnterDeepSleep() call comes from the guard
+
+bool esp32LowBattWake(bool *timerCause)
+{
+    if (timerCause)
+        *timerCause = (esp_reset_reason() == ESP_RST_DEEPSLEEP) && (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER);
+    return rtcLowBattFlag == LOWBATT_MAGIC;
+}
+
+void  esp32LowBattFlagClear(void) { rtcLowBattFlag = 0; }
+float esp32LowBattFactor(void)    { return rtcLowBattFactor; }
+
+void esp32EnterLowBattSleep(float battFactor)
+{
+    rtcLowBattFactor = battFactor;
+    rtcLowBattButtonPin = iButtonPin;
+    rtcLowBattButtonCheck = bButtonCheck ? 1 : 0;
+    guardSleep = true;
+    esp32EnterDeepSleep();
+}
+
+// Early boot, nothing started yet (no radio, display, GPS, Wi-Fi, BLE): the held radio LDO stays as the last
+// sleep left it, only the wake sources are armed again.
+void esp32LowBattResleep(void)
+{
+    iButtonPin = rtcLowBattButtonPin;
+    bButtonCheck = rtcLowBattButtonCheck != 0;
+    tbeam1wSleepPinsOff();
+    #if defined(RADIO_LDO_EN)
+    gpio_deep_sleep_hold_en();
+    #endif
+    armButtonWake();
+    esp_sleep_enable_timer_wakeup((uint64_t)BATT_UVLO_WAKE_S * 1000000ULL);
+    esp_deep_sleep_start();
+}
+#endif
+
 void esp32EnterDeepSleep()
 {
+    // The beeper first, while everything else still runs: the power-on tones reversed (--beep on), then the pins
+    // are held at their idle level through the sleep (an active-low module must not sound from a floating pin).
+    beepSleep();
+
     // (a) Radio to sleep first, so it stops burning RX current while the
     // rest of this sequence runs. Guarded exactly like the loraDeepSleep()
     // declaration in lora_functions.h: only compiled where lora_functions.cpp
@@ -108,6 +220,7 @@ void esp32EnterDeepSleep()
     digitalWrite(RADIO_LDO_EN, LOW);
     gpio_hold_en((gpio_num_t) RADIO_LDO_EN);
     #endif
+    tbeam1wSleepPinsOff();   // T-Beam 1W: fan and GPS off (no-op elsewhere)
 
     // (b) Display off. u8g2 boards: real power-down via the U8g2 API.
     // Heltec V2/V3/V4 additionally gate the OLED off its Vext rail (moved
@@ -235,38 +348,16 @@ void esp32EnterDeepSleep()
     // mask would make a single button press unable to wake the node.)
     esp32WaitButtonRelease();
 
-    if (iButtonPin != 99)
+    armButtonWake();
+
+    #if defined(BAT_UVLO_SUPPORT)
+    // TBEAM1W-UVLO-01: guard path only. Flag in RTC memory + timer wake in addition to the button wake.
+    if (guardSleep)
     {
-        esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
-
-        // #1341: the pull-up --button on gives this pin (init_onebutton), also with --button off.
-        // The pad is an RTC IO while asleep, so the RTC pull is set as well (ESP-IDF ext1 notes).
-        #if defined(BOARD_E290) || defined(BOARD_WIRELESS_PAPER) || defined(BOARD_E213)
-        const bool extPullup = true;    // init_onebutton() uses plain INPUT on these boards
-        #else
-        const bool extPullup = false;
-        #endif
-        #if CONFIG_IDF_TARGET_ESP32
-        const bool classicEsp32 = true;    // GPIO12 (MTDI) strapping rule applies
-        #else
-        const bool classicEsp32 = false;
-        #endif
-        if (sleepWakeNeedsPullup(iButtonPin, extPullup, classicEsp32))
-        {
-            pinMode(iButtonPin, INPUT_PULLUP);
-            if (rtc_gpio_is_valid_gpio((gpio_num_t)iButtonPin))
-            {
-                rtc_gpio_pullup_en((gpio_num_t)iButtonPin);
-                rtc_gpio_pulldown_dis((gpio_num_t)iButtonPin);
-            }
-        }
-
-        #if CONFIG_IDF_TARGET_ESP32
-        esp_sleep_enable_ext1_wakeup((1ULL << iButtonPin), ESP_EXT1_WAKEUP_ALL_LOW);
-        #else
-        esp_sleep_enable_ext1_wakeup((1ULL << iButtonPin), ESP_EXT1_WAKEUP_ANY_LOW);
-        #endif
+        rtcLowBattFlag = LOWBATT_MAGIC;
+        esp_sleep_enable_timer_wakeup((uint64_t)BATT_UVLO_WAKE_S * 1000000ULL);
     }
+    #endif
 
     // (g) Sleep. BOARD_RAK4630 (nRF52) never reaches this function -- see
     // the call site in command_functions.cpp.

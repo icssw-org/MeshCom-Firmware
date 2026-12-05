@@ -32,7 +32,7 @@ static_assert(sizeof(MC_BUILD_TAG) <= 24, "MC_BUILD_TAG too long for mc_board_id
 
 // `used` does not survive --gc-sections and the section is not KEEP'd: the
 // object stays in the image because the --id handler reads it. If that ever
-// goes, a web flasher that checks the marker refuses the image (no MCBOARD1 at 0x120).
+// goes, tools/pages_flasher.py refuses the image (no MCBOARD1 at 0x120).
 #if defined(ESP_PLATFORM) || defined(ARDUINO_ARCH_ESP32)
 #define MC_BOARD_ID_SECTION __attribute__((section(".rodata_custom_desc"), used))
 #else

@@ -125,7 +125,8 @@ public:
     bool getCharingFinish(void)
     {
         BQ27220BatteryStatus batt;
-        getBatteryStatus(&batt);
+        if(!getBatteryStatus(&batt))
+            return false;   // LIVE-FU-02: failed bus read -- not "finished" from an uninitialised union
         if(!(batt.reg.DSG || getCurrent()) )
             return true;
         return false;
@@ -159,6 +160,13 @@ public:
     uint16_t getChargeVoltageMax(void);
 
     // i2c
+    // LIVE-14: checked read; false leaves *out untouched
+    bool readRegU16Checked(uint16_t reg, uint16_t *out) {
+        uint8_t data[2];
+        if(!i2cReadBytes(reg, data, 2)) return false;
+        *out = ((uint16_t) data[1] << 8) | data[0];
+        return true;
+    }
     uint16_t readRegU16(uint16_t reg) {
         uint8_t data[2];
         i2cReadBytes(reg, data, 2);

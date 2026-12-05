@@ -148,7 +148,8 @@ void loadFieldFromPreferences(const settings_store::FieldDescriptor &d, void *ba
     }
 }
 
-void saveFieldToPreferences(const settings_store::FieldDescriptor &d, void *base)
+// Returns false when the put wrote nothing although it had a value to write (LIVE-04).
+bool saveFieldToPreferences(const settings_store::FieldDescriptor &d, void *base)
 {
     void *field = (uint8_t *)base + d.offset;
     switch (d.type)
@@ -156,29 +157,23 @@ void saveFieldToPreferences(const settings_store::FieldDescriptor &d, void *base
     case settings_store::FieldType::STRING:
     {
         String v = (char *)field;
-        preferences.putString(d.key, v);
-        break;
+        return preferences.putString(d.key, v) > 0 || v.length() == 0;
     }
     case settings_store::FieldType::I8:
     case settings_store::FieldType::U8:
-        preferences.putChar(d.key, *(int8_t *)field);
-        break;
+        return preferences.putChar(d.key, *(int8_t *)field) > 0;
     case settings_store::FieldType::I32:
-        preferences.putInt(d.key, *(int32_t *)field);
-        break;
+        return preferences.putInt(d.key, *(int32_t *)field) > 0;
     case settings_store::FieldType::U32:
-        preferences.putUInt(d.key, *(uint32_t *)field);
-        break;
+        return preferences.putUInt(d.key, *(uint32_t *)field) > 0;
     case settings_store::FieldType::FLOAT:
-        preferences.putFloat(d.key, *(float *)field);
-        break;
+        return preferences.putFloat(d.key, *(float *)field) > 0;
     case settings_store::FieldType::DOUBLE:
-        preferences.putDouble(d.key, *(double *)field);
-        break;
+        return preferences.putDouble(d.key, *(double *)field) > 0;
     case settings_store::FieldType::BOOL:
-        preferences.putBool(d.key, *(bool *)field);
-        break;
+        return preferences.putBool(d.key, *(bool *)field) > 0;
     }
+    return true;
 }
 
 // Keys the LOAD walk skips -- both for reasons that only apply to loading;
@@ -246,7 +241,7 @@ bool sanitize_loaded_settings(void)
     if(sanitize_max_hop_text(meshcom_settings.max_hop_text, sanitize_log))
         fixed++;
 
-    // DHT type: the schema range 11..22 lets e.g. 15 through; --info/--persiststat must show 11 or 22 only
+    // SENS-05: the schema range 11..22 lets e.g. 15 through; --info/--persiststat must show 11 or 22 only
     if(sanitize_dht_type(meshcom_settings.node_dht_type, sanitize_log))
         fixed++;
 
@@ -262,7 +257,7 @@ bool sanitize_loaded_settings(void)
     // value and the computed one must agree; ESP32 has no decode() clamp like nRF52.
     fixed += fwSchedSanitize(meshcom_settings.node_audelay, meshcom_settings.node_auday, meshcom_settings.node_autime);
 
-    // Production lock: fixed values for the locked settings,
+    // Production lock (docs/production-locked-settings.md): fixed values for the locked settings,
     // range repair for postime/ptime/ping*, node_autoupd 2 (auto) -> 1, mailbox announcement off.
     // Idempotent; INSTRUMENT builds keep the tuning values. Runs before the runtime flags are derived.
     {
@@ -280,6 +275,17 @@ bool sanitize_loaded_settings(void)
     if(sanitize_max_voltage(meshcom_settings.node_maxv, BAT_MIN_VOLTAGE, BAT_MAX_VOLTAGE, sanitize_log))
         fixed++;
     #endif
+
+    // TBEAM1W-UVLO-01: 0 or 1; anything else is a corrupt value -> the board default
+    if(meshcom_settings.node_lowbattsleep != 0 && meshcom_settings.node_lowbattsleep != 1)
+    {
+        #if defined(BAT_UVLO_DEFAULT_ON)
+        meshcom_settings.node_lowbattsleep = BAT_UVLO_DEFAULT_ON;
+        #else
+        meshcom_settings.node_lowbattsleep = 0;
+        #endif
+        fixed++;
+    }
 
     // TD-23: backlight levels 1..16 (0 = panel off is never a stored level)
     #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
@@ -317,6 +323,8 @@ bool sanitize_loaded_settings(void)
             { "node_button_pin", &meshcom_settings.node_button_pin, PIN_FN_BUTTON },
             { "node_analog_pin", &meshcom_settings.node_analog_pin, PIN_FN_ANALOG },
             { "node_wind_pin", &meshcom_settings.node_wind_pin, PIN_FN_WIND },
+            { "node_beep_pin", &meshcom_settings.node_beep_pin, PIN_FN_BUZZER },
+            { "node_beep_led", &meshcom_settings.node_beep_led, PIN_FN_BEEPLED },
         };
         for(const PinRepair &r : reps)
         {
@@ -465,8 +473,8 @@ bool rmSndSave(uint32_t ctr)
 // header; this class only supplies the two storage primitives.
 //
 // Native test builds (NATIVE_BUILD) compile the fail-closed fallback below instead: the fake
-// Preferences of the host tests has no getBytes()/putBytes()/getBytesLength(). The logic
-// itself is host-tested through the same templates.
+// Preferences in test/test_esp32_*/stubs has no getBytes()/putBytes()/getBytesLength(). The logic
+// itself is covered by test/test_rm_nodes_store through the same templates.
 namespace
 {
 struct RmNodesNvs
@@ -614,10 +622,17 @@ void init_flash(void)
     // (fresh flash, or after clear_flash()). An installed node that lacks the key (older firmware,
     // never saved) has node_call stored and keeps the struct value 0 = unset/legacy, so an OTA
     // never changes its behaviour. Not a struct initialiser on purpose: the initialiser also
-    // applies to every node that loads without the key.
+    // applies to every node that loads without the key. docs/gw-servers-unification.md section 4.
     if (!preferences.isKey("node_honly") && !preferences.isKey("node_call"))
         meshcom_settings.node_hamnet_only = 2;
     meshcom_settings.node_fversion = 0;
+    // TBEAM1W-UVLO-01: low-battery deep sleep. Off in shared code, on where the variant sets BAT_UVLO_DEFAULT_ON
+    // (T-Beam 1W). A node that stored the key keeps its own choice (the walk below only overwrites found keys).
+    #if defined(BAT_UVLO_DEFAULT_ON)
+    meshcom_settings.node_lowbattsleep = BAT_UVLO_DEFAULT_ON;
+    #else
+    meshcom_settings.node_lowbattsleep = 0;
+    #endif
     #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
     meshcom_settings.node_kbl_sync = false;
     #endif
@@ -734,12 +749,21 @@ void save_settings(void)
         return;
     }
 
-    preferences.begin("Credentials", false);
+    if (!preferences.begin("Credentials", false))
+    {
+        // LIVE-04 (D3): always-on, one line per failed save; callers ignore the void
+        Serial.printf("[SETST];save;fail;nvs_open\n");
+        return;
+    }
 
+    unsigned write_failures = 0;
     for (size_t i = 0; i < settings_schema::fieldCount(); i++)
     {
-        saveFieldToPreferences(settings_schema::fields()[i], &meshcom_settings);
+        if (!saveFieldToPreferences(settings_schema::fields()[i], &meshcom_settings))
+            write_failures++;
     }
+    if (write_failures)
+        Serial.printf("[SETST];save;fail;nvs_write;%u\n", write_failures);
 
     //printfdeb("[INIT]...FLASH #entries %i after write\n", (int)preferences.freeEntries());
     preferences.end();

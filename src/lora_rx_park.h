@@ -7,7 +7,7 @@
 // it reads a pending packet off the chip into this ring and restarts RX, but never processes it.
 // The loop drains the ring (oldest first) through the normal OnRxDone() path before the flag path.
 //
-// The ring is Arduino-free and host-tested. Single producer / single
+// The ring is Arduino-free and host-tested (test/test_lora_rx_park). Single producer / single
 // consumer, both in the loop task (the service hook runs inside the web call of esp32loop()), so no
 // lock is needed. nRF52 does not need it (OnRxDone runs in its own LORA task there).
 #ifndef LORA_RX_PARK_H

@@ -1,7 +1,8 @@
-// STOR announce core (SNF-GW W3, issue #1188).
+// STOR announce core (SNF-GW W3, issue #1188; docs/snf-gateway-concept-20261002.md
+// 5.1 and 5.3, decisions SNF-D6/SNF-D7 in docs/concept-open-issues-20261004.md 3.2a).
 //
 // Header-only and free of Arduino includes so it runs in the host test
-//. The firmware feeds it the
+// (test/test_stor_announce, env native_stor_announce). The firmware feeds it the
 // directly heard calls and sends the datagrams itself (udp_functions.cpp).
 //
 // Announce set (SNF-D6): store set AND heard directly on LoRa within 12 h. The

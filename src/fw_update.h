@@ -210,13 +210,37 @@ enum FwChannel : uint8_t
 };
 
 // The dev channel (DK5EN fork releases) exists only in fork builds: the fork CI
-// and local fork builds export MC_AU_DEV_CHANNEL=1.
+// and local fork builds export MC_AU_DEV_CHANNEL=1 (tools/mc_build_defines.py).
 // Without it the firmware knows prod alone and carries no fork URL.
 #if defined(MC_AU_DEV_CHANNEL)
 #define FW_HAS_DEV_CHANNEL 1
 #else
 #define FW_HAS_DEV_CHANNEL 0
 #endif
+
+// RM-UPDCHAN: decision for setting the update channel (pure; the glue is auSetChannel()).
+// cur/want are normalised to 0/1. Order: dev without dev channel -> NODEV; want == cur -> SAME
+// (even while busy); change while a job runs or a go is armed -> BUSY; else CHANGE.
+enum FwChanVerdict
+{
+    FWCH_SAME,
+    FWCH_CHANGE,
+    FWCH_BUSY,
+    FWCH_NODEV
+};
+
+inline FwChanVerdict fwChanDecide(uint8_t cur, uint8_t want, bool busy, bool goPending)
+{
+    cur = cur ? 1 : 0;
+    want = want ? 1 : 0;
+    if(want == 1 && !FW_HAS_DEV_CHANNEL)
+        return FWCH_NODEV;
+    if(want == cur)
+        return FWCH_SAME;
+    if(busy || goPending)
+        return FWCH_BUSY;
+    return FWCH_CHANGE;
+}
 
 // Unknown values, and dev in a build without the dev channel, fall back to prod.
 inline const char *fwChannelRepo(FwChannel c)
@@ -416,7 +440,9 @@ inline bool fwShouldInstall(const FwVersion &running, const FwVersion &cand, con
 struct FwSchedView
 {
     FwSchedOut out;
-    char tag[24];   // candidate tag
+    bool simulated; // INSTRUMENT: `--autest release` candidate (never installable)
+    bool jumped;    // INSTRUMENT: `--autest jump` offset in effect
+    char tag[24];   // candidate tag ("sim" for a simulated one)
     char text[FWSCHED_NOTICE_MAX]; // the countdown notice, "" without candidate
     char when[24];  // "Sun 8 Nov 03:00", "" without candidate
 };
@@ -424,6 +450,8 @@ struct FwSchedView
 bool fwNetSchedGet(FwSchedView &v);
 // Once a second from the AU tick: logs the due line once per candidate.
 void fwNetSchedTick(void);
+// `--autest [status|jump <+Nd|+Nh|+Nm|0>|release YYYY-MM-DD HH:MM|off]`: INSTRUMENT builds only, RAM only.
+void fwNetAutest(const char *args);
 #endif
 
 // ---------------------------------------------------------------------------
@@ -606,8 +634,9 @@ inline uint32_t fwNodeStamp(bool clockOk, int64_t utc)
 }
 // Minutes since the last successful check ("upd" ck=), -1 when unknown. lastCheckEpoch and now are node UTC
 // (fwNodeStamp), 0 while the node clock is not valid. Unknown: no check yet, the check ran before the clock was
-// set (stored 0), the clock is unset now (0), or the clock went back. A value below the node-clock floor
-// (node_date_year > 2023, i.e. 2024-01-01) is no UTC stamp and counts as unknown.
+// set (stored 0), the clock is unset now (0), or the clock went back. A value below 2024-01-01 (kUtcMin) is no
+// UTC stamp and counts as unknown. The stamps themselves are written only while the node clock passes the build-year
+// floor (mcClockYearValid, LIVE-12), so older stamps from earlier firmware still count as real ages.
 inline int32_t fwCheckAgeMin(uint32_t lastCheckEpoch, int64_t now)
 {
     const int64_t kUtcMin = 1704067200; // 2024-01-01T00:00:00Z
@@ -884,7 +913,7 @@ inline bool fwNetHeapGate(bool psramTls, uint32_t internalFree, uint32_t interna
 
 // OTA-LOWHEAP-01 fix A1: total-free floor of the pre-TLS gate (internal heap, no PSRAM-TLS).
 // Classic ESP32: 76000 = 69.2 KB measured chain-verify peak + margin (#1187, DK5EN-92).
-// Other targets (S3 without PSRAM, measured on a Heltec V3 on 2026-11-23): with the stock TLS client
+// Other targets (S3 without PSRAM, Heltec V3 bench 2026-11-23, INSTRUMENT image): with the stock TLS client
 // the check took ~85 KB and the download ~94 KB of total heap (low-water 2.9 KB); the gate passed at free 60 KB
 // and TLS then failed. With McTlsClient (fix B) and these admission rules: check 85.7 -> 24.3 KB = 61.4 KB,
 // download 85.1 -> 15.6 KB = 69.5 KB. 78000 = the download's 69.5 KB + 8 KB margin. With mbedTLS on PSRAM the record buffers are outside internal heap and
@@ -1153,7 +1182,7 @@ inline bool fwJobEarlyRestartDue(bool bleDown, bool restarted, bool psram, bool 
 
 // OTA-LOWHEAP-01 / AU-30: the dry-run inflate needs 32 KB + 11.4 KB at once, which a classic ESP32 without PSRAM
 // (T-Beam) never has after WiFi start. When that is the only failure and the staged bytes are proven against the
-// release digest (shaVerified: a real download), the image is staged with a verify mark and the
+// release digest (shaVerified: a DOWNLOAD, not the bench STAGELAN), the image is staged with a verify mark and the
 // dry run runs on a verify boot before WiFi and BLE. Every other dry-run failure still refuses.
 inline bool fwDryDeferOk(bool classicNoPsram, bool dryErrIsNomem, bool shaVerified)
 {
@@ -1296,6 +1325,10 @@ void auRequestApplyReboot(void);
 // AU-30: web "Install now" for a record with the verify mark: the same 500 ms answer-first timing, but auTick restarts
 // into the app (verify boot, auRestartForVerify) instead of Safeboot. The caller armed NVS "vfy" before.
 void auRequestVerifyReboot(void);
+#if INSTRUMENT_ENABLED
+void auInstrCheckNow(void); // bench: --update checknow
+bool auInstrBleGuardCycle(uint16_t n); // bench: --update bleguardcycle <n>; false while a guard or a cycle run is active
+#endif
 #endif
 
 #endif // FW_UPDATE_H

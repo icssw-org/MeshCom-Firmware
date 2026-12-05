@@ -1,10 +1,10 @@
-// Allocation cap for the AU TLS session (pure, host-testable).
+// FORMAL-01 mbedTLS #2: allocation cap for the AU TLS session (pure, host-testable).
 //
 // The server certificate chain is parsed before it is verified, so a hostile peer chooses the sizes
 // mbedTLS allocates. The wrapper in src/esp32/fw_update_net.cpp asks fwTlsCapAllow() for every calloc
 // while an AU TLS session is armed.
 //
-// Values measured on the bench: the biggest single legitimate allocation is the
+// Values from docs/campaign-ota-lowheap-01-20261122.md: the biggest single legitimate allocation is the
 // 16717 B record buffer, a whole AU TLS session peaks at 85-97 KB.
 #pragma once
 

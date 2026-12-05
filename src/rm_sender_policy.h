@@ -1,4 +1,4 @@
-// rm_sender_policy.h -- pure sender-side policy of the RM web GUI.
+// rm_sender_policy.h -- pure sender-side policy of the RM web GUI (docs/rm-gui/impl-plan.md, C2).
 //
 // Header-only, no Arduino, no allocation, no clock access: every function takes "now" and all time
 // math is unsigned 32-bit subtraction, so a millis() wrap at 2^32 is harmless.

@@ -80,6 +80,12 @@ static inline int csmaAgeStage(uint32_t age_ms)
     return csmaAgeStageEx(age_ms, CSMA_AGE_STAGE1_MS, CSMA_AGE_STAGE2_MS);
 }
 
+/* ACK-AGE-01: ACK frames reach stage 1 at CSMA_AGE_STAGE1_ACK_MS instead of CSMA_AGE_STAGE1_MS. */
+static inline int csmaAgeStageFor(uint32_t age_ms, bool is_ack)
+{
+    return csmaAgeStageEx(age_ms, is_ack ? CSMA_AGE_STAGE1_ACK_MS : CSMA_AGE_STAGE1_MS, CSMA_AGE_STAGE2_MS);
+}
+
 /* stage 1: clamp(ACK_WINDOW - airtime - GUARD, MIN, MAX) + jitter*SLOT; stage 2: RAPID_RX + jitter*SLOT */
 static inline unsigned long csmaAgedHoldMs(int stage, unsigned long own_airtime_ms, long jitter_slot)
 {
@@ -96,15 +102,79 @@ static inline unsigned long csmaAgedHoldMs(int stage, unsigned long own_airtime_
 }
 
 /* Floor decision: min(today, aged) for priorities 1-3 at stage > 0, else today. */
-static inline unsigned long csmaApplyAgeFloor(unsigned long today_ms, uint32_t age_ms, uint8_t priority,
-                                              unsigned long own_airtime_ms, long jitter_slot)
+/* is_ack: the head frame is an ACK (txRingFrameIsAck), which ages into stage 1 earlier (ACK-AGE-01). */
+static inline unsigned long csmaApplyAgeFloorEx(unsigned long today_ms, uint32_t age_ms, uint8_t priority,
+                                                unsigned long own_airtime_ms, long jitter_slot, bool is_ack)
 {
     if (priority != MSG_PRIO_CRITICAL && priority != MSG_PRIO_HIGH && priority != MSG_PRIO_NORMAL)
         return today_ms;
-    int stage = csmaAgeStage(age_ms);
+    int stage = csmaAgeStageFor(age_ms, is_ack);
     if (stage == 0) return today_ms;
     unsigned long aged = csmaAgedHoldMs(stage, own_airtime_ms, jitter_slot);
     return aged < today_ms ? aged : today_ms;
+}
+
+static inline unsigned long csmaApplyAgeFloor(unsigned long today_ms, uint32_t age_ms, uint8_t priority,
+                                              unsigned long own_airtime_ms, long jitter_slot)
+{
+    return csmaApplyAgeFloorEx(today_ms, age_ms, priority, own_airtime_ms, jitter_slot, false);
+}
+
+/* ---- CSMA-01 (2026-11-07): re-arm a running CSMA wait when a higher-priority entry is enqueued ----
+ * OnRxDone arms csma_timeout for whatever heads the TX ring at that moment; a reply
+ * enqueued later (RM1 ~600 ms after the request) would otherwise wait in the relay
+ * window. Both helpers are pure; the caller owns the state. Priority numbers: a LOWER
+ * number is a HIGHER priority (MSG_PRIO_CRITICAL = 1 ... MSG_PRIO_BACKGROUND = 5). */
+
+/* Shorten only: the armed wait (a duration from the unchanged anchor) is replaced by the
+ * candidate when that is shorter, never lengthened. */
+static inline unsigned long csmaRearm(unsigned long armed_ms, unsigned long cand_ms)
+{
+    return cand_ms < armed_ms ? cand_ms : armed_ms;
+}
+
+/* Re-arm only if a wait is armed and the new entry is strictly higher priority than the
+ * one the wait was armed for. */
+static inline bool csmaShouldRearm(bool armed, uint8_t armed_prio, uint8_t new_prio)
+{
+    return armed && new_prio < armed_prio;
+}
+
+/* CSMA-05 (2026-11-08): idle re-anchor. When the loop re-anchors iReceiveTimeOutTime with nothing
+ * queued, the previously armed priority and (possibly shortened) csma_timeout must not survive,
+ * or a later low-priority frame inherits the short wait. The caller sets csma_armed_prio = 0xFF
+ * (csmaShouldRearm then accepts any priority) and csma_timeout = this ceiling: the longest wait
+ * any priority class can draw at this attempt, so the first enqueue shortens it to its own class
+ * wait (csmaRearm is shorten-only) and never gets more than its class wait. */
+static inline unsigned long csmaIdleCeilingMs(int attempt)
+{
+    unsigned long m = 0;
+    for (uint8_t p = MSG_PRIO_CRITICAL; p <= MSG_PRIO_BACKGROUND; p++) {
+        unsigned long t = csmaTimeoutPrio(attempt, p, csmaSlotsForPrio(p));
+        if (t > m) m = t;
+    }
+    return m;
+}
+
+/* CSMA-03 (2026-11-08): nRF52 CAD is asynchronous. OnCadDone() only stamps the result; the main
+ * loop consumes it on a later pass and then calls doTX(). The SX126x is in standby after CAD, so a
+ * neighbour that starts to transmit in that gap is not seen by anything. A "channel free" result
+ * older than CSMA_CAD_MAX_AGE_US is therefore not trusted: the loop runs ONE fresh CAD instead
+ * (recheck_used bounds it, a slow loop can never livelock the TX gate) and transmits on that
+ * result. Pure helper so the decision is natively testable; stamps are free-running micros(),
+ * the subtraction is wrap-safe. */
+#ifndef CSMA_CAD_MAX_AGE_US
+#define CSMA_CAD_MAX_AGE_US 5000UL
+#endif
+
+static inline uint32_t csmaCadResultAgeUs(uint32_t done_us, uint32_t now_us)
+{
+    return (uint32_t)(now_us - done_us);
+}
+
+static inline bool csmaCadFreeNeedsRecheck(uint32_t age_us, bool recheck_used)
+{
+    return !recheck_used && age_us > (uint32_t)CSMA_CAD_MAX_AGE_US;
 }
 
 /* CSMA-03 (2026-11-08): nrf52loop() slept a fixed 100 ms per pass, so a finished CAD result sat

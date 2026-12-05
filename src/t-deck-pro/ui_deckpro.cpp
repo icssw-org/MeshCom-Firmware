@@ -16,7 +16,9 @@
 #include <command_functions.h>
 #include "regex_functions.h"
 #include "msg_input_budget.h"   // TD-25 byte budget of the message input
-#include "tdeck_pro_gps_sky.h"
+#include "clock_valid.h"
+#include <esp32/esp32_main.h>   // TD-32: esp32SetBleEnabled
+#include "tdeck_pro_gps_sky.h"   // GPS-SKY W4
 
 #define SETTING_PAGE_MAX_ITEM 7
 #define GET_BUFF_LEN(a) sizeof(a)/sizeof(a[0])
@@ -1263,7 +1265,7 @@ static bool bMhShown = false;
 
 static bool tdeckProClockValid()
 {
-    return meshcom_settings.node_date_year >= 2025;
+    return mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__));
 }
 
 // HH:MM Ortszeit aus einem Alter in Minuten, oder "<age>m" ohne gueltige Uhr
@@ -1748,14 +1750,14 @@ static bool bDM=false;
 static bool bTEXT=true;
 
 // TD-25: the input caps bytes (UTF-8), not characters. dm_keypad only counts when the send path
-// uses it (1..8 chars).
+// uses it (1..9 chars, TD-26).
 static lv_obj_t *input_budget_lab = NULL;
 static bool input_budget_busy = false;
 
 static const char *input_budget_dm(void)
 {
     size_t n = strlen(lv_textarea_get_text(dm_keypad));
-    return (n > 0 && n < 9) ? lv_textarea_get_text(dm_keypad) : NULL;
+    return (n > 0 && n <= 9) ? lv_textarea_get_text(dm_keypad) : NULL;
 }
 
 static void input_budget_cb(lv_event_t * e)
@@ -1800,6 +1802,14 @@ static void lora_mode_send()
 
     if(strlen(lv_textarea_get_text(input_keypad)) < 2)
     {
+        return;
+    }
+
+    // TD-26: a typed destination that is not valid must not go out as a broadcast
+    if(strlen(lv_textarea_get_text(dm_keypad)) > 0 && !msg_input_dest_valid(lv_textarea_get_text(dm_keypad)))
+    {
+        if(input_budget_lab != NULL)
+            lv_label_set_text(input_budget_lab, "Invalid call - not sent");
         return;
     }
 
@@ -2333,6 +2343,7 @@ static lv_obj_t * gpson_sw;
 static lv_obj_t * track_sw;
 static lv_obj_t * mute_sw;
 static lv_obj_t * wifiap_sw;
+static lv_obj_t * ble_sw;   // TD-32
 
 void btn_event_handler_save(lv_event_t * e)
 {
@@ -2499,6 +2510,16 @@ void btn_event_handler_switch(lv_event_t * e)
             meshcom_settings.node_mute = lv_obj_has_state(mute_sw, LV_STATE_CHECKED);
             
             save_settings();
+
+            return;
+        }
+
+        // BLE (TD-32): same sequence as the T-Deck header icon / console "--ble"
+        if (lv_event_get_target(e) == ble_sw)
+        {
+            meshcom_settings.node_bleon = lv_obj_has_state(ble_sw, LV_STATE_CHECKED);
+            save_settings();
+            esp32SetBleEnabled(meshcom_settings.node_bleon);
 
             return;
         }
@@ -2849,6 +2870,18 @@ static void create9(lv_obj_t *parent)
     lv_obj_center(btnlabelsave);
 
     /////////////////////////////////////////////////////////////////////////////
+    // BLE (TD-32): right of the SAVE button (free slot, no extra row)
+    ble_sw = lv_checkbox_create(parent);
+    lv_checkbox_set_text(ble_sw, "BLE");
+    lv_obj_align(ble_sw, LV_ALIGN_TOP_LEFT, ihor3 + 8, ivert);
+    if(meshcom_settings.node_bleon)
+        lv_obj_add_state(ble_sw, LV_STATE_CHECKED);
+    else
+        lv_obj_clear_state(ble_sw, LV_STATE_CHECKED);
+
+    lv_obj_add_event_cb(ble_sw, btn_event_handler_switch, LV_EVENT_ALL, NULL);
+
+    /////////////////////////////////////////////////////////////////////////////
     // MESH
     ivert += iv_step;
 
@@ -2949,6 +2982,15 @@ static void create9(lv_obj_t *parent)
 }
 static void entry9(void) 
 {
+    // TD-32: a "--ble on|off" from the console/phone may have changed it since the screen was built
+    if(ble_sw != NULL)
+    {
+        if(meshcom_settings.node_bleon)
+            lv_obj_add_state(ble_sw, LV_STATE_CHECKED);
+        else
+            lv_obj_clear_state(ble_sw, LV_STATE_CHECKED);
+    }
+
     ui_disp_full_refr();
 
     keypad_register_cb(cb_9_handler);

@@ -1,5 +1,5 @@
 /**
- * rm_nodes_store.h -- known-node store of the RM web GUI:
+ * rm_nodes_store.h -- known-node store of the RM web GUI (contract C1, docs/rm-gui/impl-plan.md):
  * three slots of {callsign, 32-byte derived RM key}. The password itself is never stored, only the
  * key rmDeriveKey() makes from it; the browser never sees a key.
  *

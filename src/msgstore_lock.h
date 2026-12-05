@@ -1,5 +1,5 @@
 // msgstore_lock.h -- internal critical-section macros of src/msgstore.cpp
-//.
+// (SNF-GW-02, docs/concept-open-issues-20261004.md section 7.1 item 6).
 // Include from msgstore.cpp only: the ESP32 branch defines a file-static
 // spinlock.
 //
@@ -26,7 +26,7 @@
 //                             convention of byte_fifo.cpp / uptime_min.h.
 //   ESP32 (not host)          portENTER_CRITICAL(&mux) spinlock.
 //   NATIVE_BUILD (host test)  counting no-op: msgstoreTestLock*() in
-//                             msgstore_api.h lets the host test prove
+//                             msgstore_api.h lets test/test_msgstore prove
 //                             lock/unlock pairing and that no env callback
 //                             runs inside the lock.
 //   anything else             no-op.

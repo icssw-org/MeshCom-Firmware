@@ -1,4 +1,4 @@
-// see mc_dns.h.
+// FORMAL-01 lwIP #3: see mc_dns.h.
 #if defined(ESP32) && !defined(NATIVE_BUILD)
 #include "mc_dns.h"
 #include "lwip/tcpip.h"

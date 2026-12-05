@@ -1,6 +1,6 @@
 // rm_queue.h -- 2-slot FIFO between OnRxDone (producer) and rmDrain() in the
 // loop task (consumer) for authenticated remote management DMs ("RM1 ...",
-// RM-04, issue #1189).
+// RM-04, docs/concept-open-issues-20261004.md section 6.3, issue #1189).
 //
 // Header-only. Storage linkage: function-local statics inside `inline`
 // accessor functions (rmqState(), rmqMux()): exactly one instance across all

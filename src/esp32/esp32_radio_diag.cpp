@@ -1,4 +1,4 @@
-// See esp32_radio_diag.h
+// LRF W2b: see esp32_radio_diag.h
 #if defined(ESP32)
 #include <RadioLib.h>
 #include "esp32_radio_diag.h"

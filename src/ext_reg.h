@@ -6,7 +6,7 @@
 // them. The registers are built by the existing BLE builders
 // (sendBleJsonRegister() in command_functions.cpp); this header holds the
 // parts that need no hardware and are tested on the host
-// (host-side):
+// (test/test_ext_reg):
 //
 //   - the table of valid register names and the command that makes the
 //     firmware build each one,
@@ -26,6 +26,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+
+#include "hex_digit.h"
 
 // BLE_JSON_PAYLOAD_MAX (configuration_global.h) is 244; command_functions.cpp
 // / extudp_functions.cpp static_assert that it does not exceed this.
@@ -48,7 +50,7 @@ static const ExtRegDef EXT_REG_TABLE[] = {
     {"TM", "--tel"},       {"W", "--weather"},    {"IO", "--io"},       {"I", "--info"},
     {"IS1", "--info"},     {"IS2", "--info"},     {"G", "--pos"},       {"SE", "--seset"},
     {"S1", "--seset"},     {"SW", "--wifiset"},   {"S2", "--wifiset"},  {"SN", "--nodeset"},
-    {"SN1", "--nodeset"},  {"AN", "--analogset"}, {"SA", "--aprsset"},  {"CONFFIN", "--conffin"},
+    {"SN1", "--nodeset"},  {"SN2", "--nodeset"},  {"AN", "--analogset"}, {"SA", "--aprsset"},  {"CONFFIN", "--conffin"},
 };
 #define EXT_REG_COUNT ((int)(sizeof(EXT_REG_TABLE) / sizeof(EXT_REG_TABLE[0])))
 
@@ -121,8 +123,9 @@ static inline bool extRegFrameTyp(const char *json, size_t len, char *out, size_
 // CODE, or is longer than the key buffer (cannot be judged, so removed). Every
 // other key goes out. So a field added to a register later with a secret-like
 // name is held back by the rule, but one with a harmless-looking name is
-// ALLOWED until someone looks at it: review every key a register frame
-// gains in command_functions.cpp against this list.
+// ALLOWED until someone looks at it: test_all_emitted_keys_audit
+// (test/test_ext_reg) lists the keys of command_functions.cpp and fails on a
+// new one until it has been reviewed (see docs/ext_udp_telemetry.md).
 static inline bool extRegKeyIsSecret(const char *key)
 {
     static const char *const bad[] = {"BPIN", "WSPWD", "PWD", "PASS", "PW", "KEY", "SECRET", "TOKEN", "AUTH", "HMAC", "CRED"};
@@ -216,17 +219,13 @@ static inline void extRegString(ExtRegCur &c, char *key, size_t keycap, bool *kt
                     char h = c.s[c.i++];
                     extRegPut(c, h);
                     v <<= 4;
-                    if (h >= '0' && h <= '9')
-                        v |= (unsigned)(h - '0');
-                    else if (h >= 'a' && h <= 'f')
-                        v |= (unsigned)(h - 'a' + 10);
-                    else if (h >= 'A' && h <= 'F')
-                        v |= (unsigned)(h - 'A' + 10);
-                    else
+                    const int hv = mcHexVal(h);
+                    if (hv < 0)
                     {
                         c.ok = false;
                         return;
                     }
+                    v |= (unsigned)hv;
                 }
                 dec = (v >= 0x20 && v < 0x80) ? (char)v : '?';
             }

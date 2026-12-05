@@ -1,6 +1,6 @@
 // txring_ttl.h -- Lebensdauer (TTL) je TX-Prioritaet (rein, ohne Arduino-Includes).
 //
-// TXP W1a. Rueckgabe 0 = keine TTL. Nur
+// TXP W1a (docs/campaign-tx-pool.md, D4). Rueckgabe 0 = keine TTL. Nur
 // abschliessende Eintraege (RING_STATUS_DONE) altern (Ausnahme HEY, BP-03: jeder
 // Status); READY/SENT (eigene,
 // wiederholbare Texte: die Retry-Leiter regelt sie) und EXT_PENDING (gehoert der
@@ -44,7 +44,7 @@ static inline bool txRingFrameIsAck(const uint8_t *frame, uint16_t len)
     return false;
 }
 
-// The node's own beacons (position/WX, HEY) are enqueued by the
+// LRF W1b / D2: the node's own beacons (position/WX, HEY) are enqueued by the
 // caller with these source labels and classified prio 2 (MSG_PRIO_HIGH). The
 // status byte cannot discriminate (own and relayed beacons are both stored
 // DONE) and ringKind is RING_KIND_OTHER for relays unless --nbrrelay is on, so
@@ -63,6 +63,21 @@ static inline bool txRingSourceIsOwnBeacon(const char *source)
            strcmp(source, "nbr_report") == 0;
 }
 
+// KISS-RATE-01 W2: labels of frames injected over KISS (sendMessage()/sendInjectedPosition()
+// with a source override). They get the KISS class MSG_PRIO_KISS (an ACK stays prio 1).
+static inline bool txRingSourceIsKiss(const char *source)
+{
+    if(source == NULL)
+        return false;
+    return strcmp(source, "kiss_msg") == 0 || strcmp(source, "kiss_pos") == 0;
+}
+
+// RELAY-ORDER-01 W2: the RF relay of a received frame ("rx_relay" only; not rx_ack_fwd, udp_rx).
+static inline bool txRingSourceIsRxRelay(const char *source)
+{
+    return source != NULL && strcmp(source, "rx_relay") == 0;
+}
+
 // frame_type (frame[0], ringBuffer[slot][2]) is only needed for prio 2: an own
 // beacon is prio 2 but keeps the TTL of its frame type (position 120 s, HEY
 // 180 s); every other prio-2 entry (own text) has no TTL. 0 = unknown/not given.
@@ -71,6 +86,8 @@ static inline uint32_t txRingTtlMs(uint8_t prio, uint8_t status, bool is_ack,
 {
     if(status == RING_STATUS_EXT_PENDING)
         return 0;
+    if(prio == MSG_PRIO_KISS)
+        return RING_TTL_KISS_MS;            // KISS-RATE-01: every status
     if(prio == MSG_PRIO_HIGH)
     {
         if(frame_type == MSG_TYPE_HEY)

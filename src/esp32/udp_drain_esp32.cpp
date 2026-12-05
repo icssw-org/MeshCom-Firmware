@@ -6,6 +6,7 @@
 #include <printfdeb_functions.h>
 #include <debugconf.h>
 #include "udp_drain.h"
+#include "udp_hold.h"
 
 // C2/U2 carve of sendMeshComUDP() out of udp_functions.cpp; see udp_drain.h
 // for why it moved and why the two platform copies are not merged. Moved
@@ -18,7 +19,8 @@ extern bool hasIPaddress;
 extern IPAddress node_hostip;
 extern bool udp_is_busy;
 extern uint8_t err_cnt_udp_tx;
-extern uint8_t convBuffer[];
+// Re-decode scratch of the drain; its only user (was a global of udp_functions.cpp).
+static uint8_t convBuffer[UDP_TX_BUF_SIZE + 50];
 // DR-25: the outbound leak logger (lora_functions.cpp, alongside
 // logRxDropUnconfigured()) -- this call site no longer uses
 // logRxDropUnconfigured() itself, see the call below.
@@ -52,9 +54,18 @@ void sendMeshComUDP()
             static uint8_t udpSnapshot[UDP_TX_BUF_SIZE+64];
             memset(udpSnapshot, 0, sizeof(udpSnapshot));
             uint16_t myGen;
-            // Generation and frame in ONE lock section (bf_peek_gen).
+            // F2-5: Generation und Frame in EINER Sperre (bf_peek_gen).
             uint16_t msg_len = bf_peek_gen(&udpOutRing, udpSnapshot + 1, sizeof(udpSnapshot) - 1, &myGen);
             udpSnapshot[0] = (uint8_t)msg_len;
+
+            // Bench outage (--udphold outage on, INSTRUMENT builds): behave as if the
+            // server were dead, the frame is consumed without being sent. The flag is
+            // never set outside such a build (udp_hold.h).
+            if(udpHoldBenchOutage())
+            {
+                bf_pop_if(&udpOutRing, myGen); // F2-5: Vergleich und Entnahme in EINER Sperre
+                return;
+            }
 
             // send it over UDP
 
@@ -78,7 +89,7 @@ void sendMeshComUDP()
             udpCountTx(tx_ok);            // TM-31 instrument
             if(bUDPLOG)
               Serial.printf("[UDP];tx;ip;%s;port;%u;len;%u;ok;%d\n",
-                            node_hostip.toString().c_str(), (unsigned)UDP_PORT,
+                            node_hostip.toString().c_str(), (unsigned)udpGwDestPort(),
                             (unsigned)msg_len, tx_ok ? 1 : 0);
 
                 // ADVISOR-BEFUND W6b (F6): err_cnt_udp_tx wurde NUR im
@@ -174,7 +185,7 @@ void sendMeshComUDP()
             // Nur entnehmen, wenn es noch derselbe Frame ist: hat ein Schreiber
             // ihn waehrend des Sendens verdraengt, steht die Generation anders
             // und pop() traefe den naechsten Frame (byte_fifo.h, tail_gen).
-            bf_pop_if(&udpOutRing, myGen); // compare and pop in ONE lock section
+            bf_pop_if(&udpOutRing, myGen); // F2-5: Vergleich und Entnahme in EINER Sperre
 
         }
         else
