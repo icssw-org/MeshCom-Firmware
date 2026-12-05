@@ -315,10 +315,14 @@ constexpr int kHard[] = {
     WX_RES(BOARD_LORA_MISO)
     #endif
     #endif // BOARD_T5_EPAPER
-    #if defined(BOARD_RAK4630) && !defined(BOARD_T_ECHO) && !defined(BOARD_HELTEC_T114)
+    #if defined(BOARD_RAK4630) && !defined(BOARD_T_ECHO) && !defined(BOARD_HELTEC_T114) && !defined(BOARD_FAKETEC_V4)
     // GPIO-03: RAK4631 SX1262, hard-wired in lora_rak4630_meshcom_init() (src/nrf52/api_functions.cpp, copy of the SX126x-Arduino one), no variant macros:
     // RXEN (antenna-switch power) 37, RESET 38, NSS 42, SCLK 43, MOSI 44, MISO 45, BUSY 46, DIO1 47. Pin 17 (WB_IO1) stays free.
     , 37, 38, 42, 43, 44, 45, 46, 47
+    #endif
+    #if defined(BOARD_FAKETEC_V4)
+    // FakeTec v4 SX1262 (HT-RA62) hard-wired in lora_faketec_v4_init() + 3V3_EN (13) + GPS_EN (24)
+    , 2, 9, 10, 13, 17, 24, 29, 43, 45, 47
     #endif
     #if defined(BOARD_HELTEC_T114)
     // T114 SX1262, hard-wired in lora_t114_init() (src/nrf52/api_functions.cpp, USE_HELTEC_T114), no variant macros:
@@ -421,7 +425,7 @@ constexpr uint64_t kSoftMask = wxMask(kSoft, sizeof(kSoft) / sizeof(kSoft[0]), 0
 // Regression check (compile time): a RAK4631 must not inherit the T-Echo radio / I2C pins. Pin 17 is WB_IO1, the board's
 // 1-Wire default (variants/wiscore_rak4631/variant.h), and a WisBlock IO pin; it is T-Echo's radio BUSY pin.
 // BOARD_RAK4630 is defined on every nRF52 env (nrf52_base), so T-Echo and T114 are left out.
-#if defined(BOARD_RAK4630) && !defined(BOARD_T_ECHO) && !defined(BOARD_HELTEC_T114)
+#if defined(BOARD_RAK4630) && !defined(BOARD_T_ECHO) && !defined(BOARD_HELTEC_T114) && !defined(BOARD_FAKETEC_V4)
 static_assert((kHardMask & (1ULL << 17)) == 0, "RAK4631: pin 17 (WB_IO1) is reserved HARD: T-Echo pins leaked into the list");
 static_assert((kSoftMask & (1ULL << 17)) == 0, "RAK4631: pin 17 (WB_IO1) is reserved SOFT: T-Echo pins leaked into the list");
 #endif
@@ -432,6 +436,11 @@ static_assert((kHardMask & ((1ULL << 17) | (1ULL << 19) | (1ULL << 20) | (1ULL <
                   ((1ULL << 17) | (1ULL << 19) | (1ULL << 20) | (1ULL << 22) | (1ULL << 23) | (1ULL << 24) | (1ULL << 25)),
               "T114: SX1262 pins (17, 19, 20, 22-25) are not reserved HARD");
 #endif
+#if defined(BOARD_FAKETEC_V4)
+static_assert((kHardMask & ((1ULL << 2) | (1ULL << 9) | (1ULL << 10) | (1ULL << 13) | (1ULL << 17) | (1ULL << 24) | (1ULL << 29) | (1ULL << 43) | (1ULL << 45) | (1ULL << 47))) ==
+                  ((1ULL << 2) | (1ULL << 9) | (1ULL << 10) | (1ULL << 13) | (1ULL << 17) | (1ULL << 24) | (1ULL << 29) | (1ULL << 43) | (1ULL << 45) | (1ULL << 47)),
+              "FakeTec v4: SX1262 and power pins (2, 9, 10, 13, 17, 24, 29, 43, 45, 47) are not reserved HARD");
+#endif
 // GPIO-03: the T5 e-paper SX1262 (BOARD_LORA_*, src/t5-epaper/utilities.h:34-40) must be HARD in full, not only its DIO1.
 #if defined(BOARD_T5_EPAPER)
 static_assert((kHardMask & ((1ULL << 46) | (1ULL << 1) | (1ULL << 47) | (1ULL << 14) | (1ULL << 13) | (1ULL << 21))) ==
@@ -440,7 +449,7 @@ static_assert((kHardMask & ((1ULL << 46) | (1ULL << 1) | (1ULL << 47) | (1ULL <<
 #endif
 // GPIO-03: the RAK4631 radio is hard-wired in lora_rak4630_meshcom_init() (src/nrf52/api_functions.cpp), no variant macros:
 // RESET 38, NSS 42, SCLK 43, MOSI 44, MISO 45, BUSY 46, DIO1 47, antenna-switch power (RXEN) 37. Pin 17 stays free.
-#if defined(BOARD_RAK4630) && !defined(BOARD_T_ECHO) && !defined(BOARD_HELTEC_T114)
+#if defined(BOARD_RAK4630) && !defined(BOARD_T_ECHO) && !defined(BOARD_HELTEC_T114) && !defined(BOARD_FAKETEC_V4)
 static_assert((kHardMask & ((1ULL << 37) | (1ULL << 38) | (1ULL << 42) | (1ULL << 43) | (1ULL << 44) | (1ULL << 45) | (1ULL << 46) | (1ULL << 47))) ==
                   ((1ULL << 37) | (1ULL << 38) | (1ULL << 42) | (1ULL << 43) | (1ULL << 44) | (1ULL << 45) | (1ULL << 46) | (1ULL << 47)),
               "RAK4631: SX1262 pins (37, 38, 42-47) are not reserved HARD");
