@@ -18,7 +18,7 @@ void startRadioReceive()
     }
 }
 
-// Read-only diagnostic snapshot for RX_SILENCE. GetStatus (0xC0), GetIrqStatus (0x12),
+// LRF W1c: read-only diagnostic snapshot for RX_SILENCE. GetStatus (0xC0), GetIrqStatus (0x12),
 // GetDeviceErrors (0x17) and GetRssiInst (0x15) are plain SPI reads; none changes the chip mode,
 // clears IRQ flags or clears errors (the clear commands are separate opcodes), so RX stays armed.
 // Caller: loop task inside taskENTER_CRITICAL()/taskEXIT_CRITICAL(); never from an ISR or OnRxDone.

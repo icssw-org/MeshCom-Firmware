@@ -1,4 +1,4 @@
-// dns_gethostbyname() from a non-tcpip task.
+// FORMAL-01 lwIP #3: dns_gethostbyname() from a non-tcpip task.
 // CONFIG_LWIP_TCPIP_CORE_LOCKING is off in arduino-esp32 2.0.17, so the lwIP DNS table may only
 // be touched from the tcpip thread. mcDnsGethostbyname() runs dns_gethostbyname() there and waits
 // for the result; the found-callback runs in the tcpip thread as before.

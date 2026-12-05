@@ -328,7 +328,7 @@ if(pnOn){clearTimeout(pnT);pnT=0;pnPoll();}
 // "No switchable outputs" only when there is neither an LED / MCP pin nor an assignment row; undecided until /pinassign answered once.
 function pnNone(){var e=pnEl('pn_none');if(e)e.hidden=!pnAsgKnown||!pnGpKnown||pnHw||pnAsgAny||pnGpAny;}
 // Pin assignments (GET /pinassign, src/pin_assign_json.h): 1-Wire, button, analog, anemometer. Writes use the same setparam names as the Setup page.
-var pnAsgName={ow:'1-Wire',btn:'Button',an:'Analog',wind:'Anemometer'};
+var pnAsgName={ow:'1-Wire',btn:'Button',an:'Analog',wind:'Anemometer',buz:'Buzzer',bled:'Beep LED'};
 // the "ok" mask is 0x + 16 hex digits (64 bits do not fit a JS number): bit n is digit 17-floor(n/4), bit n%4
 // the button also takes 99 = "no button" (not a bit of the mask): the setter accepts it always
 function pnPinOk(ok,n,id){if(id=='btn'&&n==99)return true;if(typeof ok!='string'||ok.length!=18)return true;if(n<0||n>63)return false;var d=parseInt(ok.charAt(17-(n>>2)),16);return !isNaN(d)&&((d>>(n&3))&1)==1;}
@@ -371,7 +371,7 @@ r.def.textContent=f.def>=0?f.def:'none';
 r.eff.textContent=f.eff>=0?f.eff:'none';
 r.note.textContent=(f.on?'on':'off')+', '+(f.restart?'a change applies after a restart':'a change applies at once');
 // 0 only where the setter takes it; 99 only for the button
-var h=[];if(pnPinOk(f.ok,0,f.id))h.push(f.id=='wind'?'0 = off':'0 = board default');if(f.id=='btn')h.push('99 = no button');
+var h=[];if(pnPinOk(f.ok,0,f.id))h.push(f.id=='wind'||f.id=='buz'||f.id=='bled'?'0 = off':'0 = board default');if(f.id=='btn')h.push('99 = no button');
 r.hint.textContent=h.length?'('+h.join(', ')+')':'';
 }
 }
@@ -385,7 +385,7 @@ if(g!=pnG)return;pnAsgKnown=true;pnNone();pnGpio(g);
 }
 // Free GPIO (GET /gpiostatus, src/gpio_status_json.h): chained after /pinassign, the last link of the chain (pnBusy ends here).
 // A failed answer keeps the rows. The master is switched by /setparam/?gpioctl=on|off (X-MC), the pins by /setparam/?gpio<N>=on|off|in|release.
-var pnGpOwn={ow:'1-Wire',btn:'Button',an:'Analog',wind:'Anemometer',led:'Board LED',fn:'a function'};
+var pnGpOwn={ow:'1-Wire',btn:'Button',an:'Analog',wind:'Anemometer',buz:'Buzzer',bled:'Beep LED',led:'Board LED',fn:'a function'};
 var pnGpOps=['on','off','in','release'];
 function pnGpRow(pin){
 var r=pnGp[pin];if(r)return r;
@@ -482,3 +482,24 @@ else r.lt.textContent=p.l==1?'HIGH':'LOW';
 }
 }
 // PINS-JS-END
+// NBR-FIT-JS-BEGIN
+// WEB-NBR-SCROLL-01: the neighbour matrix scrolls itself sideways (overflow-x:auto). Safari with classic scroll bars
+// shows a bar for an overflow of a pixel or less on a small matrix; scroll only when it overflows by more than 2 px,
+// measured by the browser itself, and check again when the window size changes.
+function nbrFit(){document.querySelectorAll('#content_inner table[data-xscroll]').forEach(function(t){t.style.overflowX='auto';var r=t.querySelector('tr'),need=t.scrollWidth-t.clientWidth;if(r)need=Math.max(need,r.getBoundingClientRect().width-t.clientWidth);t.style.overflowX=need>2?'auto':'hidden';});}
+window.addEventListener('resize',function(){if(cpage=='neighbours')nbrFit();});
+// NBR-FIT-JS-END
+// SPEC-AUTO-JS-BEGIN
+// SPECTRUM-AUTO-01 (operator 2026-12-05): "Scan now" latches. A click starts back-to-back scans without a pause, at
+// most SPEC_AUTO_MAX; a second click stops after the scan in flight (one scan blocks the node for about 2 s and cannot
+// be cut short). A failed scan or leaving the page stops the series too. State lives here, not on the node: loadPage()
+// re-renders the button after every scan, specAfterLoad() restyles it and starts the next scan.
+// The next scan starts only from the reload that follows a scan within SPEC_AUTO_RELOAD_MS; a reload that never came
+// (reboot, expired login) ends the series instead of resuming it on a later visit of the page.
+var SPEC_AUTO_MAX=10,SPEC_AUTO_RELOAD_MS=15000,specAuto={on:false,n:0,busy:false,t:0};
+function specBtn(){var b=document.getElementById('spec_btn');if(!b)return;b.setAttribute('aria-pressed',specAuto.on?'true':'false');b.textContent=specAuto.on?'Stop ('+specAuto.n+'/'+SPEC_AUTO_MAX+')':'Scan now';b.disabled=specAuto.busy&&!specAuto.on;}
+function specRun(){specAuto.busy=true;specAuto.n++;specBtn();fetch('/callfunction/?spectrumscan=').then(function(r){return r.ok;}).catch(function(){return false;}).then(function(ok){specAuto.busy=false;specAuto.t=Date.now();if(!ok||specAuto.n>=SPEC_AUTO_MAX||cpage!='spectrum')specAuto.on=false;specBtn();if(cpage=='spectrum')loadPage('spectrum',csender,false);});}
+function specToggle(){if(specAuto.on){specAuto.on=false;specBtn();return;}if(specAuto.busy)return;specAuto.on=true;specAuto.n=0;specRun();}
+function specAfterLoad(){if(specAuto.on&&!specAuto.busy&&Date.now()-specAuto.t>SPEC_AUTO_RELOAD_MS)specAuto.on=false;specBtn();if(specAuto.on&&!specAuto.busy)specRun();}
+function specLeave(){specAuto.on=false;}
+// SPEC-AUTO-JS-END

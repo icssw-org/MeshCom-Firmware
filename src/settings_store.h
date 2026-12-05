@@ -31,7 +31,7 @@
 // one per field, in the order the caller's FieldDescriptor array lists them.
 // No header, no length prefix, no framing beyond the newline. This is the
 // STRING-KEYED encoding the sizing doc decided on
-//: 2 937 B worst case
+// (docs/archive/opt07-nrf52-settings-store-sizing-20260912.md): 2 937 B worst case
 // against 149 304 B free flash on the tightest nRF52 env, a ~50x margin --
 // the tagged-record fallback is NOT built here because the decision already
 // closed in its favour.
@@ -101,7 +101,8 @@
 //      - the key matches a descriptor, but the value cannot be decoded for
 //        that field's type: a numeric value with trailing garbage or that
 //        does not fit the integer width and has no descriptor range to
-//        clamp into (behaviour below), a bool value that is not exactly "0"
+//        clamp into (behaviour below), a FLOAT/DOUBLE value that is not
+//        finite (nan, inf, -inf), a bool value that is not exactly "0"
 //        or "1", or a STRING escape sequence that is invalid or truncated;
 //      - the key matches a CFG_STR-equivalent (STRING) descriptor, but the
 //        unescaped value is longer than the field can hold. **This is
@@ -183,12 +184,10 @@
 // it will eventually be wired into has no locale support to change that
 // assumption in the first place.
 //
-// NaN and +-Infinity: encode()/decode() round-trip them too (a C99 printf
-// emits "nan"/"inf"/"-inf" for %g on those values and strtod parses them
-// back), as a consequence of using the standard formatting/parsing
-// functions rather than a special-case guard -- not a separately hand-built
-// feature, so there is little to get wrong, but it is real coverage and one
-// round-trip test exercises it.
+// NaN and +-Infinity: encode() writes them ("nan", "inf", "-inf" from %g),
+// but decode() rejects them as malformed (behaviour 4), so the field keeps
+// what it had. No setting means a non-finite value, and a NaN coordinate
+// would reach the APRS position encoder. FORMAL-02, 2026-11-27.
 //
 // ---------------------------------------------------------------------------
 // ENCODE CONTRACT
@@ -263,6 +262,16 @@ struct FieldDescriptor {
     bool has_range;
     double min_value;
     double max_value;
+
+    // Optional allowed-value set for integer fields (SENS-05: node_dht_type is
+    // valid only as 11 or 22, which a [11, 22] range cannot express). When
+    // allowed_values is non-null, decode() replaces any value NOT in the
+    // set with allowed_values[0] (the default) instead of clamping it by
+    // nearness; the set is applied before the range clamp. Trailing and without a
+    // default member initialiser on purpose: brace initialisers that stop at
+    // max_value stay valid and value-initialise these to nullptr / 0.
+    const long long *allowed_values;
+    size_t allowed_count;
 };
 
 // Counts of what decode() did, returned instead of a pass/fail code because
@@ -287,6 +296,13 @@ struct DecodeStats {
     // decoded for its field's type (see behaviour 4 above for the exact
     // list). state is untouched for these.
     size_t malformed_lines = 0;
+
+    // SENS-05: decoded lines (a subset of fields_set) whose value was NOT in the
+    // field's allowed-value set and was replaced by the set's default. The
+    // clamp-to-range case is deliberately not counted here (a clamp keeps no
+    // record). A caller that persists corrections (nRF52 load) treats a non-zero
+    // count like a sanitiser fix: log it and rewrite the file.
+    size_t values_substituted = 0;
 };
 
 // Encodes every field described by fields[0..field_count) by reading it out

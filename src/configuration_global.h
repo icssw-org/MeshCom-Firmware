@@ -4,13 +4,31 @@
 // ihn einziehen; die uebrigen Envs kamen mit genau einem Include davon.
 #pragma once
 
+// CONFIG_IDF_TARGET_* below come from sdkconfig. Without this include the header picks the
+// classic-ESP32 branch on an S3 whenever it is reached before <Arduino.h>.
+// Native test envs define ESP32 too but have no sdkconfig.h.
+#if defined(ESP32) && __has_include(<sdkconfig.h>)
+#include <sdkconfig.h>
+#endif
+
 #define SOURCE_VERSION "4.40"
 #define SOURCE_VERSION_SUB "a"
 #define SOURCE_VERSION_WEB_SUB "a"
 
-// BOOT-01: product title on boot screens and the web logo; must stay the prefix of SOURCE_VERSION.
+// BOOT-01: product title on every boot screen, TFT splash and the web logo.
+// Was a hard-coded "MeshCom 4.0" in nine places and drifted from the 4.40
+// firmware. MESHCOM_VERSION_SHORT must stay the prefix of SOURCE_VERSION
+// (checked below), so bumping SOURCE_VERSION to 4.50 without it fails the build.
 #define MESHCOM_VERSION_SHORT "4.4"
 #define MESHCOM_TITLE "MeshCom " MESHCOM_VERSION_SHORT
+#ifdef __cplusplus
+constexpr bool meshcomVersionPrefixOk(const char *s, const char *p)
+{
+    return *p == '\0' ? true : (*s == *p && meshcomVersionPrefixOk(s + 1, p + 1));
+}
+static_assert(meshcomVersionPrefixOk(SOURCE_VERSION, MESHCOM_VERSION_SHORT),
+              "BOOT-01: MESHCOM_VERSION_SHORT must be the prefix of SOURCE_VERSION");
+#endif
 
 // Werkseinstellung des Rufzeichens und der zugehoerige "Node ist noch nicht
 // konfiguriert"-Test. Beides stand bisher als Literal an fuenf Stellen in drei
@@ -326,7 +344,7 @@ static inline bool flashLayoutCompatible(int stored)
 #define RING_BYTES_PHONE 2048              // Byte-Ring BLE-Daten zum Telefon (war 20 x 260 Schlitze)
 #define RING_BYTES_PHONECOM 3072           // Byte-Ring BLE-Kommandos: muss den GANZEN Config-Burst fassen
 #define RING_BYTES_UDP 2048                // Byte-Ring UDP-Ausgang (war 20 x 256)
-#define UDP_HOLD_BYTES 1024                // text-message hold for a server outage (src/udp_hold.h), static .bss, about 10 frames
+#define UDP_HOLD_BYTES 1024                // text-message hold for a server outage (src/udp_hold.h), heap on the first gateway pass (udpHoldEnsure), about 10 frames
 #define NBR_FAMILY_CLASSIC                 // MeshCom-5-Topologie: E22_XML zaehlt zur klassischen Familie (64 Zeilen), docs/meshcom5-topologie 4.2
 #elif defined(CONFIG_IDF_TARGET_ESP32S3) || defined(BOARD_RAK4630)
 // ESP32-S3 (320 KB SRAM) and nRF52840 (256 KB RAM) — full buffer sizes
@@ -340,7 +358,7 @@ static inline bool flashLayoutCompatible(int stored)
 #define RING_BYTES_PHONE 3072              // Byte-Ring BLE-Daten zum Telefon (war 20 x 260 Schlitze)
 #define RING_BYTES_PHONECOM 3072           // Byte-Ring BLE-Kommandos: muss den GANZEN Config-Burst fassen
 #define RING_BYTES_UDP 3072                // Byte-Ring UDP-Ausgang (war 20 x 256)
-#define UDP_HOLD_BYTES 6144                // text-message hold for a server outage (src/udp_hold.h), static .bss
+#define UDP_HOLD_BYTES 6144                // text-message hold for a server outage (src/udp_hold.h), heap on the first gateway pass (udpHoldEnsure)
 #define NBR_FAMILY_LARGE                   // MeshCom-5-Topologie: 128 Zeilen, 128-Bit-Masken, docs/meshcom5-topologie 4.2
 #elif defined(ENABLE_TBEAM)                // very smal version only for developer tests
 #define MAX_RING 10                        // max count of messages in ringbuffer
@@ -370,7 +388,7 @@ static inline bool flashLayoutCompatible(int stored)
 #define RING_BYTES_PHONE 2048              // Byte-Ring BLE-Daten zum Telefon (war 20 x 260 = 5200)
 #define RING_BYTES_PHONECOM 3072           // Byte-Ring BLE-Kommandos: muss den GANZEN Config-Burst fassen
 #define RING_BYTES_UDP 2048                // Byte-Ring UDP-Ausgang (war 20 x 256 = 5120)
-#define UDP_HOLD_BYTES 1024                // text-message hold for a server outage (src/udp_hold.h), static .bss, about 10 frames
+#define UDP_HOLD_BYTES 1024                // text-message hold for a server outage (src/udp_hold.h), heap on the first gateway pass (udpHoldEnsure), about 10 frames
 #define NBR_FAMILY_CLASSIC                 // MeshCom-5-Topologie: 64 Zeilen, 64-Bit-Masken, docs/meshcom5-topologie 4.2
 #endif
 
@@ -423,6 +441,12 @@ static inline bool flashLayoutCompatible(int stored)
 // Nur Prio 1-3, nie nach eigenem TX. CSMA_AGE_STAGE2_MS 0 = Stufe 2 nie.
 #define CSMA_AGE_STAGE1_MS      20000UL
 #define CSMA_AGE_STAGE2_MS      60000UL
+// ACK-AGE-01 (2026-11-14): weitergeleitete/eigene ACK-Frames (txRingFrameIsAck) erreichen
+// Stufe 1 frueher. Ohne das wartete ein Relay-ACK 6-25 s (SOAK-1108), weil jede Fremd-Frame
+// die 3-s-Wartezeit neu startet. Nur ACKs, nicht persoenliche DMs (ebenfalls Prio 1).
+#ifndef CSMA_AGE_STAGE1_ACK_MS
+#define CSMA_AGE_STAGE1_ACK_MS  6000UL
+#endif
 #define CSMA_AGE_ACK_WINDOW_MS  2850    // Empfaenger des Vorframes halten 3.0 s; davor enden
 #define CSMA_AGE_GUARD_MS       175
 #define CSMA_AGE_SHORT_MIN_MS   500
@@ -473,6 +497,10 @@ static inline bool flashLayoutCompatible(int stored)
 #define MSG_PRIO_NORMAL     3   // Mesh-Relay (weitergeleitete Pakete)
 #define MSG_PRIO_LOW        4   // Position (0x21)
 #define MSG_PRIO_BACKGROUND 5   // HEY (0x40)
+// KISS-RATE-01 W2: frames injected over KISS ("kiss_msg"/"kiss_pos"), below HEY; ACKs stay prio 1.
+#ifndef MSG_PRIO_KISS
+#define MSG_PRIO_KISS       6
+#endif
 
 // BP-03 (DJ8MEH-RCA 2026-08-31, Teil 2): max age (ms) a BACKGROUND (HEY,
 // prio 5) ring entry may sit unsent before txRingAgeBackground()
@@ -483,7 +511,7 @@ static inline bool flashLayoutCompatible(int stored)
 // DJ8MEH blocker that motivated this sat unsent for 10 minutes.
 #define RING_BG_MAX_AGE_MS 180000UL   // 3 min
 
-// TXP W1a: Lebensdauer je Prioritaet fuer
+// TXP W1a (docs/campaign-tx-pool.md, D4): Lebensdauer je Prioritaet fuer
 // abschliessende (RING_STATUS_DONE) Eintraege, geprueft von txRingAgeBackground()
 // ueber txRingTtlMs() (txring_ttl.h). Eigene, wiederholbare Texte (READY/SENT)
 // altern nie, dort regelt die Retry-Leiter; prio 2 (Gruppe/Broadcast) hat keine
@@ -496,6 +524,9 @@ static inline bool flashLayoutCompatible(int stored)
 #endif
 #ifndef RING_TTL_POS_MS
 #define RING_TTL_POS_MS   120000UL   // prio 4 (Position): 2 min
+#endif
+#ifndef RING_TTL_KISS_MS
+#define RING_TTL_KISS_MS  180000UL   // prio 6 (KISS), every status: 3 min
 #endif
 
 // Priority-dependent CSMA base timeouts (ms)
@@ -582,7 +613,7 @@ static inline bool flashLayoutCompatible(int stored)
 #define NBR_NCNT_AIR_MAX 99
 #endif
 
-// HN-Nachbarschaftsmeldung (HEY-Rahmen an "HN", max_hop 0, --nbrreport): fester
+// HN-Nachbarschaftsmeldung (HEY-Rahmen an "HN", max_hop 0, fest auf auto): fester
 // Takt im langsamsten Trickle-Intervall, NICHT dem Trickle unterworfen (kein
 // Schnellstart nach Topologieaenderung, keine Unterdrueckung) -- die Liste ist
 // je Knoten einmalig, nie redundant.

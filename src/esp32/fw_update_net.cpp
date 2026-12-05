@@ -54,6 +54,20 @@
 #include "../hmac_sha256.h"
 #include "../rtc_offset.h"   // rtcOffsetSec(): fixed node_utcoff for the schedule
 #include "../instrument.h" // INSTRUMENT_ENABLED: the bench-only STAGELAN job
+
+// INSTRUMENT builds: tag every allocation of the AU task inside a TLS session as owner "TLS" (--heapowners).
+#if INSTRUMENT_ENABLED
+struct TlsOwnerTag
+{
+    TlsOwnerTag() { instrument_heap_owner_push(INSTR_OWN_TLS); }
+    ~TlsOwnerTag() { instrument_heap_owner_pop(); }
+};
+#else
+struct TlsOwnerTag
+{
+    TlsOwnerTag() {}
+};
+#endif
 #include "../net_console.h"  // Serial -> MSerial: the AU log lines reach the net console too
 #include "../safeboot/fw_apply.h"  // fwInflateStream (shared with Safeboot)
 #include "../safeboot/safeboot_id.h" // sbIdParse: the board marker in the inflated head
@@ -61,13 +75,18 @@
 #include "../tz_rule.h"        // tzParse/tzOffsetSec: local time of the schedule
 #include "fw_update_net.h"
 #include "rm_au_go.h"      // rmAuAutoGates(): the same "clock is valid" definition as the auto gate
+#include "../clock_valid.h"
 
 // Measurement stub (-DFWNET_STUB): the five entry points as no-ops, so the flash cost of
 // the real layer (TLS, HTTPClient, mbedtls) is the difference between the two builds.
 #ifdef FWNET_STUB
 bool fwNetStart(FwNetJob, uint8_t) { return false; }
+#if INSTRUMENT_ENABLED
+bool fwNetStartLan(const char *, uint32_t, const char *) { return false; }
+#endif
 void fwNetGetStatus(FwNetStatus &out) { memset(&out, 0, sizeof(out)); }
 bool fwNetSessionActive(void) { return false; }
+void fwNetForgetAvail(void) {}
 bool fwNetPhoneHeld(void) { return false; }
 void fwNetHeapNow(uint32_t *ifree, uint32_t *iblk)
 {
@@ -76,6 +95,12 @@ void fwNetHeapNow(uint32_t *ifree, uint32_t *iblk)
     if (iblk != nullptr)
         *iblk = 0;
 }
+#if INSTRUMENT_ENABLED
+void fwNetSetHeapGateOverride(uint32_t) {}
+#endif
+#if INSTRUMENT_ENABLED || defined(MC_AU_TEST)
+bool fwNetForgetLast(void) { return false; }
+#endif
 void fwNetDropIdleBuf32(void) {}
 bool fwNetSchedGet(FwSchedView &v)
 {
@@ -83,6 +108,9 @@ bool fwNetSchedGet(FwSchedView &v)
     return false;
 }
 void fwNetSchedTick(void) {}
+#if INSTRUMENT_ENABLED
+void fwNetAutest(const char *) {}
+#endif
 bool fwNetStagedPending(void) { return false; }
 bool fwNetLoadRecord(FwStageRecord &) { return false; }
 void fwNetClearRecord(void) {}
@@ -147,7 +175,8 @@ void fwNetLastInstalledTag(char *out, size_t n)
 #define FWNET_DL_DEADLINE_MS (30u * 60u * 1000u)       // whole DOWNLOAD body
 // Job task stack in BYTES (ESP-IDF xTaskCreate takes bytes, StackType_t is uint8_t;
 // uxTaskGetStackHighWaterMark() in the [AU];heap line "stk;" is the minimum FREE bytes, never
-// used). Real TLS check + download runs on the T-Beam (bench, 2026-10-17): stk;5692-5800 free of 12288,
+// used). Real TLS check + download runs on the T-Beam (tools/bench/runs/harness/
+// au13_tbeam92_20261017-075802/{run1,run2,download,download3}.log): stk;5692-5800 free of 12288,
 // i.e. about 6.5 KB peak use. Earlier 9.5 KB free values came from jobs refused at the gate that
 // never ran TLS and must not size the stack. Classic ESP32 (pause gate tight on internal RAM):
 // 10240 gives 2 KB back and leaves about 3.6 KB margin. ESP32-S3 and other targets are not
@@ -197,7 +226,20 @@ Avail s_av;
 
 char s_err[48]; // dynamic error text of the running job (one job at a time)
 
+#if INSTRUMENT_ENABLED
+uint32_t s_gateOver = 0; // bench: `--update heapgate <bytes>`, RAM only, 0 = off (fwNetSetHeapGateOverride)
+#endif
 
+#if INSTRUMENT_ENABLED
+// Arguments of the running STAGELAN job, copied in under s_mux by startJob().
+struct LanArg
+{
+    char url[200];
+    uint32_t ilen;
+    char tag[24];
+};
+LanArg s_lan;
+#endif
 
 // ---------------------------------------------------------------------------
 // markers: formatted into a stack buffer, written in one call (Print::printf
@@ -220,9 +262,55 @@ void auLog(const char *fmt, ...)
     Serial.printf("%s", b); // printf, not write(): only printf is mirrored to the net console
 }
 
+#if INSTRUMENT_ENABLED
+void heapMark(const char *when)
+{
+    auLog("[AU];heap;%s;free;%u;min;%u;blk;%u;stk;%u;ifree;%u;imin;%u;iblk;%u\n", when,
+          (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size(),
+          (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+          (unsigned)uxTaskGetStackHighWaterMark(nullptr), // bytes of stack never used
+          (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+          (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+          (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+}
+
+// W3 heap measurement (bench only): fixed-format lines, iblk from the same source as fwNetHeapNow().
+uint32_t s_lowFree = 0xFFFFFFFFu; // lowest internal free sampled since the job started
+uint32_t s_sampMs = 0;
+uint32_t s_sampBytes = 0;
+
+void auHeapLine(const char *where, const char *tail, bool withLowest)
+{
+    uint32_t fr = 0, bk = 0;
+    fwNetHeapNow(&fr, &bk);
+    if (fr < s_lowFree)
+        s_lowFree = fr;
+    if (withLowest)
+        auLog("[AU];heap;%s;free;%u;iblk;%u;min;%u;lowest;%u\n", where, (unsigned)fr, (unsigned)bk,
+              (unsigned)esp_get_minimum_free_heap_size(), (unsigned)s_lowFree);
+    else
+        auLog("[AU];heap;%s;free;%u;iblk;%u;min;%u%s\n", where, (unsigned)fr, (unsigned)bk,
+              (unsigned)esp_get_minimum_free_heap_size(), tail);
+}
+
+// Called per received chunk of CHECK and DOWNLOAD: sample every ~1 KB or 250 ms.
+void auHeapSample(uint32_t n)
+{
+    s_sampBytes += n;
+    const uint32_t now = millis();
+    if (s_sampBytes < 1024u && (uint32_t)(now - s_sampMs) < 250u)
+        return;
+    s_sampBytes = 0;
+    s_sampMs = now;
+    const uint32_t fr = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (fr < s_lowFree)
+        s_lowFree = fr;
+}
+#else
 inline void heapMark(const char *) {}
 inline void auHeapLine(const char *, const char *, bool) {}
 inline void auHeapSample(uint32_t) {}
+#endif
 
 // AU-13: the prebuilt arduino-esp32 2.0.14 mbedTLS is built with CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC
 // (caps 0x804), so a handshake needs about 56 KB of INTERNAL RAM. With PSRAM present mbedTLS gets
@@ -232,7 +320,7 @@ inline void auHeapSample(uint32_t) {}
 bool s_tlsPsram = false;
 bool s_tlsHookInstalled = false;
 
-// Allocation cap: the chain is parsed before it is verified, so the peer chooses allocation sizes.
+// FORMAL-01 mbedTLS #2: the chain is parsed before it is verified, so the peer chooses allocation sizes.
 // The hook below is installed once (every ESP32 board) and caps allocations ONLY while armed: from the start
 // of a CHECK/DOWNLOAD job to its end (fwNetTask, tlsCapArm()/tlsCapDisarm()). Disarmed it is the plain
 // allocator the library used before (caps 0x804 internal, or PSRAM first with internal fallback). The hook is
@@ -484,6 +572,9 @@ const char *volatile s_afFirstFn;
 
 void onAllocFail(size_t size, uint32_t caps, const char *fn)
 {
+#if INSTRUMENT_ENABLED
+    instrument_note_alloc_fail(size, caps, fn); // whole-boot counter, plain stores
+#endif
     if (__atomic_fetch_add(&s_afN, 1u, __ATOMIC_RELAXED) == 0u)
     {
         s_afFirstSize = (uint32_t)size;
@@ -873,6 +964,13 @@ bool heapGateEval(uint32_t &fr, uint32_t &bk, uint32_t &pb, bool &ps, uint32_t &
         bk = buf32B;
     uint32_t minFree = fwGateMinFree(FWNET_CLASSIC_TARGET, ps);
     uint32_t minIFree = FWNET_MIN_IFREE_PSRAM;
+#if INSTRUMENT_ENABLED
+    if (s_gateOver > 0) // bench: replaces the free-heap thresholds (up or down), so the TLS peak can be measured below the gate
+    {
+        minFree = s_gateOver;
+        minIFree = s_gateOver;
+    }
+#endif
     need = ps ? minIFree : minFree; // the free-heap floor that applies (the shedding estimate is measured against it)
     s_twoBuf = 2;
     if (!fwNetHeapGate(ps, fr, bk, pb, minFree, FWNET_MIN_BLOCK, minIFree, true))
@@ -982,6 +1080,14 @@ bool heapGateOk()
     s_gateFragmented = (fr >= need);
     auLog("[AU];refuse;lowheap;ifree;%u;iblk;%u;pblk;%u;psram;%u;twobuf;%u\n", (unsigned)fr, (unsigned)bk,
           (unsigned)pb, (unsigned)ps, (unsigned)s_twoBuf);
+#if INSTRUMENT_ENABLED
+    if (s_shedDone) // only when something was shed and the gate still refuses
+    {
+        uint32_t f4, b4;
+        fwNetHeapNow(&f4, &b4);
+        auLog("[AU];shed;fail;free;%u;iblk;%u\n", (unsigned)f4, (unsigned)b4);
+    }
+#endif
     return false;
 }
 
@@ -1015,6 +1121,7 @@ const char *runCheck(FwChannel ch)
     const char *err = nullptr;
     {
         String url = String("https://api.github.com/repos/") + fwChannelRepo(ch) + "/releases/latest";
+        TlsOwnerTag tlsTag;   // INSTRUMENT: heap of this TLS session counts as owner "TLS"
         McTlsClient client;   // trust anchor chosen per host on connect (fwRootForHost), bundle as fallback
         client.setHandshakeTimeout(FWNET_HANDSHAKE_S);
         HTTPClient http;
@@ -1658,6 +1765,7 @@ const char *runDownload()
 
     uint32_t t0 = millis();
     {
+        TlsOwnerTag tlsTag;   // INSTRUMENT: heap of this TLS session counts as owner "TLS"
         McTlsClient client;   // trust anchor chosen per host on connect (fwRootForHost), bundle as fallback
         client.setHandshakeTimeout(FWNET_HANDSHAKE_S);
         HTTPClient http;
@@ -1679,6 +1787,67 @@ const char *runDownload()
     return stageFinish(sg, err, tag, ilen, av.sha);
 }
 
+#if INSTRUMENT_ENABLED
+// STAGELAN: DOWNLOAD's stage path fed from the bench LAN over plain http (no TLS, no redirect).
+// The compressed length is the Content-Length; the SHA-256 is computed and recorded.
+const char *runStageLan()
+{
+    const LanArg a = s_lan;
+    FwLanUrl u;
+    if (!fwLanUrlParse(a.url, u))
+        return refuse("url");
+
+    static const char *kHdr[] = {"Transfer-Encoding", "Content-Encoding"};
+    WiFiClient client;
+    HTTPClient http;
+    http.setReuse(false); // "Connection: close"
+    http.setTimeout(15000);
+    http.setConnectTimeout(10000);
+    http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+    http.collectHeaders(kHdr, 2);
+    if (!http.begin(client, String(u.host), u.port, String(u.path)))
+        return "begin";
+    const int code = http.GET();
+    if (code != HTTP_CODE_OK)
+    {
+        if (code > 0)
+            snprintf(s_err, sizeof(s_err), "http %d", code);
+        else
+            snprintf(s_err, sizeof(s_err), "conn %d", code);
+        http.end();
+        return s_err;
+    }
+    const bool chunked = http.header("Transfer-Encoding").equalsIgnoreCase("chunked");
+    String ce = http.header("Content-Encoding");
+    const bool encoded = ce.length() > 0 && !ce.equalsIgnoreCase("identity");
+    const int32_t clen = http.getSize();
+    if (chunked || encoded)
+    {
+        http.end();
+        return "enc";
+    }
+    if (clen <= 0)
+    {
+        http.end();
+        return "size";
+    }
+    const uint32_t zlen = (uint32_t)clen;
+    Stage sg;
+    const char *err = stagePrepare(sg, zlen, a.ilen, 0);
+    if (err != nullptr)
+    {
+        http.end();
+        return err;
+    }
+    const uint32_t t0 = millis();
+    Pump pump = {sg.blk, 0, dlFeed, &sg.dl};
+    err = pumpBody(client, pump, false, clen, zlen, FWNET_DL_DEADLINE_MS);
+    http.end();
+    if (err == nullptr && sg.dl.written == zlen)
+        auLog("[AU];dl;bytes;%u;ms;%u\n", (unsigned)sg.dl.written, (unsigned)(millis() - t0));
+    return stageFinish(sg, err, a.tag, a.ilen, nullptr);
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // task
@@ -1687,6 +1856,11 @@ const char *runDownload()
 void fwNetTask(void *)
 {
     s_err[0] = '\0';
+#if INSTRUMENT_ENABLED
+    s_lowFree = 0xFFFFFFFFu;
+    s_sampMs = millis();
+    s_sampBytes = 0;
+#endif
     auHeapLine("start", "", false);
     heapMark("start");
     allocFailArm();
@@ -1731,7 +1905,7 @@ void fwNetTask(void *)
     }
     // OTA-LOWHEAP-01 (a'): after the BLE pause / TFT release (they only add free memory, so the block is the biggest
     // it gets) and before the gate and the first TLS session. The restart path runs this again in the new task.
-    bool haveBuf32 __attribute__((unused)) = false; // read only by the AU_BLE_PAUSE restart below
+    bool haveBuf32 = false;
 #if AU_BLE_PAUSE
     // AU-30: a restarted task first lets the idle task free the old task's stack (vTaskDelete(self) defers that), so the
     // block it split is whole again before the AU buffer is taken.
@@ -1801,6 +1975,9 @@ void fwNetTask(void *)
     s_restartAvail = !restarted && (blePaused || (guarded && esp32BleDown()));
 #endif
     const char *err = (s_argJob == FWJ_CHECK) ? runCheck((FwChannel)s_argCh)
+#if INSTRUMENT_ENABLED
+                      : (s_argJob == FWJ_STAGELAN) ? runStageLan()
+#endif
                                                    : runDownload();
     tlsCapDisarm(); // every return of the job body (the restart below re-arms in the new task)
 #if AU_BLE_PAUSE
@@ -1983,7 +2160,11 @@ namespace
 {
 // Shared start: marks the job running, records its arguments (inside the critical section,
 // so a refused start never touches the running job's), creates the task.
+#if INSTRUMENT_ENABLED
+bool startJob(FwNetJob job, uint8_t channel, const LanArg *lan)
+#else
 bool startJob(FwNetJob job, uint8_t channel)
+#endif
 {
     if (WiFi.status() != WL_CONNECTED)
         return false;
@@ -2005,6 +2186,10 @@ bool startJob(FwNetJob job, uint8_t channel)
         s_st.lastErr[0] = '\0';
         s_argJob = job;
         s_argCh = channel;
+#if INSTRUMENT_ENABLED
+        if (lan != nullptr)
+            s_lan = *lan;
+#endif
         ok = true;
     }
     portEXIT_CRITICAL(&s_mux);
@@ -2032,9 +2217,29 @@ bool fwNetStart(FwNetJob job, uint8_t channel)
 {
     if (job != FWJ_CHECK && job != FWJ_DOWNLOAD)
         return false;
+#if INSTRUMENT_ENABLED
+    return startJob(job, channel, nullptr);
+#else
     return startJob(job, channel);
+#endif
 }
 
+#if INSTRUMENT_ENABLED
+bool fwNetStartLan(const char *url, uint32_t ilen, const char *tag)
+{
+    FwLanUrl u;
+    FwVersion v;
+    LanArg a;
+    if (url == nullptr || tag == nullptr || strlen(url) >= sizeof(a.url) || strlen(tag) >= sizeof(a.tag) ||
+        !fwLanUrlParse(url, u) || ilen == 0 || ilen > 16u * 1024u * 1024u || !fwParseTag(tag, v))
+        return false;
+    memset(&a, 0, sizeof(a));
+    copyStr(a.url, sizeof(a.url), url);
+    a.ilen = ilen;
+    copyStr(a.tag, sizeof(a.tag), tag);
+    return startJob(FWJ_STAGELAN, 0, &a);
+}
+#endif
 
 void fwNetHeapNow(uint32_t *ifree, uint32_t *iblk)
 {
@@ -2054,6 +2259,27 @@ void fwNetHeapNow(uint32_t *ifree, uint32_t *iblk)
         *iblk = bk;
 }
 
+#if INSTRUMENT_ENABLED
+void fwNetSetHeapGateOverride(uint32_t bytes)
+{
+    s_gateOver = bytes; // plain word store, read by the job task; bench use only
+}
+#endif
+
+// AU-30: also in MC_AU_TEST bench builds (tools/mc_build_defines.py), so repeated downloads can be run on a normal
+// (non-INSTRUMENT) image. Never set in CI or release builds.
+#if INSTRUMENT_ENABLED || defined(MC_AU_TEST)
+bool fwNetForgetLast(void)
+{
+    Preferences p;
+    if (!p.begin(FWNET_NS, false))
+        return false;
+    if (p.isKey(FWNET_KEY_LAST))
+        p.remove(FWNET_KEY_LAST);
+    p.end();
+    return true;
+}
+#endif
 
 bool fwNetPhoneHeld(void) { return deviceConnected || isPhoneReady != 0; }
 
@@ -2095,9 +2321,24 @@ void fwNetGetStatus(FwNetStatus &out)
     portEXIT_CRITICAL(&s_mux);
 }
 
+void fwNetForgetAvail(void)
+{
+    portENTER_CRITICAL(&s_mux);
+    s_st.availTag[0] = '\0';
+    s_st.availNewer = false;
+    s_st.installable = false;
+    s_st.zlen = 0;
+    s_st.ilen = 0;
+    s_st.lastCheckEpoch = 0;
+    memset(&s_av, 0, sizeof(s_av));
+    portEXIT_CRITICAL(&s_mux);
+}
+
 // ---------------------------------------------------------------------------
 // Install schedule (src/fw_schedule.h). Computes and shows a planned install time and logs when it is due.
-// It never starts a job: nothing in this section creates one.
+// It never starts a job: nothing in this section creates one, and the bench candidate
+// (INSTRUMENT `--autest release`) lives only in the RAM words below, never in s_st/s_av, so it cannot
+// reach the DOWNLOAD path (test/test_au_schedule pins that by source text).
 // ---------------------------------------------------------------------------
 namespace
 {
@@ -2118,13 +2359,18 @@ int32_t schedOff(int64_t utc, void *c)
 
 char s_dueLogged[24]; // tag the due line was logged for; cleared while not due
 
+#if INSTRUMENT_ENABLED
+bool s_simOn = false;    // `--autest release`: a simulated candidate
+int64_t s_simRel = 0;    // its release instant, UTC
+int64_t s_jumpS = 0;     // `--autest jump`: seconds added to the clock of the schedule evaluation ONLY
+#endif
 
 // Node time as a UTC instant. ok = false while no GPS/RTC/NTP has set the node clock (then 0).
 int64_t schedNowUtc(bool &ok)
 {
     bool tv = false, ph = false;
     rmAuAutoGates(&tv, &ph);
-    ok = tv && meshcom_settings.node_date_year > 2023;
+    ok = tv && mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__));
     if (!ok)
         return 0;
     return rtcUtcFromLocalFields(meshcom_settings.node_date_year, meshcom_settings.node_date_month,
@@ -2133,16 +2379,27 @@ int64_t schedNowUtc(bool &ok)
                                  meshcom_settings.node_utcoff);
 }
 
-// Fills in/so/tag; false when there is no candidate release.
+// Fills in/so/tag; false when there is no candidate release. sim/jumped are INSTRUMENT-only facts.
 // The clock is the node time (node_date_*) converted to UTC with node_utcoff: the libc clock is never set on this
 // firmware (no SNTP, no settimeofday), so it must not be read here. The candidate is checked first: with none, the
 // once-a-second tick returns before it parses the TZ string.
-bool schedFill(FwSchedIn &in, SchedOff &so, char *tag)
+bool schedFill(FwSchedIn &in, SchedOff &so, char *tag, bool &sim, bool &jumped)
 {
     memset(&in, 0, sizeof(in));
+    sim = false;
+    jumped = false;
     tag[0] = '\0';
     char avail[24];
     avail[0] = '\0';
+    bool haveCand = false;
+#if INSTRUMENT_ENABLED
+    if (s_simOn)
+    {
+        haveCand = true;
+        sim = true;
+    }
+#endif
+    if (!haveCand)
     {
         bool newer;
         portENTER_CRITICAL(&s_mux);
@@ -2157,14 +2414,32 @@ bool schedFill(FwSchedIn &in, SchedOff &so, char *tag)
     const int64_t now = schedNowUtc(clockOk);
     in.clockValid = clockOk;
     in.nowUtc = now;
-    FwVersion v;
-    // the release date is the tag's MM.DD; the year comes from the clock, so no clock = no plan
-    int64_t rel;
-    if (!clockOk || !fwParseTag(avail, v) || !v.hasDate || !fwSchedReleaseFromMd(v.month, v.day, now, rel))
-        return false;
-    in.haveRelease = true;
-    in.releaseUtc = rel;
-    copyStr(tag, 24, avail);
+#if INSTRUMENT_ENABLED
+    if (s_jumpS != 0)
+    {
+        in.nowUtc += s_jumpS; // the evaluation clock only; the release year below uses the real clock
+        jumped = true;
+    }
+#endif
+    if (haveCand)
+    {
+#if INSTRUMENT_ENABLED
+        in.haveRelease = true;
+        in.releaseUtc = s_simRel;
+        copyStr(tag, 24, "sim");
+#endif
+    }
+    else
+    {
+        FwVersion v;
+        // the release date is the tag's MM.DD; the year comes from the clock, so no clock = no plan
+        int64_t rel;
+        if (!clockOk || !fwParseTag(avail, v) || !v.hasDate || !fwSchedReleaseFromMd(v.month, v.day, now, rel))
+            return false;
+        in.haveRelease = true;
+        in.releaseUtc = rel;
+        copyStr(tag, 24, avail);
+    }
 
     so.rule = meshcom_settings.node_tz[0] != '\0' && tzParse(meshcom_settings.node_tz, &so.r);
     so.fixed = rtcOffsetSec(meshcom_settings.node_utcoff);
@@ -2187,7 +2462,7 @@ bool fwNetSchedGet(FwSchedView &v)
     memset(&v, 0, sizeof(v));
     FwSchedIn in;
     SchedOff so;
-    schedFill(in, so, v.tag);
+    schedFill(in, so, v.tag, v.simulated, v.jumped);
     fwSchedCompute(in, v.out);
     if (v.out.state == FWSCHED_NO_CANDIDATE)
     {
@@ -2195,7 +2470,8 @@ bool fwNetSchedGet(FwSchedView &v)
         return false;
     }
     fwSchedFormatWhen(in, v.out.installUtc, v.when, sizeof(v.when));
-    fwSchedNotice(in, v.out, v.text, sizeof(v.text));
+    // bench candidate or clock jump: the notice says so (both flags are false in a default build)
+    fwSchedNotice(in, v.out, v.text, sizeof(v.text), v.simulated || v.jumped);
     return true;
 }
 
@@ -2204,8 +2480,9 @@ void fwNetSchedTick(void)
     FwSchedIn in;
     SchedOff so;
     char tag[24];
+    bool sim, jumped;
     FwSchedOut out;
-    schedFill(in, so, tag);
+    schedFill(in, so, tag, sim, jumped);
     fwSchedCompute(in, out);
     if (out.state != FWSCHED_DUE)
     {
@@ -2218,6 +2495,100 @@ void fwNetSchedTick(void)
     auLog("[AU];sched;due;blocked;auto_install_off\n");
 }
 
+#if INSTRUMENT_ENABLED
+namespace
+{
+void schedIso(int64_t t, char *b, size_t n)
+{
+    int64_t y;
+    unsigned m, d;
+    fw_sched_detail::civilFromDays(fw_sched_detail::floorDiv(t, 86400), y, m, d);
+    const int s = (int)fw_sched_detail::floorMod(t, 86400);
+    snprintf(b, n, "%04d-%02u-%02u %02d:%02d", (int)y, m, d, s / 3600, (s % 3600) / 60);
+}
+} // namespace
+
+// `--autest` (INSTRUMENT builds): RAM only, cleared by a reboot. Moves the clock of the schedule evaluation and
+// injects a candidate release; the system clock, RTC, GPS and NTP are never touched. No install, no download.
+void fwNetAutest(const char *a)
+{
+    while (*a == ' ')
+        a++;
+    if (strncmp(a, "off", 3) == 0 && (a[3] == '\0' || a[3] == ' '))
+    {
+        s_simOn = false;
+        s_jumpS = 0;
+        s_dueLogged[0] = '\0';
+    }
+    else if (strncmp(a, "jump ", 5) == 0)
+    {
+        const char *p = a + 5;
+        while (*p == ' ')
+            p++;
+        if (p[0] == '0' && p[1] == '\0')
+            s_jumpS = 0;
+        else if (p[0] == '+' && p[1] >= '0' && p[1] <= '9')
+        {
+            int64_t n = 0;
+            const char *q = p + 1;
+            while (*q >= '0' && *q <= '9' && n < 100000)
+                n = n * 10 + (*q++ - '0');
+            const int64_t unit = (*q == 'd') ? 86400 : (*q == 'h') ? 3600 : (*q == 'm') ? 60 : 0;
+            if (unit == 0 || q[1] != '\0' || n >= 100000 || s_jumpS + n * unit > 3650LL * 86400)
+            {
+                auLog("[ERR];autest;jump <+Nd|+Nh|+Nm|0>, at most +3650d in total\n");
+                return;
+            }
+            s_jumpS += n * unit;
+        }
+        else
+        {
+            auLog("[ERR];autest;jump <+Nd|+Nh|+Nm|0>\n");
+            return;
+        }
+        s_dueLogged[0] = '\0';
+    }
+    else if (strncmp(a, "release ", 8) == 0)
+    {
+        int y, mo, d, h, mi, used = 0;
+        int64_t v = 0;
+        if (sscanf(a + 8, "%d-%d-%d %d:%d%n", &y, &mo, &d, &h, &mi, &used) != 5 || a[8 + used] != '\0' ||
+            !fwSchedParseUtc(y, mo, d, h, mi, v))
+        {
+            auLog("[ERR];autest;release YYYY-MM-DD HH:MM (UTC)\n");
+            return;
+        }
+        s_simOn = true;
+        s_simRel = v;
+        s_dueLogged[0] = '\0';
+    }
+    else if (a[0] != '\0' && strcmp(a, "status") != 0)
+    {
+        auLog("[ERR];autest;status | jump <+Nd|+Nh|+Nm|0> | release YYYY-MM-DD HH:MM | off\n");
+        return;
+    }
+
+    char clk[24], rel[24];
+    FwSchedView v;
+    fwNetSchedGet(v);
+    bool clkOk;
+    const int64_t nowUtc = schedNowUtc(clkOk);
+    if (clkOk)
+        schedIso(nowUtc + s_jumpS, clk, sizeof(clk));
+    else
+        copyStr(clk, sizeof(clk), "no-clock");
+    schedIso(s_simRel, rel, sizeof(rel));
+    if (s_simOn)
+        auLog("[AU];autest;clock;%s;jump_s;%ld;sim;on;release;%s\n", clk, (long)s_jumpS, rel);
+    else
+        auLog("[AU];autest;clock;%s;jump_s;%ld;sim;off\n", clk, (long)s_jumpS);
+    static const char *const stn[] = {"none", "clock", "waiting", "due"};
+    auLog("[AU];sched;state;%s;install;%s;left;%dd%dh;tag;%s\n", stn[v.out.state], v.when[0] ? v.when : "-",
+                  (int)v.out.daysLeft, (int)v.out.hoursLeft, v.tag[0] ? v.tag : "-");
+    if (v.text[0])
+        auLog("[AU];sched;notice;%s\n", v.text);
+}
+#endif
 
 bool fwNetStagedPending(void)
 {

@@ -93,13 +93,16 @@ bool BQ27220::parameterCheck(uint16_t address, uint32_t value, size_t size, bool
             // bqstudio uses burst reads with continue(CommandSelectSubclass without argument) and ~5ms between burst
             delayMicroseconds(BQ27220_SELECT_DELAY_US);
 
-            if(*(uint32_t*)&(old_data[0]) != *(uint32_t*)&(buffer[2])) {
+            if(memcmp(old_data, &buffer[2], 4) != 0) {
+                uint32_t old_u32, new_u32;
+                memcpy(&old_u32, &old_data[0], sizeof(old_u32));
+                memcpy(&new_u32, &buffer[2], sizeof(new_u32));
                 Serial.printf(
                     "(%d) Data at 0x%04x(%zu): 0x%08lx!=0x%08lx\n", __LINE__,
                     address,
                     size,
-                    (unsigned long)*(uint32_t*)&(old_data[0]),
-                    (unsigned long)*(uint32_t*)&(buffer[2]));
+                    (unsigned long)old_u32,
+                    (unsigned long)new_u32);
             } else {
                 ret = true;
             }
@@ -439,18 +442,15 @@ int16_t BQ27220::getCurrent(void)
 }
 bool BQ27220::getControlStatus(BQ27220ControlStatus *ctrl_sta)
 {
-    (*ctrl_sta).full = readRegU16(CommandControl);
-    return true;
+    return readRegU16Checked(CommandControl, &(*ctrl_sta).full);
 }
 bool BQ27220::getBatteryStatus(BQ27220BatteryStatus *batt_sta)
 {
-    (*batt_sta).full = readRegU16(CommandBatteryStatus);
-    return true;
+    return readRegU16Checked(CommandBatteryStatus, &(*batt_sta).full);
 }
 bool BQ27220::getOperationStatus(BQ27220OperationStatus *oper_sta)
 {
-    (*oper_sta).full = readRegU16(CommandOperationStatus);
-    return true;
+    return readRegU16Checked(CommandOperationStatus, &(*oper_sta).full);
 }
 bool BQ27220::getGaugingStatus(BQ27220GaugingStatus *gauging_sta)
 {
@@ -459,8 +459,7 @@ bool BQ27220::getGaugingStatus(BQ27220GaugingStatus *gauging_sta)
     // Wait for data being loaded to MAC
     delayMicroseconds(BQ27220_SELECT_DELAY_US);
     // Read id data from MAC scratch space
-    (*gauging_sta).full = readRegU16(CommandMACData);
-    return true;
+    return readRegU16Checked(CommandMACData, &(*gauging_sta).full);
 }
 uint16_t BQ27220::getTemperature(void)
 {

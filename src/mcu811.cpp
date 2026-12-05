@@ -7,6 +7,7 @@
 #include <Wire.h>
 
 #include <mcu811.h>
+#include "mcu811_poll.h"
 
 #define I2C_ADDRESS_A 0x5A
 #define I2C_ADDRESS_B 0x5B
@@ -24,7 +25,37 @@ float fTVOC = 0.0;
 float ftCO2 = 0.0;
 float feCO2 = 0.0;
 
-int maxMCU811ValideCount=0;
+static uint32_t mcu811_cal_start = 0;
+static bool mcu811_cal_pending = false;
+
+// Calibrates once available() is true. Returns true when the sensor is calibrated,
+// false while it is still warming up (mcu811_found stays true) or after give-up
+// (mcu811_found=false, as the former blocking setup reported "not found").
+static bool mcu811CalibrateIfReady()
+{
+    if(!mcu811_cal_pending)
+        return true;
+
+    switch(mcu811PollReady(mcu811_cal_start, (uint32_t)millis(), ccs.available()))
+    {
+        case MCU811_POLL_WAIT:
+            return false;
+        case MCU811_POLL_GIVE_UP:
+            Serial.println("[INIT]...MCU-811 not found");
+            mcu811_cal_pending=false;
+            mcu811_found=false;
+            return false;
+        default:
+            break;
+    }
+
+    float temp = ccs.calculateTemperature();
+    ccs.setTempOffset(temp - 25.0);
+
+    Serial.println("[INIT]...MCU-811 set");
+    mcu811_cal_pending=false;
+    return true;
+}
 
 bool setupMCU811()
 {  
@@ -42,28 +73,15 @@ bool setupMCU811()
         return false;
     }
 
-    //calibrate temperature sensor
-    maxMCU811ValideCount=0;
-    while(!ccs.available())
-    {
-        maxMCU811ValideCount++;
-        if(maxMCU811ValideCount > 10)
-        {
-            Serial.println("[INIT]...MCU-811 not found");
-            return false;
-        }
-
-        delay(500);
-    }
-
-    float temp = ccs.calculateTemperature();
-    ccs.setTempOffset(temp - 25.0);
-
-    Serial.println("[INIT]...MCU-811 set");
-    
+    // SENS-06: no blocking wait. The sensor is started here; the temperature
+    // calibration waits for available() in loopMCU811() (deadline MCU811_READY_BUDGET_MS).
+    mcu811_cal_start=millis();
+    mcu811_cal_pending=true;
     mcu811_found=true;
 
-    return true;
+    mcu811CalibrateIfReady();
+
+    return mcu811_found;
 }
 
 
@@ -77,17 +95,12 @@ bool loopMCU811()
 
 	Wire.endTransmission(true);
 
-    maxMCU811ValideCount=0;
-    while(!ccs.available())
-    {
-        maxMCU811ValideCount++;
-        if(maxMCU811ValideCount > 10)
-        {
-            Serial.println("[LOOP]...MCU-811 not available");
-            return false;
-        }
+    if(!mcu811CalibrateIfReady())
+        return false;
 
-        delay(500);
+    if(!ccs.available())
+    {
+        // keep the previous values, retry on the next interval (no sleeping)
         Serial.println("[LOOP]...MCU-811 not available");
         return false;
     }

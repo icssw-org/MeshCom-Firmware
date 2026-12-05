@@ -1,4 +1,5 @@
 // BL-01: Bedeutung von "--mesh off" (Betreiberentscheid 2026-10-24).
+// Tabelle und Begruendung: docs/campaign-bl01-gwrx01-nrf52-20261024.md, Abschnitt 1.
 //
 //   MESH_TX_FOREIGN_RELAY  Repeat fremder Frames (POS, Text, HEY via rx_relay;
 //                          ACK via rx_ack_fwd)               -> nur bei mesh on
@@ -7,7 +8,8 @@
 //   MESH_TX_STORE_SERVICE  Store-Knoten mbox/sto               -> immer
 //
 // Nur die beiden Relay-Schranken (checkMesh(), rx_ack_fwd) rufen diese Funktion.
-// Die immer gesendeten Stellen rufen sie bewusst nicht.
+// Die immer gesendeten Stellen rufen sie bewusst nicht; tools/tests/test_mesh_policy_sites.py
+// haelt beides fest.
 #ifndef MESH_POLICY_H
 #define MESH_POLICY_H
 

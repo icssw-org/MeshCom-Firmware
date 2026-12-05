@@ -38,6 +38,14 @@ older leases; the client then simply asks again).
 
 None.
 
+## Host test (not wired, platformio.ini is not part of this wave)
+
+`dhcps_opt_step()` is a pure function, compiled also with `-DMESHCOM_DHCPS_HOST_TEST` (the rest of the
+file stays out). A native Unity test can `#include "../../src/esp32/idf_override/dhcpserver.c"` after
+defining that macro and check: option ending exactly at `avail`; length byte at `avail-1`; value one
+byte too long; pad/end handling; `pos >= avail`. It needs an `[env:native_dhcps_opt]` block modelled on
+the other `[env:native*]` envs (`platform = native`, `test_filter`, `build_flags = -DMESHCOM_DHCPS_HOST_TEST`).
+
 ## Re-sync (framework or IDF bump)
 
 1. `ar t`/`nm` the new `liblwip.a`: member name, exported symbols, and users must still match the 11

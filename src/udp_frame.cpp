@@ -1,8 +1,8 @@
+#if !defined(NRF52_SERIES) || HAS_NRF_ETH   // Ethernet only on nRF52 (ETH-less boards compile this empty); host twins do not define NRF52_SERIES
 #include "mc_text.h"
+#include "udp_frame_platform.h"   // IPAddress (nRF52: SPI + W5100S first), the hooks, handleUdpFrame()
 #include <Arduino.h>
-#include <udp_functions.h>
 #include <extudp_functions.h>
-#include <kiss_functions.h>
 #include <debugconf.h>
 #include <command_functions.h>
 #include <loop_functions.h>
@@ -22,13 +22,14 @@
 #include <time_functions.h>
 #include <lora_setchip.h>
 #include <configuration.h>
-#include "printfdeb_functions.h"
+#include <printfdeb_functions.h>   // angled: the native tests shadow it with inline no-ops (test/support)
 #include "via_functions.h"
 #include "regex_functions.h"
 #include "gw_phone_route.h"   // GW-GROUP-01/GW-DM-01: phone/display follow the LoRa rule
 #include "conf_frame.h"
 #include "setlog_lines.h"
 #include "udp_frame.h"
+#include "udp_frame_parse.h"      // FORMAL-02: zero scan, indicator class, GATE span
 #include "gw_udp_ring.h"   // GWRX-01: udp_rx enqueue (text -> RING_KIND_RELAY)
 #include "gw_link_status.h"
 #include "gw_reg_runtime.h"
@@ -39,39 +40,36 @@
 #include "msgstore_api.h"   // SNF-GW-03: store node hook on the server ingress
 #endif
 
-// C1/U1 carve of handleUdpFrame_esp32() out of udp_functions.cpp; see
-// udp_frame.h for why it moved and why the two platform copies are not
-// merged. Moved unchanged.
+// The one UDP receive handler of the gateway server link (FORMAL-02 consolidation,
+// docs/udp-consolidation-20261127.md). Both platforms compile this file; what really
+// differs sits behind the hooks of udp_frame_platform.h. Contract: udp_frame.h.
 
-// State the handler reads. These are file-scope in udp_functions.cpp rather
-// than declared in a header, so they are externed here; a native test TU
-// provides its own definitions instead. Types copied from their definitions
-// (udp_functions.cpp:81-87) -- a mismatch here would be an ODR violation the
-// linker cannot see.
-extern bool udp_is_busy;
-extern uint16_t lora_tx_msg_len;
-extern unsigned long last_upd_timer;
+// State the handler reads. These are file-scope in other TUs rather than declared
+// in a header, so they are externed here; a native test TU provides its own
+// definitions instead. Types copied from their definitions -- a mismatch here
+// would be an ODR violation the linker cannot see (carve_extern_lint.py).
+// hb_warn_logged: loop_functions.cpp; hasExternIPaddress: extudp_functions.cpp;
+// strSource_call: udp_functions.cpp (ESP32) / nrf_eth.cpp (nRF52); the logRxDrop*
+// pair: lora_functions.cpp.
 extern bool hb_warn_logged;
-extern uint8_t convBuffer[UDP_TX_BUF_SIZE + 50];
 extern bool hasExternIPaddress;
 extern String strSource_call;
-extern bool had_initial_udp_conn;
-extern IPAddress node_hostip;
+// P9: --udplog. One definition per platform (udp_functions.cpp / nrf_eth.cpp), same name.
+extern bool bUDPLOG;
 void logRxDropUnconfigured(const char *call);
 void logRxDropBlocked(const char *path);   // BLK-01
 
-// UDP functions
-// DR-20 (2026-09-12 decided, implemented 2026-09-17 wave W6): returns a
-// status instead of void -- 0 handled, 1 too many zeros -- matching
-// handleUdpFrame_nrf52()'s contract (nrf52/udp_frame_nrf52.cpp:50). The
-// handler is a parser, not connectivity policy: it used to call
-// resetMeshComUDP() itself on the too-many-zeros path; that call moved to
-// the caller, getMeshComUDP() (udp_functions.cpp), which now resets on a
-// returned 1 -- mirroring NrfETH::getUDP() resetting DHCP on the mirrored
-// verdict (nrf52/nrf_eth.cpp:450-453). WHICH reset stays platform-specific
-// (ESP32 resets the UDP socket, nRF52 resets DHCP); only the caller-decides
-// SHAPE is unified.
-int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int packetSize, IPAddress src_ip)
+// FORMAL-02 (P4/P6): the server payload copy and the re-encode buffer are this
+// TU's own, static (the loop task stack is tight), not a shared global. One
+// handler runs at a time (loop context). Zero-padded per frame, so decodeAPRS()
+// can never see bytes of an earlier frame beyond the datagram.
+static uint8_t udpFrameBuf[UDP_TX_BUF_SIZE + 50];
+
+// Returns 0 when the frame was handled and 1 when it carried more than MAX_ZEROS
+// zero bytes (DR-20): the handler is a parser, not connectivity policy, so the
+// caller resets what its platform resets (ESP32 the UDP socket, nRF52 DHCP).
+// The busy flag (udp_is_busy) and the wipe of inc_udp_buffer are the caller's.
+int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_ip)
 {
     // R2-04: 20 -> MC_CALL_LEN_Z. Ein Rufzeichenfeld ist jetzt 21 Byte
     // breit, und GCC sieht das: "%s" aus einem 21-Byte-Feld in 20 Byte ist
@@ -86,21 +84,18 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
         gwRegOnDatagram((uint32_t)src_ip, inc_udp_buffer, (size_t)packetSize, millis()))
         return 0;
 
-    udp_is_busy = true;
-    // if more than n values are 00 we might have received a faulty message
-    uint8_t zerocount = 0;
+    // the busy flag (udp_is_busy) and the wipe of inc_udp_buffer are the caller's (getMeshComUDP())
 
-    for (int i = 0; i + 1 < packetSize; i+=2)
-    {
-      if (inc_udp_buffer[i] == 0x00 && inc_udp_buffer[i + 1] == 0x00)
-      {
-        zerocount += 2;
-      }
-      else
-        zerocount = 0;
-    }
+    // if more than n values are 00 we might have received a faulty message;
+    // the zero scan, the indicator class and the GATE span are the pure core
+    UdpFrameInfo frame;
+    udpFrameClassify(inc_udp_buffer, packetSize > 0 ? (size_t)packetSize : 0, &frame);
 
-    if (zerocount <= MAX_ZEROS)
+    // C4 (the more informative trace of the two former copies, bDEBUG on both)
+    if(packetSize > 0 && bDEBUG)
+      printfdeb("[UDP_ETH] UDP zerocount: %i ? > %i\n", frame.zero_run, MAX_ZEROS);
+
+    if (frame.cls != UDPF_REJECT_ZEROS)
     {
       /* we now need to distinguish if we got a LoRa packet to send from the server
       or it is a config message. First 4 Bytes indicate if it is
@@ -108,26 +103,24 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
       CONF: 0x43 4F 4E 46
       */
 
-      // get the first 4 bytes of the incoming udp message
-      char indicator_b[UDP_MSG_INDICATOR_LEN];
-
-      memcpy(indicator_b, inc_udp_buffer, UDP_MSG_INDICATOR_LEN);
-
-      char gate[] = "GATE";
-      char beat[] = "BEAT";
-      char conf[] = "CONF";
-
-      if (memcmp(indicator_b, gate, UDP_MSG_INDICATOR_LEN) == 0)
+      if (frame.cls == UDPF_GATE)
       {
-        DEBUG_MSG("UDP", "Received a LoRa packet to transmit");
+        if(bDEBUG)
+          printfdeb("[GATE] Received a LoRa packet to transmit\n");
+
+        // D1 (operator decision 2026-11-27): every GATE frame from the server is a
+        // sign of life, whatever its type byte says (nRF52's rule; ESP32 used to stamp
+        // only for 0x3A/0x21/0x40, so a GATE frame of another type, or a 4-byte one,
+        // never refreshed the heartbeat watchdog). UDP-03: the OTHER bucket still does not.
+        udpPlatformNoteServerRx(millis(), false);
+        gwLinkNoteRx(millis());
+        hb_warn_logged = false;
 
         // Buffer filling
-        lora_tx_msg_len = packetSize - UDP_MSG_INDICATOR_LEN;
-        if (lora_tx_msg_len > UDP_TX_BUF_SIZE)
-          lora_tx_msg_len = UDP_TX_BUF_SIZE; // zur Sicherheit
+        const uint16_t lora_tx_msg_len = frame.gate_len;   // clamped to UDP_TX_BUF_SIZE by the core
 
         // printout message type
-        uint8_t msg_type_b = inc_udp_buffer[UDP_MSG_INDICATOR_LEN];
+        const uint8_t msg_type_b = frame.msg_type;
 
         switch (msg_type_b)
         {
@@ -138,22 +131,19 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
         }
 
         // DR-18/DR-07/DR-19 (2026-09-12 decided, RE-DECIDED withdrawing the
-        // wider 4-type set): EXTUDP forward as its own explicit type test,
-        // evaluated identically on both platforms (udp_frame_nrf52.cpp) and
-        // kept ahead of is_new_packet() below, so duplicates still reach
-        // EXTUDP as before. Was previously nested inside the relay branch --
-        // harmless today since both use the same 3-type set, but a future
-        // widening of the relay branch's types must not silently widen this
-        // forward too. DR-19 also drops nRF52's redundant (uint8_t) length
-        // cast on the mirrored call (latent truncation risk if
+        // wider 4-type set): EXTUDP forward as its own explicit type test, kept
+        // ahead of is_new_packet() below, so duplicates still reach EXTUDP as
+        // before. Was previously nested inside the relay branch -- harmless
+        // while both use the same 3-type set, but a future widening of the
+        // relay branch's types must not silently widen this forward too.
+        // DR-19: no (uint8_t) cast on the length (latent truncation if
         // UDP_TX_BUF_SIZE is ever raised past 255).
-        // W6-Nachtrag (Advisor-Befund 4): der memcpy() lag im EXTUDP-Block und
-        // der Verarbeitungsblock darunter verliess sich darauf, dass dieser
-        // gelaufen war -- gekoppelt allein dadurch, dass beide Bedingungen
-        // WORTGLEICH sind. Eine Mutation nur der ersten Bedingung fuellte
-        // convBuffer nicht mehr und der Relay-Pfad dekodierte alte Bytes.
-        // Der Puffer wird jetzt VOR beiden Bloecken gefuellt.
-        memcpy(convBuffer, inc_udp_buffer + UDP_MSG_INDICATOR_LEN, lora_tx_msg_len);
+        // W6-Nachtrag (Advisor-Befund 4): der Puffer wird VOR dem EXTUDP-Block
+        // und dem Verarbeitungsblock gefuellt, damit keiner vom anderen
+        // abhaengt (eine Mutation nur der ersten Bedingung liess den Relay-Pfad
+        // alte Bytes dekodieren).
+        memset(udpFrameBuf, 0, sizeof(udpFrameBuf));
+        memcpy(udpFrameBuf, inc_udp_buffer + UDP_MSG_INDICATOR_LEN, lora_tx_msg_len);
 
         // BLK-01: decode ONCE, ahead of the EXTUDP tap, so the tap can skip a
         // frame whose source or path holds a blocked call. decodeAPRS() does
@@ -165,7 +155,7 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
         bool bBlockedRx = false;
         if (msg_type_b == 0x3A || msg_type_b == 0x21 || msg_type_b == 0x40)
         {
-          msg_type_b_lora = decodeAPRS(convBuffer, lora_tx_msg_len, aprsmsg);
+          msg_type_b_lora = decodeAPRS(udpFrameBuf, lora_tx_msg_len, aprsmsg);
           if(msg_type_b_lora > 0 && isBlockedFrame(aprsmsg.msg_source_call, aprsmsg.msg_source_path))
           {
             // No effect on the node besides the counter: no display, phone,
@@ -181,7 +171,7 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
           if(hasExternIPaddress && !bBlockedRx)
           {
             if(bEXTUDP)
-              sendExtern(true, (char*)"udp", convBuffer, lora_tx_msg_len, 0, 0);
+              sendExtern(true, (char*)"udp", udpFrameBuf, lora_tx_msg_len, 0, 0);
           }
         }
 
@@ -189,23 +179,12 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
         {
           bool bBLELoopOut = true;
 
-          // server link liveness stays: the server is alive whatever the frame
-          last_upd_timer = millis();
-          gwLinkNoteRx(millis());
-          hb_warn_logged = false;
-
-          // DR-06 (2026-09-12 decided nrf52-correct): capture decodeAPRS()'s
-          // return value and gate everything below on it, matching nRF52
-          // (udp_frame_nrf52.cpp:144-146, msg_type_b_lora). Previously
-          // discarded -- a frame decodeAPRS() rejected (e.g. rsize<16) still
-          // ran the position/display/dedup-insert logic below on a zeroed
-          // aprsmsg (REVIEW 2026-09-12, fable Finding 7: display-call and
-          // ring-insert were not gated by RX-01 either, only bUDPtoLoraSend).
-          // The relay itself was closed only by accident, via
-          // isUnconfiguredCall("") on the empty source_call a failed decode
-          // leaves behind -- that RX-01 coupling below is unchanged and now
-          // redundant-but-harmless once decode itself gates entry.
-          // (decoded above, ahead of the EXTUDP tap -- BLK-01)
+          // DR-06 (2026-09-12 decided nrf52-correct): everything below is gated on
+          // decodeAPRS()'s return value (msg_type_b_lora). A frame decodeAPRS()
+          // rejected (e.g. rsize<16) must not run the position/display/dedup-insert
+          // logic on a zeroed aprsmsg (REVIEW 2026-09-12, fable Finding 7); the
+          // relay alone was closed by accident via isUnconfiguredCall("") on the
+          // empty source_call. (decoded above, ahead of the EXTUDP tap -- BLK-01)
           if(msg_type_b_lora > 0 && !bBlockedRx)
           {
           snprintf(source_call, sizeof(source_call), "%s", aprsmsg.msg_source_call);
@@ -232,10 +211,10 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
           // this msg_id into the ring. It used to be evaluated after that insert,
           // so every UDP position frame deduplicated against the entry it had
           // just written itself (RX_DEDUP_ADD slot N, 17 ms later RX_DEDUP_DUP
-          // slot N) and an ESP32 gateway never relayed it to LoRa: 0 of 30
+          // slot N) and a gateway never relayed it to LoRa: 0 of 30
           // injected frames radiated, at every inter-arrival from 8 s down to
           // 0.5 s. is_new_packet() has no side effects, only this early read
-          // moves. The nRF52 gateway path never had the early insert.
+          // moves.
           uint8_t udp_mid[4] = {
               (uint8_t)(aprsmsg.msg_id),
               (uint8_t)(aprsmsg.msg_id >> 8),
@@ -244,25 +223,23 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
           };
           bool bUdpMsgIsNew = is_new_packet(udp_mid);
 
-          // KISS/TCP interface (upstream f070ad50, which put this tap into the
-          // monolithic getMeshComUDPpacket() -- here since the C1/U1 carve): a
+          // KISS/TCP interface (upstream f070ad50): a
           // message that reaches this node only via the MeshCom server
           // (another gateway heard it over RF, not this node) never runs
           // through lora_functions.cpp's RX path, so it would otherwise never
-          // reach a locally connected KISS client. convBuffer/lora_tx_msg_len
+          // reach a locally connected KISS client. udpFrameBuf/lora_tx_msg_len
           // is the same decodeAPRS()-compatible buffer the LoRa RX path passes
           // to queueKiss(), the dedup gate is the same ring LoRa RX uses (no
           // double delivery if this node also hears the frame directly), and
           // rssi=99/snr=0 is the existing "came from the server" sentinel of
           // sendDisplayPosition()/sendDisplayText() below. HEY (0x40) is
           // excluded -- buildAx25() cannot represent it, same as the LoRa path.
-          // No #if around the call, unlike upstream: kiss_functions.h already
-          // turns queueKiss() into an inline no-op without ESP32 or with
-          // DISABLE_KISS_TCP, and the unguarded call lets the native
-          // udp_frame twin test see the tap.
+          // P11: the platform hook, not an #if here -- only ESP32 has a KISS server
+          // (its hook calls queueKiss(), the nRF52 hook is empty), and the native
+          // twin sees the tap through its own hook.
           if (bKISS && bUdpMsgIsNew && !bSrcUnconfigured &&
               (msg_type_b == 0x3A || msg_type_b == 0x21))
-              queueKiss(convBuffer, lora_tx_msg_len, 99, 0);
+              udpPlatformKissTap(udpFrameBuf, lora_tx_msg_len, 99, 0);
 
           bool bUDPtoLoraSend = !bSrcUnconfigured;
 
@@ -305,7 +282,7 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
           // checkVia() hoechstens den eigenen Via (node_via). Steht hier vor
           // der Anzeige, damit sendDisplayPosition()/sendDisplayText(), die
           // Telefon-Kopien und der TX-Ring denselben Pfad sehen -- gleiche
-          // Reihenfolge wie udp_frame_nrf52.cpp (test_udp_frame_twin).
+          // Reihenfolge auf beiden Plattformen (test_udp_frame_twin).
           mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), aprsmsg.msg_destination_call);
 
           if(msg_type_b == 0x21)
@@ -313,8 +290,13 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
             sendDisplayPosition(aprsmsg, 99, 0);
 
             // add rcvMsg to forward to LoRa TX
-            // UDP-04: only a NEW id enters the ring / stat_newid; a duplicate server
-            // position must not write a second slot (older ids would fall out sooner).
+            // D2 (operator decision 2026-11-27, option A, both platforms): a new server
+            // position enters the dedup ring at once on receipt, also when it is then not
+            // relayed (bGATEWAY_NOPOS, unconfigured source, a known own tx) -- the RF copy
+            // via another relay is a duplicate then. The relay / reflect branches below skip
+            // the insert for 0x21. UDP-04: only a NEW id enters the ring / stat_newid; a
+            // duplicate server position must not write a second slot (older ids would
+            // fall out sooner).
             if(bUdpMsgIsNew)
             {
                 addLoraRxBuffer(aprsmsg.msg_id, true);
@@ -332,14 +314,15 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
             printlndeb("");
           }
 
-          bLED_ORANGE = true;
+          udpPlatformNoteRelayedFrame();
 
 #if defined(ENABLE_MSGSTORE)
           // SNF-GW-03 (issue #1188): store-node hook on the server ingress. Runs
           // BEFORE the own-call append below, so the echo guard sees the path
           // exactly as the server sent it (a frame carrying our own call is our
-          // own upload coming back). Same decision helper as OnRxDone and the
-          // nRF52 twin (msgstore_hook.h); the LoRa one-shot copy is untouched.
+          // own upload coming back). Same decision helper as OnRxDone
+          // (msgstore_hook.h); the LoRa one-shot copy is untouched.
+          // D4: classifies the payload as received, ahead of the text branch's {NNN cut.
           if(bUdpMsgIsNew && msg_type_b == MSG_TYPE_TEXT && !bSrcUnconfigured &&
              strcmp(destination_call, meshcom_settings.node_call) != 0 &&
              !mboxPathHasCall(aprsmsg.msg_source_path, meshcom_settings.node_call))
@@ -370,22 +353,28 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
           mcAppendChar(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), ',');
           mcAppend(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
 
+          if(bDEBUG)
+            printfdeb("RX-UDP Source-Path:%s\n", aprsmsg.msg_source_path);
+
           aprsmsg.msg_server = true;
 
           aprsmsg.msg_last_hw = BOARD_HARDWARE | 0x80; // hardware  last sending node
           aprsmsg.msg_source_mod = (getMOD() & 0xF) | (meshcom_settings.node_country << 4); // modulation & country
 
-          memset(convBuffer, 0x00, UDP_TX_BUF_SIZE);
+          memset(udpFrameBuf, 0x00, UDP_TX_BUF_SIZE);
 
           checkVia(aprsmsg);
 
           // a re-encode never cuts the payload: a frame that does not fit is not put on LoRa
           const bool bFitsLora = aprsFrameFits(aprsmsg);
 
-          uint16_t size = encodeAPRS(convBuffer, aprsmsg);
+          uint16_t size = encodeAPRS(udpFrameBuf, aprsmsg);
 
           if(size > UDP_TX_BUF_SIZE)
               size = UDP_TX_BUF_SIZE;
+
+          if(bDEBUG)
+            printfdeb("RX-UDP Check-payload (%i):%02X \n", size, msg_type_b);
 
           // GW-GROUP-01/GW-DM-01: decided once; gates only what the phone and the display get.
           // The relay to LoRa, the dedup and the gateway ack do not depend on it.
@@ -509,6 +498,7 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
                         uint8_t stoPrintBuff[30];
                         uint16_t stoPlen = buildAckPhoneFrame(stoPrintBuff, msg_counter, ACK_STATUS_HELD, aprsmsg.msg_source_call);
                         addBLEOutBuffer(stoPrintBuff, stoPlen);
+                        externAckMirror(false, msg_counter, ACK_STATUS_HELD, aprsmsg.msg_source_call, "udp");   // EXTUDP-STATUS-01 A8: loop ring
 
                         if(bDisplayInfo)
                             printfdeb("[HELD] by %s nnn:%03u\n", aprsmsg.msg_source_call, (unsigned)stoNnn);
@@ -607,6 +597,9 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
             // own_msg_id[] kennt nur die Original-id -- zurueckfalten, sonst sendet der
             // Knoten seine eigene Kopie noch einmal, sobald sie aus dem Dedup-Ring ist.
             int icheck = checkOwnTx(pnOwnTxLookupId(aprsmsg.msg_id, _GW_ID));
+
+            if(bDisplayInfo)
+              printfdeb("OWN-TX-CHECK-UDP msg_id:%08X check:%i\n", aprsmsg.msg_id, icheck);
             if(icheck < 0)
             {
               // Finding 7: the own-tx ring wraps in ~10 min on a busy gateway; a server
@@ -634,7 +627,7 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
                 insertOwnTx(aprsmsg.msg_id);
 
                 if(bFitsLora)
-                    gwUdpRxEnqueue(convBuffer, (uint16_t)size, aprsmsg.payload_type, srcPathAsRx, aprsmsg.msg_id); // 0xFF no retransmission for UDP relay messages (GWRX-01: text may become RING_KIND_RELAY)
+                    gwUdpRxEnqueue(udpFrameBuf, (uint16_t)size, aprsmsg.payload_type, srcPathAsRx, aprsmsg.msg_id); // 0xFF no retransmission for UDP relay messages (GWRX-01: text may become RING_KIND_RELAY)
                 else if(bDisplayLog)
                     Serial.println("[GW] frame too long for LoRa, not queued");
 
@@ -661,38 +654,45 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
                 // (position, HEY, {SET}/{CET}) goes to the phone; a text frame not for this node does not.
                 if(isPhoneReady == 1 && bBLELoopOut && gwUdpPhoneWants(msg_type_b, aprsmsg.msg_payload, bForNode))
                 {
-                    addBLEOutBuffer(convBuffer, size);
+                    if(bDEBUG)
+                      printfdeb("RX-UDP addBLEOutBuffer\n");
+
+                    addBLEOutBuffer(udpFrameBuf, size);
                 }
+              }
+              else
+              if(!bSrcUnconfigured && msg_type_b == MSG_TYPE_TEXT &&
+                 strcmp(destination_call, meshcom_settings.node_call) == 0)
+              {
+                // TXP-02: own-call DM is handled locally (bUDPtoLoraSend=false above) but its id must
+                // still enter the dedup ring, or the LoRa copy is "new" and uploaded to the server again
+                addLoraRxBuffer(aprsmsg.msg_id, true);
+                stat_newid.fetch_add(1);
               }
             }
           }
           } // DR-06: end if(msg_type_b_lora > 0)
         }
 
-        // zero out the inc buffer
-        memset(inc_udp_buffer, 0, UDP_TX_BUF_SIZE);
-
-        udp_is_busy = false;   //setting the busy flag
-
-        return 0;   // handled
       }
       // TM-39: server-pushed CONF (callsign/longname/shortname, and
-      // lat/lon/alt which we parse but do not yet apply). Mirrors the
-      // nRF52 handler's wire format (src/nrf52/nrf_eth.cpp:660-768) via the
-      // shared parser in src/conf_frame.cpp -- this indicator used to fall
-      // into the OTHER bucket below on ESP32/RAK-WiFi.
-      else if (memcmp(indicator_b, conf, UDP_MSG_INDICATOR_LEN) == 0)
+      // lat/lon/alt which we parse but do not yet apply), via the
+      // shared parser in src/conf_frame.cpp.
+      else if (frame.cls == UDPF_CONF)
       {
+        // C12: the time-stamped form of the two former copies, bDisplayInfo on both
         if(bDisplayInfo)
-          printlndeb("[CONF]...received from server");
+        {
+          printdeb(getTimeString());
+          printfdeb(" [CONF] received from server\n");
+        }
 
         // TM-39: raw & unconditional, so rx-by-type sums match total RX
         Serial.printf("[GW];rx;type;CONF;len;%d;ms;%lu\n", packetSize, (unsigned long)millis());
 
-        last_upd_timer = millis();
+        udpPlatformNoteServerRx(millis(), true);
         gwLinkNoteRx(millis());
         hb_warn_logged = false;
-        had_initial_udp_conn = true;
 
         // Guard: apply only when this datagram actually came from the
         // gateway server this node resolved and sends GATE traffic to
@@ -706,12 +706,14 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
         // bGATEWAY-off branch calls ntpHarvestUDP() instead, which never
         // reaches the frame handler), so the guard below is a second,
         // independent check on top of that.
-        if((uint32_t)node_hostip == 0 || src_ip != node_hostip)
+        const IPAddress serverAddr = udpPlatformServerAddr();
+        if((uint32_t)serverAddr == 0 || !(src_ip == serverAddr))   // nRF52 IPAddress has no operator!=
         {
-          printfdeb("[CONF] ignored: source %s does not match gateway server %s\n",
-                     src_ip.toString().c_str(), node_hostip.toString().c_str());
+          printfdeb("[CONF] ignored: source %d.%d.%d.%d does not match gateway server %d.%d.%d.%d\n",
+                     src_ip[0], src_ip[1], src_ip[2], src_ip[3],
+                     serverAddr[0], serverAddr[1], serverAddr[2], serverAddr[3]);
         }
-        else if(packetSize < UDP_MSG_INDICATOR_LEN || packetSize > UDP_CONF_BUFF_SIZE)
+        else if(!frame.conf_size_ok)
         {
           printfdeb("[CONF] ignored: size %d out of bounds\n", packetSize);
         }
@@ -756,22 +758,23 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
 
               save_settings();
 
-              // same auto-reboot (and T-Deck exception) as a changed --setcall
+              // same auto-reboot (and T-Deck exception, in the hook) as a changed --setcall
               // (commandAction(), src/command_functions.cpp)
-              #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
-              rebootAuto = millis() + 15 * 1000; // 15 Sekunden
-              #endif
+              udpPlatformScheduleConfReboot(15 * 1000); // 15 Sekunden
             }
           }
         }
       }
       // Heartbeat from Server
-      else if (memcmp(indicator_b, beat, UDP_MSG_INDICATOR_LEN) == 0)
+      else if (frame.cls == UDPF_BEAT)
       {
 
         // we got an heartbeat from server which we use to check connection (saving time we got it)
         if(bDisplayInfo)
-          printlndeb("[BEAT]...Heartbeat from server received");
+        {
+          printdeb(getTimeString());
+          printfdeb(" [BEAT] Heartbeat from server\n");
+        }
 
         // TM-39: raw & unconditional
         Serial.printf("[GW];rx;type;BEAT;len;%d;ms;%lu\n", packetSize, (unsigned long)millis());
@@ -781,13 +784,15 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
          * 15:16:08  <UDP_ETH> UDP Packet received with length: 22
           42 45 41 54 00 09 4F 45 31 4B 46 52 2D 47 57 01 05 4B 46 52 36 35
         */
-        last_upd_timer = millis();
+        udpPlatformNoteServerRx(millis(), false);
         gwLinkNoteRx(millis());
         hb_warn_logged = false;
       }
       else
       {
-        DEBUG_MSG("ERROR", "Received udp message without indicator");
+        // C13
+        if(bDEBUG)
+          printfdeb("[ERROR] Received udp message without indicator\n");
         // TM-39: raw & unconditional
         Serial.printf("[GW];rx;type;OTHER;len;%d;ms;%lu\n", packetSize, (unsigned long)millis());
         // UDP-03 (#1231): no server frame -- leave the HB watchdog and its warn latch alone
@@ -801,10 +806,10 @@ int handleUdpFrame_esp32(unsigned char inc_udp_buffer[UDP_TX_BUF_SIZE], int pack
       // the UDP socket on a returned 1 -- see the function-header comment.
       // Do NOT drop this return value's meaning: a caller that ignores it
       // is a gateway that stops resetting its UDP socket on this path.
-      udp_is_busy = false;   //setting the busy flag
       return 1;   // too many zeros
     }
 
-    udp_is_busy = false;   //setting the busy flag
     return 0;   // handled
 }
+
+#endif

@@ -11,6 +11,7 @@
 
 #include "lv_obj_functions.h"
 #include "posinfo_next.h"   // POSINFO-NEXT-01: clamped NEXT countdown
+#include "clock_valid.h"   // LIVE-HAZ-01: build-year clock validity
 #include "batt_label.h"   // TDECK-VOLT-01: shared battery label formatter
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 #include <configuration.h>
@@ -34,6 +35,7 @@
 #include "tdeck_sdmap.h"
 #include "tdeck_theme.h"   // TD-THEME-01
 #include "tdeck_gps_sky.h"   // GPS-SKY
+#include "tdeck_gps_sky_layout.h"   // GPS-SKY: Position tab geometry
 LV_IMG_DECLARE(mc_lock_img);
 LV_IMG_DECLARE(mc_logo_img);
 #include "tdeck_text_cover.h"
@@ -66,6 +68,7 @@ extern TFT_eSPI tft;
 #if defined(ENABLE_AUDIO)
 #include <esp32/esp32_audio.h>
 #endif
+#include <esp32/esp32_main.h>   // TD-30: esp32SetBleEnabled / esp32SetWifiEnabled
 
 int         iKeyBoardType=1;
 
@@ -239,6 +242,19 @@ uint32_t instrument_persisted_msg_count(void)
     return (uint32_t)persisted_msgs.size();
 }
 
+uint32_t instrument_tab_count(void)
+{
+    return (uint32_t)msg_tab_entries.size();
+}
+
+uint32_t instrument_tab_msg_total(void)
+{
+    uint32_t n = 0;
+    for (size_t i = 0; i < msg_tab_entries.size(); i++)
+        n += (uint32_t)msg_tab_entries[i].bubbles.size();
+    return n;
+}
+
 uint32_t instrument_active_tab_bubble_count(void)
 {
     if (msg_active_tab_index < 0 || (size_t)msg_active_tab_index >= msg_tab_entries.size())
@@ -273,6 +289,10 @@ static bool compute_locator_from_settings(char *buffer, size_t len);
 static bool compute_maidenhead_locator(double lat, double lon, char *buffer, size_t len);
 static int clamp_int(int value, int min_val, int max_val);
 static void apply_tab_bar_styles(void);
+
+// TD-NAV-01: index of the GPS tab (t6 in setDisplayLayout()). Its tab-bar button is hidden;
+// the page is reached through the header satellite icon (header_sat_icon_event_cb).
+#define TDECK_TAB_GPS 4
 static const char DEFAULT_LOCATOR_TEXT[] = "JJ00AAAA";
 static void init_msg_tab_bar(lv_obj_t *parent);
 static void msg_tab_button_event_cb(lv_event_t * e);
@@ -726,6 +746,67 @@ static void msg_input_budget_cb(lv_event_t *e)
     msg_budget_busy = false;
 }
 
+// TD-28: a one-line textarea whose content (line + padding + border) is taller
+// than the widget scrolls vertically with the cursor. Centre the line with
+// symmetric padding that fits, drop the scrollbar and forbid vertical scroll.
+// Call after the style is attached (the font is resolved from the style chain).
+static void tdeck_ta_oneline_fit(lv_obj_t *ta)
+{
+    if(ta == NULL)
+        return;
+
+    lv_obj_update_layout(ta);   // sizes are applied lazily in LVGL 8; get the real height
+    const lv_font_t *font = lv_obj_get_style_text_font(ta, LV_PART_MAIN);
+    lv_coord_t bw = lv_obj_get_style_border_width(ta, LV_PART_MAIN);
+    lv_coord_t room = lv_obj_get_height(ta) - 2 * bw - lv_font_get_line_height(font);
+    lv_coord_t pad = room > 0 ? room / 2 : 0;
+
+    lv_obj_set_style_pad_top(ta, pad, LV_PART_MAIN);
+    lv_obj_set_style_pad_bottom(ta, pad, LV_PART_MAIN);
+    lv_obj_set_scrollbar_mode(ta, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_scroll_dir(ta, LV_DIR_HOR);
+}
+
+// TD-27: table cell with TEXT_CROP, so a long text is clipped instead of
+// wrapping into a second row (single-row tables only).
+static void tdeck_tbl_set(lv_obj_t *table, uint16_t row, uint16_t col, const char *txt)
+{
+    // ctrl first: lv_table_add_cell_ctrl() does not recompute the row height,
+    // lv_table_set_cell_value() does and keeps the ctrl byte (LVGL 8.3).
+    lv_table_add_cell_ctrl(table, row, col, LV_TABLE_CELL_CTRL_TEXT_CROP);
+    lv_table_set_cell_value(table, row, col, txt);
+}
+
+// TD-30: a tap on a header icon toggles the radio live and persists the choice
+void tdeck_wifi_set(bool wifi_want);   // event_functions.cpp (TD-32)
+
+static void header_wifi_icon_event_cb(lv_event_t *e)
+{
+    if(lv_event_get_code(e) != LV_EVENT_CLICKED)
+        return;
+    if(bWIFIAP)
+        return;   // TD-30: AP mode owns the radio; WIFI_OFF would kill the AP and leave bWIFIAP stale
+    tdeck_wifi_set(!meshcom_settings.node_wifion);   // TD-32: same sequence as the setup checkbox
+}
+
+static void header_sat_icon_event_cb(lv_event_t *e)
+{
+    if(lv_event_get_code(e) != LV_EVENT_CLICKED)
+        return;
+    if(tv != NULL)
+        lv_tabview_set_act(tv, TDECK_TAB_GPS, LV_ANIM_OFF);   // TD-NAV-01: VALUE_CHANGED/refresh runs via tabview_event_cb
+}
+
+static void header_bt_icon_event_cb(lv_event_t *e)
+{
+    if(lv_event_get_code(e) != LV_EVENT_CLICKED)
+        return;
+    meshcom_settings.node_bleon = !meshcom_settings.node_bleon;
+    save_settings();
+    esp32SetBleEnabled(meshcom_settings.node_bleon);
+    tdeck_update_header_bt();
+}
+
 void setDisplayLayout(lv_obj_t *parent)
 {
     static lv_style_t lable_style;
@@ -831,6 +912,9 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_label_set_text(header_sat_icon, LV_SYMBOL_GPS); // Symbol stammt von WpZoom (CC BY-SA 3.0, siehe README)
     lv_obj_set_style_text_font(header_sat_icon, &mc_font_latin_18, LV_PART_MAIN);
     lv_obj_align_to(header_sat_icon, header_sat_label, LV_ALIGN_OUT_LEFT_MID, -6, 0);
+    lv_obj_add_flag(header_sat_icon, LV_OBJ_FLAG_CLICKABLE);   // TD-NAV-01
+    lv_obj_set_ext_click_area(header_sat_icon, 8);
+    lv_obj_add_event_cb(header_sat_icon, header_sat_icon_event_cb, LV_EVENT_CLICKED, NULL);
     
     /* wifi + bluetooth icons (left of battery) */
     header_wifi_icon = lv_label_create(tab_menu_header);
@@ -838,12 +922,18 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_set_style_text_font(header_wifi_icon, &mc_font_latin_18, LV_PART_MAIN);
     // Slightly increase left offset so wifi icon sits closer to battery icon
     lv_obj_align_to(header_wifi_icon, header_sat_icon, LV_ALIGN_OUT_LEFT_MID, -9, 0);
+    lv_obj_add_flag(header_wifi_icon, LV_OBJ_FLAG_CLICKABLE);   // TD-30
+    lv_obj_set_ext_click_area(header_wifi_icon, 8);
+    lv_obj_add_event_cb(header_wifi_icon, header_wifi_icon_event_cb, LV_EVENT_CLICKED, NULL);
 
     header_bt_icon = lv_label_create(tab_menu_header);
     lv_label_set_text(header_bt_icon, LV_SYMBOL_BLUETOOTH);
     lv_obj_set_style_text_font(header_bt_icon, &mc_font_latin_18, LV_PART_MAIN);
     // Match spacing with wifi icon (leave a comfortable gap)
     lv_obj_align_to(header_bt_icon, header_wifi_icon, LV_ALIGN_OUT_LEFT_MID, -7, 0);
+    lv_obj_add_flag(header_bt_icon, LV_OBJ_FLAG_CLICKABLE);   // TD-30
+    lv_obj_set_ext_click_area(header_bt_icon, 8);
+    lv_obj_add_event_cb(header_bt_icon, header_bt_icon_event_cb, LV_EVENT_CLICKED, NULL);
 
     /*header_locator_label = lv_label_create(tab_menu_header);
     lv_label_set_text(header_locator_label, "JJ00AAAA");
@@ -889,6 +979,19 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_set_scroll_dir(t1, LV_DIR_VER);
 
     lv_obj_add_event_cb(tv, tabview_event_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    {
+        // TD-NAV-01: hide the GPS tab button (the page and all indices stay). A hidden LVGL 8
+        // button still reserves its width unit, so give the others the maximum (15) and the
+        // hidden one the minimum (1): the visible 7 share ~99% of the bar. Swipe cannot land on
+        // the page: tab_content has LV_DIR_NONE scroll (set above).
+        lv_obj_t *tab_btns = lv_tabview_get_tab_btns(tv);
+        if(tab_btns != NULL)
+        {
+            for(uint16_t b = 0; b < 8; b++)
+                lv_btnmatrix_set_btn_width(tab_btns, b, (b == TDECK_TAB_GPS) ? 1 : 15);
+            lv_btnmatrix_set_btn_ctrl(tab_btns, TDECK_TAB_GPS, LV_BTNMATRIX_CTRL_HIDDEN);
+        }
+    }
     tdeck_hide_tab_menu();
     apply_tab_bar_styles();
 
@@ -899,7 +1002,7 @@ void setDisplayLayout(lv_obj_t *parent)
 
     static lv_style_t tr_style;
     lv_style_init(&tr_style);
-    lv_style_set_text_font(&tr_style, &mc_font_latin_12);   // same font as the table pages
+    lv_style_set_text_font(&tr_style, &mc_font_latin_12); // TD-29: same font as the table pages
     lv_style_set_bg_opa(&tr_style, LV_OPA_100);
     lv_style_set_line_width(&tr_style, 4);
 
@@ -1081,8 +1184,8 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_textarea_set_text_selection(setup_name, false);
     lv_obj_align_to(setup_name, setup_name_label, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
     lv_obj_set_size(setup_name, 160, 35);
-    lv_obj_set_style_pad_all(setup_callsign, 2, LV_PART_MAIN);
-    lv_obj_set_style_pad_top(setup_callsign, 8, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(setup_name, 2, LV_PART_MAIN);
+    lv_obj_set_style_pad_top(setup_name, 8, LV_PART_MAIN);
     lv_obj_set_scrollbar_mode(setup_name, LV_SCROLLBAR_MODE_OFF);
     lv_textarea_set_text(setup_name, "");
     lv_textarea_set_max_length(setup_name, 20);
@@ -1105,8 +1208,8 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_textarea_set_text_selection(setup_comment, false);
     lv_obj_align(setup_comment, LV_ALIGN_LEFT_MID, 75, 0);
     lv_obj_set_size(setup_comment, 210, 35);
-    lv_obj_set_style_pad_all(setup_callsign, 2, LV_PART_MAIN);
-    lv_obj_set_style_pad_top(setup_callsign, 8, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(setup_comment, 2, LV_PART_MAIN);
+    lv_obj_set_style_pad_top(setup_comment, 8, LV_PART_MAIN);
     lv_obj_set_scrollbar_mode(setup_comment, LV_SCROLLBAR_MODE_OFF);
     lv_textarea_set_text(setup_comment, "");
     lv_textarea_set_max_length(setup_comment, 40);
@@ -1618,6 +1721,16 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_add_style(setup_mtone, &ta_style, LV_PART_MAIN);
     lv_obj_add_style(setup_mtone, &ta_input_cursor, LV_PART_CURSOR | LV_STATE_FOCUSED);
 
+    // TD-28: every one-line setup field: padding fitted to the height, no vertical scroll
+    {
+        lv_obj_t *oneline[] = {setup_callsign, setup_name, setup_comment, setup_lat, setup_lat_c,
+                               setup_alt, setup_lon, setup_lon_c, setup_wifissid, setup_wifipassword,
+                               setup_grc0, setup_grc1, setup_grc2, setup_grc3, setup_grc4, setup_grc5,
+                               setup_utc, setup_txpower, setup_stone, setup_mtone};
+        for(lv_obj_t *o : oneline)
+            tdeck_ta_oneline_fit(o);
+    }
+
     // Line Persist
     lv_obj_t * setup_line_persist = SET_new_line(t1, setup_line_messagetone, 5);
 
@@ -1771,7 +1884,7 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_table_set_row_cnt(position_ta, 1);
     lv_table_set_col_cnt(position_ta, 3);
 
-    lv_table_set_col_width(position_ta, 0, 84); // call
+    lv_table_set_col_width(position_ta, 0, 84); // call, TD-27: 80 px text >= 73 px, cells cropped
     lv_table_set_col_width(position_ta, 1, 40); // time
     lv_table_set_col_width(position_ta, 2, 174); // postxt
 
@@ -1826,28 +1939,30 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_textarea_set_cursor_click_pos(track_ta, false);
     lv_textarea_set_text_selection(track_ta, false);
     lv_textarea_set_cursor_pos(track_ta, 0);
-    // Page without padding/scroll (166 px high); 9 lines x 17 px = 153 px
+    // TD-29: page without padding/scroll (166 px high); 9 lines x 17 px = 153 px
     // + 2x2 pad + 2x2 border = 161 px; SEND POS sits right of the text, not below
     lv_obj_set_style_pad_all(t6, 0, LV_PART_MAIN);
     lv_obj_set_scroll_dir(t6, LV_DIR_NONE);
     lv_obj_set_scrollbar_mode(t6, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_set_size(track_ta, 196, 163);
-    lv_obj_set_pos(track_ta, 2, 1);
+    lv_obj_set_size(track_ta, skylayout::kCard.w, skylayout::kCard.h);   // same frame as the sky card
+    lv_obj_set_pos(track_ta, skylayout::kCard.x, skylayout::kCard.y);
     lv_textarea_set_text(track_ta, "");
     lv_textarea_set_max_length(track_ta, 1000);
     lv_obj_add_style(track_ta, &tr_style, LV_PART_MAIN);
+    lv_obj_set_style_radius(track_ta, 0, LV_PART_MAIN);   // square like the sky card, so the tab nose lines up
     lv_obj_set_style_pad_hor(track_ta, 4, LV_PART_MAIN);
     lv_obj_set_style_pad_ver(track_ta, 2, LV_PART_MAIN);
     lv_obj_set_scrollbar_mode(track_ta, LV_SCROLLBAR_MODE_OFF);
     lv_obj_set_scroll_dir(track_ta, LV_DIR_NONE);
 
     lv_obj_t * btsendpos = lv_btn_create(t6);
-    lv_obj_set_pos(btsendpos, 208, 4);
-    lv_obj_set_size(btsendpos, 100, 20);
+    lv_obj_set_pos(btsendpos, skylayout::kSendPos.x, skylayout::kSendPos.y);
+    lv_obj_set_size(btsendpos, skylayout::kSendPos.w, skylayout::kSendPos.h);
     lv_obj_add_event_cb(btsendpos, btn_event_handler_sendpos, LV_EVENT_ALL, NULL);
 
     lv_obj_t * btnlabelsendpos = lv_label_create(btsendpos);
-    lv_label_set_text(btnlabelsendpos, "SEND POS");
+    lv_label_set_text(btnlabelsendpos, "SEND\nPOS");   // two lines: the 64 px side column cuts "SEND POS"
+    lv_obj_set_style_text_align(btnlabelsendpos, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_center(btnlabelsendpos);
 
     tdeckGpsSkyCreate(t6, track_ta);   // GPS-SKY: sky plot over the text view + SKY/TEXT toggle
@@ -1866,21 +1981,21 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_table_set_row_cnt(mh_ta, 1);
     lv_table_set_col_cnt(mh_ta, 7);
 
-    lv_table_set_col_width(mh_ta, 0, 76);
+    lv_table_set_col_width(mh_ta, 0, 84); // TD-27: 80 px text >= 73 px DL4MFH-55
     lv_table_set_col_width(mh_ta, 1, 40);
     lv_table_set_col_width(mh_ta, 2, 35);
-    lv_table_set_col_width(mh_ta, 3, 62);
+    lv_table_set_col_width(mh_ta, 3, 54); // HW, clipped (TD-27)
     lv_table_set_col_width(mh_ta, 4, 30);
     lv_table_set_col_width(mh_ta, 5, 30);
     lv_table_set_col_width(mh_ta, 6, 25);
 
-    lv_table_set_cell_value(mh_ta, 0, 0, "Call");
-    lv_table_set_cell_value(mh_ta, 0, 1, "Time");
-    lv_table_set_cell_value(mh_ta, 0, 2, "Typ");
-    lv_table_set_cell_value(mh_ta, 0, 3, "HW");
-    lv_table_set_cell_value(mh_ta, 0, 4, "SSI");
-    lv_table_set_cell_value(mh_ta, 0, 5, "SNR");
-    lv_table_set_cell_value(mh_ta, 0, 6, "NC");
+    tdeck_tbl_set(mh_ta, 0, 0, "Call");
+    tdeck_tbl_set(mh_ta, 0, 1, "Time");
+    tdeck_tbl_set(mh_ta, 0, 2, "Typ");
+    tdeck_tbl_set(mh_ta, 0, 3, "HW");
+    tdeck_tbl_set(mh_ta, 0, 4, "SSI");
+    tdeck_tbl_set(mh_ta, 0, 5, "SNR");
+    tdeck_tbl_set(mh_ta, 0, 6, "NC");
 
     // lv_obj_set_height(mh_ta, LV_VER_RES * 0.6);
 
@@ -1900,13 +2015,13 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_table_set_row_cnt(path_ta, 1);
     lv_table_set_col_cnt(path_ta, 3);
 
-    lv_table_set_col_width(path_ta, 0, 76);
+    lv_table_set_col_width(path_ta, 0, 84); // TD-27
     lv_table_set_col_width(path_ta, 1, 40);
-    lv_table_set_col_width(path_ta, 2, 182);
+    lv_table_set_col_width(path_ta, 2, 174);
 
-    lv_table_set_cell_value(path_ta, 0, 0, "Call");
-    lv_table_set_cell_value(path_ta, 0, 1, "Time");
-    lv_table_set_cell_value(path_ta, 0, 2, "Path");
+    tdeck_tbl_set(path_ta, 0, 0, "Call");
+    tdeck_tbl_set(path_ta, 0, 1, "Time");
+    tdeck_tbl_set(path_ta, 0, 2, "Path");
 
     // lv_obj_set_height(path_ta, LV_VER_RES * 0.6);
 
@@ -1952,8 +2067,8 @@ void setDisplayLayout(lv_obj_t *parent)
     dm_callsign = lv_textarea_create(msg_controls);
     lv_textarea_set_one_line(dm_callsign, true);
     lv_textarea_set_text_selection(dm_callsign, false);
-    lv_obj_set_pos(dm_callsign, 6, 5);
-    lv_obj_set_size(dm_callsign, 165, 30);
+    lv_obj_set_pos(dm_callsign, 6, 4);
+    lv_obj_set_size(dm_callsign, 165, 32); // TD-28: 22 line + 2x3 pad + 2x2 border = 32
     lv_textarea_set_text(dm_callsign, "");
     lv_textarea_set_max_length(dm_callsign, 9);
     lv_obj_add_style(dm_callsign, &ta_style, LV_PART_MAIN);
@@ -1961,6 +2076,7 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_textarea_set_accepted_chars(dm_callsign, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-");
     lv_textarea_set_placeholder_text(dm_callsign, "To Call or Group");
     lv_obj_clear_flag(dm_callsign, LV_OBJ_FLAG_SCROLLABLE);
+    tdeck_ta_oneline_fit(dm_callsign);
     lv_obj_add_event_cb(dm_callsign, msg_input_budget_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
     lv_obj_t * btn = lv_btn_create(msg_controls);
@@ -2540,7 +2656,8 @@ static void update_header_sat_indicator(void)
         label_set_if_changed(header_sat_label, "0");
         text_color_set_if_changed(header_sat_icon, lv_color_hex(tdeck_theme_pal().hdr_off));
         lv_obj_add_flag(header_sat_label, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(header_sat_icon, LV_OBJ_FLAG_HIDDEN);
+        // TD-NAV-01: the icon stays (grey): it is the only way to the GPS page and SEND POS
+        lv_obj_clear_flag(header_sat_icon, LV_OBJ_FLAG_HIDDEN);
         return;
     }
 
@@ -2612,63 +2729,44 @@ static void update_header_batt_indicator(float batt, int proz)
     text_color_set_if_changed(header_batt_icon, icon_color);
 }
 
-/* WiFi / Bluetooth status in header
- * - WiFi: green when connected (STA or AP), red when configured but not connected,
- *   white + cross when WiFi is disabled/unused.
- * - Bluetooth: green when a device is connected, red when advertising but no connection,
- *   white + cross when BLE is disabled.
+/* WiFi / Bluetooth status in header, one rule in the theme colours (TD-33):
+ *   hdr_on  (white)  link up: WLAN connected or AP active / phone connected over BLE
+ *   hdr_err (yellow) switched on, no link yet: WLAN not connected / BLE advertising
+ *   hdr_off (grey)   switched off (node_wifion / node_bleon), struck through (not colour alone, BITV)
+ * The icons stay visible and tappable (TD-30). Both are refreshed from tdeck_update_header_standby();
+ * the *_if_changed() helpers touch LVGL only when something really changes.
  */
 extern volatile bool deviceConnected; // from esp32_main.cpp (volatile since BLC-01)
 
-static void hidden_set_if_changed(lv_obj_t *obj, bool hidden)
+static void decor_set_if_changed(lv_obj_t *obj, lv_text_decor_t decor)
 {
-    if(obj == NULL || lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN) == hidden)
+    if(obj == NULL || lv_obj_get_style_text_decor(obj, LV_PART_MAIN) == decor)
         return;
-    if(hidden)
-        lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
-    else
-        lv_obj_clear_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_text_decor(obj, decor, LV_PART_MAIN);
 }
 
-// Header icons for WLAN and BLE, one rule in the theme colours:
-//   hdr_on  (white)  link up: WLAN connected or AP active / phone connected over BLE
-//   hdr_err (yellow) switched on, no link yet: WLAN configured but not connected / BLE advertising
-//   hdr_off (grey)   switched off; the icon stays visible
+static void header_link_icon_apply(lv_obj_t *icon, const char *symbol, bool on, bool link)
+{
+    if(icon == NULL)
+        return;
+    const TdeckPalette &p = tdeck_theme_pal();
+    text_color_set_if_changed(icon, lv_color_hex(tdeck_link_icon_colour(p, on, link)));
+    label_set_if_changed(icon, symbol);
+    decor_set_if_changed(icon, on ? LV_TEXT_DECOR_NONE : LV_TEXT_DECOR_STRIKETHROUGH);
+    if(lv_obj_has_flag(icon, LV_OBJ_FLAG_HIDDEN))
+        lv_obj_clear_flag(icon, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void update_header_wifi_indicator(void)
 {
-    if(header_wifi_icon == NULL)
-        return;
-
-    label_set_if_changed(header_wifi_icon, LV_SYMBOL_WIFI);
-    hidden_set_if_changed(header_wifi_icon, false);
-
-    const TdeckPalette &p = tdeck_theme_pal();
-    const bool is_connected = (WiFi.status() == WL_CONNECTED);
-    const bool is_ap_active = (WiFi.getMode() == WIFI_MODE_AP) || (WiFi.getMode() == WIFI_MODE_APSTA);
-    const bool configured = bWIFIAP || bWEBSERVER || (strlen(meshcom_settings.node_ssid) > 1);
-
-    uint32_t c = p.hdr_off;
-    if(meshcom_settings.node_wifion && (is_connected || is_ap_active))
-        c = p.hdr_on;
-    else if(meshcom_settings.node_wifion && configured)
-        c = p.hdr_err;
-    text_color_set_if_changed(header_wifi_icon, lv_color_hex(c));
+    const bool link = (WiFi.status() == WL_CONNECTED) ||
+                      (WiFi.getMode() == WIFI_MODE_AP) || (WiFi.getMode() == WIFI_MODE_APSTA);
+    header_link_icon_apply(header_wifi_icon, LV_SYMBOL_WIFI, meshcom_settings.node_wifion, link);
 }
 
 static void update_header_bt_indicator(void)
 {
-    if(header_bt_icon == NULL)
-        return;
-
-    // Rule above update_header_wifi_indicator(). BLE advertises once its name is set.
-    const TdeckPalette &p = tdeck_theme_pal();
-    uint32_t c = p.hdr_off;
-    if(deviceConnected)
-        c = p.hdr_on;
-    else if(strlen(cBLEName) > 1)
-        c = p.hdr_err;
-    text_color_set_if_changed(header_bt_icon, lv_color_hex(c));
-    label_set_if_changed(header_bt_icon, LV_SYMBOL_BLUETOOTH);
+    header_link_icon_apply(header_bt_icon, LV_SYMBOL_BLUETOOTH, meshcom_settings.node_bleon, deviceConnected);
 }
 
 /* Public wrappers so other modules can trigger a header refresh */
@@ -2746,8 +2844,7 @@ void tdeck_update_header_standby(void)
         header_lock_apply(kbl != 0);
     }
 
-    // WLAN and BLE icons follow the live state; the *_if_changed() helpers touch LVGL only
-    // when something really changes (the BLE name is set only after the header was built).
+    // WLAN and BLE icons follow the live link state (connect, disconnect, AP), not only switch taps.
     update_header_wifi_indicator();
     update_header_bt_indicator();
 }
@@ -4365,7 +4462,7 @@ void savePosPersistence()
         }
 
         // check to save to SD only every 30 sec
-        if(lastsavePOSPersistence + 30000 > millis())
+        if((uint32_t)(millis() - lastsavePOSPersistence) < 30000)
             return;
 
         lastsavePOSPersistence = millis();
@@ -4480,7 +4577,7 @@ void loadPosPersistence()
 
             posrow++;
 
-            lv_table_set_cell_value(position_ta, posrow, 0, s_pos.c_str());
+            tdeck_tbl_set(position_ta, posrow, 0, s_pos.c_str());
 
             if(file.read(pos, 6) != 6)
                 break;
@@ -4489,7 +4586,7 @@ void loadPosPersistence()
             snprintf(u_pos, sizeof(u_pos), "%s", pos);
             s_pos = u_pos;
             s_pos.trim();
-            lv_table_set_cell_value(position_ta, posrow, 1, s_pos.c_str());
+            tdeck_tbl_set(position_ta, posrow, 1, s_pos.c_str());
 
             if(file.read(pos, 24) != 24)
                 break;
@@ -4498,7 +4595,7 @@ void loadPosPersistence()
             snprintf(u_pos, sizeof(u_pos), "%s", pos);
             s_pos = u_pos;
             s_pos.trim();
-            lv_table_set_cell_value(position_ta, posrow, 2, s_pos.c_str());
+            tdeck_tbl_set(position_ta, posrow, 2, s_pos.c_str());
 
             // TD-15: the map markers live in their own arrays, restore them too
             double r_lat = 0.0, r_lon = 0.0;
@@ -4559,9 +4656,9 @@ void tdeck_add_to_pos_view(String callsign, double u_dlat, char lat_c, double u_
 
             if(pos_push != pos_next_push)
             {
-                lv_table_set_cell_value(position_ta, pos_next_push, 0, lv_table_get_cell_value(position_ta, pos_push, 0));
-                lv_table_set_cell_value(position_ta, pos_next_push, 1, lv_table_get_cell_value(position_ta, pos_push, 1));
-                lv_table_set_cell_value(position_ta, pos_next_push, 2, lv_table_get_cell_value(position_ta, pos_push, 2));
+                tdeck_tbl_set(position_ta, pos_next_push, 0, lv_table_get_cell_value(position_ta, pos_push, 0));
+                tdeck_tbl_set(position_ta, pos_next_push, 1, lv_table_get_cell_value(position_ta, pos_push, 1));
+                tdeck_tbl_set(position_ta, pos_next_push, 2, lv_table_get_cell_value(position_ta, pos_push, 2));
             }
 
             pos_next_push--;
@@ -4569,13 +4666,13 @@ void tdeck_add_to_pos_view(String callsign, double u_dlat, char lat_c, double u_
     }
 
     snprintf(buf, 10, "%s", callsign.c_str());
-    lv_table_set_cell_value(position_ta, 1, 0, buf);
+    tdeck_tbl_set(position_ta, 1, 0, buf);
 
     snprintf(buf, 6, "%02i:%02i", meshcom_settings.node_date_hour, meshcom_settings.node_date_minute);
-    lv_table_set_cell_value(position_ta, 1, 1, buf);
+    tdeck_tbl_set(position_ta, 1, 1, buf);
 
     snprintf(buf, 24, "%.2lf%c/%.2lf%c/%i", u_dlat, lat_c, u_dlon, lon_c, alt);
-    lv_table_set_cell_value(position_ta, 1, 2, buf);
+    tdeck_tbl_set(position_ta, 1, 2, buf);
 
     if(bnotfound && posrow < MAX_POSROW)
         posrow++;
@@ -4752,15 +4849,7 @@ static void msg_focus_and_alert(bool bWithAudio)
         }
     }
 
-    if(bWithAudio)
-    {
-        if (bDEBUG)
-            Serial.println("[TDECK]...msg_focus_and_alert: Playing audio...");
-
-        // Einreihen, nicht abspielen: die SD-Suche und der Ton laufen im
-        // Audio-Task, loopTask (LVGL) steht dafuer nicht mehr 1.1 s still.
-        audio_play_file_or_cw(meshcom_settings.node_audio_msg, 12, 'r');
-    }
+    // NOTIFY-01: the sound moved to beepOnText() (src/beep.cpp), the one trigger of sendDisplayText().
 }
 
 // Timer used to clear the temporary "POSITION SENT" text
@@ -4835,7 +4924,7 @@ void tdeck_add_system_message(const char *text)
  */
 void tdeck_refresh_track_view()
 {
-    if (lv_tabview_get_tab_act(tv) != 4) // GPS screen not active
+    if (lv_tabview_get_tab_act(tv) != TDECK_TAB_GPS) // GPS screen not active
         return;
 
     tdeckGpsSkyRefresh();   // GPS-SKY: no-op while the text view is shown
@@ -5170,7 +5259,8 @@ void tdeck_hide_tab_menu(void)
 static unsigned long parseTimestamp(String ts) {
     // Format: YYYY.MM.DD HH:MM:SS
     if (ts.length() != 19) return 0;
-    struct tm tm;
+    struct tm tm = {};
+    tm.tm_isdst = 0;
     tm.tm_year = ts.substring(0, 4).toInt() - 1900;
     tm.tm_mon = ts.substring(5, 7).toInt() - 1;
     tm.tm_mday = ts.substring(8, 10).toInt();
@@ -5205,7 +5295,7 @@ unsigned long getLatestMessageTimestamp()
 
 static bool tdeckClockValid()
 {
-    return meshcom_settings.node_date_year >= 2025;
+    return mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__));
 }
 
 // HH:MM Ortszeit aus einem Alter in Minuten, oder "<age>m" ohne gueltige Uhr.
@@ -5246,7 +5336,12 @@ static void tdeckAppendVia(const NbrMask &entry, char *out, size_t outlen)
             continue;
         int n = snprintf(out + used, outlen - used, used ? "/%s" : "%s", rv.call);
         if (n < 0 || (size_t)n >= outlen - used)
+        {
+            out[used] = '\0';                // no half call in the Path column
+            if (used + 3 < outlen)
+                snprintf(out + used, outlen - used, "/+");
             break;
+        }
         used += (size_t)n;
     }
 }
@@ -5266,13 +5361,13 @@ void tdeck_refresh_mh_view()
     char buf[24];
     uint16_t row = 0;
 
-    lv_table_set_cell_value(mh_ta, row, 0, (char*)"Call");
-    lv_table_set_cell_value(mh_ta, row, 1, (char*)"Time");
-    lv_table_set_cell_value(mh_ta, row, 2, (char*)"Typ");
-    lv_table_set_cell_value(mh_ta, row, 3, (char*)"HW");
-    lv_table_set_cell_value(mh_ta, row, 4, (char*)"SSI");
-    lv_table_set_cell_value(mh_ta, row, 5, (char*)"SNR");
-    lv_table_set_cell_value(mh_ta, row, 6, (char*)"NC");
+    tdeck_tbl_set(mh_ta, row, 0, (char*)"Call");
+    tdeck_tbl_set(mh_ta, row, 1, (char*)"Time");
+    tdeck_tbl_set(mh_ta, row, 2, (char*)"Typ");
+    tdeck_tbl_set(mh_ta, row, 3, (char*)"HW");
+    tdeck_tbl_set(mh_ta, row, 4, (char*)"SSI");
+    tdeck_tbl_set(mh_ta, row, 5, (char*)"SNR");
+    tdeck_tbl_set(mh_ta, row, 6, (char*)"NC");
     row++;
 
     for (int k = 0; k < n; k++)
@@ -5282,31 +5377,31 @@ void tdeck_refresh_mh_view()
             continue;
 
         snprintf(buf, sizeof(buf), "%s", v.call);
-        lv_table_set_cell_value(mh_ta, row, 0, buf);
+        tdeck_tbl_set(mh_ta, row, 0, buf);
 
         tdeckFormatTimeOrAge(v.age_min, buf, sizeof(buf));
-        lv_table_set_cell_value(mh_ta, row, 1, buf);
+        tdeck_tbl_set(mh_ta, row, 1, buf);
 
         snprintf(buf, sizeof(buf), "%s", nbrPayloadTypeName(v.plt));
-        lv_table_set_cell_value(mh_ta, row, 2, buf);
+        tdeck_tbl_set(mh_ta, row, 2, buf);
 
         snprintf(buf, sizeof(buf), "%s", nbrHardwareName(v.hw));
-        lv_table_set_cell_value(mh_ta, row, 3, buf);
+        tdeck_tbl_set(mh_ta, row, 3, buf);
 
         if (v.rssi == NBR_MH_RSSI_UNKNOWN)
             snprintf(buf, sizeof(buf), "   -");
         else
             snprintf(buf, sizeof(buf), "%4d", (int)v.rssi);
-        lv_table_set_cell_value(mh_ta, row, 4, buf);
+        tdeck_tbl_set(mh_ta, row, 4, buf);
 
         if (v.snr == NBR_SNR_UNKNOWN)
             snprintf(buf, sizeof(buf), "   -");
         else
             snprintf(buf, sizeof(buf), "%4d", (int)v.snr);
-        lv_table_set_cell_value(mh_ta, row, 5, buf);
+        tdeck_tbl_set(mh_ta, row, 5, buf);
 
         snprintf(buf, sizeof(buf), "%4u", (unsigned)v.ncnt);
-        lv_table_set_cell_value(mh_ta, row, 6, buf);
+        tdeck_tbl_set(mh_ta, row, 6, buf);
 
         row++;
     }
@@ -5325,13 +5420,13 @@ void tdeck_refresh_path_view()
 
     uint16_t now_min = uptimeMin16();
 
-    char buf[64];
-    char via[48];
+    char buf[200];   // TD-34: was 64/48, cut long via chains
+    char via[160];
     uint16_t row = 0;
 
-    lv_table_set_cell_value(path_ta, row, 0, (char*)"Call");
-    lv_table_set_cell_value(path_ta, row, 1, (char*)"Time");
-    lv_table_set_cell_value(path_ta, row, 2, (char*)"Path");
+    tdeck_tbl_set(path_ta, row, 0, (char*)"Call");
+    tdeck_tbl_set(path_ta, row, 1, (char*)"Time");
+    tdeck_tbl_set(path_ta, row, 2, (char*)"Path");
     row++;
 
     int count = nbrRouteCount(nbrMatrix, now_min);
@@ -5343,13 +5438,14 @@ void tdeck_refresh_path_view()
             continue;
 
         snprintf(buf, sizeof(buf), "%s", v.call);
-        lv_table_set_cell_value(path_ta, row, 0, buf);
+        tdeck_tbl_set(path_ta, row, 0, buf);
 
         tdeckFormatTimeOrAge(v.age_min, buf, sizeof(buf));
-        lv_table_set_cell_value(path_ta, row, 1, buf);
+        tdeck_tbl_set(path_ta, row, 1, buf);
 
         tdeckAppendVia(v.entry, via, sizeof(via));
         snprintf(buf, sizeof(buf), "%u%s/%s", (unsigned)v.hops, v.gw ? "G" : "", via);
+        // TD-34: path column wraps (no TEXT_CROP), the row grows; set_cell_value recomputes the height
         lv_table_set_cell_value(path_ta, row, 2, buf);
 
         row++;

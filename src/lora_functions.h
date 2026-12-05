@@ -41,7 +41,7 @@ bool updateRetransmissionStatus(void);
 // eigenen Meldung. Vergleicht msg_id ueber pnRetryCore() (Wiederholungsbits
 // 10-11 ausmaskiert), damit ein :ackNNN auch einen Slot stoppt, der schon auf
 // eine Retry-Variante umgeschrieben wurde. Auch vom Server-ACK-Pfad
-// (udp_frame_esp32.cpp, udp_frame_nrf52.cpp) aufgerufen. Slot oder -1.
+// (udp_frame.cpp) aufgerufen. Slot oder -1.
 int findAndStopRingSlot(uint32_t msgId);
 // As above, but skips an own RM1 command slot (binary/DM/server ACKs must not stop it).
 int findAndStopRingSlotNoRm1(uint32_t msgId);
@@ -56,6 +56,10 @@ unsigned long csma_compute_timeout_nofloor(int attempt);
 unsigned long csma_compute_timeout_prio(int attempt, uint8_t priority);
 void csma_reset(void);
 unsigned long lora_time_on_air_ms(int len);
+
+// RELAY-NOISE-HOLD-01: receiver noise estimate (published snapshot, lock-free). True when an
+// estimate exists; n (sample count) and age_s (since the newest sample) are filled either way.
+bool relayNoiseInfo(int16_t *est, uint8_t *n, uint32_t *age_s);
 
 // getMessagePriority/getNextTxSlot: siehe txring_functions.h (verschoben,
 // QA-Welle 2026-08-22, N-14).

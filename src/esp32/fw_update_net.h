@@ -33,7 +33,7 @@
 #include <stdio.h>
 
 // ---------------------------------------------------------------------------
-// Bench-LAN URL vetting. Accepts exactly
+// Bench-LAN URL vetting (pure, host-tested in test/test_command_setters). Accepts exactly
 // "http://A.B.C.D[:port]/path" with A.B.C.D in 10/8, 172.16/12 or 192.168/16. Everything
 // else (https, hostnames, userinfo, public / loopback / link-local addresses, a missing
 // path, control characters, spaces) is refused. Not guarded: it is plain C++.
@@ -200,6 +200,11 @@ void fwNetGetStatus(FwNetStatus &out);
 // every path. The web server and the WiFi scan stay out of the heap meanwhile (OTA-LOWHEAP-01 fix A).
 bool fwNetSessionActive(void);
 
+// RM-UPDCHAN: forget the last CHECK result (availTag, availNewer, installable, zlen, ilen,
+// lastCheckEpoch and the download cache) after a channel switch. Keeps the staged record,
+// stagedTag and the NVS "last" tag. Thread-safe (portMUX).
+void fwNetForgetAvail(void);
+
 // True while a phone holds the BLE link (connected or app ready): the same expression esp32BlePause()
 // declines on and the lowheap_phone token keys on, so /austatus "phone" and the job agree.
 bool fwNetPhoneHeld(void);
@@ -211,8 +216,9 @@ bool fwNetPhoneHeld(void);
 // the block the gate checks there. Either pointer may be null.
 void fwNetHeapNow(uint32_t *ifree, uint32_t *iblk);
 
-// INSTRUMENT_ENABLED builds only (bench hooks of `--update heapgate|forget|checknow`; declared
-// unconditionally, defined only with INSTRUMENT_ENABLED, no symbol and no string in a release image).
+// Bench hooks of `--update heapgate|forget|checknow`, declared unconditionally. fwNetSetHeapGateOverride exists only
+// with INSTRUMENT_ENABLED; fwNetForgetLast with INSTRUMENT_ENABLED or MC_AU_TEST (AU-30 bench builds,
+// tools/mc_build_defines.py). Neither is ever set in CI or release builds: no symbol and no string in a release image.
 //   fwNetSetHeapGateOverride  RAM only: sets the free-heap threshold of the pre-TLS gate (0 = default) to at
 //                             least `bytes` (classic: total free; PSRAM-TLS: internal free), so a
 //                             CHECK / DOWNLOAD is refused with lowheap. 0 = back to the build value.

@@ -58,8 +58,8 @@
 
 // OE3GJC: TODO check
 
-// No TDECK_POWERON, TDECK_TFT_* or TDECK_ES7210_* here. Those are T-Deck copies that are wrong on the Pro
-// (10 = A7682E RXD, 42 = keyboard LED, 48 = SD CS, e-paper instead of a TFT) and unused.
+// GPIO-09: no TDECK_POWERON, TDECK_TFT_* or TDECK_ES7210_* here. Those are T-Deck copies that are wrong on the Pro
+// (10 = A7682E RXD, 42 = keyboard LED, 48 = SD CS, e-paper instead of a TFT) and unused; src/pin_board.cpp refuses them.
 
 #define TDECK_SDCARD_CS     48
 
@@ -107,7 +107,7 @@
 #define MAX_POINTS 30                      // max count of points
 #define MAX_POSROW 40                       // max numbers of rows in POS view
 
-#define TDECK_KEYBOARD_INT  15   // keyboard IRQ (was 46 = LoRa EN, copied from T-Deck)
+#define TDECK_KEYBOARD_INT  15   // GPIO-06: keyboard IRQ (was 46 = LoRa EN, copied from T-Deck)
 #define TDECK_BL_PIN        42
 
 // EN

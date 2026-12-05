@@ -322,6 +322,7 @@ static bool touch_gt911_init(void)
             Serial.println("Failed to find GT911 - check your wiring!");
         //     delay(1000);
         // }
+        return false;   // LIVE-15: no success path without a touch controller
     }
     Serial.println("Init GT911 Sensor success!");
 

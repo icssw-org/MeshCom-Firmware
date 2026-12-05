@@ -5,7 +5,7 @@
 //   RM_ALLOWLIST         src/remote_cmd.cpp   every row, with its argument shape
 //   kToggles             src/rm_runtime.cpp   the TOGGLE rows (flag pointers stay there; checked at compile time)
 //   read / write tables  src/rm_exec_read.cpp, src/rm_exec_write.cpp   READ + RW / RW rows (checked at compile time)
-//   the Remote web page  a host harness parses this file and pins the page's command lists to it
+//   the Remote web page  tools/webgui_rm_test.js parses this file and pins the page's command lists to it
 //
 // FORMAT CONTRACT (the jsdom harness reads this file with a regex, keep it parseable):
 //   one entry per line, exactly  X(<name>, <KIND>, <SHAPE>)  with optional trailing backslash;
@@ -18,7 +18,8 @@
 //           (led takes on|off|flash)
 //   PARAM   its own argument, handled in execute() (txpower setout chgled)
 //   READ    answered by the read executor (radio sens txq mbox maxhop net, mh with an optional row/call)
-//   RW      read without args, write with args: name atxt pos; upd ("" read, "check" / "go <tag>" act)
+//   RW      read without args, write with args: name atxt pos; upd ("" read, "check" / "go <tag>" act,
+//           "chan prod|dev" sets the update channel, accepted only in builds with MC_AU_DEV_CHANNEL)
 //           blockcall: BLK-01 call blocklist, "" reads, "none" or a comma list writes the WHOLE list. Over RM the
 //           args are capped at RM_MAX_ARGS (39) chars, so a list set remotely holds about 3-4 calls
 //           pins: GPIO-01 pin assignments, "" reads, "<ow|an|wind> <n>" sets one through the console setter; btn -> err blocked

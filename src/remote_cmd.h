@@ -1,5 +1,5 @@
 // RM-02: protocol core of the authenticated remote management DM ("RM1").
-// Issue #1189.
+// docs/concept-open-issues-20261004.md section 6 (issue #1189).
 //
 // Arduino-free, no printf, no malloc: parse, canonical string, key, tag
 // verification, allowlist, counter / replay window, rate limit and lockout,

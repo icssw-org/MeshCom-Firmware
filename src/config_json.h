@@ -245,7 +245,7 @@ struct CfgField
  * 0..40000), node_gpsdebug (levels 0..3) and node_ptime (setter fallback
  * TELEMETRY_INTERVAL = 30*60) were narrower and are the cases it caught.
  *
- * Production lock: node_ptime, node_pingtime and
+ * Production lock (docs/production-locked-settings.md): node_ptime, node_pingtime and
  * node_pingmax keep their OLD wide ranges (0..1800, 0..86400, 0..100) on purpose: a
  * config file exported by an earlier build may hold a value the new setters refuse
  * (ptime 1800, pingmax 100), and refusing the whole import for that would lock the
@@ -368,6 +368,9 @@ struct CfgField
     X("node_audelay",  CFG_INT,  node_audelay,          0.0, 7.0,           CFG_NOESC)        \
     X("node_auday",    CFG_INT,  node_auday,            0.0, 7.0,           CFG_NOESC)        \
     X("node_autime",   CFG_INT,  node_autime,           0.0, 1439.0,        CFG_NOESC)        \
+    /* EXTUDP-STATUS-01 / RELAY-ORDER-01: both default true, an older file without the keys keeps the node's value. */ \
+    X("node_inatx",    CFG_BOOL, node_inatx,            CFG_NORANGE,        CFG_NOESC)        \
+    X("node_relaynoise", CFG_BOOL, node_relaynoise,     CFG_NORANGE,        CFG_NOESC)        \
     CFG_FIELD_LIST_PLATFORM(X)
 
 /* Platform-only persisted fields.

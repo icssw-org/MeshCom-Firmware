@@ -122,7 +122,7 @@ enum PingResult : uint8_t
     PING_QUEUED = 0,
     PING_SUPPRESSED_TRACK = 1,
     PING_RING_REFUSED = 2,
-    PING_INVALID_TARGET = 3   // Group/special/own/junk target, nothing was queued
+    PING_INVALID_TARGET = 3   // LRF 2.1: group/special/own/junk target, nothing was queued
 };
 
 PingResult sendPing(char msg_call[10]);
@@ -165,16 +165,16 @@ bool heyTrickleSuppress(int consistent);
 // F6: --gateway on/off -- reset the trickle to Imin and announce the new state
 // with a HEY at once (sendHeyShot(), 30 s floor).
 void heyGatewayChanged();
-// HN-Bericht (Nachbarschaftsmatrix Stufe 3, --nbrreport): periodischer, von
+// HN-Bericht (Nachbarschaftsmatrix Stufe 3): periodischer, von
 // sendHey() unabhaengiger Bericht "wen ich direkt hoere" an Ziel "HN",
-// max_hop 0. Der Aufrufer (esp32_main.cpp/nrf52_main.cpp) entscheidet Takt
-// und Modus (off/auto/on); diese Funktion sendet immer, wenn gerufen.
+// max_hop 0. Der Aufrufer (nbrReportTick()) entscheidet den Takt; diese
+// Funktion sendet immer, wenn gerufen.
 void sendNbrReport();
 // Eigener Takt fuer sendNbrReport(), UNABHAENGIG vom Trickle-Intervall und nie
 // unterdrueckt: erster Bericht NBR_REPORT_FIRST_S nach dem Start, danach alle
-// NBR_REPORT_INTERVAL_S + 0..NBR_REPORT_JITTER_S s Zufallsversatz. Wertet
-// --nbrreport (bNBRRPTOFF/bNBRRPTON) und im Modus auto zusaetzlich bMESH/
-// bGATEWAY aus. Von esp32loop()/nrf52loop() je einmal pro Durchlauf gerufen,
+// NBR_REPORT_INTERVAL_S + 0..NBR_REPORT_JITTER_S s Zufallsversatz. Fest auf
+// "auto" (BL-01, 2026-11-07): sendet nur, wenn weder bMESH noch bGATEWAY
+// gesetzt ist. Von esp32loop()/nrf52loop() je einmal pro Durchlauf gerufen,
 // gleiche Stelle wie der Trickle-HEY-Block.
 void nbrReportTick();
 void sendTelemetry(int ID);
@@ -208,7 +208,6 @@ void addRingPointer(volatile int &toWrite, volatile int &toRead, int iMAX, const
 void oledStat();
 void oledInvalidate();
 extern bool bOledLog;
-extern bool wpLiveNewest;   // DISP-PAGE-03: the panel shows the newest message of an arrival no click has stepped from
 bool is_equ(const char* buf1, const char* buf2);
 int is_pos(const char* buf, const char* comp_buf);
 

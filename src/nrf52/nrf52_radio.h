@@ -8,7 +8,7 @@
  */
 void startRadioReceive();
 
-/** Chip-side diagnostic snapshot (see radioDiagRead). */
+/** LRF W1c: chip-side diagnostic snapshot (see radioDiagRead). */
 // chip_mode sentinel: driver reports sleep / RX duty cycle, chip not read (a read would wake it)
 #define RADIO_DIAG_CHIP_SLEEP 0xFF
 

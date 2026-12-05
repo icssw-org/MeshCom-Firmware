@@ -11,6 +11,9 @@
  */
 #include <Arduino.h>
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
+#include "clock_valid.h"   // LIVE-HAZ-01: build-year clock validity
+#include "ip_change_notify.h"   // SW JSON resend on IP change
+#include "beep.h"          // NOTIFY-01: unified beeper
 #include "posinfo_timer.h"   // POSINFO-LAG-01: beacon due / spacing decision
 #include "beacon_rate.h"      // POSINFO_AUTO_MIN_MS
 #include "gps_interval.h"     // #1327: --postime while GPS gives no position
@@ -21,10 +24,18 @@
 #include "ntp_async.h"      // NTP-01: isPending() haelt das GPS-Gate fuer --ntpsync offen
 #include "configuration_global.h"
 #include "instrument.h"     // TEMPORARY -- measurement scaffolding, see src/instrument.h
+#if INSTRUMENT_ENABLED
+extern volatile uint32_t g_csma04_cad_t0;   // CSMA-04 fork-only, lora_functions.cpp
+extern volatile uint32_t g_csma04_free_t;
+#endif
 #include "loop_breadcrumb.h" // F3: always-on LAST_LOOP_SECTION breadcrumb for TASK_WDT forensics
 #include "track_warning.h" // TRK-01: Warnhinweis bei aktivem Track
 #include <maxhop.h>         // CS-01: plausibility of the persisted text hop limit
 #include "rf_pa.h"          // TBEAM1W-PWR-01: shared SX126x PA setup (boot + runtime)
+#include "tbeam1w_pa_cap.h"  // TBEAM1W-PWR-02: supply voltage cap (T-Beam 1W only)
+#if defined(BAT_UVLO_SUPPORT)
+#include "batt_uvlo.h"   // TBEAM1W-UVLO-01: battUvloBootCheck()
+#endif
 #include <RadioLib.h>
 
 #include <Wire.h>               
@@ -139,7 +150,7 @@ Arduino_GFX *gfx = new Arduino_ST7796(
     #include "rtc_offset.h"    // RTC-1..3: UTC<->Knotenzeit, Refresh-Gate (test_rtc_offset)
 #endif
 #include "softser_functions.h"
-#include "telemetry_app.h"   // periodic T# source: own telemetry or soft-serial app
+#include "telemetry_app.h"   // TLM-03: periodic T# source
 
 // MeshCom Common (ers32/nrf52) Funktions
 #include <loop_functions.h>
@@ -154,6 +165,8 @@ Arduino_GFX *gfx = new Arduino_ST7796(
 #include <command_functions.h>
 #include "nbr_matrix.h"    // --nbrdebug: nbrLogSnapshot()/nbrMatrix fuer den 15-Minuten-Takt
 #include <phone_commands.h>
+#include "phone_link.h"
+#include "applink.h"
 #include "ble_phone_drain.h"   // BLE-N1/N2: BlePhoneSend, g_blePhoneStats
 #include "ble_session.h"       // BLC-01: per-session reset, disconnect classes, counters
 #include <aprs_functions.h>
@@ -318,11 +331,7 @@ extern bool hb_warn_logged;
 #include "esp_heap_caps.h"
 #include "esp_timer.h"       // AU-20: esp_timer_dump for the bleguardcycle counters
 
-struct BleQueueItem {
-    uint8_t data[MAX_MSG_LEN_PHONE];
-    size_t length;
-};
-
+// BleQueueItem, session generation and drop counters: src/ble_session.h
 static QueueHandle_t bleQueue = NULL;
 
 NimBLEServer *pServer = NULL;
@@ -332,6 +341,7 @@ NimBLEService *pService;
 volatile bool deviceConnected = false;
 bool oldDeviceConnected = false;
 BleStats g_bleStats;               // BLC-01: link counters since boot (src/ble_session.h)
+BleQueueCounters g_bleQ;           // BLE-QDROP-01/BLE-STALE-01: queue drops, session generation
 extern bool g_ble_uart_is_connected;   // defined below; the callbacks reset it
 uint16_t g_ble_conn_handle = 0xFFFF;  // current BLE connection handle
 
@@ -345,6 +355,18 @@ unsigned long config_to_phone_datetime_timer = 0;
 const uint8_t json_configs_cnt = 10;
 const char config_cmds[json_configs_cnt][20] = {"--info", "--seset", "--wifiset", "--nodeset", "--wx", "--pos", "--aprsset", "--io", "--tel", "--analogset"};
 uint8_t config_cmds_index = 0;
+
+// SW JSON resend when the node IP changes (ip_change_notify.h), at most once per second
+static IpNotify g_ipNotify;
+static unsigned long g_ipNotifyMs = 0;
+static void ipChangeNotifyTick()
+{
+    unsigned long now = millis();
+    if (now - g_ipNotifyMs < 1000UL) return;
+    g_ipNotifyMs = now;
+    if (ipNotifyDue(&g_ipNotify, meshcom_settings.node_ip, isPhoneReady == 1))
+        commandAction((char*)"--wifiset", isPhoneReady, true);
+}
 uint8_t iPhoneState=0;
 
 // Bluetooth UUIDs are standardized. For more info: https://www.bluetooth.com/specifications/assigned-numbers/
@@ -353,6 +375,7 @@ uint8_t iPhoneState=0;
 
 // BLE connection diagnostics (bBLEDEBUG): start of the current link, for the link duration on disconnect
 static uint32_t g_ble_conn_start_ms = 0;
+#define BLE_ADDR_STR_LEN 18   // "AA:BB:CC:DD:EE:FF" + NUL
 
 // BLC-01: the whole per-session reset runs inside the NimBLE callbacks, not on
 // the loop-observed edge: a disconnect and reconnect between two loop passes
@@ -361,8 +384,21 @@ static inline void bleSessionResetAll()
 {
     BleSessionFlags f = { &isPhoneReady, &g_ble_uart_is_connected, &bAckInfo,
                           &config_to_phone_prepare, &conffin_sent, &ble_disconnect_requested };
-    bleSessionReset(f);
+    // BLE-STALE-01: connect, disconnect and the stack teardown all pass here; frames of the old
+    // session still queued or in flight are dropped by the loop (bleQueueAccept)
+    bleQueueNewSession(g_bleQ);
+    // AppLink owns the phone session: only the BLE link state is reset, the session flags stay.
+    bleSessionReset(f, phoneLinkOwnedBy(&g_phoneLink, PL_NET));
 }
+
+// The NimBLE host task has a 3 KB stack: printfdeb() needs about 900 B of frame,
+// so the callbacks only copy the address and the loop prints (like nRF52: s_discPending).
+// Flag set last; a second connect before the loop printed overwrites the address.
+static char s_bleConnAddr[BLE_ADDR_STR_LEN];
+static volatile bool s_bleConnPending = false;
+static char s_bleAuthAddr[BLE_ADDR_STR_LEN];
+static volatile bool s_bleAuthEnc = false;
+static volatile bool s_bleAuthPending = false;
 
 // Connection interval in units of 1.25 ms, printed as ms with two decimals
 #define BLE_ITVL_MS_FMT "%u.%02u"
@@ -379,7 +415,8 @@ class MyServerCallbacks: public NimBLEServerCallbacks {
         g_ble_conn_handle = connInfo.getConnHandle();
         g_ble_conn_start_ms = millis();
 
-        printfdeb("BLE Connected with: %s\n", connInfo.getAddress().toString().c_str());
+        snprintf(s_bleConnAddr, sizeof(s_bleConnAddr), "%s", connInfo.getAddress().toString().c_str());
+        s_bleConnPending = true;   // printed by the loop
 
         // parameters the phone uses for connection setup, before our update request below
         if(bBLEDEBUG)
@@ -456,9 +493,9 @@ class MyServerCallbacks: public NimBLEServerCallbacks {
 	/*******************************************************************/
 
     void onAuthenticationComplete(NimBLEConnInfo& connInfo) override {
-        printfdeb("Client connected: %s (encrypted: %s)\n",
-            connInfo.getAddress().toString().c_str(),
-            connInfo.isEncrypted() ? "yes" : "no");
+        snprintf(s_bleAuthAddr, sizeof(s_bleAuthAddr), "%s", connInfo.getAddress().toString().c_str());
+        s_bleAuthEnc = connInfo.isEncrypted();
+        s_bleAuthPending = true;   // printed by the loop
     }
 } serverCallbacks;
 
@@ -472,15 +509,24 @@ class CharacteristicCallbacks : public NimBLECharacteristicCallbacks {
     }*/
 
     void onWrite(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo) override {
-        // off the 3072 B host stack: onWrite runs only in the single NimBLE host task (never re-entered,
-        // one connection) and xQueueSend copies the item before returning, so one static item is race free.
+        // FORMAL-01 NimBLE #1: off the 3072 B host stack. onWrite runs only in the single NimBLE
+        // host task (never re-entered, one connection) and xQueueSend copies the item before
+        // returning, so one static item is race free.
         static BleQueueItem item;
-        item = {};
-        item.length = pCharacteristic->getLength();
-        if (item.length <= 0 || item.length > MAX_MSG_LEN_PHONE)
+        // An empty live value (its buffer was never allocated) would make getValue() copy from NULL: nothing to queue.
+        if(pCharacteristic->getLength() == 0)
             return;
-        memcpy(item.data, pCharacteristic->getValue(), item.length);
-        xQueueSend(bleQueue, &item, 0);  // non-blocking, drop on full queue
+        // F1: ONE copy gives length and data; getValue() returns a heap copy that is empty when its allocation fails
+        const NimBLEAttValue v = pCharacteristic->getValue();
+        if (!bleItemFromWrite(item, v.data(), v.size())) {
+            // the copy failed while the live value holds data: a write was lost, count it (loop logs it)
+            if (v.data() == nullptr && pCharacteristic->getLength() > 0)
+                bleQueueOnNoCopy(g_bleQ);
+            return;
+        }
+        bleItemStamp(item, g_bleQ);
+        // non-blocking; a full or missing queue loses the frame, counted here and logged by the loop (BLE-QDROP-01)
+        bleQueueOnSend(g_bleQ, bleQueue != NULL && xQueueSend(bleQueue, &item, 0) == pdTRUE);
     }
 
 } chrCallbacks;
@@ -507,10 +553,22 @@ class CharacteristicCallbacks : public NimBLECharacteristicCallbacks {
 #define CHARACTERISTIC_UUID_TX "6E400003-B5A3-F393-E0A9-E50E24DCCA9E"
 
 static SemaphoreHandle_t s_bleLife = NULL;         // created in esp32setup(); NULL = no guarding (DISABLE_BLE)
+static volatile bool s_bleHeaderDirty = false;     // TD-34: BLE switched by console/other task, loop refreshes the T-Deck icon
 static volatile bool s_bleDown = false;            // BLE stack stopped by esp32BlePause() (or a failed resume)
 static volatile bool s_bleResumeFailed = false;    // the last esp32BleResume() failed; the loop retries
 static volatile bool s_bleGuard = false;           // BLE guard (spec 7): set/cleared by the loop task only; esp32BleResume() refuses while set
 static char s_bleManuf[60] = {0};                  // manufacturer data string, built once at boot
+
+// TD-30: the user's BLE on/off intent (T-Deck header icon / "--ble on|off"). Every advertising start
+// below asks this; AU pause/resume must not turn BLE back on after the user switched it off.
+static inline bool bleAdvWanted(void)
+{
+#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
+    return meshcom_settings.node_bleon;
+#else
+    return true;
+#endif
+}
 
 // Loop-task side. True: the BLE objects may be used now, the caller MUST bleLifeUnlock().
 static inline bool bleLifeLock(void)
@@ -570,7 +628,7 @@ static bool bleStackStart(bool startAdv)
     // NimBLEDevice::deinit(true) (AU-10 pause) would delete it with the server.
     pServer = NimBLEDevice::createServer();
     pServer->setCallbacks(&serverCallbacks, false);
-    pServer->advertiseOnDisconnect(true);
+    pServer->advertiseOnDisconnect(bleAdvWanted());   // TD-30
 
     // Create the BLE Service and both characteristics. After a failed NimBLEDevice::deinit(true)
     // (NB-04: the host stop failed, the library keeps the server and its GATT objects) the stack
@@ -634,9 +692,9 @@ static bool bleStackStart(bool startAdv)
     else
     {
         // For short adverts we skip adding the 128-bit service UUID: the name already fills the 31-byte
-        // advert. The callsign goes as manufacturer data into the scan response instead, so a phone app
-        // can name the node without the GAP name iOS cached from an earlier connection (the app prefers
-        // this field). "MCM" + dev name + "-xxxx-" + call is at most 27 bytes; the AD fits in 31.
+        // advert. BLE-IOS-NAME-01: the callsign goes as manufacturer data into the scan response instead, so
+        // a phone app can name the node without the GAP name iOS cached from an earlier connection (the app
+        // prefers this field). "MCM" + dev name + "-xxxx-" + call is at most 27 bytes; the AD fits in 31.
         pAdvertising->enableScanResponse(true);
         if (strBLEManufData.size() <= 29)
         {
@@ -649,7 +707,9 @@ static bool bleStackStart(bool startAdv)
                       (unsigned)strBLEManufData.size());
     }
 
-    if(startAdv)
+    if(startAdv && !bleAdvWanted())
+        printfdeb("[BLE ]...advertising off (user switched BLE off, TD-30)\n");
+    else if(startAdv)
         pAdvertising->start();
     else
     {
@@ -684,7 +744,8 @@ bool esp32BlePause(void)
     NimBLEDevice::stopAdvertising();
     if(deviceConnected || isPhoneReady != 0 || pServer->getConnectedCount() > 0)
     {
-        NimBLEDevice::getAdvertising()->start();
+        if(bleAdvWanted())   // TD-30
+            NimBLEDevice::getAdvertising()->start();
         xSemaphoreGive(s_bleLife);
         Serial.print("[AU];ble;pause;skip;phone\n");
         return false;
@@ -720,7 +781,7 @@ bool esp32BlePause(void)
 // Job task only. True if the stack was stopped; esp32BleResume() brings it back after the guard release.
 // Auto-update uses it on classic ESP32 only (AU_BLE_PAUSE): on the ESP32-S3 the forced deinit/reinit panics in the
 // NimBLE host task (bench). INSTRUMENT builds also compile it on other targets for the bleguardcycle bench (AU-20).
-#if AU_BLE_PAUSE
+#if AU_BLE_PAUSE || INSTRUMENT_ENABLED
 bool esp32BleForcePause(void)
 {
 #if defined(DISABLE_BLE)
@@ -755,7 +816,7 @@ bool esp32BleForcePause(void)
     return true;
 #endif
 }
-#endif   // AU_BLE_PAUSE
+#endif   // AU_BLE_PAUSE || INSTRUMENT_ENABLED
 
 // True while the BLE stack is stopped (paused by an update job or a failed resume).
 bool esp32BleDown(void)
@@ -815,7 +876,66 @@ bool esp32BleResume(void)
 
 
 
-// The Module* of the radio, kept for the read-only chip diagnostic (esp32_radio_diag.h).
+// TD-30: BLE on/off at runtime, no reboot. NEVER deinit (crashes the S3, see esp32BleForcePause): off =
+// no advertising + no advertise-on-disconnect + every linked central dropped; on = advertise again.
+// The caller has already stored node_bleon. While an AU job has the stack paused only the flag counts
+// (esp32BleResume() honours it).
+void esp32SetBleEnabled(bool on)
+{
+    // TD-34: the header icon follows node_bleon; the loop repaints it (LVGL is not touched from the caller's task)
+    s_bleHeaderDirty = true;
+#if !defined(DISABLE_BLE)
+    if(s_bleLife == NULL || s_bleDown || pServer == NULL)
+        return;
+    if(xSemaphoreTake(s_bleLife, pdMS_TO_TICKS(500)) != pdTRUE)
+        return;   // the loop backstop stops advertising and, every 5 s, drops a still-linked central
+    if(s_bleDown || pServer == NULL)
+    {
+        xSemaphoreGive(s_bleLife);
+        return;
+    }
+    pServer->advertiseOnDisconnect(on);
+    if(on)
+    {
+        NimBLEAdvertising *pAdv = NimBLEDevice::getAdvertising();
+        if(pAdv != NULL && !pAdv->isAdvertising())
+            pAdv->start();
+    }
+    else
+    {
+        NimBLEDevice::stopAdvertising();
+        std::vector<uint16_t> peers = pServer->getPeerDevices();
+        for(size_t i = 0; i < peers.size(); i++)
+            pServer->disconnect(peers[i]);
+    }
+    xSemaphoreGive(s_bleLife);
+    Serial.printf("[BLE ];enabled;%d\n", on ? 1 : 0);
+#else
+    (void)on;
+#endif
+}
+
+// TD-30: WLAN on/off, shared by the console ("--wifi on|off"), the T-Deck setup checkbox and the header
+// icon. Stores node_wifion, then starts or stops the network.
+#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+void esp32SetWifiEnabled(bool on)
+{
+    meshcom_settings.node_wifion = on;
+    save_settings();
+    Serial.printf("[WIFI];wifion;%d\n", on ? 1 : 0);
+    if(on)
+        startNetwork();
+    else
+    {
+        WiFi.disconnect(true, true);
+        WiFi.mode(WIFI_OFF);
+        { extern bool hasIPaddress; hasIPaddress = false; }
+        meshcom_settings.node_hasIPaddress = false;
+    }
+}
+#endif
+
+// LRF W2b: the Module* of the radio, kept for the read-only chip diagnostic (esp32_radio_diag.h).
 static Module *g_radio_mod = nullptr;
 #define MC_RADIO_MODULE(...) (g_radio_mod = new Module(__VA_ARGS__))
 #if defined(SX1262X) || defined(SX126X) || defined(SX1262_E22) || defined(SX1268_E22) || \
@@ -918,7 +1038,7 @@ int checkRX(bool bRadio);
 static void loraRxParkDrain(void);
 #endif
 
-// RX-silence diagnostics, ESP32 counterpart of nrf52_main.cpp. Every RX event (checkRXProcess())
+// LRF W2b (D5): RX-silence diagnostics, ESP32 counterpart of nrf52_main.cpp. Every RX event (checkRXProcess())
 // and every radio action (CAD, own TX, RX restart) runs in the loop task, so the tracker is called directly
 // (no publish/forward step as on nRF52). Counters always run; prints and chip reads only under --loradebug.
 #include "rx_silence.h"
@@ -1001,6 +1121,12 @@ unsigned long inoReceiveTimeOutTime = 0;
 std::atomic<bool> transmittedFlag{false};
 std::atomic<bool> bEnableInterruptTransmit{false};
 
+// SER-JUNK-01: the node is transmitting on LoRa (same flags as loraRxParkService's txBusy). serial_command.h.
+bool serialLoraTxBusy(void)
+{
+    return bEnableInterruptTransmit || tx_is_active || transmittedFlag;
+}
+
 // flag to indicate one second
 unsigned long retransmit_timer = 0;
 
@@ -1021,6 +1147,9 @@ void setFlagReceive(void)
     if(bEnableInterruptReceive)
     {
         receiveFlag = true;
+#if INSTRUMENT_ENABLED
+        INSTR_IRQ_STAMP();      // R1-F: DIO1 -> readData latency
+#endif
     }
 
     if(bEnableInterruptTransmit)
@@ -1037,15 +1166,144 @@ void setFlagSent(void)
     if(bEnableInterruptReceive)
     {
         receiveFlag = true;
-#if INSTRUMENT_ENABLED
-        INSTR_IRQ_STAMP();      // R1-F: DIO1 -> readData latency
-#endif
     }
 
     if(bEnableInterruptTransmit)
     {
         transmittedFlag = true;
     }
+}
+
+// A packet is mid-air: header or preamble IRQ set. The RX-timeout path and the TX gate use these two
+// tests; the spectrum sweep hand-over refuses on the same condition.
+static inline bool loraIrqPacketActive(uint32_t irqFlags)
+{
+    return (irqFlags & (RADIOLIB_SX126X_IRQ_HEADER_VALID | RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED)) != 0;
+}
+
+// RSSI at or above the stale floor: a signal is really present (below it the IRQ flags are stale).
+static inline bool loraRssiIsSignal(float rssi)
+{
+    return !(rssi < -126.0f);
+}
+
+static bool loraPacketMidAir(void)
+{
+    return loraIrqPacketActive(radio.getIrqFlags()) && loraRssiIsSignal(radio.getRSSI(false));
+}
+
+#if !defined(BOARD_T5_EPAPER)
+// The one place that begins the RF chip (setup and the spectrum sweep's return from FSK use it, so the
+// chip comes back exactly as setup brought it up). Returns the first RadioLib error or 0.
+int loraChipBegin(void)
+{
+    #if defined(BOARD_E220)
+        return radio.begin(434.0F, 125.0F, 9, 7, SYNC_WORD_SX127x, 10, LORA_PREAMBLE_LENGTH, /*float tcxoVoltage = 0*/ 1.6F, /*bool useRegulatorLDO = false*/ false);
+    #elif defined(EXTERNAL_RADIO)
+        return RADIOLIB_ERR_NONE;   // the bridge owns the RF chip
+    #elif defined(BOARD_T_ETH_ELITE)
+        int state = radio.begin(433.175);
+        const int dio2 = radio.setDio2AsRfSwitch(true);
+        const int tcxo = radio.setTCXO(1.8);
+        if(state == RADIOLIB_ERR_NONE) state = dio2;
+        if(state == RADIOLIB_ERR_NONE) state = tcxo;
+        return state;
+    #else
+        return radio.begin(433.175);
+    #endif
+}
+
+// Chip settings that setup applies after begin() and that setchip (lora_setchip_meshcom) does not
+// restore: TCXO voltage, RX boosted gain, over-current limit. A chip reset (radio.begin()) loses them.
+// Returns the first RadioLib error or 0.
+int loraApplyChipExtras(void)
+{
+    int rc = RADIOLIB_ERR_NONE;
+    int st;
+
+    #if defined(BOARD_WIRELESS_PAPER) || defined(BOARD_E290) || defined(BOARD_E213)
+    st = radio.setTCXO(1.8);
+    if(st != RADIOLIB_ERR_NONE)
+    {
+        printlndeb(F("[LoRa]...TCXO 1.8V konnte nicht gesetzt werden"));
+        if(rc == RADIOLIB_ERR_NONE) rc = st;
+    }
+    else
+        printlndeb(F("[LoRa]...TCXO DIO3 = 1.8V (Wireless Paper / E213)"));
+    #endif
+
+    // set boosted gain
+    #if defined(SX1262_V3) || defined(SX126x_V3) || defined(SX1262_E290) || defined(SX1262X) || defined(SX126X) || defined(USING_SX1262) || defined(SX1262_V4)
+    printfdeb("[LoRa]...RX_BOOSTED_GAIN: %d\n", (meshcom_settings.node_sset2 &  0x0800) == 0x0800);
+    st = radio.setRxBoostedGainMode(bBOOSTEDGAIN);
+    if(st != RADIOLIB_ERR_NONE) {
+        printlndeb(F("Boosted Gain is not available for this module!"));
+        if(rc == RADIOLIB_ERR_NONE) rc = st;
+    }
+    #endif
+
+    // set over current protection limit (accepted range is 0 - 140 mA)
+    // NOTE: set value to 0 to disable overcurrent protection
+    st = radio.setCurrentLimit(CURRENT_LIMIT);
+    if(st == RADIOLIB_ERR_INVALID_CURRENT_LIMIT) {
+        printlndeb(F("Selected current limit is invalid for this module!"));
+        Serial.printf("[LoRa] radio config failed, restarting\n");
+        esp_restart();
+    }
+    if(st != RADIOLIB_ERR_NONE && rc == RADIOLIB_ERR_NONE)
+        rc = st;
+
+    return rc;
+}
+#endif
+
+// FORMAL-02 B8: spectrum sweep hand-over (spectral_sweep.cpp). Disarm refuses while no radio came up, a
+// TX, a read, a pending RX flag or a packet mid-air exists; on true the RX interrupt is gated off and the
+// chip may be taken over.
+bool loraRxDisarmForScan(void)
+{
+    if(!bRadio)
+        return false;
+
+    if(serialLoraTxBusy() || is_receiving || receiveFlag || loraPacketMidAir())
+        return false;
+
+    bEnableInterruptReceive = false;
+    radio.clearPacketReceivedAction();
+    return true;
+}
+
+// Back to RX after the scan returned the chip from FSK to LoRa (sx126x_spectral_finish_scan()).
+// The TX-watchdog recovery restricted to what a returning radio needs: no finishTransmit (no TX was
+// active, loraRxDisarmForScan() refused otherwise), same startReceive / setPacketReceivedAction calls.
+// false: startReceive failed (logged); the interrupt is wired anyway so the RX-timeout path retries.
+bool loraRxRearmAfterScan(void)
+{
+    bEnableInterruptReceive  = false;
+    bEnableInterruptTransmit = false;
+    receiveFlag      = false;
+    transmittedFlag  = false;
+    radio.clearPacketSentAction();
+    radio.clearPacketReceivedAction();
+
+    #ifdef RADIO_CTRL
+        digitalWrite(RADIO_CTRL, HIGH);  // RX Mode
+        delay(2);
+    #endif
+
+    const int state = radio.startReceive(RADIOLIB_SX126X_RX_TIMEOUT_INF, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
+    radio.setPacketReceivedAction(setFlagReceive);
+    bEnableInterruptReceive = true;
+
+    iReceiveTimeOutTime = millis();
+    csma_reset();
+
+    if(state != RADIOLIB_ERR_NONE)
+    {
+        Serial.printf("[LoRa] spectrum re-init failed rc=%d step=rx\n", state);
+        return false;
+    }
+    return true;
 }
 
 asm(".global _scanf_float");
@@ -1086,7 +1344,9 @@ bool is_new_packet(uint8_t compBuffer[4]);     // switch if we have a packet rec
 #ifdef ENABLE_WIND
 #include "wind_counter.h"
 #endif
+#include "csma_timing.h"   // CSMA-05: csmaIdleCeilingMs() (idle re-anchor), independent of ENABLE_WIND
 #include "ping_budget.h"   // PING-NRF-01: pingBudgetOpen(), pingCountAfterSend()
+#include "reboot_defer.h"   // rebootDeferService(): deferred reboot of the config import (B9)
 
 bool g_meshcom_initialized;
 bool init_flash_done=false;
@@ -1264,6 +1524,18 @@ void esp32setup()
         pinMode(BOARD_LED, INPUT_PULLUP);
     #endif
 
+    #if defined(BAT_UVLO_SUPPORT)
+    // TBEAM1W-UVLO-01: wake from the low-battery guard's timer: measure the pack and either sleep again within a few
+    // hundred ms or continue. Before the serial wait, the settings, the display, radio, GPS, Wi-Fi and BLE.
+    battUvloBootCheck();
+    #endif
+
+    #if defined(BOARD_TBEAM_1W) && defined(GPS_EN_PIN)
+    // review 2026-12-02: deep sleep holds the GPS enable LOW (esp32_sleep.cpp tbeam1wSleepPinsOff()); release it
+    // now that the node really boots, so the GPS gets its normal power-up state again.
+    gpio_hold_dis((gpio_num_t) GPS_EN_PIN);
+    #endif
+
     // Wartet maximal 5 Sekunden auf den seriellen Monitor.
     // Achtung: delay() füttert den Task-Watchdog NICHT -- nur
     // esp_task_wdt_reset() tut das. Diese Schleife ist nur deshalb
@@ -1438,6 +1710,12 @@ void esp32setup()
     if(bClear)
         init_flash();
 
+    // NOTIFY-01: beeper output right after the settings load (init_flash() has repaired a forbidden pin by now), long
+    // before radio, PMU and display init: an active-low buzzer on a floating pin would sound for the whole setup.
+    // pinBoardLoadedUsable() reads only compile-time tables (chip, board table), so nothing else has to be up yet;
+    // a stored forbidden pin is never driven, the idle level is written before the pin becomes an output.
+    beepOutputApply();
+
     meshcom_settings.node_fversion = FLASH_STRUCT_VERSION;
     meshcom_settings.node_mversion = MODUL_HARDWARE;
     meshcom_settings.node_cleanflash = 0;
@@ -1529,6 +1807,7 @@ void esp32setup()
     #ifndef DISABLE_KISS_TCP
     kissSetPassword(meshcom_settings.node_passwd);
     #endif
+    applinkSetPassword(meshcom_settings.node_passwd);
     // NOTE: externalRadioSetup() runs later, AFTER lora_setcountry() has applied
     // the effective freq/bw/sf/cr/preamble, so the bridge config snapshot is built
     // from the same effective radio settings the local radio path would use.
@@ -1580,15 +1859,16 @@ void esp32setup()
     bNBRCANCEL = (meshcom_settings.node_sset4 & 0x1000) != 0;
     // --nbrsym on|off (Stufe 2): 0x2000 invertiert gespeichert, siehe command_functions.cpp.
     bNBRSYM = (meshcom_settings.node_sset4 & 0x2000) == 0;
-    // --nbrreport off|auto|on (Stufe 3, HN-Bericht): 0x0100 off, 0x0200 on, keines von beiden auto.
-    bNBRRPTOFF = (meshcom_settings.node_sset4 & 0x0100) != 0;
-    bNBRRPTON  = (meshcom_settings.node_sset4 & 0x0200) != 0;
     #ifndef DISABLE_KISS_TCP
     bKISS = meshcom_settings.node_sset4 & 0x0010;
     bKISSTX = meshcom_settings.node_sset4 & 0x0020;
     bKISSMETA = meshcom_settings.node_sset4 & 0x0040;
     bKISSAUTH = meshcom_settings.node_sset4 & 0x0080;
     #endif
+    bAPPLINK = applinkSettingOn(APPLINK_SSET_WORD(meshcom_settings));
+    if(bAPPLINK)
+        Serial.println("[APPLINK] on (port 8002)");   // visible: the setting may be a stale pair of old bits (applink.h)
+    applinkApplySetting();
 
     if(strlen(meshcom_settings.node_aprsmc) < 4)
     {
@@ -1980,7 +2260,7 @@ void esp32setup()
         char cvers[22];
         snprintf(cvers, sizeof(cvers), "FW %s/%-1.1s <%s>", SOURCE_VERSION, SOURCE_VERSION_SUB, getCountry(meshcom_settings.node_country).c_str());
         String  version = cvers;
-        displayTFT("MeshCom 4.0", version, "@BY ICSSW.ORG", "OE1KBC, OE1KFR",  "...starting now", 5000);
+        displayTFT(MESHCOM_TITLE, version, "@BY ICSSW.ORG", "OE1KBC, OE1KFR",  "...starting now", 5000);
     #else
         startDisplay((char*)"...starting now", (char*)"@BY ICSSW.ORG", (char*)"OE1KBC, OE1KFR");
     #endif
@@ -2036,7 +2316,7 @@ void esp32setup()
     // extra source
     #elif defined(BOARD_E220)
         printdeb(F(" Initializing ... "));
-        int state = radio.begin(434.0F, 125.0F, 9, 7, SYNC_WORD_SX127x, 10, LORA_PREAMBLE_LENGTH, /*float tcxoVoltage = 0*/ 1.6F, /*bool useRegulatorLDO = false*/ false);
+        int state = loraChipBegin();
     #else
         printdeb(F(" Initializing ... "));
 
@@ -2087,12 +2367,8 @@ void esp32setup()
         // RX/CAD/TX path runs.
         int state = RADIOLIB_ERR_NONE;
         (void)state;
-        #elif defined(BOARD_T_ETH_ELITE)
-        int state = radio.begin(433.175);
-        radio.setDio2AsRfSwitch(true);
-        radio.setTCXO(1.8);
         #else
-        int state = radio.begin(433.175);
+        int state = loraChipBegin();   // T-ETH-Elite: begin + DIO2 RF switch + TCXO 1.8 V, see loraChipBegin()
         #endif
 
     #endif
@@ -2177,22 +2453,10 @@ void esp32setup()
     #else
     if(bRadio)
     {
-        g_rxs.init(millis());   // RX-silence tracker starts with the local radio
+        g_rxs.init(millis());   // LRF W2b: RX-silence tracker starts with the local radio
 
-        #if defined(BOARD_WIRELESS_PAPER) || defined(BOARD_E290) || defined(BOARD_E213)
-        if(radio.setTCXO(1.8) != RADIOLIB_ERR_NONE)
-            printlndeb(F("[LoRa]...TCXO 1.8V konnte nicht gesetzt werden"));
-        else
-            printlndeb(F("[LoRa]...TCXO DIO3 = 1.8V (Wireless Paper / E213)"));
-        #endif
-
-        // set boosted gain
-        #if defined(SX1262_V3) || defined(SX126x_V3) || defined(SX1262_E290) || defined(SX1262X) || defined(SX126X) || defined(USING_SX1262) || defined(SX1262_V4)
-        printfdeb("[LoRa]...RX_BOOSTED_GAIN: %d\n", (meshcom_settings.node_sset2 &  0x0800) == 0x0800);
-        if (radio.setRxBoostedGainMode(bBOOSTEDGAIN)  != RADIOLIB_ERR_NONE ) {
-            printlndeb(F("Boosted Gain is not available for this module!"));
-        }
-        #endif
+        // TCXO 1.8 V, RX boosted gain, over-current limit: one helper, also used after a spectrum sweep
+        loraApplyChipExtras();
 
         // set carrier frequency
         printfdeb("[LoRa]...RF_FREQUENCY: %.3f MHz\n", meshcom_settings.node_freq);
@@ -2250,16 +2514,9 @@ void esp32setup()
         save_settings();
         printfdeb("[LoRa]...RF_POWER: %d dBm\n", tx_power);
 
-        if (rfApplyOutputPower(radio, tx_power) == RADIOLIB_ERR_INVALID_OUTPUT_POWER) {
+        // TBEAM1W-PWR-02: the radio gets min(setting, supply cap); node_power above stays the uncapped setting
+        if (rfApplyOutputPower(radio, tbeam1wCappedPower(tx_power)) == RADIOLIB_ERR_INVALID_OUTPUT_POWER) {
             printlndeb(F("Selected output power is invalid for this module!"));
-            Serial.printf("[LoRa] radio config failed, restarting\n");
-            esp_restart();
-        }
-
-        // set over current protection limit (accepted range is 0 - 140 mA)
-        // NOTE: set value to 0 to disable overcurrent protection
-        if (radio.setCurrentLimit(CURRENT_LIMIT) == RADIOLIB_ERR_INVALID_CURRENT_LIMIT) {
-            printlndeb(F("Selected current limit is invalid for this module!"));
             Serial.printf("[LoRa] radio config failed, restarting\n");
             esp_restart();
         }
@@ -2472,6 +2729,8 @@ void esp32setup()
     printfdeb("[BLE ]...Device started with BLE-Name <%s>\n", strBLEName.c_str());
 
     bleQueue = xQueueCreate(5, sizeof(BleQueueItem));
+    if(bleQueue == NULL)   // phone writes are counted as dropped, the loop drain skips a missing queue
+        printfdeb("[BLE ]...phone queue: no memory, phone frames dropped until next boot\n");
 
     // Phone rings on the heap (classic ESP32 with the AU BLE pause only; no-op elsewhere). Allocated
     // with BLE start, released by esp32BlePause(). A failure here leaves the rings empty (frames for
@@ -2684,6 +2943,13 @@ static char s_auHandoverTag[24] = "";   // [AU];handover printed for this tag
 static bool s_auBlockedPrinted = false; // [AU];handover;blocked;old_safeboot printed this boot
 #endif
 static bool s_auSkipLogged = false;     // D9: [AU];auto;skip / blocked printed for this check
+#if INSTRUMENT_ENABLED
+// bench only (--update checknow): make the automatic check due now; the usual gates (WiFi, clock, phone) still apply
+void auInstrCheckNow(void)
+{
+    s_auTimer.nextCheckMs = millis();
+}
+#endif
 // auRequestApplyReboot(): flag + request time; auTick performs the reboot >= 500 ms later
 static volatile bool s_auApplyRebootReq = false;
 static volatile uint32_t s_auApplyRebootAtMs = 0;
@@ -2786,6 +3052,97 @@ bool auShedSettled(uint8_t mask)
     return fwShedSettled(mask, consoleUp, kissUp, tftUp);
 }
 
+#if INSTRUMENT_ENABLED
+// bench only (--update bleguardcycle <n>): n forced BLE deinit/reinit cycles, one per update tick (1 Hz). Each cycle
+// sets the guard, force-pauses, clears the guard and resumes; the heap readings show whether the stack leaks.
+// --update bleguardcycle0 <n> is the control run: same tick, same counters, guard set/cleared, but no pause and no
+// resume (resume field 2). A baseline line with cycle number 0 is printed on the first tick of a run.
+static uint16_t s_cycleLeft = 0;
+static uint16_t s_cycleNo = 0;
+static bool s_cycleCtl = false;
+static bool s_cycleBase = false;
+
+static bool auInstrCycleArm(uint16_t n, bool ctl)
+{
+    if(s_bleGuard || s_cycleLeft != 0 || n == 0)
+        return false;
+    s_cycleNo = 0;
+    s_cycleLeft = n;
+    s_cycleCtl = ctl;
+    s_cycleBase = true;
+    return true;
+}
+
+bool auInstrBleGuardCycle(uint16_t n)
+{
+    return auInstrCycleArm(n, false);
+}
+
+bool auInstrBleGuardCycleCtl(uint16_t n)
+{
+    return auInstrCycleArm(n, true);
+}
+
+// Count of lines esp_timer_dump() writes. CONFIG_ESP_TIMER_PROFILING is off in this framework, so the dump lists only
+// armed timers (plus possibly a header line): the field is tmr_armed, a relative leak indicator, not an exact count.
+static unsigned auInstrTimerLines(void)
+{
+    char *buf = NULL;
+    size_t len = 0;
+    FILE *f = open_memstream(&buf, &len);
+    if(f == NULL)
+        return 0;
+    esp_timer_dump(f);
+    fclose(f);
+    unsigned n = 0;
+    for(size_t i = 0; buf != NULL && i < len; i++)
+        if(buf[i] == '\n')
+            n++;
+    free(buf);
+    return n;
+}
+
+static void auInstrCyclePrint(unsigned no, unsigned resume)
+{
+    multi_heap_info_t info;
+    heap_caps_get_info(&info, MALLOC_CAP_8BIT);
+    Serial.printf("[AU];bleguard;cycle;%u;heap;%u;blk;%u;resume;%u;int;%u;min;%u;ablk;%u;abytes;%u;tasks;%u;tmr_armed;%u\n",
+                  no, (unsigned)esp_get_free_heap_size(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), resume,
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)esp_get_minimum_free_heap_size(),
+                  (unsigned)info.allocated_blocks, (unsigned)info.total_allocated_bytes,
+                  (unsigned)uxTaskGetNumberOfTasks(), auInstrTimerLines());
+}
+
+static void auInstrCycleTick(void)
+{
+    if(s_cycleLeft == 0)
+        return;
+    FwNetStatus st;
+    fwNetGetStatus(st);
+    if(st.state == FWS_BUSY || s_bleGuard)
+    {
+        s_cycleLeft = 0;   // a job or a real guard took over: stop the run
+        return;
+    }
+    if(s_cycleBase)
+    {
+        s_cycleBase = false;
+        auInstrCyclePrint(0, 2);   // baseline before the first cycle
+    }
+    s_cycleLeft--;
+    s_cycleNo++;
+    s_bleGuard = true;
+    if(!s_cycleCtl)
+    {
+#if AU_BLE_PAUSE || INSTRUMENT_ENABLED
+        esp32BleForcePause();
+#endif
+    }
+    s_bleGuard = false;
+    const unsigned up = s_cycleCtl ? 2u : (esp32BleResume() ? 1u : 0u);
+    auInstrCyclePrint(s_cycleNo, up);
+}
+#endif
 
 #if AU_BLE_PAUSE
 static bool auBleGuardStart(bool chainDownload, bool dueReason)
@@ -3027,6 +3384,9 @@ static void auTick(void)
         return;
     s_auLastTickMs = now;
     auGuardTick(now);
+#if INSTRUMENT_ENABLED
+    auInstrCycleTick();
+#endif
     fwNetSchedTick();   // install schedule: logs "[AU];sched;due;..." once when the plan is due; starts nothing
 
     // AU-12: boot demotion, once per boot at the first tick (settings are loaded long before). A node
@@ -3335,7 +3695,7 @@ void esp32loop()
             Serial.printf("[BOOT];ready;ms;%lu;ip;%d\n", (unsigned long)millis(),
                           (hasIPaddress || meshcom_settings.node_hasIPaddress) ? 1 : 0);
             #if defined(BENCH_BLE_ADV_LATE) && !defined(DISABLE_BLE)
-            if(bleLifeLock())   // AU-10: BLE may be paused by an update job
+            if(bleAdvWanted() && bleLifeLock())   // AU-10: BLE may be paused by an update job; TD-30: user may have it off
             {
                 NimBLEDevice::getAdvertising()->start();
                 bleLifeUnlock();
@@ -3347,7 +3707,26 @@ void esp32loop()
     // TEMPORARY -- measures the period between successive loop entries, so a
     // stall is caught regardless of which call site blocked. See src/instrument.h
     INSTR_LOOPTICK();
+    {
+        // NOTIFY-01 (--beep on, output configured): start tone on the first pass, wake tone after a button wake
+        // (EXT0/EXT1); a timer wake stays silent
+        static bool s_beepBootDone = false;
+        if (!s_beepBootDone)
+        {
+            s_beepBootDone = true;
+            if (esp_reset_reason() == ESP_RST_DEEPSLEEP)
+            {
+                const esp_sleep_source_t wc = esp_sleep_get_wakeup_cause();
+                if (wc == ESP_SLEEP_WAKEUP_EXT0 || wc == ESP_SLEEP_WAKEUP_EXT1)
+                    beepWake();
+            }
+            else
+                beepStart();
+        }
+        beepTick();
+    }
     gwRegTick();   // gateway registration state: call-change check (rate-limited to 1 s)
+    rebootDeferService();   // B9: a reboot armed by a request handler (config import); every pass, before anything can return
 #if INSTRUMENT_ENABLED
     INSTR_ONRX_DRAIN();      // R1-F: emit queued [INS] ONRX records
 #endif
@@ -3362,6 +3741,9 @@ void esp32loop()
 
     #if not defined(BOARD_T_DECK_PRO)
     btn.tick();
+    #endif
+    #if defined(BOARD_E290)
+    wxBtnPageTick();   // WXPAGE-01
     #endif
 
     if(bDEEP_SLEEP)
@@ -3504,7 +3886,7 @@ void esp32loop()
         if(bLORADEBUG && receiveFlag)
             printlndeb("receiveflag");
 
-        rxsTick();   // RX-silence snapshot (counters always, print under --loradebug)
+        rxsTick();   // LRF W2b: RX-silence snapshot (counters always, print under --loradebug)
 
         if(bLORADEBUG && transmittedFlag)
             printlndeb("transmittedFlag");
@@ -3742,15 +4124,14 @@ void esp32loop()
                 {
                     bool shouldDefer = false;
                     uint32_t irqFlags = radio.getIrqFlags();
-                    bool irq_active = irqFlags & (RADIOLIB_SX126X_IRQ_HEADER_VALID |
-                                                   RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED);
+                    bool irq_active = loraIrqPacketActive(irqFlags);
 
                     if(irq_active)
                     {
                         bool header_valid = irqFlags & RADIOLIB_SX126X_IRQ_HEADER_VALID;
                         float currentRSSI = radio.getRSSI(false);
 
-                        if(currentRSSI < -126.0f)
+                        if(!loraRssiIsSignal(currentRSSI))
                         {
                             // No signal present — IRQ flags are stale
                             if(bLORADEBUG)
@@ -3805,7 +4186,7 @@ void esp32loop()
                             digitalWrite(RADIO_CTRL, HIGH);  // RX Mode [OE1KBC]
                             delay(2);
                         #endif
-                        // Chip mode just before the restart (read-only; debug only)
+                        // LRF W2b: chip mode just before the restart (read-only; debug only)
                         const char *rxs_mode_before = bLORADEBUG ? rxsChipModeName() : "na";
                         int state = radio.startReceive(RADIOLIB_SX126X_RX_TIMEOUT_INF, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
                         g_rxs_restarts++;
@@ -4013,8 +4394,7 @@ void esp32loop()
                 bool irq_rx_active = false;
                 {
                     uint32_t irqStatus = radio.getIrqFlags();
-                    if(irqStatus & (RADIOLIB_SX126X_IRQ_HEADER_VALID |
-                                    RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED))
+                    if(loraIrqPacketActive(irqStatus))
                     {
                         // RX-DEAF-01: the receive flag is not set here. irq_rx_active aborts the TX;
                         // the flag is owned by the read path (checkRXRead() returns while it is set),
@@ -4043,9 +4423,12 @@ void esp32loop()
                 if(bLORADEBUG)
                     printfdeb("[CHECK] T_ETH_ELITE BUG please fixit\n");
                 #else
+                #if INSTRUMENT_ENABLED
+                g_csma04_cad_t0 = micros();   // CSMA-04 fork-only
+                #endif
                 int cad_result = radio.scanChannel();
                 #endif
-                g_rxs.noteAction(RXS_BY_CAD, millis());
+                g_rxs.noteAction(RXS_BY_CAD, millis());   // LRF W2b
                 g_rxs_cad_scans++;
                 if(cad_result == RADIOLIB_LORA_DETECTED) g_rxs_cad_busy++;   // scan errors are not busy
                 if(bLORADEBUG)
@@ -4065,8 +4448,11 @@ void esp32loop()
                     if(bLORADEBUG)
                         printfdeb("[CHECK] radio.scanChannel() / 2\n");
 
+                    #if INSTRUMENT_ENABLED
+                    g_csma04_cad_t0 = micros();   // CSMA-04 fork-only: window of the scan that decided
+                    #endif
                     cad_result = radio.scanChannel();
-                    g_rxs.noteAction(RXS_BY_CAD, millis());
+                    g_rxs.noteAction(RXS_BY_CAD, millis());   // LRF W2b
                     g_rxs_cad_scans++;
                     if(cad_result == RADIOLIB_LORA_DETECTED) g_rxs_cad_busy++;   // scan errors are not busy
                     if(bLORADEBUG)
@@ -4081,6 +4467,9 @@ void esp32loop()
 
                 if(channel_free)
                 {
+                    #if INSTRUMENT_ENABLED
+                    g_csma04_free_t = micros();   // CSMA-04 fork-only
+                    #endif
                     if(bLORADEBUG)
                         printfdeb("[MC-DBG] CAD_FREE attempt=%d\n", cad_attempt);
 
@@ -4098,7 +4487,7 @@ void esp32loop()
                     if(doTX())
                     {
                         ch_util_tx_start = millis();
-                        g_rxs.noteAction(RXS_BY_TX, ch_util_tx_start);
+                        g_rxs.noteAction(RXS_BY_TX, ch_util_tx_start);   // LRF W2b
                         // Debug F: TX_START
                         // BP-02: qlen is txRingDepth() (occupied slots), not
                         // the raw index distance -- see txRingDepth() doc.
@@ -4161,6 +4550,9 @@ void esp32loop()
             else
             {
                 // Nothing to send — restart timeout cycle
+                // CSMA-05: drop the armed priority and the shortened wait with the old anchor
+                csma_armed_prio = 0xFF;
+                csma_timeout = csmaIdleCeilingMs(cad_attempt) + relayNoiseCurrentPenaltyMs();   // RELAY-NOISE-HOLD-01
                 iReceiveTimeOutTime = millis();
             }
         }
@@ -4176,6 +4568,16 @@ void esp32loop()
     // get RTC Now
     // RTC hat Vorrang zu Zeit via MeshCom-Server
     bool bMyClock = true;
+    // CLK-01 W0 (INSTRUMENT only): while --timesrc is not "all" the clock must run free and alone.
+    // bClkGated keeps the RTC write-backs below from storing that free-running clock into the
+    // hardware RTC, and forces the CheckEvent() path even on RTC boards with a GPS fix (where
+    // bMyClock is false and nothing would advance the clock, because the gated GPS/RTC sets are ignored).
+    #if INSTRUMENT_ENABLED
+    const bool bClkGated = clockInstrGated();
+    #else
+    const bool bClkGated = false;
+    #endif
+    (void)bClkGated;   // boards without RTC / normal builds do not read it
 
     // !posinfo_fix && !bNTPDateTimeValid
     // Time NTP
@@ -4214,7 +4616,7 @@ void esp32loop()
             uint16_t Second = (uint16_t)strTime.substring(6, 8).toInt();
         
             // check valid Date & Time
-            if(Year > 2023 && strTime.compareTo("none") != 0)
+            if(mcClockYearValid(Year, mcBuildYear(__DATE__)) && strTime.compareTo("none") != 0)
             {
                 CLK_SRC("NTP");
                 MyClock.setCurrentTime(meshcom_settings.node_utcoff, Year, Month, Day, Hour, Minute, Second);
@@ -4227,7 +4629,9 @@ void esp32loop()
         }
         else
         {
-            snprintf(cTimeSource, sizeof(cTimeSource), (char*)"CPU");
+            // LIVE-HAZ-01 W8: no NTP time yet; keep a real source (phone, mesh {CET}) instead of relabelling it CPU
+            if(!mcClockSourceReal(cTimeSource))
+                snprintf(cTimeSource, sizeof(cTimeSource), (char*)"CPU");
             bNTPDateTimeValid = false;
         }
 
@@ -4242,7 +4646,7 @@ void esp32loop()
 
         if(posinfo_fix) // GPS hat Vorang zur RTC und setzt RTC
         {
-            if(meshcom_settings.node_date_year > 2023 && rtcRefreshDue(millis(), rtc_refresh_timer))
+            if(!bClkGated && mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)) && rtcRefreshDue(millis(), rtc_refresh_timer))
             {
                 //only every minute
                 // RTC haelt UTC, node_date_* sind Knotenzeit (RTC-1)
@@ -4269,7 +4673,7 @@ void esp32loop()
             //printfdeb("%04i.%02i.%02i %02i:%02i:%02i\n", Year, Month, Day, Hour, Minute, Second);
 
             // check valid Date & Time
-            if(Year > 2013)
+            if(mcClockYearValid(Year, mcBuildYear(__DATE__)))
             {
                 CLK_SRC("RTC");
                 MyClock.setCurrentTime(0.0, Year, Month, Day, Hour, Minute, Second);
@@ -4285,24 +4689,21 @@ void esp32loop()
         bNTPDateTimeValid = false;
     }
     
+    #if INSTRUMENT_ENABLED
+    if(bClkGated)
+        bMyClock = true;
+    #endif
+
     if(bMyClock)
     {
         MyClock.CheckEvent();
         
-        if(MyClock.Year() > 2023)
-            meshcom_settings.node_date_year = MyClock.Year();
-        else
+        syncNodeDateFromClock();
+        if(!mcClockYearValid(MyClock.Year(), mcBuildYear(__DATE__)))
             meshcom_settings.node_date_year = 2000;
 
-        meshcom_settings.node_date_month = MyClock.Month();
-        meshcom_settings.node_date_day = MyClock.Day();
-
-        meshcom_settings.node_date_hour = MyClock.Hour();
-        meshcom_settings.node_date_minute = MyClock.Minute();
-        meshcom_settings.node_date_second = MyClock.Second();
-
         // Starttime setzen
-        if(meshcom_settings.node_date_year > 2023 && meshcom_settings.node_update[0] == 0x00 && memcmp(cTimeSource, "INIT", 4) != 0)
+        if(mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)) && meshcom_settings.node_update[0] == 0x00 && mcClockSourceReal(cTimeSource))
         {
             char ctemp[80];
             snprintf(ctemp, sizeof(ctemp), "%04i-%02i-%02i %02i:%02i:%02i",
@@ -4329,7 +4730,7 @@ void esp32loop()
         #if defined(ENABLE_RTC)
         // Ausserhalb des Einmal-pro-Boot-Blocks: gueltige NTP-Zeit frischt den RTC
         // einmal pro Minute auf (RTC-3), und zwar in UTC (RTC-1).
-        if(bRTCON && bNTPDateTimeValid && meshcom_settings.node_date_year > 2023) // NTP hat Vorang zur RTC und setzt RTC
+        if(!bClkGated && bRTCON && bNTPDateTimeValid && mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__))) // NTP hat Vorang zur RTC und setzt RTC
         {
             if(rtcRefreshDue(millis(), rtc_refresh_timer))
             {
@@ -4479,6 +4880,13 @@ void esp32loop()
     #endif
 
     // BLE
+    if(s_bleHeaderDirty)
+    {
+        s_bleHeaderDirty = false;
+        #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+        tdeck_update_header_bt();
+        #endif
+    }
     if (deviceConnected)
     {
     	g_ble_uart_is_connected = true;
@@ -4508,7 +4916,11 @@ void esp32loop()
         // loop-owned flag is cleared here (the loop sets it while connected), and
         // only if no new central connected in the meantime.
         if(!deviceConnected)
+        {
             g_ble_uart_is_connected = false;
+            if(phoneLinkBleDownEndsSession(&g_phoneLink, deviceConnected))
+                phoneSessionEnded(PL_BLE);   // no-op unless BLE owned the phone session; loop task
+        }
         if(bBLEDEBUG)
             Serial.printf("[BLE ];edge;down;ms;%lu\n", (unsigned long)millis());
 
@@ -4527,6 +4939,18 @@ void esp32loop()
         #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
         tdeck_update_header_bt();
         #endif
+    }
+
+    // log lines deferred from the NimBLE host callbacks (stack size, see s_bleConnAddr)
+    if(s_bleConnPending)
+    {
+        s_bleConnPending = false;
+        printfdeb("BLE Connected with: %s\n", s_bleConnAddr);
+    }
+    if(s_bleAuthPending)
+    {
+        s_bleAuthPending = false;
+        printfdeb("Client connected: %s (encrypted: %s)\n", s_bleAuthAddr, s_bleAuthEnc ? "yes" : "no");
     }
 
     #if !defined(DISABLE_BLE)
@@ -4570,13 +4994,28 @@ void esp32loop()
               )
             {
                 NimBLEAdvertising *pAdv = NimBLEDevice::getAdvertising();
-                if(pAdv != NULL && !pAdv->isAdvertising())
+                if(pAdv != NULL && !bleAdvWanted())
+                {
+                    // TD-30 backstop: the user switched BLE off, nothing may advertise (or stay linked)
+                    if(pAdv->isAdvertising())
+                        pAdv->stop();
+                }
+                else if(pAdv != NULL && !pAdv->isAdvertising())
                 {
                     bool ok = pAdv->start();
                     bleStatsOnAdvRestart(g_bleStats);
                     if(bBLEDEBUG)
                         Serial.printf("[BLE ];adv_restart;ms;%lu;ok;%d\n", (unsigned long)millis(), (int)ok);
                 }
+                bleLifeUnlock();
+            }
+            // TD-30 backstop, linked side: BLE switched off while a central is still linked (the
+            // disconnect in esp32SetBleEnabled() timed out on s_bleLife) -> drop it now
+            else if(deviceConnected && pServer != NULL && !bleAdvWanted() && bleLifeLock())
+            {
+                std::vector<uint16_t> peers = pServer->getPeerDevices();
+                for(size_t i = 0; i < peers.size(); i++)
+                    pServer->disconnect(peers[i]);
                 bleLifeUnlock();
             }
         }
@@ -4590,6 +5029,13 @@ void esp32loop()
             bleStatsFormat(g_bleStats, sb, sizeof(sb));
             Serial.print("[BLE ];stat;");
             Serial.println(sb);
+            bleQueueFormat(g_bleQ, sb, sizeof(sb));
+            Serial.print("[BLE ];stat;");
+            Serial.println(sb);
+            // ESP32 only (nRF52 has no NimBLE host task): free stack of the host task, in bytes
+            TaskHandle_t hh = xTaskGetHandle("nimble_host");
+            if(hh)
+                Serial.printf("[BLE ];hoststack;free;%u\n", (unsigned)uxTaskGetStackHighWaterMark(hh));
         }
     }
     #endif    // check if message from phone to send
@@ -4597,8 +5043,16 @@ void esp32loop()
     // BLE Queue: process data from NimBLE task in Main Loop context
     {
         BleQueueItem bleItem;
-        while (xQueueReceive(bleQueue, &bleItem, 0) == pdTRUE) {
-            { INSTR_SECTION("ble_cmd"); LOOP_SECTION(LSEC_BLE_CMD); readPhoneCommand(bleItem.data); }
+        while (bleQueue != NULL && !hasMsgFromPhone && xQueueReceive(bleQueue, &bleItem, 0) == pdTRUE) {   // A1: a pending phone text must go on air first
+            if(!bleQueueAccept(g_bleQ, bleItem))   // BLE-STALE-01: frame of an earlier connection
+                continue;
+            { INSTR_SECTION("ble_cmd"); LOOP_SECTION(LSEC_BLE_CMD); readPhoneCommand(bleItem.data, bleItem.length); }
+        }
+        {
+            uint32_t nd = bleQueueTakeDropped(g_bleQ), ns = bleQueueTakeStale(g_bleQ), nc = bleQueueTakeNoCopy(g_bleQ);
+            if(nd) Serial.printf("[BLE] %lu phone frame(s) dropped: queue full or missing\n", (unsigned long)nd);
+            if(nc) Serial.printf("[BLE] %lu phone frame(s) dropped: no data from the stack\n", (unsigned long)nc);
+            if(ns) Serial.printf("[BLE] %lu phone frame(s) dropped: earlier connection\n", (unsigned long)ns);
         }
     }
 
@@ -4969,9 +5423,9 @@ void esp32loop()
         heyinfo_timer = millis();
     }
 
-    // HN-Bericht (Nachbarschaftsmatrix Stufe 3, --nbrreport): eigener Takt,
+    // HN-Bericht (Nachbarschaftsmatrix Stufe 3; Option --nbrreport entfernt, BL-01): eigener Takt,
     // unabhaengig vom Trickle-Intervall oben und nie unterdrueckt -- siehe
-    // nbrReportTick() in loop_functions.cpp fuer Zeitplan und Modus-Auswertung.
+    // nbrReportTick() in loop_functions.cpp fuer Zeitplan und die feste Auto-Regel.
     nbrReportTick();
 
     // --nbrdebug (24-h-Dauertest der Nachbarschaftsmatrix): 15-Minuten-Takt fuer
@@ -5065,6 +5519,7 @@ void esp32loop()
         if ((int32_t)(millis() - rebootAuto) > 0)
         {
             rebootAuto = 0;
+            applinkCloseEx(1001, "reboot", 15, NULL, NULL);   // AppLink: bye before the delayed reboot (--setssid, --wifiap, ...)
 
             #ifdef ESP32
                 ESP.restart();
@@ -5344,6 +5799,10 @@ void esp32loop()
     }
     #endif
 
+    // AppLink (LAN phone link): own lifecycle like KISS, outside the service block
+    applinkLoop();
+    ipChangeNotifyTick();
+
     // Net console stop, same reason as KISS above: with the console as the only
     // service the block below is skipped after "--netconsole off", and the
     // listener stayed open (P-0169). Stopping needs no network, so no
@@ -5495,7 +5954,7 @@ void esp32loop()
             // liefe es in N x pingtime Sekunden auf null, ohne dass je etwas gesendet wurde,
             // und der Knoten verstummt dauerhaft -- wirkt dann wie ein Einstellungsfehler.
             // Ein abgelehnter Ring ist dagegen ein echter Sendeversuch und zählt mit.
-            // PING_INVALID_TARGET is no send attempt either.
+            // PING_INVALID_TARGET (LRF 2.1) is no send attempt either.
             const int pingCountBefore = meshcom_settings.node_pingcount;
             meshcom_settings.node_pingcount = pingCountAfterSend(meshcom_settings.node_pingcount, pingResult == PING_SUPPRESSED_TRACK, pingResult == PING_INVALID_TARGET);
             pingFinalArmed = pingFinalArmAfterSend(pingCountBefore, meshcom_settings.node_pingcount, pingResult == PING_QUEUED);
@@ -5570,10 +6029,10 @@ struct RxCtx
     int     rssi;       // saved before the RX restart
     int     snr;
     float   ferr;       // not carried through the park (0.0 for parked packets)
-    bool    rxs_noted = false;  // RX-silence event already noted at read time (parked packet)
+    bool    rxs_noted = false;  // LRF W2: RX-silence event already noted at read time (parked packet)
 };
 
-// RX-silence event for a read packet; rssi/snr only for a received frame, like nRF52
+// LRF W2b: RX-silence event for a read packet; rssi/snr only for a received frame, like nRF52
 // (CRC and read errors report na).
 static void rxsNoteRxCtx(const RxCtx &c)
 {
@@ -5717,7 +6176,7 @@ static void checkRXProcess(RxCtx &c)
     size_t ibytes = c.ibytes;
     int state = c.state;
 
-    // Every frame that reached the PROCESS half is an RX event. A parked frame was already
+    // LRF W2b: every frame that reached the PROCESS half is an RX event. A parked frame was already
     // noted when loraRxParkService() read it.
     if(!c.rxs_noted)
         rxsNoteRxCtx(c);
@@ -5885,7 +6344,7 @@ __attribute__((noinline)) static void loraRxParkDrain(void)
         c.rssi = rssi;
         c.snr = snr;
         c.ferr = 0.0f;
-        c.rxs_noted = true;     // Noted in loraRxParkService() at read time
+        c.rxs_noted = true;     // LRF W2: noted in loraRxParkService() at read time
 
         // same exclusion as the flag path: no hook read while a packet is being processed
         is_receiving = true;
@@ -5924,7 +6383,7 @@ void loraRxParkService(void)
     if(!checkRXRead(c))     // sets is_receiving
         return;
 
-    // The RX event happened now, not when the loop drains the park later (a late note would
+    // LRF W2: the RX event happened now, not when the loop drains the park later (a late note would
     // credit the end of a silence to the RX restart that runs before the drain, and stretch dur=)
     rxsNoteRxCtx(c);
 

@@ -1,5 +1,7 @@
-// Kept outside any board guard: boards without ENABLE_MSGSTORE once lost this include. Header-only.
-#include <command_setters.h> // cmdDecimalComma
+// Above the board guard on purpose: test_command_setters pins this include outside any guard
+// (boards without ENABLE_MSGSTORE once lost the number parser). Header-only, harmless in the HAS_NRF_ETH=0 TU.
+#include "num_parse.h" // FORMAL-02 7b step 6 (B5): strict whole-input number parse, trim first
+#if !defined(NRF52_SERIES) || HAS_NRF_ETH   // web GUI is reachable over Ethernet only on nRF52
 /*
 This file contains all web-based setup functions
 */
@@ -8,11 +10,13 @@ This file contains all web-based setup functions
 #include <regex_functions.h>
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
+#include <applink.h> // HAS_APPLINK, bAPPLINK: the "applink" row
 #include <fw_schedule.h> // install schedule: fwSchedParseDelay/Day/Time (ESP32 setters audelay, auday, autime)
 #if defined(ENABLE_MSGSTORE)
 #include <msgstore_api.h> // stage 3 store node: store/storecall/storetime/storeslots/storenotice setparam mapping
 #endif
 #include <blocked_calls.h> // BLK-01
+#include "beep.h" // NOTIFY-01: beepOutputApply() after a change of on / pin / pol / led
 #include <mcpout_refusal.h> // WEB-PIN-01
 #include "web_guard.h" // webGuardIsGpioParam
 #include "web_coord.h" // P-0124 webCoordMatches (setlat/setlon read-back)
@@ -189,6 +193,13 @@ static constexpr WsParam wsParams[] = {
     WSP_STR   ("setownntp", "setownntp", meshcom_settings.node_ownntp),
     WSP_STR   ("extudpip", "extudpip", meshcom_settings.node_extern),
     WSP_ONOFF ("extudp", "extudp", bEXTUDP),
+    // AppLink: the write goes through "--applink on|off" (commandAction), so the password / RAK refusals
+    // and the persistence are the console's; a refused "on" reads back "off" and the GUI shows FAIL.
+    #if defined(HAS_APPLINK)
+    WSP_ONOFF ("applink", "applink", bAPPLINK),
+    #else
+    WSP_ONOFF_RO("applink", bAPPLINK),
+    #endif
     #ifndef DISABLE_NET_CONSOLE
     WSP_ONOFF ("netconsole", "netconsole", bNETCONSOLE),
     #else
@@ -199,6 +210,22 @@ static constexpr WsParam wsParams[] = {
     WSP_ONOFF ("kisstx", "kiss tx", bKISSTX),
     WSP_ONOFF ("kissmeta", "kiss meta", bKISSMETA),
     WSP_ONOFF ("kissauth", "kiss auth", bKISSAUTH),
+    #endif
+    // NOTIFY-01 beeper (the console's --beep family does the validation, pinCanAssign() included, and the
+    // read-back shows a refusal). beepalarm and beeppol (stored as int, set with words) are explicit below.
+    // Web only on ESP32 (and the RAK4631 Ethernet build, which has no beeper); the T-Deck uses --mute.
+    #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
+    WSP_ONOFF ("beep", "beep", meshcom_settings.node_beep),
+    WSP_INT   ("beeptime", "beep time", meshcom_settings.node_beep_time),
+    WSP_INT   ("beepemgrp", "beep emgrp", meshcom_settings.node_beep_emgrp),
+    WSP_INT   ("beeppin", "beep pin", meshcom_settings.node_beep_pin),
+    WSP_INT   ("beepled", "beep led", meshcom_settings.node_beep_led),
+    #endif
+    // EXTUDP-STATUS-01 S5: transmit the INA226 values in the position frame (--ina226 tx)
+    #if defined(ENABLE_INA226)
+    WSP_ONOFF ("inatx", "ina226 tx", meshcom_settings.node_inatx),
+    #else
+    WSP_ONOFF_RO("inatx", meshcom_settings.node_inatx),
     #endif
 };
 
@@ -237,7 +264,6 @@ static String wsReadback(const WsParam &p){
  * 
  * @param setupData a pointer to a struct that contains the parameter name, the parameter value and will contain the return code and return value
  */
-
 #if defined(ESP32)
 // Install schedule read-back texts (same spelling as the console and the select values).
 static String auSchedDayName(int d){
@@ -264,10 +290,43 @@ void webSetup_setParam(setupStruct *setupData){
     if(wsRow && wsRow->settable) {
         snprintf(message_text, sizeof(message_text), "--%s %s", wsRow->cmd, setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
+        // beepOutputApply() is the console setter's job, on success only (a refused pin must not end a running alarm)
         setupData->returnCode = wsMatches(*wsRow, setupData->paramValue)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = wsReadback(*wsRow);
         return;
     }
+
+    // NOTIFY-01: alarm (stored 0/1) and polarity (stored 0 high / 1 low) are set with words
+    #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
+    if(setupData->paramName.equals("beepalarm")) {
+        const bool bOn = setupData->paramValue.equals("on");
+        if(!bOn && !setupData->paramValue.equals("off")) {   // unknown word: refuse, change nothing
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+            setupData->returnValue = (meshcom_settings.node_beep_alarm != 0) ? "on" : "off";
+            return;
+        }
+        snprintf(message_text, sizeof(message_text), "--beep alarm %s", bOn ? "on" : "off");
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = ((meshcom_settings.node_beep_alarm != 0) == bOn)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = (meshcom_settings.node_beep_alarm != 0) ? "on" : "off";
+        return;
+    }
+    if(setupData->paramName.equals("beeppol")) {
+        const bool bLow = setupData->paramValue.equals("low") || setupData->paramValue.equals("on");   // the page switch sends on = active low
+        const bool bHigh = setupData->paramValue.equals("high") || setupData->paramValue.equals("off");
+        if(!bLow && !bHigh) {   // unknown word: refuse, change nothing
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+            setupData->returnValue = (meshcom_settings.node_beep_pol != 0) ? "low" : "high";
+            return;
+        }
+        snprintf(message_text, sizeof(message_text), "--beep pol %s", bLow ? "low" : "high");
+        commandAction(message_text, bPhoneReady);
+        beepOutputApply();
+        setupData->returnCode = ((meshcom_settings.node_beep_pol != 0) == bLow)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = (meshcom_settings.node_beep_pol != 0) ? "low" : "high";
+        return;
+    }
+    #endif
 
     if(setupData->paramName.equals("manualcommand")) {        
         snprintf(message_text, sizeof(message_text), "%s", setupData->paramValue.c_str());                             // set command string
@@ -404,6 +463,17 @@ void webSetup_setParam(setupStruct *setupData){
         return;
     } else
 
+#if defined(BAT_UVLO_SUPPORT) && defined(ESP32)
+    // TBEAM1W-UVLO-01: low-battery deep sleep, routed through "--lowbattsleep on|off"; read-back is node_lowbattsleep.
+    if(setupData->paramName.equals("lowbattsleep")) {
+        snprintf(message_text, sizeof(message_text), "--lowbattsleep %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = ((meshcom_settings.node_lowbattsleep == 1) == (setupData->paramValue.compareTo("on")==0))?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = (meshcom_settings.node_lowbattsleep == 1)?"on":"off";
+        return;
+    } else
+#endif
+
     // BF-01: RM strict security (brute-force protection), routed through "--rmstrictsecurity on|off";
     // read-back is node_rmstrict. Console and web only, never over RM.
     if(setupData->paramName.equals("rmstrict")) {
@@ -533,12 +603,14 @@ void webSetup_setParam(setupStruct *setupData){
     // WX-01: strict parse, decimal comma and tolerance compare stay explicit
     #if defined(ENABLE_WIND)
     if(setupData->paramName.equals("windpin")) {
-        int pin = 0;
-        char tail = 0;
-        // exactly one integer, nothing after it: "abc" must not read as pin 0 and report OK
-        bool bOneInt = (sscanf(setupData->paramValue.c_str(), "%d %c", &pin, &tail) == 1);
+        // B5: space/tab trimmed, then exactly one whole number 0..48 ("5x", "abc", "+5", "1e1" refuse)
+        const char *ps = setupData->paramValue.c_str();
+        size_t pn = setupData->paramValue.length();
+        mcTrimSpan(&ps, &pn);
+        int32_t pin = 0;
+        bool bOneInt = mcParseInt(ps, pn, 0, 48, &pin);
         if(bOneInt) {
-            snprintf(message_text, sizeof(message_text), "--windpin %d", pin);
+            snprintf(message_text, sizeof(message_text), "--windpin %d", (int)pin);
             commandAction(message_text, bPhoneReady);
         }
         setupData->returnCode = (bOneInt && meshcom_settings.node_wind_pin == pin)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
@@ -547,11 +619,15 @@ void webSetup_setParam(setupStruct *setupData){
     } else
 
     if(setupData->paramName.equals("windcal")) {
-        float cal = 0.0f;
+        // B5: trimmed, 1..3 decimals, comma or point, 0.1..100.0 ("1.5abc", "nan", "1e1", "1.2345" refuse); the console line
+        // gets the value back from the thousandths (mcFormatDec3 keeps the sign of -0.5; a split into integer and fraction loses it)
+        const char *ps = setupData->paramValue.c_str();
+        size_t pn = setupData->paramValue.length();
+        mcTrimSpan(&ps, &pn);
+        int32_t calMilli = 0;
         char value[16];
-        snprintf(value, sizeof(value), "%s", setupData->paramValue.c_str());
-        cmdDecimalComma(value);   // "2,5" -> "2.5", same as the temperature offsets
-        bool bOneFloat = (sscanf(value, "%f", &cal) == 1);
+        bool bOneFloat = mcParseDec3(ps, pn, 100, 100000, &calMilli) && mcFormatDec3(calMilli, value, sizeof(value)) > 0;
+        const float cal = (float)calMilli / 1000.0f;
         if(bOneFloat) {
             snprintf(message_text, sizeof(message_text), "--windcal %s", value);
             commandAction(message_text, bPhoneReady);
@@ -620,17 +696,33 @@ void webSetup_setParam(setupStruct *setupData){
     } else
 
     if(setupData->paramName.equals("storetime")) {
-        snprintf(message_text, sizeof(message_text), "--storetime %s", setupData->paramValue.c_str());
-        commandAction(message_text, bPhoneReady);
-        setupData->returnCode = ((int)msgstoreHoldHours() == setupData->paramValue.toInt())?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        // B5: trimmed whole number 1..MSGSTORE_HOLD_MAX_H; a refusal never reaches the console line
+        const char *ps = setupData->paramValue.c_str();
+        size_t pn = setupData->paramValue.length();
+        mcTrimSpan(&ps, &pn);
+        int32_t hours = 0;
+        const bool bHoursOk = mcParseInt(ps, pn, 1, MSGSTORE_HOLD_MAX_H, &hours);
+        if(bHoursOk) {
+            snprintf(message_text, sizeof(message_text), "--storetime %d", (int)hours);
+            commandAction(message_text, bPhoneReady);
+        }
+        setupData->returnCode = (bHoursOk && (int)msgstoreHoldHours() == (int)hours)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = String(msgstoreHoldHours());
         return;
     } else
 
     if(setupData->paramName.equals("storeslots")) {
-        snprintf(message_text, sizeof(message_text), "--storeslots %s", setupData->paramValue.c_str());
-        commandAction(message_text, bPhoneReady);
-        setupData->returnCode = ((int)msgstoreSlots() == setupData->paramValue.toInt())?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        // B5: trimmed whole number 1..MSGSTORE_SLOTS_MAX; a refusal never reaches the console line
+        const char *ps = setupData->paramValue.c_str();
+        size_t pn = setupData->paramValue.length();
+        mcTrimSpan(&ps, &pn);
+        int32_t slots = 0;
+        const bool bSlotsOk = mcParseInt(ps, pn, 1, MSGSTORE_SLOTS_MAX, &slots);
+        if(bSlotsOk) {
+            snprintf(message_text, sizeof(message_text), "--storeslots %d", (int)slots);
+            commandAction(message_text, bPhoneReady);
+        }
+        setupData->returnCode = (bSlotsOk && (int)msgstoreSlots() == (int)slots)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = String(msgstoreSlots());
         return;
     } else
@@ -730,14 +822,19 @@ void webSetup_setParam(setupStruct *setupData){
         else if(v.equals("release")) op = GPIO_OP_RELEASE;
         else opOk = false;
         const String num = setupData->paramName.substring(4);
-        if(!opOk || num.length() > 3)
+        // B5: the pin number is a whole number 0..999 (atoi read "5x" as 5 and "" as 0); gpioCtlCommand refuses unknown pins
+        const char *ps = num.c_str();
+        size_t pn = num.length();
+        mcTrimSpan(&ps, &pn);
+        int32_t pinNo = 0;
+        if(!opOk || num.length() > 3 || !mcParseInt(ps, pn, 0, 999, &pinNo))
         {
             setupData->returnCode = WS_RETURNCODE_FAIL;
             return;
         }
         PinClass why = PIN_FREE;
         int lvl = -1;
-        const GpioRes gr = gpioCtlCommand(atoi(num.c_str()), op, &why, &lvl);
+        const GpioRes gr = gpioCtlCommand((int)pinNo, op, &why, &lvl);
         // GPIO_NOT_HELD (release of a pin we do not hold) changed nothing and needs no hardware: the pin is as asked
         setupData->returnCode = (gr == GPIO_OK || gr == GPIO_NOT_HELD)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = v;
@@ -821,13 +918,16 @@ void webSetup_setParam(setupStruct *setupData){
 
     /// ###################################### Indoor Temperature Offset ######################################
     if(setupData->paramName.equals("tempoffsetindoor")) {
-        float offset = 0.0;
+        // B5: trimmed, 1..3 decimals, comma or point, -50.0..50.0 ("-0,5" is -0.5; "1.5abc", "nan", "1e1", "1.2345" refuse)
+        const char *ps = setupData->paramValue.c_str();
+        size_t pn = setupData->paramValue.length();
+        mcTrimSpan(&ps, &pn);
+        int32_t offMilli = 0;
         char value[16];
-        snprintf(value, sizeof(value), "%s", setupData->paramValue.c_str());
-        cmdDecimalComma(value);   // "-0,5" -> "-0.5"
-        bool bOneFloat = (sscanf(value, "%f", &offset) == 1);   //was there exactly ONE float value in this string?
+        bool bOneFloat = mcParseDec3(ps, pn, -50000, 50000, &offMilli) && mcFormatDec3(offMilli, value, sizeof(value)) > 0;
+        const float offset = (float)offMilli / 1000.0f;
         if(bOneFloat) {
-            // same rung as the console: the -50..50 range check and save_settings() live there
+            // same rung as the console: the range check and save_settings() live there too
             snprintf(message_text, sizeof(message_text), "--tempoff in %s", value);
             commandAction(message_text, bPhoneReady);
         }
@@ -837,13 +937,16 @@ void webSetup_setParam(setupStruct *setupData){
     } else
     /// ###################################### Outdoor Temperature Offset ######################################
     if(setupData->paramName.equals("tempoffsetoutdoor")) {
-        float offset = 0.0;
+        // B5: trimmed, 1..3 decimals, comma or point, -50.0..50.0 ("-0,5" is -0.5; "1.5abc", "nan", "1e1", "1.2345" refuse)
+        const char *ps = setupData->paramValue.c_str();
+        size_t pn = setupData->paramValue.length();
+        mcTrimSpan(&ps, &pn);
+        int32_t offMilli = 0;
         char value[16];
-        snprintf(value, sizeof(value), "%s", setupData->paramValue.c_str());
-        cmdDecimalComma(value);   // "-0,5" -> "-0.5"
-        bool bOneFloat = (sscanf(value, "%f", &offset) == 1);   //was there exactly ONE float value in this string?
+        bool bOneFloat = mcParseDec3(ps, pn, -50000, 50000, &offMilli) && mcFormatDec3(offMilli, value, sizeof(value)) > 0;
+        const float offset = (float)offMilli / 1000.0f;
         if(bOneFloat) {
-            // same rung as the console: the -50..50 range check and save_settings() live there
+            // same rung as the console: the range check and save_settings() live there too
             snprintf(message_text, sizeof(message_text), "--tempoff out %s", value);
             commandAction(message_text, bPhoneReady);
         }
@@ -879,6 +982,17 @@ void webSetup_getParam(setupStruct *setupData){
         setupData->returnValue = wsReadback(*wsRow);
         return;
     }
+
+    #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
+    if(setupData->paramName.equals("beepalarm")) {
+        setupData->returnValue = (meshcom_settings.node_beep_alarm != 0) ? "on" : "off";
+        return;
+    }
+    if(setupData->paramName.equals("beeppol")) {
+        setupData->returnValue = (meshcom_settings.node_beep_pol != 0) ? "low" : "high";
+        return;
+    }
+    #endif
 
     if(setupData->paramName.equals("setcall")) {        
         setupData->returnValue = meshcom_settings.node_call;    // send back the current used value
@@ -935,6 +1049,13 @@ void webSetup_getParam(setupStruct *setupData){
         setupData->returnValue = (meshcom_settings.node_rmstrict == 1)?"on":"off";
         return;
     } else
+
+#if defined(BAT_UVLO_SUPPORT) && defined(ESP32)
+    if(setupData->paramName.equals("lowbattsleep")) {
+        setupData->returnValue = (meshcom_settings.node_lowbattsleep == 1)?"on":"off";
+        return;
+    } else
+#endif
 
 #if defined(ESP32)
     if(setupData->paramName.equals("aumode")) {       // AU-09 (#1187)
@@ -1056,3 +1177,4 @@ void webSetup_getParam(setupStruct *setupData){
     setupData->returnCode =  WS_RETURNCODE_UNKNOWN;
     return;
 }
+#endif

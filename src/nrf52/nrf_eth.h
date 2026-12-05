@@ -4,12 +4,33 @@
 #include <string.h>
 #include "meshcom_settings.h"
 
+// Set per nRF52 env in variants/<env>/platformio.ini; an env that forgets it must not
+// silently build without Ethernet.
+#ifndef HAS_NRF_ETH
+#error "HAS_NRF_ETH not set: add -D HAS_NRF_ETH=1 (RAK13800) or =0 to the env build_flags"
+#endif
+
 // ETH-05: the one definition of "static IP configured" (own IP, mask and gateway
 // set). A static node stays static: no recovery path may fall back to DHCP.
 inline bool ethIsStaticConfigured()
 {
   return strlen(meshcom_settings.node_ownip) > 6 && strlen(meshcom_settings.node_ownms) > 6 && strlen(meshcom_settings.node_owngw) > 6;
 }
+
+#if !HAS_NRF_ETH
+// HAS_NRF_ETH=0 (heltec_t114, t_echo): the W5100S stack, gateway service,
+// web GUI and extudp are not built in. Only the two flags the main loop
+// reads stay, both permanently false.
+#define NRF52_NO_ETH
+#define NRF52_NO_ETH_MSG "no ethernet in this build\n"
+
+class NrfETH {
+    public:
+    bool hasIPaddress = false;
+    bool hasETHHardware = false;
+};
+
+#else
 
 // TM-35 / N-20 instrumentation (parity with the ESP32 [WIFI] markers, see
 // udp_functions.cpp): every blocking W5100S call reports itself as
@@ -18,14 +39,10 @@ inline bool ethIsStaticConfigured()
 void ethLinkPoll();          // once per loop: link up/down edge -> [ETH];event;link
 void ethLinkHeartbeat();     // [ETH];link every 60 s
 void ethStat();              // --ethstat
-void ethDrop();              // --ethdrop: Udp.stop + DHCP renew + UDP restart, timed
+void ethDrop(bool forceHwReset = false);   // --ethdrop [hw]: recovery path, timed; hw forces the W5100S reset path (ETH-06)
 
-// C1 carve-out (DRY unification U1): the frame handler is the body that runs
-// once a datagram is in the buffer -- no socket, no NTP, no DHCP. Returns 0
-// when the frame was handled, 1 when it carried more than MAX_ZEROS zero
-// bytes. Same signature as handleUdpFrame_esp32() in udp_functions.h so both
-// sides can be linked into one native binary and fed the same corpus.
-int handleUdpFrame_nrf52(unsigned char *inc_udp_buffer, int packetSize, IPAddress remote_ip);
+// The frame handler (handleUdpFrame(), src/udp_frame.cpp, declared in
+// udp_frame_platform.h) is shared with ESP32; this class only calls it.
 
 // C2 carve-out (DRY unification U2): the socket primitives of the datagram
 // write, paired with udpWriteRaw_esp32()/udpEndRaw_esp32() in udp_functions.h.
@@ -81,8 +98,6 @@ class NrfETH {
 
     void fillUDP_RING_BUFFER(uint8_t buffer [UDP_TX_BUF_SIZE], uint16_t rx_buf_size);
 
-    int lora_tx_msg_len;
-
     uint8_t lora_tx_buffer_eth [UDP_TX_BUF_SIZE];
 
     void getMyMac();
@@ -118,3 +133,4 @@ class NrfETH {
     bool udp_is_busy = false;
 };
 
+#endif // HAS_NRF_ETH

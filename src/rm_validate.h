@@ -1,4 +1,4 @@
-// rm_validate.h -- pure validators for the RM web GUI.
+// rm_validate.h -- pure validators for the RM web GUI (docs/rm-gui/impl-plan.md, contract C2).
 //
 // Header-only, no Arduino, no allocation. One definition of "a password RM can use" and "a call RM
 // can address", shared by the --passwd console command, the web Set field, the known-node slot save
@@ -110,7 +110,7 @@ inline bool rmFoldCall(const char *dst, char *out)
 
 // A call with SSID, already upper case: 2..7 characters of [A-Z0-9], '-', SSID of 1 or 2 digits,
 // 9 characters in total at most. Same character set as the sender (rm_runtime.cpp: [A-Z0-9-]) and
-// the host tool.
+// the host tool (tools/remote_cmd.py _SEND_CALL_RE, which additionally allows '/', not routable here).
 // Does not compare with the own call; that is the caller's business. Lower case is rejected.
 inline bool rmValidateCall(const char *call)
 {

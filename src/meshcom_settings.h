@@ -153,6 +153,7 @@
     M(float, node_analog_offset, 0.0)                                                                    \
     M(float, node_analog_atten, 0.0)                                                                     \
     A(char, node_gwsrv, [3], {0x00})                                                                     \
+    A(char, node_gwlab, [48], {0})                                                                       \
     M(float, node_tempi_off, 0.0)                                                                        \
     M(float, node_tempo_off, 0.0)                                                                        \
     M(float, node_shunt, 0.002)                                                                          \
@@ -177,6 +178,14 @@
     M(int, node_pingmax, 0)                                                                              \
     M(int, node_ethmtu, 1280) /* user MTU 1280..1500, default 1280, --mtu (alias --ethmtu), issues #1183/#1190 */          \
     M(bool, node_beep, false) /* T114 piezo beeper on/off, --beep */                              \
+    /* NOTIFY-01 unified beeper: alarm 0/1, timeout 10..3600 s, emergency group 0 = none (--beep) */      \
+    M(int, node_beep_alarm, 0)                                                                           \
+    M(int, node_beep_time, 60)                                                                           \
+    M(int, node_beep_emgrp, 0)                                                                           \
+    /* EXTUDP-STATUS-01: transmit INA226 values in the position frame (--ina226 tx), exported */          \
+    M(bool, node_inatx, true)                                                                            \
+    /* RELAY-ORDER-01: relay hold grows with own receiver noise (--relaynoise), exported */              \
+    M(bool, node_relaynoise, true)                                                                       \
     /* ---- runtime state, never persisted ("nicht im Flash" in the old headers) ---- */                 \
     M(int, node_press_alt, 0)                                                                            \
     M(float, node_press_asl, 0)                                                                          \
@@ -243,6 +252,13 @@
         A(char, node_aprsispass, [16], {0})                                                          \
         /* GPIO-01 Part B: master switch of --gpio (0 = off, default); levels are never persisted */ \
         M(int, node_gpioctl, 0)                                                                      \
+        /* TBEAM1W-UVLO-01: --lowbattsleep 0/1, low-battery deep sleep (src/batt_uvlo.h). NVS key node_lbsleep; */ \
+        /* the board default (BAT_UVLO_DEFAULT_ON) is seeded in init_flash(). Persisted, not exported. */ \
+        M(int, node_lowbattsleep, 0)                                                                 \
+        /* NOTIFY-01: beeper output pin and LED pin (0 = none), polarity 0 high / 1 low; persisted, not exported */ \
+        M(int, node_beep_pin, 0)                                                                     \
+        M(int, node_beep_led, 0)                                                                     \
+        M(int, node_beep_pol, 0)                                                                     \
         /* runtime: the NTP host in use, recopied from node_ownntp on every connect */              \
         A(char, node_ntp, [40], {0})
 #else
@@ -270,6 +286,8 @@
         M(bool, node_immediate_save, false)                                                          \
         M(bool, node_kbl_sync, true)                                                                 \
         M(bool, node_wifion, true)                                                                   \
+        /* TD-30: BLE advertising intent (header icon / ble on|off); stack stays initialised */    \
+        M(bool, node_bleon, true)                                                                    \
         /* TD-23 backlight: day and night level 1..16 (SYM+B), auto day/night switch */             \
         M(int, node_bl_day, 16)                                                                      \
         M(int, node_bl_night, 4)                                                                     \

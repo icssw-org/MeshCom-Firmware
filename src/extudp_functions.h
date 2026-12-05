@@ -14,16 +14,21 @@ void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen,
 // but leaving 500 here advertises a capacity that no longer exists.
 void queueExtern(char *src_type, uint8_t buffer[264], uint16_t buflen, int16_t rssi, int8_t snr);
 void flushExternQueue();
-uint32_t externQueueDrops();  // frames dropped by queueExtern() on a full ring
+// EXTUDP-STATUS-01: drains both deferred ack rings (externAckMirror(), udp_frame.h); main loop only.
+void externAckFlush();
+uint32_t externAckDrops();   // acks dropped on a full ring (sum of both rings)
+uint32_t externAckDropsRing(bool radio);   // one ring: radio = OnRxDone/LoRa task side, else main-loop side
+void externAckDiscard();     // main loop only: drops every queued ack (resetExternUDP() calls it)
+uint32_t externQueueDrops();  // F2-14: frames dropped by queueExtern() on a full ring
 void sendExternHeartbeat();
 void resetExternUDP();
 // ETH-06: nRF52 W5100S builds: drop the EXTUDP socket before a chip hardware reset (nrf_eth.cpp initETH_HW()).
 void externUdpChipReset();
 // EXT-PEER-01: --extudpip (command path, web setparam goes through it) changed node_extern. Any task may call this;
-// getExternUDP() re-resolves the peer (resetExternUDP()) when the socket is open.
+// getExternUDP() re-resolves the peer (resetExternUDP()) when the socket is open. No-op stub on EXT_NO_SOCKET builds.
 void extudpRequestPeerRefresh();
 
-// EXTUDP register query (src/ext_reg.h): getExtern()
+// EXTUDP register query (src/ext_reg.h, docs/ext_udp_telemetry.md): getExtern()
 // hands {"type":"reg","q":...} to extRegQuery(); extRegTick() (called from
 // getExternUDP()) runs it. While a query runs, sendBleJsonRegister() gives the
 // frame to extRegSinkFrame() instead of the BLE ring.

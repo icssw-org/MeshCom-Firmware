@@ -3,7 +3,9 @@
 // 20230326: Version 4.00: START
 
 #include "configuration.h"
+#include "ip_change_notify.h"
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
+#include "clock_valid.h"   // LIVE-HAZ-01: build-year clock validity
 #include "posinfo_timer.h"   // POSINFO-LAG-01: beacon due / spacing decision
 #include "beacon_rate.h"      // POSINFO_AUTO_MIN_MS
 #include "gps_interval.h"     // #1327: --postime while GPS gives no position
@@ -13,7 +15,7 @@
 #include "instrument.h"
 #if defined(BOARD_HELTEC_T114)
 #include "t114_backlight.h"
-#include "t114_beep.h"
+#include "beep.h"
 #endif
 #include "track_warning.h" // TRK-01: Warnhinweis bei aktivem Track
 #include <maxhop.h>         // CS-01: plausibility of the persisted text hop limit
@@ -30,7 +32,9 @@
 #include <TinyGPSPlus.h>
 
 // MeshCom nrf52 functions
+#if HAS_NRF_ETH
 #include <RAK13800_W5100S.h>
+#endif
 #include <WisBlock-API.h>
 
 #include <nrf_eth.h>
@@ -145,7 +149,7 @@ void sendHeartbeat();
 #endif
 #include <regex_functions.h>
 #include "onrx_stats.h" // OR-STAT
-#include "rx_silence.h" // RX-silence tracker
+#include "rx_silence.h" // LRF W1c: RX-silence tracker
 #include "setlog_lines.h"
 #include "dedup_functions.h"
 #include "nbr_matrix.h"    // --nbrdebug: nbrLogSnapshot()/nbrMatrix fuer den 15-Minuten-Takt
@@ -159,6 +163,8 @@ void sendHeartbeat();
 #include <udp_functions.h>
 #include <web_functions/web_functions.h>
 #include <phone_commands.h>
+#include "phone_link.h"
+#include "applink.h"
 #include <mh_phone.h>
 #include <topo_ui.h>
 #include <clock.h>
@@ -173,14 +179,16 @@ void sendHeartbeat();
 #include "rtc_functions.h"
 #include "rtc_offset.h"    // RTC-1..3: UTC<->Knotenzeit, Refresh-Gate (test_rtc_offset)
 #include "softser_functions.h"
-#include "telemetry_app.h"   // periodic T# source: own telemetry or soft-serial app
+#include "telemetry_app.h"   // TLM-03: periodic T# source
 
 #include <onewire_functions.h>
 
 #include "printfdeb_functions.h"
 
+#if defined(ENABLE_RAK_GPS)
 #include <SparkFun_u-blox_GNSS_Arduino_Library.h>
 SFE_UBLOX_GNSS myGPS;
+#endif
 
 // UBLOX Modul auf Factory-Set zurück setzen
 // derzeit nur im esp32_gps realisiert
@@ -263,7 +271,7 @@ static RadioEvents_t RadioEvents;
 // flag to indicate if we are after receiving
 unsigned long iReceiveTimeOutTime = 0;
 
-// RX-silence diagnostics. The radio callbacks run in the LORA / timer task and only publish
+// LRF W1c (D5): RX-silence diagnostics. The radio callbacks run in the LORA / timer task and only publish
 // a timestamp; the tracker itself, the chip reads and the prints stay in the loop task.
 static RxSilenceTracker g_rxs;
 static volatile uint32_t g_rxs_ev_ms = 0;      // time of the latest RX event (OnRxDone/OnRxError/header)
@@ -331,6 +339,10 @@ std::atomic<bool> cad_channel_busy{false};
 std::atomic<bool> cad_in_progress{false};
 std::atomic<bool> cad_double_check{false};
 unsigned long cad_start_time = 0;
+// CSMA-03: micros() stamp of the last CadDone, and "the one fresh CAD for this attempt was spent".
+// Both are written under the same critical sections as the flags above.
+volatile uint32_t g_cad_done_us = 0;
+bool cad_recheck_used = false;
 
 bool g_meshcom_initialized;
 bool init_flash_done=false;
@@ -340,10 +352,7 @@ bool init_flash_done=false;
 // readPhoneCommand()/commandAction()/save_settings() run in the Main Loop
 // task instead of inline in the BLE callback (CONC-14). Struct layout must
 // stay in sync with the definition in nrf52_ble.cpp.
-struct BleQueueItem {
-    uint8_t data[MAX_MSG_LEN_PHONE];
-    size_t length;
-};
+#include "ble_session.h"   // BleQueueItem, session generation and drop counters (BLE-QDROP-01, BLE-STALE-01)
 extern QueueHandle_t bleQueue;
 
 bool bPosFirst = true;
@@ -369,6 +378,20 @@ unsigned long config_to_phone_prepare_timer = 0;
 unsigned long config_to_phone_datetime_timer = 0;
 const uint8_t json_configs_cnt = 9;
 const char config_cmds[json_configs_cnt][20] = {"--info", "--seset", "--wifiset", "--nodeset", "--wx", "--pos", "--aprsset", "--io", "--tel"};
+
+#if HAS_NRF_ETH
+// SW JSON resend when the node IP changes (ip_change_notify.h), at most once per second
+static IpNotify g_ipNotify;
+static unsigned long g_ipNotifyMs = 0;
+static void ipChangeNotifyTick()
+{
+    unsigned long now = millis();
+    if (now - g_ipNotifyMs < 1000UL) return;
+    g_ipNotifyMs = now;
+    if (ipNotifyDue(&g_ipNotify, meshcom_settings.node_ip, isPhoneReady == 1))
+        commandAction((char*)"--wifiset", isPhoneReady, true);
+}
+#endif
 uint8_t config_cmds_index = 0;
 
 /**
@@ -489,8 +512,9 @@ void blinkLED2();                                    // blink RED
 // gatewayService_*() likewise (C4 carve-out)
 #include "gateway_service.h"
 #include "gw_reg_runtime.h"
-#include "csma_timing.h"   // CSMA-03: csmaLoopDelayMs()
+#include "csma_timing.h"   // CSMA-05: csmaIdleCeilingMs()
 #include "ping_budget.h"   // PING-NRF-01: pingBudgetOpen(), pingCountAfterSend()
+#include "reboot_defer.h"   // rebootDeferService(): deferred reboot of the config import (B9)
 
 
 #if defined(ENABLE_RTC)
@@ -517,11 +541,19 @@ void getMacAddr(uint8_t *dmac)
     dmac[0] = src[5]; // | 0xc0; // MSB high two bits get set elsewhere in the bluetooth stack
 }
 
+#if INSTRUMENT_ENABLED
+extern volatile uint32_t g_csma04_cad_t0;   // CSMA-04 fork-only, lora_functions.cpp
+extern volatile uint32_t g_csma04_free_t;
+#endif
 void OnCadDone(bool channelActivityDetected)
 {
+#if INSTRUMENT_ENABLED
+    if(!channelActivityDetected) g_csma04_free_t = micros();   // CSMA-04 fork-only
+#endif
     // RACE-05 fix: atomic flag update under critical section
     taskENTER_CRITICAL();
     cad_channel_busy = channelActivityDetected;
+    g_cad_done_us = micros();   // CSMA-03: age of this result when the loop consumes it
     cad_done_flag.store(true, std::memory_order_release);
     taskEXIT_CRITICAL();
 }
@@ -615,7 +647,7 @@ void nrf52setup()
     char cvers1[22];
     snprintf(cvers1, sizeof(cvers1), "  FW %s/%-1.1s <%s>", SOURCE_VERSION, SOURCE_VERSION_SUB, getCountry(meshcom_settings.node_country).c_str());
     String  version1 = cvers1;
-    displayTFT(" MeshCom 4.0 ", version1, "@BY ICSSW.ORG", "  OE1KBC, OE1KFR",  "  ...starting now", 5000);
+    displayTFT(" " MESHCOM_TITLE " ", version1, "@BY ICSSW.ORG", "  OE1KBC, OE1KFR",  "  ...starting now", 5000);
 
 #endif
 
@@ -808,6 +840,8 @@ void nrf52setup()
     bAHT20ON = meshcom_settings.node_sset3 & 0x0020;
     bUSER_BOARD_LED = meshcom_settings.node_sset3 & 0x0080;   // LED-07: --board led
     bGPSAutosymbol = meshcom_settings.node_sset3 & 0x1000;   // --gps autosymbol (as on ESP32)
+    bGPSUBLOX = meshcom_settings.node_sset3 & 0x2000;   // --setublox on (as on ESP32)
+    bGPSL76K = meshcom_settings.node_sset3 & 0x4000;    // --setl76k on (as on ESP32)
 
     bDEBUGCSV = meshcom_settings.node_sset4 & 0x0001;
     bDEBUGEN = meshcom_settings.node_sset4 & 0x0002;
@@ -820,9 +854,22 @@ void nrf52setup()
     bNBRCANCEL = (meshcom_settings.node_sset4 & 0x1000) != 0;
     // --nbrsym on|off (Stufe 2): 0x2000 invertiert gespeichert, siehe command_functions.cpp.
     bNBRSYM = (meshcom_settings.node_sset4 & 0x2000) == 0;
-    // --nbrreport off|auto|on (Stufe 3, HN-Bericht): 0x0100 off, 0x0200 on, keines von beiden auto.
-    bNBRRPTOFF = (meshcom_settings.node_sset4 & 0x0100) != 0;
-    bNBRRPTON  = (meshcom_settings.node_sset4 & 0x0200) != 0;
+
+    // AppLink (LAN phone link): RAK shares the one Ethernet SPI bus with ext-UDP, one or the other.
+#if defined(HAS_APPLINK)
+    bAPPLINK = applinkSettingOn(APPLINK_SSET_WORD(meshcom_settings));
+#else
+    bAPPLINK = false;   // T114 / T-Echo: no Ethernet, a stale or imported bit means nothing
+#endif
+    if(bAPPLINK && bEXTUDP)
+    {
+        bAPPLINK = false;
+        Serial.println("[APPLINK] off: ext-UDP is on (RAK: one or the other)");
+    }
+    if(bAPPLINK)
+        Serial.println("[APPLINK] on (port 8002)");   // visible: the setting may be a stale pair of old bits (applink.h)
+    applinkSetPassword(meshcom_settings.node_passwd);
+    applinkApplySetting();
 
     bDisplayInfo = bLORADEBUG;
 
@@ -982,10 +1029,19 @@ void nrf52setup()
         static const unsigned long GPS_BAUDS[] = {9600, 38400};
         static const size_t   GPS_BAUD_COUNT = sizeof(GPS_BAUDS) / sizeof(GPS_BAUDS[0]);
 
+        bool bGpsProbed = false;
+
         for(int iGpsBaud=0; iGpsBaud < (int)GPS_BAUD_COUNT; iGpsBaud++)
         {
             Serial.printf("GPS: trying %lu baud\n", GPS_BAUDS[iGpsBaud]);
             
+            // Uart::begin() returns early when already begun, so end first to apply the next baud
+            if(iGpsBaud > 0)
+            {
+                Serial1.end();
+                delay(20);
+            }
+
             Serial1.begin(GPS_BAUDS[iGpsBaud]);
             Serial1.setTimeout(500);
 
@@ -993,9 +1049,24 @@ void nrf52setup()
 
             if(GPSprobe())
             {
+                bGpsProbed = true;
                 break;
             }
 
+        }
+
+        // No L76K/UBLOX answer at any baud: keep the former behaviour (UBLOX setup on every boot
+        // for RAK u-blox modules, harmless without a module) at the 9600 default
+        if(!bGpsProbed)
+        {
+            Serial1.end();
+            delay(20);
+            Serial1.begin(9600);
+            Serial1.setTimeout(500);
+            delay(100);
+
+            Serial.printf("[GPS ]...no L76K/UBLOX answer, UBLOX default setup\n");
+            SetupUBLOX();
         }
 
         #endif
@@ -1146,13 +1217,13 @@ void nrf52setup()
         char cvers[22];
         snprintf(cvers, sizeof(cvers), "  FW %s/%-1.1s <%s>", SOURCE_VERSION, SOURCE_VERSION_SUB, getCountry(meshcom_settings.node_country).c_str());
         String  version = cvers;
-        displayTFT(" MeshCom 4.0", version, "@BY ICSSW.ORG", "   OE1KBC, OE1KFR",  "   ...starting now", 5000);
+        displayTFT(" " MESHCOM_TITLE, version, "@BY ICSSW.ORG", "   OE1KBC, OE1KFR",  "   ...starting now", 5000);
     #elif defined(HAS_TFT)
         initTFT();
         char cvers[22];
         snprintf(cvers, sizeof(cvers), "  FW %s/%-1.1s <%s>", SOURCE_VERSION, SOURCE_VERSION_SUB, getCountry(meshcom_settings.node_country).c_str());
         String  version = cvers;
-        displayTFT(" MeshCom 4.0 ", version, "  @BY ICSSW.ORG", "  OE1KBC, OE1KFR",  "  ...starting now", 5000);
+        displayTFT(" " MESHCOM_TITLE " ", version, "  @BY ICSSW.ORG", "  OE1KBC, OE1KFR",  "  ...starting now", 5000);
     #else
         initDisplay();
         startDisplay((char*)"..starting now..", (char*)"@by icssw.org", (char*)"OE1KBC, OE1KFR");
@@ -1292,6 +1363,7 @@ void nrf52setup()
 
     seedRandomFromHw();   // ETH-04 F3: after init_ble() (SoftDevice up), before the DHCP xid
 
+#if HAS_NRF_ETH
     if (bGATEWAY || bWEBSERVER)
     {
         //////////////////////////////////////////////////////
@@ -1347,6 +1419,9 @@ void nrf52setup()
         meshcom_settings.node_hasIPaddress = false;
         neth.hasETHHardware = false;
     }
+#else
+    meshcom_settings.node_hasIPaddress = false;   // no Ethernet in this build
+#endif
 }   
 
 void nrf52loop()
@@ -1354,6 +1429,7 @@ void nrf52loop()
     INSTR_LOOPTICK();
 
     gwRegTick();
+    rebootDeferService();   // B9: a reboot armed by a request handler (config import); every pass, before anything can return
 
     #if defined(REMOTE_LED_PIN)
     remoteLedTick();   // RM "led flash" pattern (LED-07)
@@ -1389,6 +1465,16 @@ void nrf52loop()
     // get RTC Now
     // RTC hat Vorrang zu Zeit via MeshCom-Server
     bool bMyClock = true;
+    // CLK-01 W0 (INSTRUMENT only): while --timesrc is not "all" the clock must run free and alone.
+    // bClkGated keeps the RTC write-backs below from storing that free-running clock into the
+    // hardware RTC, and forces the CheckEvent() path even on RTC boards with a GPS fix (where
+    // bMyClock is false and nothing would advance the clock, because the gated GPS/RTC sets are ignored).
+    #if INSTRUMENT_ENABLED
+    const bool bClkGated = clockInstrGated();
+    #else
+    const bool bClkGated = false;
+    #endif
+    (void)bClkGated;   // boards without RTC / normal builds do not read it
 
     #if defined(ENABLE_RTC)
     if(bRTCON)
@@ -1399,7 +1485,7 @@ void nrf52loop()
 
         if(posinfo_fix) // GPS hat Vorang zur RTC und setzt RTC
         {
-            if(MyClock.Year() > 2023 && rtcRefreshDue(millis(), rtc_refresh_timer))
+            if(!bClkGated && mcClockYearValid(MyClock.Year(), mcBuildYear(__DATE__)) && rtcRefreshDue(millis(), rtc_refresh_timer))
             {
                 //only every minute
                 // RTC haelt UTC, MyClock haelt Knotenzeit (RTC-1). Nicht node_date_*:
@@ -1428,7 +1514,7 @@ void nrf52loop()
 
 
             // check valid Date & Time
-            if(Year > 2023)
+            if(mcClockYearValid(Year, mcBuildYear(__DATE__)))
             {
                 CLK_SRC("RTC");
                 MyClock.setCurrentTime(0.0, Year, Month, Day, Hour, Minute, Second);
@@ -1439,6 +1525,7 @@ void nrf52loop()
     }
     #endif
 
+#if HAS_NRF_ETH
     if(meshcom_settings.node_hasIPaddress)
     {
         INSTR_SECTION("eth_state");
@@ -1469,7 +1556,7 @@ void nrf52loop()
             uint16_t Second = (uint16_t)strTime.substring(6, 8).toInt();
         
             // check valid Date & Time
-            if(Year > 2023 && strTime.compareTo("none") != 0)
+            if(mcClockYearValid(Year, mcBuildYear(__DATE__)) && strTime.compareTo("none") != 0)
             {
                 CLK_SRC("NTP");
                 MyClock.setCurrentTime(meshcom_settings.node_utcoff, Year, Month, Day, Hour, Minute, Second);
@@ -1481,7 +1568,7 @@ void nrf52loop()
                 // gueltige NTP-Zeit frischt den RTC einmal pro Minute auf, in UTC.
                 // Direkt aus MyClock (Knotenzeit), node_date_* wird erst weiter
                 // unten nachgezogen.
-                if(bRTCON && rtcRefreshDue(millis(), rtc_refresh_timer))
+                if(!bClkGated && bRTCON && rtcRefreshDue(millis(), rtc_refresh_timer))
                 {
                     DateTime wutc((uint32_t)rtcUtcFromLocalFields(MyClock.Year(), MyClock.Month(), MyClock.Day(), MyClock.Hour(), MyClock.Minute(), MyClock.Second(), meshcom_settings.node_utcoff));
                     setRTCNow(wutc.year(), wutc.month(), wutc.day(), wutc.hour(), wutc.minute(), wutc.second());
@@ -1494,30 +1581,28 @@ void nrf52loop()
         }
     }
     else
+#endif
     {
         bNTPDateTimeValid = false;
     }
 
+
+    #if INSTRUMENT_ENABLED
+    if(bClkGated)
+        bMyClock = true;
+    #endif
 
     if(bMyClock)
     {
         INSTR_SECTION("clock");
         MyClock.CheckEvent();
         
-        if(MyClock.Year() > 2023)
-            meshcom_settings.node_date_year = MyClock.Year();
-        else
+        syncNodeDateFromClock();
+        if(!mcClockYearValid(MyClock.Year(), mcBuildYear(__DATE__)))
             meshcom_settings.node_date_year = 0;
 
-        meshcom_settings.node_date_month = MyClock.Month();
-        meshcom_settings.node_date_day = MyClock.Day();
-
-        meshcom_settings.node_date_hour = MyClock.Hour();
-        meshcom_settings.node_date_minute = MyClock.Minute();
-        meshcom_settings.node_date_second = MyClock.Second();
-
         // Starttime setzen
-        if(meshcom_settings.node_date_year > 2023 && meshcom_settings.node_update[0] == 0x00)
+        if(mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)) && meshcom_settings.node_update[0] == 0x00 && mcClockSourceReal(cTimeSource))
         {
             snprintf(meshcom_settings.node_update, sizeof(meshcom_settings.node_update), "%04i-%02i-%02i %02i:%02i:%02i",
              meshcom_settings.node_date_year, meshcom_settings.node_date_month, meshcom_settings.node_date_day, meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second);
@@ -1658,7 +1743,7 @@ void nrf52loop()
         }
     }
 
-    // RX-silence tracker. Counters run always; prints and chip reads only under --loradebug.
+    // LRF W1c (D5): RX-silence tracker. Counters run always; prints and chip reads only under --loradebug.
     {
         static uint32_t rxs_seq_seen = 0;
         uint32_t seq = g_rxs_ev_seq;
@@ -1670,7 +1755,7 @@ void nrf52loop()
             int8_t _snr = g_rxs_ev_snr;
             if(g_rxs.noteRx(g_rxs_ev_ms) && bLORADEBUG)
             {
-                // Age of the last CAD / own TX / RX restart before the end ("-" = none since last RX)
+                // LRF W2: age of the last CAD / own TX / RX restart before the end ("-" = none since last RX)
                 char sc[12], st[12], sr[12];
                 rxSilenceFmtSince(sc, sizeof(sc), g_rxs.end_since_cad_ms);
                 rxSilenceFmtSince(st, sizeof(st), g_rxs.end_since_tx_ms);
@@ -1724,7 +1809,7 @@ void nrf52loop()
                 iReceiveTimeOutTime = 0;
                 RadioDiag _rxs_before = {};
                 taskENTER_CRITICAL();
-                // Chip mode before the restart (read-only), only for the loradebug line below
+                // LRF W1c: chip mode before the restart (read-only), only for the loradebug line below
                 if(bLORADEBUG) radioDiagRead(&_rxs_before);
                 startRadioReceive();
                 // RX-DEAF-02: startRadioReceive() aborted any reception, so a header latched by OnHeaderDetect()
@@ -1792,11 +1877,15 @@ void nrf52loop()
                 cad_in_progress = true;
                 cad_done_flag = false;
                 cad_double_check = false;
+                cad_recheck_used = false;   // CSMA-03: new attempt, one fresh CAD available again
                 cad_start_time = millis();
                 taskEXIT_CRITICAL();
                 taskENTER_CRITICAL();
                 Radio.Standby();
                 Radio.StartCad();
+#if INSTRUMENT_ENABLED
+                g_csma04_cad_t0 = micros();   // CSMA-04 fork-only
+#endif
                 taskEXIT_CRITICAL();
                 g_rxs.noteAction(RXS_BY_CAD, millis());
             }
@@ -1811,6 +1900,31 @@ void nrf52loop()
                 if(bLORADEBUG)
                     Serial.printf("[MC-DBG] CAD_SCAN result=%d\n", _cad_cb ? -702 : 0);
 
+                // CSMA-03: the CAD result is consumed here, up to a loop pass after OnCadDone().
+                // If it is older than CSMA_CAD_MAX_AGE_US the channel may have become busy in the
+                // gap (radio in standby, nothing listens): run one fresh CAD and decide on that.
+                // A busy fresh result takes the existing double-check/back-off path.
+                uint32_t _cad_age_us = csmaCadResultAgeUs(g_cad_done_us, micros());
+                if(!_cad_cb && csmaCadFreeNeedsRecheck(_cad_age_us, cad_recheck_used))
+                {
+                    if(bLORADEBUG)
+                        Serial.printf("[MC-DBG] CAD_STALE_RECHECK age_us=%lu\n", (unsigned long)_cad_age_us);
+                    taskENTER_CRITICAL();
+                    cad_recheck_used = true;
+                    cad_in_progress = true;
+                    cad_done_flag = false;
+                    cad_start_time = millis();
+                    taskEXIT_CRITICAL();
+                    taskENTER_CRITICAL();
+                    Radio.Standby();
+                    Radio.StartCad();
+#if INSTRUMENT_ENABLED
+                    g_csma04_cad_t0 = micros();   // CSMA-04 fork-only
+#endif
+                    taskEXIT_CRITICAL();
+                    g_rxs.noteAction(RXS_BY_CAD, millis());
+                }
+                else
                 if(!_cad_cb)
                 {
                     if(_cad_dc && bLORADEBUG)
@@ -1871,6 +1985,9 @@ void nrf52loop()
                     taskENTER_CRITICAL();
                     Radio.Standby();
                     Radio.StartCad();
+#if INSTRUMENT_ENABLED
+                g_csma04_cad_t0 = micros();   // CSMA-04 fork-only
+#endif
                     taskEXIT_CRITICAL();
                     g_rxs.noteAction(RXS_BY_CAD, millis());
                 }
@@ -1914,6 +2031,12 @@ void nrf52loop()
             // Nothing to send — restart timeout cycle (radio watchdog).
             // Matches ESP32 esp32_main.cpp behaviour: periodic Radio.Rx()
             // prevents silent SX1262 stall when queue is empty.
+            // CSMA-05: drop the armed priority and the shortened wait with the old anchor
+            // (csmaRearmOnEnqueue() may run in the LORA task, hence the critical section).
+            taskENTER_CRITICAL();
+            csma_armed_prio = 0xFF;
+            csma_timeout = csmaIdleCeilingMs(cad_attempt) + relayNoiseCurrentPenaltyMs();   // RELAY-NOISE-HOLD-01
+            taskEXIT_CRITICAL();
             iReceiveTimeOutTime = millis();
         }
     }
@@ -1971,8 +2094,16 @@ void nrf52loop()
     // BLE Queue: process data from the BLE task in Main Loop context (CONC-14)
     {
         BleQueueItem bleItem;
-        while (xQueueReceive(bleQueue, &bleItem, 0) == pdTRUE) {
-            { INSTR_SECTION("ble_cmd"); readPhoneCommand(bleItem.data); }
+        while (bleQueue != NULL && !hasMsgFromPhone && xQueueReceive(bleQueue, &bleItem, 0) == pdTRUE) {   // A1: a pending phone text must go on air first
+            if(!bleQueueAccept(g_bleQ, bleItem))   // BLE-STALE-01: frame of an earlier connection
+                continue;
+            { INSTR_SECTION("ble_cmd"); readPhoneCommand(bleItem.data, bleItem.length); }
+        }
+        {
+            uint32_t nd = bleQueueTakeDropped(g_bleQ), ns = bleQueueTakeStale(g_bleQ), no = bleQueueTakeOverflow(g_bleQ);
+            if(nd) Serial.printf("[BLE] %lu phone frame(s) dropped: queue full or missing\n", (unsigned long)nd);
+            if(no) Serial.printf("[BLE] %lu phone write(s) truncated: RX FIFO overflow\n", (unsigned long)no);
+            if(ns) Serial.printf("[BLE] %lu phone frame(s) dropped: earlier connection\n", (unsigned long)ns);
         }
         // Auth failure: disconnect now, not on the phone's next write.
         extern void nrf52BleServiceDisconnect(void);
@@ -1984,9 +2115,6 @@ void nrf52loop()
         extern void nrf52BleTick(void);
         nrf52BleTick();
     }
-
-    // Apply a settings write staged by settings_rx_callback(), if any (CONC-17)
-    { INSTR_SECTION("ble_settings"); applyPendingBleSettings(); }
 
     // check if message from phone to send
     if(hasMsgFromPhone)
@@ -2324,9 +2452,9 @@ void nrf52loop()
         heyinfo_timer = millis();
     }
 
-    // HN-Bericht (Nachbarschaftsmatrix Stufe 3, --nbrreport): eigener Takt,
+    // HN-Bericht (Nachbarschaftsmatrix Stufe 3; Option --nbrreport entfernt, BL-01): eigener Takt,
     // unabhaengig vom Trickle-Intervall oben und nie unterdrueckt -- siehe
-    // nbrReportTick() in loop_functions.cpp fuer Zeitplan und Modus-Auswertung.
+    // nbrReportTick() in loop_functions.cpp fuer Zeitplan und die feste Auto-Regel.
     nbrReportTick();
 
     // --nbrdebug (24-h-Dauertest der Nachbarschaftsmatrix): 15-Minuten-Takt fuer
@@ -2395,6 +2523,7 @@ void nrf52loop()
     // the DHCP renew check, then (below) either the gateway UDP get/send or
     // the TM-45 NTP-only harvest -- exactly one of the latter two per pass.
 
+#if HAS_NRF_ETH
     // TM-35 / N-20 instrumentation: link edges and the 60-s heartbeat
     ethLinkPoll();
     ethLinkHeartbeat();
@@ -2489,6 +2618,7 @@ void nrf52loop()
 
     // C4 carve-out: the gateway service block lives in gateway_service_nrf52.cpp
     gatewayService_nrf52();
+#endif
 
     #if defined(SHTC3)
 
@@ -2554,7 +2684,7 @@ void nrf52loop()
     t114BacklightTick();   // dims in the second half of the off timer, back to full on activity
     {
         // Boot tones: started on the first main loop pass, not in setup(), so that their length is not
-        // stretched by the rest of the setup (radio init etc.) before t114BeepTick() first runs.
+        // stretched by the rest of the setup (radio init etc.) before beepTick() first runs.
         // Wake-up from deep sleep (System OFF): RESETREAS bit 16 = GPIO DETECT (button), bit 20 = VBUS (USB plugged in).
         static bool s_bootBeepDone = false;
         if(!s_bootBeepDone)
@@ -2562,12 +2692,12 @@ void nrf52loop()
             s_bootBeepDone = true;
             extern uint32_t readResetReason(void);
             if(readResetReason() & (0x00010000u | 0x00100000u))
-                t114BeepWake();
+                beepWake();
             else
-                t114BeepStart();   // power-on / any other reset
+                beepStart();   // power-on / any other reset
         }
     }
-    t114BeepTick();   // piezo beeper: advances a running tone sequence
+    beepTick();   // piezo beeper: advances a running tone sequence
     #endif
     
     // rebootAuto
@@ -2577,6 +2707,8 @@ void nrf52loop()
         if ((int32_t)(millis() - rebootAuto) > 0)
         {
             rebootAuto = 0;
+            // AppLink: bye before the delayed reboot (--setssid, --wifiap, ...); --dfu stays in the UF2 bootloader
+            applinkCloseEx(1001, bEnterDfu ? "ota" : "reboot", bEnterDfu ? 0 : 15, NULL, NULL);
 
             #ifdef ESP32
                 ESP.restart();
@@ -2776,6 +2908,7 @@ void nrf52loop()
         }
     }
 
+#if HAS_NRF_ETH
     if(bEXTUDP)
     {
         // ETH-03: one number for the whole guard-hold -- how long the SPI
@@ -2842,6 +2975,15 @@ void nrf52loop()
 
     }
 
+    // AppLink: own lifecycle (not inside the webserver/ext-UDP block above), runs every
+    // pass so it also stops the server after --applink off. Takes the SPI guard itself.
+    bSPI_ETH_Active = true;   // SPI guard: Ethernet owns bus
+    { INSTR_SECTION("applink_loop"); applinkLoop(); }
+    bSPI_ETH_Active = false;  // SPI guard: release bus
+    ipChangeNotifyTick();
+    if(bPendingRadioRx) { bPendingRadioRx = false; startRadioReceive(); }
+#endif
+
     if (resendPing == 0)
         resendPing = millis();
 
@@ -2888,7 +3030,7 @@ void nrf52loop()
 
             // Fehlschlag außerhalb von bDisplayInfo sichtbar machen, sonst verstummt
             // der Knoten für jeden, der mit Info aus läuft, ohne jede Meldung.
-            // PING_INVALID_TARGET logs its own notice in sendPing().
+            // LRF W1a: PING_INVALID_TARGET logs its own notice in sendPing().
             if(pingResult != PING_QUEUED && pingResult != PING_INVALID_TARGET)
                 printfdeb("[PING]...FAILED Ping to %s\n", meshcom_settings.node_pingcall);
 
@@ -3121,15 +3263,16 @@ void sendUBX_SET_GNSS() {  // Binäres Paket senden
 String readUBX() {
   startTimeout = millis() + 500;
   ver = "";
+  ver.reserve(512);
   while ((int32_t)(millis() - startTimeout) < 0) {
     // N-25/B-9: Das Timeout wird bei JEDEM empfangenen Byte neu gesetzt.
-    // Gegen ein dauerhaft sendendes Modul hat diese Schleife daher keine
-    // obere Schranke; ohne Fütterung reboot der Knoten mitten in der
-    // GPS-Erkennung. Die Schranke selbst gehört noch gezogen (S2).
+    // Die Schleife ist durch das 500-Zeichen-Limit (ver.length() > 500) und
+    // das Timeout begrenzt. Der nRF52 hat keinen Hardware-WDT, meshcom_wdt_feed()
+    // ist dort ein No-Op (watchdog_feed.h); die Fütterung bleibt auskommentiert.
     //meshcom_wdt_feed();
     while (Serial1.available()) {
       if (ver.length() > 500) { break; }  //TODO: mehr Zeichen für ganzen Versions-String
-      ver = ver + char(Serial1.read());
+      ver += (char)Serial1.read();
       startTimeout = millis() + 500;  // retrigger timeout
     }
   }
@@ -3139,6 +3282,7 @@ String readUBX() {
 String readUBXbin() {
   startTimeout = millis() + 500;
   ver = "";
+  ver.reserve(512);
     while ((int32_t)(millis() - startTimeout) < 0) {
     #if defined(USE_HELTEC_T114) or defined(BOARD_T_ECHO)
     while (Serial1.available()) {
@@ -3151,7 +3295,7 @@ String readUBXbin() {
       if ((ver.length() > 500) || (c == 0x0D)) { break; }  //TODO: mehr Zeichen für ganzen Versions-String
       if (c == 0xB5) { c = 0x75; }
       if ((c < 0x20) || (c > 0x7E)) { c = 0x2E; }
-      ver = ver + char(c);
+      ver += (char)c;
       startTimeout = millis() + 500;  // retrigger timeout
     }
   }
@@ -3176,11 +3320,12 @@ bool GPSprobe() {
 
   Serial.printf("[GPS ]...Try to init L76K/UBLOX\n");
   ver = "";
+  ver.reserve(512);
   startTimeout = millis() + WAIT_DURATION;
   if(iGPSDEBUG >= 2)
     Serial.printf("[GPS ]...clear NMEA-Buffer\n");
   while (Serial1.available()) {  // clear RX-Buffer
-    ver = ver + char(Serial1.read());
+    ver += (char)Serial1.read();
 
     //meshcom_wdt_feed();   // N-25: bis zu WAIT_DURATION = 2000 ms
 

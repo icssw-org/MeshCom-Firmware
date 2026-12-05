@@ -25,6 +25,7 @@
 #include "loop_functions.h"        // getUnixClock()
 #include "clock.h"                 // MyClock, Clock::SetClock()
 #include "printfdeb_functions.h"
+#include "clock_valid.h"
 
 #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
 #include <SD.h>
@@ -48,7 +49,7 @@
 // /topo.dat wird hoechstens alle 10 Minuten neu geschrieben (Konzept 4.12).
 #define TOPO_SAVE_INTERVAL_MIN 10u
 
-// Epoche liegt zwischen dem 1.1.2025 und dem 1.1.2100 UTC (Advisor R2a):
+// Epoche liegt zwischen dem 1.1. des Firmware-Baujahrs und dem 1.1.2100 UTC (Advisor R2a):
 // grobe Plausibilitaet gegen ein kaputtes oder fremdes Abbild, das sonst die
 // Uhr auf einen Nonsens-Wert vorstellen wuerde (z. B. ~2106 aus einer ohne
 // gueltige Uhr gesicherten, ueberlaufenen Epoche).
@@ -58,7 +59,7 @@ static bool vEpochPlausible(uint32_t epoch)
     struct tm tmv;
     gmtime_r(&t, &tmv);
     int year = tmv.tm_year + 1900;
-    return year >= 2025 && year <= 2100;
+    return mcClockYearValid(year, mcBuildYear(__DATE__)) && year <= 2100;
 }
 
 static void vSaveTopoIfDue(uint16_t now_min)
@@ -79,7 +80,7 @@ static void vSaveTopoIfDue(uint16_t now_min)
     // (getUnixClock() auf ungesetzte node_date_* Felder) -- lieber gar nicht
     // sichern, als beim naechsten unruhigen Start eine Nonsens-Epoche zu
     // liefern.
-    if (meshcom_settings.node_date_year < 2025)
+    if (!mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)))
         return;
 
     size_t need = nbrSaveSize();
@@ -197,7 +198,7 @@ void topoUiBoot(void)
                 }
                 else
                 {
-                    if (meshcom_settings.node_date_year < 2025)
+                    if (!mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)))
                     {
                         // Uhr vorstellen, genau wie loadTimePersistence() es
                         // frueher aus getLatestMHeardTimestamp() tat: die
@@ -209,12 +210,7 @@ void topoUiBoot(void)
                                        (uint32_t)(int32_t)(meshcom_settings.node_utcoff * 3600.0));
                         MyClock.SetClock(tsNow, false);
 
-                        meshcom_settings.node_date_year   = MyClock.Year();
-                        meshcom_settings.node_date_month  = MyClock.Month();
-                        meshcom_settings.node_date_day    = MyClock.Day();
-                        meshcom_settings.node_date_hour    = MyClock.Hour();
-                        meshcom_settings.node_date_minute = MyClock.Minute();
-                        meshcom_settings.node_date_second = MyClock.Second();
+                        syncNodeDateFromClock();
                     }
 
                     // Nur laden, wenn die Uhr jetzt gueltig ist (entweder schon
@@ -224,7 +220,7 @@ void topoUiBoot(void)
                     // sauber 0 (mktime() auf tm_year==-1900). nbrLoad() rechnet
                     // Zeilen/Kanten auf die neue Bootminute um und verwirft, was
                     // ueber NBR_WINDOW_MIN hinauswaechst.
-                    if (meshcom_settings.node_date_year >= 2025)
+                    if (mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)))
                     {
                         // R3 (Advisor): nbrInit() lief noch nicht -- die
                         // Matrix ist lazy, das erste OnRxDone tut es sonst.

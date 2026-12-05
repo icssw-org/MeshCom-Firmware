@@ -17,6 +17,11 @@
 // compiles cleanly for every TU that includes this extern header.
 #include "setlog_lines.h"
 
+// AppLink phone-link owner (BLE or NET), defined in loop_functions.cpp.
+#include "phone_link.h"
+extern PhoneLinkState g_phoneLink;
+extern bool bAPPLINK;
+
 extern bool gpsDetected;
 extern bool gpsInitDone;
 
@@ -76,7 +81,7 @@ extern bool bCHARGE_LED;
 
 // Board LED helpers (loop_functions.cpp, decision logic in board_led.h). No-op bodies on boards without
 // BOARD_LED / LED_PIN, so callers need no guard.
-int boardLedModeGet(void);      // WEB-LED-01: BOARD_LED_MODE_OFF / FLASH / STEADY
+int boardLedModeGet(void);      // WEB-LED-01: BOARD_LED_MODE_OFF / FLASH / STEADY from the stored settings
 bool boardLedPinUsable(void);   // false while OneWire owns the LED pin (LED-04) or no LED pin exists
 void boardLedTick(void);        // main loop: the 30 ms / 2 s heartbeat while bUSER_BOARD_LED
 void boardLedForceOff(void);    // LED dark + flasher phase reset; call before deep sleep (LED-12)
@@ -103,8 +108,6 @@ extern bool bNBRDEBUG;
 extern bool bNBRRELAY;                  // --nbrrelay count|on (Stufe 2), siehe loop_functions.cpp
 extern bool bNBRCANCEL;                 // --nbrrelay on
 extern bool bNBRSYM;                    // --nbrsym on|off (Stufe 2, Symmetrie-Annahme), default on
-extern bool bNBRRPTOFF;                 // --nbrreport off (Stufe 3, HN-Bericht), node_sset4 0x0100
-extern bool bNBRRPTON;                  // --nbrreport on  (Stufe 3, HN-Bericht), node_sset4 0x0200 -- weder/noch = auto
 extern uint32_t stat_nbr_relay_a, stat_nbr_relay_b, stat_nbr_cancel, stat_nbr_cancel_possible, stat_nbr_refuse_alone;
 extern bool bBLEDEBUG;
 extern bool bWXDEBUG;
@@ -208,12 +211,13 @@ extern bool aht20_found;
 extern bool sht21_found;
 extern bool mcu811_found;
 extern bool one_found;
+extern bool ds18_found;   // onewire_functions.cpp: CRC-valid DS18x20 reading seen (SENS-03)
 extern int one_start;
 extern bool ina226_found;
 extern bool shtc3_found;
 extern bool dht_found;
 extern uint8_t dht_probe_left;   // onewire_functions.cpp: DHT-PROBE-01 first-read attempts left (0 = decided)
-extern bool dht_ok;      // onewire_functions.cpp: last DHT read gave valid T and H (DHT-PROBE-01, --info)
+extern bool dht_ok;      // onewire_functions.cpp: last DHT read gave valid T and H (SENS-03)
 
 extern bool bSHORTPATH;
 //extern bool bGPSDEBUG;
@@ -411,6 +415,9 @@ extern std::atomic<bool> tx_is_active;   // flag to store we are transmitting  a
 
 extern int cad_attempt;
 extern unsigned long csma_timeout;
+extern uint8_t csma_armed_prio;       // CSMA-01: priority the running CSMA wait was armed for (0xFF = none)
+extern long    csma_armed_jitter;     // CSMA-01: jitter slot drawn for that wait
+extern unsigned long iReceiveTimeOutTime; // CSMA wait anchor (0 = no wait armed); defined in esp32_main/nrf52_main
 extern int rx_irq_defer_count;
 extern std::atomic<bool> cad_in_progress;
 extern std::atomic<bool> cad_done_flag;

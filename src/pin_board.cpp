@@ -28,6 +28,8 @@
 #endif
 #include "mc_board_id.h"
 #include "pin_board.h"
+#include "gpio_control.h"   // gpioCtlSnapshot (ESP32 body of pinFreeRows)
+#include "gpio_status_json.h" // GpioStatusPin (pinFreeRows)
 
 extern bool bONEWIRE;
 extern bool bButtonCheck;
@@ -541,6 +543,8 @@ int pinBoardEffective(PinFunc f)
     case PIN_FN_ANALOG: v = meshcom_settings.node_analog_pin; break;
 #if defined(ESP32)
     case PIN_FN_WIND: v = meshcom_settings.node_wind_pin; break;
+    case PIN_FN_BUZZER: v = meshcom_settings.node_beep_pin; break;
+    case PIN_FN_BEEPLED: v = meshcom_settings.node_beep_led; break;
 #endif
     default: break;
     }
@@ -549,7 +553,7 @@ int pinBoardEffective(PinFunc f)
 #if defined(BOARD_TBEAM)
     if (f == PIN_FN_ONEWIRE && v == 16) v = 0;  // onewire_functions.cpp: stored 16 -> 0 -> OneWire_GPIO
 #endif
-    if (f == PIN_FN_WIND) return v > 0 ? v : -1; // wind: 0 = off, no default
+    if (f == PIN_FN_WIND || f == PIN_FN_BUZZER || f == PIN_FN_BEEPLED) return v > 0 ? v : -1; // 0 = off, no default
     if (v <= 0) v = pinBoardDefault(f);
     return v;
 }
@@ -578,6 +582,9 @@ uint64_t pinBoardClaimed(PinFunc except)
     if (except != PIN_FN_ANALOG && bAnalogCheck) m |= pinBit(pinBoardEffective(PIN_FN_ANALOG));
 #if defined(ESP32)
     if (except != PIN_FN_WIND && bWINDON) m |= pinBit(pinBoardEffective(PIN_FN_WIND));
+    // beeper pins: claimed while set (NOTIFY-01); pinBit() is 0 for -1 = off
+    if (except != PIN_FN_BUZZER) m |= pinBit(pinBoardEffective(PIN_FN_BUZZER));
+    if (except != PIN_FN_BEEPLED) m |= pinBit(pinBoardEffective(PIN_FN_BEEPLED));
 #endif
 #if defined(BOARD_LED)
     m |= pinBit((int)(BOARD_LED + 0));
@@ -610,11 +617,107 @@ PinContext pinBoardContext(PinFunc except)
     return c;
 }
 
-// A stored pin that the loader may keep: not forbidden and, for the wind input, not input-only (no pull-up).
-// Strapping / claimed / unreviewed pins stay usable so no working setup breaks (GPIO-01).
+// A stored pin that the loader may keep: not forbidden and, for the wind input (pull-up) and the beeper outputs, not input-only.
+// Strapping (except for the beeper outputs, A3c F10) / claimed / unreviewed pins stay usable so no working setup breaks (GPIO-01).
 bool pinBoardLoadedUsable(PinFunc f, int pin)
 {
     if (pin == 0) return false;
     const PinClass k = pinClassify(pinBoardContext(f), pin);
-    return k != PIN_FORBIDDEN && (k != PIN_INPUT_ONLY || f != PIN_FN_WIND);
+    // the loader matches the setter (pinCanAssign refuses strapping pads): a module on a strap pin can change the boot mode
+    if (k == PIN_STRAPPING && (f == PIN_FN_BUZZER || f == PIN_FN_BEEPLED)) return false;
+    return k != PIN_FORBIDDEN && (k != PIN_INPUT_ONLY || (f != PIN_FN_WIND && f != PIN_FN_BUZZER && f != PIN_FN_BEEPLED));
+}
+
+// GPIO-01 Part B: the pins the board lists as free (PIN_FREE when no function claims anything), at most `max`. A pin that an
+// enabled function or the board LED claims right now gets that owner (pinFuncName() / "led") and no switch; the others come with
+// the gpio control state. ESP32 only: nRF52 has no gpio control, the count is 0 and the code compiles away.
+size_t pinFreeRows(GpioStatusPin *out, size_t max)
+{
+#if defined(ESP32)
+    PinContext base = pinBoardContext(PIN_FN_COUNT);
+    const uint64_t claimedAll = pinBoardClaimed(PIN_FN_COUNT);
+    base.claimed = 0;
+    GpioPinRow rows[GPIO_STATUS_MAX_PINS];
+    const size_t nr = out ? gpioCtlSnapshot(rows, GPIO_STATUS_MAX_PINS) : 0;
+    size_t n = 0;
+    for (int p = 0; p <= pinChipMax(base.chip) && p < 64; p++)
+    {
+        if (pinClassify(base, p) != PIN_FREE) continue;
+        if (!out) return 1; // only asked whether there is any
+        if (n >= max) break;
+        GpioStatusPin &o = out[n++];
+        o.pin = p;
+        o.own = "";
+        o.dir = 0;
+        o.level = -1;
+        if (claimedAll & pinBit(p))
+        {
+            o.own = "fn"; // two functions on one pin
+            for (int f = 0; f < (int)PIN_FN_COUNT; f++)
+                if (!(pinBoardClaimed((PinFunc)f) & pinBit(p)))
+                {
+                    o.own = pinFuncName((PinFunc)f);
+                    break;
+                }
+#if defined(BOARD_LED)
+            if (p == (int)(BOARD_LED + 0) && o.own[0] == 'f') o.own = "led";
+#endif
+            continue;
+        }
+        for (size_t i = 0; i < nr; i++)
+            if (rows[i].pin == p)
+            {
+                o.dir = (int)rows[i].dir;
+                o.level = (int)rows[i].level;
+            }
+    }
+    return n;
+#else
+    (void)out;
+    (void)max;
+    return 0;
+#endif
+}
+
+// GPIO-01 W2: may the Pins page change this assignment on this build? The same guards as the wsParams rows of
+// web_setup.cpp (writable rows only). Used by GET /pinassign and by the nav button, so the page is reachable
+// whenever it has something to offer.
+bool pinAssignAvail(PinFunc f)
+{
+    switch (f)
+    {
+    case PIN_FN_ONEWIRE:
+#if defined(OneWire_GPIO)
+        return true;
+#else
+        return false;
+#endif
+    case PIN_FN_BUTTON:
+#if !defined(BOARD_T_DECK_PRO)
+        return true;
+#else
+        return false;
+#endif
+    case PIN_FN_ANALOG:
+#if defined(ANALOG_PIN)
+        return true;
+#else
+        return false;
+#endif
+    case PIN_FN_WIND:
+#if defined(ENABLE_WIND) && defined(ESP32)
+        return true;
+#else
+        return false;
+#endif
+    case PIN_FN_BUZZER:
+    case PIN_FN_BEEPLED:
+#if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
+        return true;   // the stored pins exist on ESP32 only (meshcom_settings.h); the T-Deck uses --mute (web_setup.cpp)
+#else
+        return false;
+#endif
+    default:
+        return false;
+    }
 }

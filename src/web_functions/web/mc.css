@@ -140,7 +140,10 @@ input:where([type="checkbox"][role="switch"]):checked::before {left:1.8em;backgr
 #content_inner tr.nbr-super td {background-color:var(--mclightgreen);}
 #content_inner tr.nbr-eself td {background-color:var(--mclightred);}
 #spectrum_display {background:#fff;border-radius:7px;}
-#content_inner button:disabled {opacity:.45;cursor:not-allowed;}
+/* WEB-A11Y-02: disabled = gray text and dashed border, no opacity (BITV: the AU button carries progress text). Background pinned so :hover does not change it. */
+#content_inner button:disabled {color:var(--mcmute);background-color:var(--mclightred);border-color:var(--mcbord);border-style:dashed;cursor:not-allowed;}
+/* SPECTRUM-AUTO-01: the latched "Scan now" button (aria-pressed) looks pressed */
+#content_inner button[aria-pressed="true"] {background-color:var(--mcmidred);border-style:inset;font-weight:bold;}
 #content_inner button.au-red {background-color:var(--mcredbtn);color:#fff;}
 #au_msg,#au_err {margin:4px 0;}
 #au_hint {color:var(--mcgray);font-size:var(--fs-s);}
@@ -192,7 +195,7 @@ input:where([type="checkbox"][role="switch"]):checked::before {left:1.8em;backgr
 #rm_mh tr>:nth-child(2){text-align:right;}
 .rmtile{min-height:3.4em;justify-content:center;text-align:center;}
 .rmarmed{background:var(--mcmidred);font-weight:bold;}
-#rm_page button:disabled{opacity:0.45;cursor:default;}
+#rm_page button:disabled{cursor:default;}
 .rmsw:indeterminate{background-color:var(--mcsw0);border-color:var(--mcsw0);}
 .rmsw:indeterminate::before{background:var(--mcbg);border-color:var(--mcbg);}
 .rmsw:indeterminate::before{left:.9em;}

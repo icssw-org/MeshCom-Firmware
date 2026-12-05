@@ -6,6 +6,7 @@
 
 #include <udp_functions.h>
 #include "gw_reg_runtime.h"
+#include "udp_frame_platform.h"   // handleUdpFrame()
 #include <extudp_functions.h>
 #include <debugconf.h>
 #include <batt_functions.h>
@@ -43,6 +44,7 @@
 #if defined(ESP32)
 #include "esp_task_wdt.h"
 #include "esp32/fw_update_net.h"   // fwNetSessionActive(): no WiFi scan during an AU session (OTA-LOWHEAP-01)
+#include "esp32/mc_dns.h"       // FORMAL-01 lwIP #3: DNS lookup in the tcpip thread
 #endif
 
 #if defined(BOARD_T_ETH_ELITE) || defined(BOARD_T_CONNECT_PRO)
@@ -102,10 +104,8 @@ NtpAsync timeClient(Udp);   // TM-35: non-blocking, reply harvested in getMeshCo
 
 unsigned char incomingPacket[UDP_TX_BUF_SIZE];  // buffer for incoming packets
 int packetSize=0;
-uint8_t convBuffer[UDP_TX_BUF_SIZE + 50]; // we need an extra buffer for udp tx, as we add other stuff (ID, RSSI, SNR, MODE)
 
 bool udp_is_busy = false;
-uint16_t lora_tx_msg_len = 0;
 
 unsigned long last_upd_timer = 0; // last time we got a HB
 extern bool hb_warn_logged;
@@ -182,6 +182,26 @@ void getMeshComUDP()
 
     int len = Udp.read(incomingPacket, UDP_TX_BUF_SIZE - 1);
 
+    // QA-NET-04: same wedge as UDP-02 in extudp_functions.cpp -- on
+    // arduino-esp32 WiFiUDP::parsePacket() returns 0 while an unread
+    // rx_buffer is held, so a datagram of 255 bytes or more would stop the
+    // gateway receive until reboot. Drop the remainder (before the early
+    // returns below). nRF52 EthernetUDP discards the remainder itself, no
+    // change in nrf_eth.cpp.
+    if (packetSize > len)
+    {
+      Udp.flush();
+      static uint32_t last_drain_log = 0;
+      static bool first_drain = true;
+      uint32_t now_ms = millis();
+      if(first_drain || (uint32_t)(now_ms - last_drain_log) > 30000)
+      {
+        Serial.printf("[UDP] oversized datagram drained: %d of %d bytes read\n", len, packetSize);
+        last_drain_log = now_ms;
+        first_drain = false;
+      }
+    }
+
     if (len > 0)
     {
       incomingPacket[len] = 0;
@@ -208,7 +228,7 @@ void getMeshComUDP()
       // the too-many-zeros verdict (1) instead of resetting the socket
       // itself. This caller performs the reset, mirroring NrfETH::getUDP()
       // (nrf52/nrf_eth.cpp:442-453), which resets DHCP on the same verdict
-      // from handleUdpFrame_nrf52(). Losing this call would silently stop
+      // from handleUdpFrame() on nRF52. Losing this call would silently stop
       // re-arming the UDP socket on every too-many-zeros datagram -- a real
       // gateway regression, not just a caller-decides refactor. The verdict
       // no longer always tears WiFi down (see H6-01 below).
@@ -219,7 +239,15 @@ void getMeshComUDP()
       // paths in gateway_service_esp32.cpp, which only call it once
       // WiFi.status() != WL_CONNECTED already confirms the link is down,
       // and to the MAX_ERR_UDP_TX path in udp_drain_esp32.cpp.
-      if(handleUdpFrame_esp32(incomingPacket, len, remote_ip) != 0)
+      // FORMAL-02 (P5): busy flag and buffer wipe moved here from the handler,
+      // like NrfETH::getUDP() has always done them. The wipe now covers every
+      // frame class (before: the GATE branch only); nothing reads the buffer
+      // after the handler returns.
+      udp_is_busy = true;
+      const int udpVerdict = handleUdpFrame(incomingPacket, len, remote_ip);
+      memset(incomingPacket, 0, UDP_TX_BUF_SIZE);
+      udp_is_busy = false;
+      if(udpVerdict != 0)
       {
         if(WiFi.status() == WL_CONNECTED)
         {
@@ -275,9 +303,13 @@ void ntpHarvestUDP()
 // writes byte by byte, ignores every Udp.write() result and reports only
 // endPacket(), so a failed write cannot reset the socket there. That
 // asymmetry is D1 drift-matrix material; preserved here, not fixed.
+// F1: destination port, 1990 unless the lab server (--gateway lab host:port) says otherwise.
+static uint16_t s_gwDestPort = UDP_PORT;
+uint16_t udpGwDestPort() { return s_gwDestPort; }
+
 bool udpBeginRaw_esp32()
 {
-    return Udp.beginPacket(node_hostip , UDP_PORT) != 0;
+    return Udp.beginPacket(node_hostip , s_gwDestPort) != 0;
 }
 
 bool udpWriteRaw_esp32(const uint8_t *buf, uint16_t len)
@@ -331,7 +363,6 @@ bool udpEndRaw_esp32()
 #define WIFI_OFFLINE_MAX_MS  900000  // laengste Zeit ohne got_ip, bevor der 5-min-Pfad den Funk zyklisch neu startet
 
 #include "lwip/dns.h"
-#include "esp32/mc_dns.h"       // lwIP DNS lookup in the tcpip thread
 
 // Interne Treibersymbole (libnet80211.a, esp_wifi_driver.h des Supplicant,
 // nicht in den oeffentlichen Headern): nur fuer die Protokollzeile, welcher
@@ -596,7 +627,7 @@ static void wifiDnsStart(WifiDns *d, const char *host)
   }
 }
 
-// The server name is otherwise resolved once per boot; called on
+// QA-STAB-02: the server name is otherwise resolved once per boot; called on
 // the stage-2 heartbeat timeout to pick up a changed address. At most once per
 // 10 min. The cache is dropped first, wifiDnsStart() would return it otherwise.
 static bool s_dnsKeepOld = false;   // set only for the refresh of an unchanged name
@@ -623,7 +654,7 @@ void wifiDnsPoll()
   if(s_dnsSrv.done && !s_dnsSrv.applied)
   {
     s_dnsSrv.applied = true;
-    // a failed re-resolve (result 0) must not discard a working address
+    // QA-STAB-02: a failed re-resolve (result 0) must not discard a working address
     // (only for that refresh: a failed lookup of a changed name must still zero it)
     if(!s_dnsKeepOld || (uint32_t)s_dnsSrv.result != 0 || (uint32_t)node_hostip == 0)
       node_hostip = s_dnsSrv.result;
@@ -866,7 +897,7 @@ bool wifiTrulyOffline()
   uint32_t now = millis();
   if(s_wifiLastEventMs == 0 || (uint32_t)(now - s_wifiLastEventMs) > WIFI_DRIVER_IDLE_MS)
     return true;
-  uint32_t ref = (s_wifiLastGotIpMs > s_wifiBringupMs) ? s_wifiLastGotIpMs : s_wifiBringupMs;
+  uint32_t ref = ((int32_t)(s_wifiLastGotIpMs - s_wifiBringupMs) > 0) ? s_wifiLastGotIpMs : s_wifiBringupMs;
   return (uint32_t)(now - ref) > WIFI_OFFLINE_MAX_MS;
 }
 
@@ -1320,11 +1351,14 @@ void startMeshComUDP()
       uint8_t ownIp[4] = {node_ip[0], node_ip[1], node_ip[2], node_ip[3]};
       GwTarget t;
       if(!gwResolveNode(meshcom_settings.node_gwsrv, (uint8_t)meshcom_settings.node_hamnet_only, ownIp,
-                        meshcom_settings.node_ownntp, true, &t))
+                        meshcom_settings.node_ownntp, true, &t, meshcom_settings.node_gwlab))
       {
         printlndeb("[WIFI]...gw_servers table error, no server lookup");
         return;
       }
+      s_gwDestPort = t.srv_port;
+      if(t.lab_fallback)
+        printfdeb("[WIFI]...GW LB not usable (%s), using OE\n", t.lab_fallback);
 
       static char s_srvHostBuf[16];
       const char *srv_host = t.srv_host;
@@ -1412,12 +1446,10 @@ void resetMeshComUDP()
 ///////////////////////////////////////////////////////////////////////////////
 // ESP32 & RAK
 
-// Outage hold (src/udp_hold.h): static RAM, no heap. The hold is filled in
+// Outage hold (src/udp_hold.h): store malloc'ed on first gateway tick (udpHoldEnsure), never freed. The hold is filled in
 // addNodeData() (not here), so a replay through addUdpOutBuffer() never
 // re-enters it and keeps its frame bytes and message ID.
 #if UDP_HOLD_BYTES > 0
-static uint8_t s_udpHoldStore[UDP_HOLD_BYTES];
-
 #if defined(NRF52_SERIES)
 #include <FreeRTOS.h>
 #include <task.h>
@@ -1433,17 +1465,14 @@ static void udpHoldUnlock() { portEXIT_CRITICAL(&s_udpHoldMux); }
 static void udpHoldSink(uint8_t *b, uint16_t n) { addUdpOutBuffer(b, n); }
 static void udpHoldLog(const char *l) { Serial.print(l); }
 
-namespace {
-struct UdpHoldBoot
+static void *udpHoldAlloc(size_t n) { return malloc(n); }
+
+void udpHoldEnsure(uint32_t now)
 {
-    UdpHoldBoot()
-    {
-        udpHoldAttach(s_udpHoldStore, sizeof(s_udpHoldStore), udpHoldSink, udpHoldLog,
-                      udpHoldLock, udpHoldUnlock);
-    }
-};
-UdpHoldBoot s_udpHoldBoot;
+    udpHoldAttachHeap(UDP_HOLD_BYTES, now, udpHoldAlloc, udpHoldSink, udpHoldLog, udpHoldLock, udpHoldUnlock);
 }
+#else
+void udpHoldEnsure(uint32_t) {}
 #endif
 
 void addUdpOutBuffer(uint8_t* buffer, uint16_t len)

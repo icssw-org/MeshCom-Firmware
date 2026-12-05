@@ -1,6 +1,6 @@
 // cet_age.h -- Alter einer {CET}-Zeitbake (rein, header-only, ohne Arduino-Includes).
 //
-// W0: nur Messung. W1a nutzt dieselben
+// W0 (Kampagne TXP, docs/campaign-tx-pool.md): nur Messung. W1a nutzt dieselben
 // Helfer, um zu alte {CET}-Frames zu verwerfen (D1: > CET_MAX_AGE_S).
 // Kein #pragma once: der reine Teil hat einen eigenen Guard, damit der Uhr-Teil
 // (CET_AGE_WITH_CLOCK) auch nach einem frueheren Include ohne das Makro (z. B. ueber

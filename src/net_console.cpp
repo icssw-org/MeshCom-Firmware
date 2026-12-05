@@ -34,7 +34,7 @@
 #include <sys/socket.h>
 #include <fcntl.h>
 #include <errno.h>
-#include <esp_random.h>     // hardware TRNG
+#include "hw_random.h"      // mcRandomFill (hardware TRNG)
 
 // Capture real Serial reference — must happen before the #define Serial MSerial.
 // Using auto& so the compiler deduces the exact type on each board:
@@ -65,16 +65,18 @@ static bool              s_started        = false;
 static volatile bool     s_server_pending = false;
 static bool              s_authenticated  = false;
 static volatile bool     s_hs_running     = false;
-// Handshake-slot takeover: a silent peer must not hold the single slot.
+// Handshake-slot takeover (F2-10-SLOT): a silent peer must not hold the single slot.
 // Per generation, not a bool: a preempted task wakes later (EOF after shutdown) and must not mark the
 // NEW holder as "sending". Each task stores its own generation; rxSeen = (s_hs_rx_gen == s_hs_gen).
 static volatile uint32_t s_hs_rx_gen      = 0;       // generation of the holder that last sent a byte / left the receive phase
 static volatile int      s_hs_fd          = -1;      // socket of the slot holder
 static volatile uint32_t s_hs_startMs     = 0;       // when the slot was taken
 static volatile uint32_t s_hs_gen         = 0;       // slot generation; a preempted task must not free the new holder's slot
-// The generation, the rx mark and the slot flag change together under this lock, so a task's "am I still the
-// holder?" check and its store are one step. Held for a few instructions only, never across a syscall.
+// FORMAL-NETCON-MARK (#1339): the generation, the rx mark and the slot flag change together under this lock, so a
+// task's "am I still the holder?" check and its store are one step (specs/tla/netconsole.tla, MarkGuard). Held for a
+// few instructions only, never across a syscall.
 static portMUX_TYPE      s_hs_mux         = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t          s_acceptErrLogMs = 0;   // rate limit for the accept() error log
 
 // 1-byte lookahead for netConsoleAvailable()
 static bool     s_peek_valid = false;
@@ -163,7 +165,7 @@ static void authTask(void* arg)
             s_hs_running = false;
         portEXIT_CRITICAL(&s_hs_mux);
     };
-    // Only the current holder marks: a preempted task that wakes late must not make the new
+    // Only the current holder marks (FORMAL-NETCON-MARK): a preempted task that wakes late must not make the new
     // holder look silent. Check and store under the lock that changes the generation.
     auto markRx = [myGen]() {
         portENTER_CRITICAL(&s_hs_mux);
@@ -185,8 +187,15 @@ static void authTask(void* arg)
     else
     {
         // 1. Generate 16-byte nonce via hardware TRNG
-        uint8_t nonce[16];
-        esp_fill_random(nonce, sizeof(nonce));
+        uint8_t nonce[16] = {0};
+        if (!mcRandomFill(nonce, sizeof(nonce)))
+        {
+            ::close(fd);
+            s_hwSerial.println("[CON ]...TRNG failed, connection refused.");
+            freeSlot();
+            vTaskDelete(nullptr);
+            return;
+        }
 
         // 2. Send challenge: "NONCE: <32 hex chars>\r\n"
         char chalBuf[48];
@@ -519,7 +528,14 @@ void loopNetConsole()
     if (client_fd < 0)
     {
         if (errno != EAGAIN && errno != EWOULDBLOCK)
-            s_hwSerial.printf("[CON ]...accept() error: errno=%d\n", errno);
+        {
+            uint32_t now = millis();
+            if ((int32_t)(now - s_acceptErrLogMs) >= 30000 || s_acceptErrLogMs == 0)
+            {
+                s_acceptErrLogMs = now ? now : 1;
+                s_hwSerial.printf("[CON ]...accept() error: errno=%d\n", errno);
+            }
+        }
         return;
     }
 
@@ -527,7 +543,7 @@ void loopNetConsole()
 
     if (s_hs_running)
     {
-        // Take the slot over from a holder that has sent nothing for NET_CONSOLE_HS_SILENT_MS.
+        // F2-10-SLOT: take the slot over from a holder that has sent nothing for NET_CONSOLE_HS_SILENT_MS.
         // shutdown() (not close()) wakes the old task's recv() with EOF; the task closes its own fd on the
         // FAIL path, so the fd number cannot be reused under it. A holder that is sending is never preempted.
         portENTER_CRITICAL(&s_hs_mux);

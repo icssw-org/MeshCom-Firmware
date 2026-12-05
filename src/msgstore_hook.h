@@ -1,13 +1,13 @@
 #pragma once
 
-// SNF-GW-01: the store-node
+// SNF-GW-01 (docs/concept-open-issues-20261004.md section 7): the store-node
 // receive decision, in ONE place. OnRxDone (RF) and both GATE handlers (server
 // ingress) ask the same question about a text frame addressed to someone
 // else: is it an ack that purges a held DM, a DM that belongs in the mailbox,
 // or neither? Keeping the answer here keeps the three call sites from drifting.
 //
 // Header-only and Arduino-free so it is checkable on the host
-//. The caller supplies the
+// (test/test_msgstore_hook, env native_msgstore_hook). The caller supplies the
 // facts that need firmware state (group lookup, PN-repeat, peer-delivery path
 // shape, store-set eligibility); the helper only decides.
 //

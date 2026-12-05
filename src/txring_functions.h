@@ -8,7 +8,8 @@
 // Uebersetzungseinheit. Siehe docs/.../08-defect-catalogue.md N-14 und
 // test/test_txring/test_txring.cpp.
 //
-// TXP W1b: der Ring ist ein Slot-Pool. Frei = ringBuffer[i][0] == 0,
+// TXP W1b: der Ring ist ein Slot-Pool (docs/campaign-tx-pool.md,
+// docs/tx-pool-dedup-concept-20261021.md 5.2). Frei = ringBuffer[i][0] == 0,
 // "voll" = kein freier Slot (MAX_RING Eintraege), kein iRead/iWrite mehr.
 // Auswahl: niedrigste Prio, dann aeltester ringEnqueueTime (wrap-sicher).
 // Ein Slot, den doTX() gerade ans Funkmodul gibt, traegt RING_STATUS_INFLIGHT
@@ -42,6 +43,13 @@ extern uint8_t ringSource[MAX_RING];
 extern NbrMask ringNeed[MAX_RING];
 extern NbrMask ringAlone[MAX_RING];
 extern uint8_t  ringKind[MAX_RING];
+// RELAY-ORDER-01 W2: slot holds the RF relay of a received frame (source "rx_relay"). Written
+// only in addTxRingEntryCore() under its lock, cleared by every other enqueue.
+extern bool     ringRxRelay[MAX_RING];
+
+// RELAY-ORDER-01: current relay-noise hold penalty in ms (0 = none). Weak default 0 in
+// txring_functions.cpp; the radio glue (lora_functions.cpp) provides the strong definition.
+uint32_t relayNoiseCurrentPenaltyMs(void);
 
 // ringKind-Werte. RING_KIND_COUNTED ist ein Kennbit (ORed auf RING_KIND_*),
 // das eine bereits geloggte Zaehlentscheidung markiert (CANCEL?/REFUSE),
@@ -126,6 +134,11 @@ unsigned long txringCaseBackoffSlot(int slot, int attempt, uint32_t now_ms);
 // both after an enqueue and on the per-loop drain check.
 int txRingDepth(void);
 
+// KISS-RATE-01 W2 (P6 a): a user is waiting on the pool: an own READY DM (prio 1, not an ACK)
+// or an own group text (prio 2 text, READY or DONE). False for ACK, relay, KISS, beacons and
+// parked SENT / INFLIGHT / EXT_PENDING slots. Lock-free read-only scan like txRingDepth().
+bool txRingUserWaiting(void);
+
 // WQ-01 (2026-09-05): queue panel on the rxlog web page. Same occupied-slot
 // scan as txRingDepth() (see its doc comment for the counting rationale),
 // split out per priority so the panel can show "N queued, of which K
@@ -190,7 +203,7 @@ extern uint32_t stat_supersede_count;
 bool txRingRearmRetry(int slot, const uint8_t *frame, uint16_t len, uint8_t expectStatus);
 void logTxRefuseUnconfigured(void);
 
-// GWRX-01: Server-Frame ("udp_rx",
+// GWRX-01 (docs/rca-gwrx01-20261023.md, Option b): Server-Frame ("udp_rx",
 // ringSource 'g', Status 0xFF) einreihen. Nur TEXT (payload_type ':') bei
 // --nbrrelay und nbrKnown wird RING_KIND_RELAY mit need/alone, damit der
 // Mithoer-Scan in OnRxDone ihn wie ein rx_relay-Slot findet; alles andere

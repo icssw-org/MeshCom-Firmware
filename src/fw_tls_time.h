@@ -1,7 +1,7 @@
 // fw_tls_time.h -- certificate validity decision for the Auto Update TLS client (pure, header-only,
-// no Arduino/mbedTLS includes, host-testable).
+// no Arduino/mbedTLS includes; host test: test/test_fw_tls_time).
 //
-// The prebuilt mbedTLS has CONFIG_MBEDTLS_HAVE_TIME_DATE off, so
+// FORMAL-01 wave 3b, mbedTLS #1: the prebuilt mbedTLS has CONFIG_MBEDTLS_HAVE_TIME_DATE off, so
 // mbedtls_x509_time_is_past()/_future() always return 0 and no certificate date is ever checked.
 // libc time is never set either, so the check is ours (mc_ssl_client.cpp, mbedtls_ssl_conf_verify).
 //

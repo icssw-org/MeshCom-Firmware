@@ -1,12 +1,12 @@
 /**
- * GET /pinassign: the four user pin assignments (1-Wire, button, analog, anemometer) for the Pins page. Pure, no
+ * GET /pinassign: the six user pin assignments (1-Wire, button, analog, anemometer, buzzer, beep LED) for the Pins page. Pure, no
  * Arduino, host-testable (test/test_pin_status). The route in web_functions.cpp fills a PinAssignIn from the settings and
  * the pin policy (src/pin_board.h) and calls pinAssignJson(); this header only serialises (and computes the mask).
  *
  * Shape (one line, fixed key order, always PIN_FN_COUNT entries in PinFunc order):
  *   {"chip":"esp32|esp32s3|nrf52840|none",
- *    "fn":[{"id":"ow|btn|an|wind","param":"onewiregpio|buttongpio|angpio|windpin","avail":0|1,
- *           "pin":N,"def":N,"eff":N,"on":0|1,"restart":0|1,"ok":"0x<16 hex digits>"},...4 entries...]}
+ *    "fn":[{"id":"ow|btn|an|wind|buz|bled","param":"onewiregpio|buttongpio|angpio|windpin|beeppin|beepled","avail":0|1,
+ *           "pin":N,"def":N,"eff":N,"on":0|1,"restart":0|1,"ok":"0x<16 hex digits>"},...6 entries...]}
  *
  *  id       pinFuncName() of src/pin_policy.h; param = the setparam name that writes the assignment.
  *  avail    0 = this build cannot change the assignment (function not compiled in, or read-only on the board): the page
@@ -15,7 +15,7 @@
  *  def      board default (-1 = none, 0 is GPIO 0; the anemometer has none).
  *  eff      pin in use, -1 = none (0 is GPIO 0): the stored pin, or the default when the stored one is 0; the button reports the pin read
  *           at boot (a new setting only counts after a restart), -1 when it is 99 = no button.
- *  on       the function is switched on (bONEWIRE, bButtonCheck, bAnalogCheck, bWINDON).
+ *  on       the function is switched on (bONEWIRE, bButtonCheck, bAnalogCheck, bWINDON; buzzer and beep LED: a pin is set).
  *  restart  a change takes effect only after a reboot (button); the others apply at once.
  *  ok       64-bit mask as hex text (a JS number cannot hold 64 bits): bit n set = the setter accepts pin n for this
  *           function now (pinCanAssign() minus the pins the console setter refuses on its own, see pinAssignMask()).
@@ -34,9 +34,9 @@
 #include <string.h>
 #include "pin_policy.h"
 
-// Worst case: nrf52840 / esp32s3 chip name, four available entries with three-digit numbers and a full mask
+// Worst case: nrf52840 / esp32s3 chip name, six available entries with three-digit numbers and a full mask
 // (test_assign_worst_case_fits_max pins the exact length). Sits on a task stack on ESP32, nRF52 uses a static buffer.
-#define PIN_ASSIGN_JSON_MAX 512
+#define PIN_ASSIGN_JSON_MAX 768
 
 struct PinAssignFn
 {
@@ -86,6 +86,8 @@ inline const char *pinAssignParam(PinFunc f)
     case PIN_FN_BUTTON: return "buttongpio";
     case PIN_FN_ANALOG: return "angpio";
     case PIN_FN_WIND: return "windpin";
+    case PIN_FN_BUZZER: return "beeppin";
+    case PIN_FN_BEEPLED: return "beepled";
     default: return "";
     }
 }

@@ -93,7 +93,7 @@ void dht_probe_step(bool &found, uint8_t &tries_left, bool read_valid);
 /* "found" / "read error" / "probing" / "not found" (longest 10 chars) */
 const char *dht_status_word(bool found, bool last_read_ok, uint8_t tries_left);
 
-/* A stored ping target (node_pingcall) must be a plain callsign:
+/* LRF 2.1 (D1): a stored ping target (node_pingcall) must be a plain callsign:
  * no group, no special target, not the node's own call (see ping_target.h).
  * An invalid one is cleared to "" and logged once as
  * field "node_pingcall", old value -> "". An empty target is valid ("off").
@@ -101,8 +101,10 @@ const char *dht_status_word(bool found, bool last_read_ok, uint8_t tries_left);
 bool sanitize_ping_target(char *pingcall, size_t n, const char *own_call, sanitize_log_fn log);
 
 // nRF52840 pins a stored GPIO setting must never claim: P0.00 and P0.01 carry the
-// 32 kHz crystal, P0.18 is nRESET.
+// 32 kHz crystal (driving them stops the FreeRTOS tick: the node hangs in the first
+// delay() of setup, console and web dead, reflashing does not help), P0.18 is nRESET.
 inline bool mcPinReservedNrf52840(int pin)
 {
     return pin == 0 || pin == 1 || pin == 18;
 }
+

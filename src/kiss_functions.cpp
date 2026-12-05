@@ -1,4 +1,4 @@
-// KISS-over-TCP interface (Variant C, ESP32 v1)
+// KISS-over-TCP interface (Variant C, ESP32 v1) — see docs/archive/kiss_mode_analysis.md
 //
 // TCP server (single client, LAN-only) speaking standard KISS framing.
 // RX : MeshCom text/position frame -> decodeAPRS() -> AX.25 UI frame -> KISS.
@@ -25,7 +25,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <mbedtls/md.h>     // HMAC-SHA256 — already in ESP-IDF (see net_console)
-#include <esp_random.h>     // hardware TRNG
+#include "hw_random.h"      // mcRandomFill (hardware TRNG)
 
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
@@ -33,6 +33,10 @@
 
 #include "kiss_ax25.h"
 #include "kiss_frame.h"
+#include "kiss_rate.h"        // KISS-RATE-01: pure admission verdicts
+#include "txring_functions.h"  // txRingUserWaiting(), txRingDepth()
+#include "lora_functions.h"     // lora_time_on_air_ms()
+#include "backpressure.h"       // BpSendResult
 
 // worst-case AX.25 UI frame we emit: 14 (addr) + 56 (8 digis) + 2 (ctrl/pid)
 // + info field (data-type char / ":ADDRESSEE:" + payload; payload <= LoRa MTU)
@@ -43,12 +47,7 @@
 #define KISS_TYPE_SRCINFO 0x20   // port 2  — full origin call when AX.25 clamped it
 #define KISS_TYPE_TXRES   0xF0   // port 15 — TX result of an inbound frame
 
-// KISS_TYPE_TXRES payload: [status] (+ [msg_id: 4 B LE] when status == OK)
-#define KISS_TXRES_OK         0x01   // accepted, queued for LoRa TX
-#define KISS_TXRES_BADCALL    0x02   // rejected: src base call != node call
-#define KISS_TXRES_TXOFF      0x03   // rejected: --kiss tx off
-#define KISS_TXRES_BADFRAME   0x04   // rejected: unparseable / unsupported payload
-#define KISS_TXRES_RATELIMIT  0x05   // rejected: inject rate cap exceeded
+// KISS_TYPE_TXRES payload layout and the KISS_TXRES_* codes: kiss_rate.h (kissTxResEncode)
 
 #define KISS_INJECT_MAX_PER_SEC 8
 #define KISS_AUTH_TIMEOUT_MS    15000
@@ -172,19 +171,10 @@ static size_t buildAx25(const struct aprsMessage &m, uint8_t *out, size_t outsz)
 }
 
 // TX result frame back to the client (private KISS port 15)
-static void kissTxResult(uint8_t status, uint32_t msg_id)
+static void kissTxResult(uint8_t status, uint32_t msg_id, uint16_t wait_s = 0)
 {
-    uint8_t p[5];
-    p[0] = status;
-    size_t n = 1;
-    if (status == KISS_TXRES_OK)
-    {
-        p[1] = (uint8_t)(msg_id & 0xFF);
-        p[2] = (uint8_t)((msg_id >> 8) & 0xFF);
-        p[3] = (uint8_t)((msg_id >> 16) & 0xFF);
-        p[4] = (uint8_t)((msg_id >> 24) & 0xFF);
-        n = 5;
-    }
+    uint8_t p[7];
+    size_t n = kissTxResEncode(p, status, msg_id, wait_s);
     kissWrite(KISS_TYPE_TXRES, p, n);
 }
 
@@ -202,6 +192,65 @@ static bool kissInjectRateOk()
     win_count++;
     return true;
 }
+
+// KISS-RATE-01: admission state (loop context only) and refusal visibility (P9)
+#if KISS_RATE_ENABLE
+static KissRate s_kissrate;   // zero state = no frame seen yet
+static uint32_t s_kissrate_dbg_ms = 0;
+static bool     s_kissrate_dbg_any = false;
+
+void kissRateCounters(uint32_t *accepted, uint32_t *interval, uint32_t *budget, uint32_t *busy,
+                      uint32_t *retry, uint32_t *airtime_used_ms)
+{
+    uint32_t now = millis();
+    if (accepted) *accepted = s_kissrate.accepted;
+    if (interval) *interval = s_kissrate.refused_interval;
+    if (budget)   *budget   = s_kissrate.refused_budget;
+    if (busy)     *busy     = s_kissrate.refused_busy;
+    if (retry)    *retry    = s_kissrate.refused_retry;
+    if (airtime_used_ms) *airtime_used_ms = kissRateWindowExpired(s_kissrate, now) ? 0 : s_kissrate.airtime_used_ms;
+}
+
+// P4: airtime of an upper-bound length: info field + source call + 16 bytes header/path overhead.
+static uint32_t kissRateAirtimeMs(size_t ilen, const char *srcCall)
+{
+    return (uint32_t)lora_time_on_air_ms((int)(ilen + strlen(srcCall) + 16));
+}
+
+// Returns true when the frame may go to the pool; otherwise the TX result is already sent.
+static bool kissRateGate(uint32_t airtime_ms, uint32_t key)
+{
+    uint16_t wait_s = 0;
+    KissRateVerdictT v = kissRateAdmit(s_kissrate, millis(), airtime_ms, key, txRingUserWaiting(),
+                                       txRingDepth(), bpCurrentState(), &wait_s);
+    if (v == KR_OK)
+        return true;
+    const uint8_t code = kissRateVerdictCode(v);
+    if (bLORADEBUG)
+    {
+        uint32_t now = millis();
+        if (!s_kissrate_dbg_any || (uint32_t)(now - s_kissrate_dbg_ms) >= 10000UL)   // at most one per 10 s
+        {
+            s_kissrate_dbg_any = true;
+            s_kissrate_dbg_ms = now;
+            Serial.printf("[MC-DBG] [KISS] TX throttled: %s wait=%us\n",
+                          v == KR_INTERVAL ? "interval" : v == KR_BUDGET ? "budget" : v == KR_BUSY ? "busy" : "retry", (unsigned)wait_s);
+        }
+    }
+    kissTxResult(code, 0, wait_s);
+    return false;
+}
+#else
+void kissRateCounters(uint32_t *a, uint32_t *i, uint32_t *b, uint32_t *y, uint32_t *r, uint32_t *t)
+{
+    if (a) { *a = 0; }
+    if (i) { *i = 0; }
+    if (b) { *b = 0; }
+    if (y) { *y = 0; }
+    if (r) { *r = 0; }
+    if (t) { *t = 0; }
+}
+#endif
 
 // ───────────────────────────────────────────────────────────────────────────
 // Inbound: a complete AX.25 UI frame from the client -> MeshCom message/position.
@@ -346,7 +395,24 @@ static void handleInboundAx25(const uint8_t *f, size_t len)
             // BP-09: sendMessage() returns a BpSendResult; the msg_id comes
             // back via the out-param, and only on BP_SEND_OK.
             unsigned int mid = 0;
-            id = (sendMessage(out, strlen(out), srcCall, &mid) == BP_SEND_OK) ? mid : 0;
+#if KISS_RATE_ENABLE
+            const uint32_t rkey = kissRateKey(':', addr, text, haveNn ? clientNn : "");
+            const uint32_t rair = kissRateAirtimeMs(ilen, srcCall);
+            if (!kissRateGate(rair, rkey))
+                return;
+#endif
+            int sres = sendMessage(out, strlen(out), srcCall, &mid);
+            id = (sres == BP_SEND_OK) ? mid : 0;
+            const uint8_t sres_code = kissRateSendResultCode(sres);
+            if (sres_code != KISS_TXRES_OK)
+            {
+                kissTxResult(sres_code, 0);   // BUSY (pool refused/dropped) or BADFRAME (invalid length)
+                return;
+            }
+#if KISS_RATE_ENABLE
+            if (id)
+                kissRateCharge(s_kissrate, millis(), rair, rkey);
+#endif
 
             // remember node-number -> client "{nn" for the ack rewrite — DM only
             // (a group / broadcast inject gets no "{NNN" and could never consume
@@ -369,7 +435,17 @@ static void handleInboundAx25(const uint8_t *f, size_t len)
             if (bLORADEBUG)
                 Serial.printf("[KISS] inject pos as %s: %s\n", srcCall, pos);
 
+#if KISS_RATE_ENABLE
+            const uint32_t rkey = kissRateKey('!', "", pos, "");
+            const uint32_t rair = kissRateAirtimeMs(ilen, srcCall);
+            if (!kissRateGate(rair, rkey))
+                return;
+#endif
             id = sendInjectedPosition(srcCall, pos);
+#if KISS_RATE_ENABLE
+            if (id)
+                kissRateCharge(s_kissrate, millis(), rair, rkey);
+#endif
         }
     }
     else if (bLORADEBUG)
@@ -516,7 +592,12 @@ static void kissDropClient(const char *why)
 
 static void kissBeginAuth()
 {
-    esp_fill_random(s_auth_nonce, sizeof(s_auth_nonce));
+    memset(s_auth_nonce, 0, sizeof(s_auth_nonce));
+    if (!mcRandomFill(s_auth_nonce, sizeof(s_auth_nonce)))
+    {
+        kissDropClient("TRNG failed, connection refused");
+        return;
+    }
     char line[48];
     strcpy(line, "NONCE: ");
     bytesToHex(s_auth_nonce, sizeof(s_auth_nonce), line + 7);

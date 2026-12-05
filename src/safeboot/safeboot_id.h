@@ -1,5 +1,5 @@
 // safeboot_id.h -- Safeboot v3: which app image is installed in ota_0, and the serial commands that say so.
-// WF-05. The web flasher asks a board that
+// F4-2a, docs/campaign-webflasher-autodetect-20261019.md ("F4 / WF-05"). The web flasher asks a board that
 // sits in Safeboot "--id" / "--info" and reads the answer. Pure functions, no Arduino/IDF types, host-testable.
 //
 // Marker: the app image carries an mc_board_id_t (src/mc_board_id.h) at image offset 0x120. Safeboot reads
@@ -133,7 +133,7 @@ struct SbLineReader
 
 // Writes the full answer (newline terminated lines) for a command into out; returns its length, 0 for
 // SB_CMD_NONE. Always NUL-terminated when n > 0, never writes past n. `call` is the callsign Safeboot read
-// from NVS. Web flasher tools parse these formats -- keep them exact.
+// from NVS. Formats are parsed by pages/flash/detect.js parseInfo -- keep them exact.
 inline size_t sbRespond(SbCmd cmd, const SbIdentity &id, const char *call, char *out, size_t n)
 {
     if (n == 0)

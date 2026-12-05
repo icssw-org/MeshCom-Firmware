@@ -9,6 +9,7 @@
 #if defined(ENABLE_RTC)
 
 #include <rtc_functions.h>
+#include <num_parse.h>
 
 #if defined (BOARD_TBEAM_V3)
     RTC_PCF8563 rtc;
@@ -85,11 +86,18 @@ void setRTCNow(String strDate)
         Wire.begin(I2C_SDA, I2C_SCL);
     #endif
 
-    int day, month, year, hour, minute, second;
+    const char *ds = strDate.c_str();
+    size_t dn = strlen(ds);
+    mcTrimSpan(&ds, &dn);
 
-    sscanf(strDate.c_str(), "%d.%d.%d %d:%d:%d", &day, &month, &year, &hour, &minute, &second);
+    McDateTime dt;
+    if(!mcParseDotDateTime(ds, dn, &dt))
+    {
+        Serial.println("[RTC]...setrtc rejected, expected d.m.yyyy h:m:s");
+        return;
+    }
 
-    rtc.adjust(DateTime(year, month, day, hour, minute, second));
+    rtc.adjust(DateTime(dt.y, dt.mo, dt.d, dt.h, dt.mi, dt.s));
 
     now = rtc.now();
 }
