@@ -2,6 +2,7 @@
 
 #include "nrf52_sleep.h"
 #if defined(BOARD_HELTEC_T114)
+#include "t114_backlight.h"
 #include "t114_beep.h"
 #endif
 
@@ -80,6 +81,7 @@ void nrf52EnterDeepSleep()
 
     // (c) Display off. RAK4631 has none.
     #if defined(BOARD_HELTEC_T114)
+    t114BacklightRelease(false);            // a dimmed backlight is PWM driven: back to GPIO first
     digitalWrite(PIN_TFT_LEDA_CTL, HIGH);   // TFT backlight off
     digitalWrite(PIN_TFT_VDD_CTL, HIGH);    // TFT VDD off
     #endif
