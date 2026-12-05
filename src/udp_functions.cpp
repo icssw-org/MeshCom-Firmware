@@ -30,6 +30,7 @@
 #include "setlog_lines.h"
 #include "wifi_start_gate.h"
 #include "gw_link_status.h"
+#include <settings_sanitize.h>   // wifi_power_idf_arg()
 
 #if defined(ENABLE_MSGSTORE)
 #include "stor_announce.h"   // SNF-GW W3: STOR announce of the mailbox calls
@@ -445,12 +446,14 @@ static void wifiInitOnce()
   WiFi.onEvent(wifiEventLog);
 }
 
+// #1353: node_wifi_power is dBm (2..20, settings_sanitize.h); ESP-IDF takes 0.25 dBm
+// units in [8, 84] and rejects anything else, so the argument is clamped and a failure is logged.
 static void wifiSetTxPower()
 {
-  if(meshcom_settings.node_wifi_power > 0)
-    esp_wifi_set_max_tx_power((int8_t)meshcom_settings.node_wifi_power*4);
-  else
-    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+  const int8_t arg = wifi_power_idf_arg(meshcom_settings.node_wifi_power);
+  const esp_err_t err = esp_wifi_set_max_tx_power(arg);
+  if(err != ESP_OK)
+    Serial.printf("[WIFI]...set_max_tx_power(%d) failed: %s\n", (int)arg, esp_err_to_name(err));
 }
 
 // F2: Verbindung nur ueber die SSID; AP-Wahl macht der Treiber. Konfiguration
@@ -1219,10 +1222,7 @@ void startMeshComUDP()
 
     node_ip = WiFi.softAPIP();
     
-    if(meshcom_settings.node_wifi_power > 0)
-      esp_wifi_set_max_tx_power((int8_t)meshcom_settings.node_wifi_power*4);  //parameter = dBm * 4
-    else
-      WiFi.setTxPower(WIFI_POWER_8_5dBm);
+    wifiSetTxPower();
       
     snprintf(meshcom_settings.node_ip, sizeof(meshcom_settings.node_ip), "%i.%i.%i.%i", node_ip[0], node_ip[1], node_ip[2], node_ip[3]);
     snprintf(meshcom_settings.node_subnet, sizeof(meshcom_settings.node_subnet), "255.255.255.0");

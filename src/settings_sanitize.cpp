@@ -154,6 +154,40 @@ bool sanitize_dht_type(int &v, sanitize_log_fn log)
     return true;
 }
 
+bool sanitize_wifi_power(int &v, sanitize_log_fn log)
+{
+    if (v >= WIFI_TXPOWER_DBM_MIN && v <= WIFI_TXPOWER_DBM_MAX)
+        return false;
+
+    int fixed = WIFI_TXPOWER_DBM_DEFAULT;
+    if (v > WIFI_TXPOWER_DBM_MAX && v <= 84)
+    {
+        fixed = v / 4;
+        if (fixed < WIFI_TXPOWER_DBM_MIN)
+            fixed = WIFI_TXPOWER_DBM_MIN;
+        if (fixed > WIFI_TXPOWER_DBM_MAX)
+            fixed = WIFI_TXPOWER_DBM_MAX;
+    }
+
+    report_int(log, "node_wifi_power", v, fixed);
+    v = fixed;
+    return true;
+}
+
+int8_t wifi_power_idf_arg(int dbm)
+{
+    if (dbm < 2)
+        dbm = 2;
+    if (dbm > 21)
+        dbm = 21;
+    int arg = dbm * 4;
+    if (arg < 8)
+        arg = 8;
+    if (arg > 84)
+        arg = 84;
+    return (int8_t)arg;
+}
+
 void dht_probe_step(bool &found, uint8_t &tries_left, bool read_valid)
 {
     if (found)
