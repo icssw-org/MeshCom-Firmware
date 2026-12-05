@@ -11,9 +11,12 @@
 
 #define DIM_TOKEN   0x54424C44u   // owner token of the PWM module ("TBLD")
 #define DIM_LEVEL   64            // of 255: 25 % on-time (the pin is active low)
-#define DIM_AT_MS   15000         // dim when this much of the off timer is left
+#define DIM_AT_MS   15000         // dim when this much of the off timer is left ...
+#define DIM_MIN_MS  4000          // ... or half of a timer shorter than 30 s; a timer below this is not dimmed
 
-static bool g_dim = false;
+static bool          g_dim = false;
+static unsigned long g_armedWait = 0;   // the DisplayOffWait value the dim point below was taken for
+static int32_t       g_dimAtMs = 0;     // dim when this much of that timer is left, 0 = never
 
 static void dimOn()
 {
@@ -53,7 +56,17 @@ void t114BacklightTick()
     if(DisplayOffWait > 0 && bDisplayOff && !bDisplayIsOff)
     {
         int32_t left = (int32_t)(DisplayOffWait - millis());
-        want = (left > 0 && left <= DIM_AT_MS);
+
+        // DisplayOffWait is not always 30 s: a ping/pong frame in Track mode sets it to node_pingtime. A new
+        // value is seen in the first pass after it was set, so "left" is the length of that timer: dim when
+        // DIM_AT_MS is left, but at most in the second half of a short timer, never right away.
+        if(DisplayOffWait != g_armedWait)
+        {
+            g_armedWait = DisplayOffWait;
+            g_dimAtMs = (left >= DIM_MIN_MS) ? ((left / 2 < DIM_AT_MS) ? left / 2 : DIM_AT_MS) : 0;
+        }
+
+        want = (g_dimAtMs > 0 && left > 0 && left <= g_dimAtMs);
     }
 
     if(want)
