@@ -5480,7 +5480,7 @@ void commandAction(char *umsg_text, bool ble)
         {
             meshcom_settings.node_wifi_power = iVar;
 
-            printfdeb("set wifitxpower to %i dBm (factor:%i)\n", iVar, meshcom_settings.node_wifi_power*4);
+            printfdeb("set wifitxpower to %i dBm\n", iVar);
 
             save_settings();
             
