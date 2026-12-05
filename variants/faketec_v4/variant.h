@@ -6,7 +6,6 @@
 #define FAKETEC_V4
 
 #define VARIANT_MCK (64000000ul)
-
 #define USE_LFRC
 
 #include <Arduino.h>
@@ -16,14 +15,18 @@ extern "C"
 {
 #endif
 
-static const uint8_t WB_IO1 = 24;
-static const uint8_t WB_IO2 = 24;
+static const uint8_t PIN_3V3_EN = 13; // P0.13 (ME6217 3.3V peripheral rail)
+static const uint8_t GPS_EN_PIN = 24; // P0.24 (GPS MOSFET power gate)
+
+// Unused WisBlock slot pins marked 0xFF; WB_A0 points to battery ADC
+static const uint8_t WB_IO1 = 0xFF;
+static const uint8_t WB_IO2 = 0xFF;
 static const uint8_t WB_IO3 = 0xFF;
 static const uint8_t WB_IO4 = 0xFF;
 static const uint8_t WB_IO5 = 0xFF;
-static const uint8_t WB_IO6 = 32;
-static const uint8_t WB_A0  = 31; // P0.31 (Pomiar baterii Faketec)
-static const uint8_t WB_A1  = 31;
+static const uint8_t WB_IO6 = 0xFF;
+static const uint8_t WB_A0  = 31;     // P0.31 (Battery ADC AIN7)
+static const uint8_t WB_A1  = 0xFF;
 
 #define PINS_COUNT (48)
 #define NUM_DIGITAL_PINS (48)

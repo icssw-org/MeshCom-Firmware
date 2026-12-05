@@ -106,6 +106,10 @@ void nrf52EnterDeepSleep()
     digitalWrite(PIN_VEXT_CTL, LOW);   // GPS/peripheral rail off
     #elif defined(BOARD_T_ECHO)
     digitalWrite(Power_On_Pin, LOW);   // peripheral rail off
+    #elif defined(BOARD_FAKETEC_V4)
+    digitalWrite(LED_GREEN, !LED_STATE_ON);
+    digitalWrite(GPS_EN_PIN, LOW);
+    digitalWrite(PIN_3V3_EN, LOW);
     #elif defined(BOARD_RAK4630)
     // Power down the green and blue LEDs on the RAK4630 board
     digitalWrite(LED_GREEN, !LED_STATE_ON);   // green LED off

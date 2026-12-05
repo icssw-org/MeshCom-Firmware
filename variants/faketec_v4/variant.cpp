@@ -21,28 +21,16 @@ const uint32_t g_ADigitalPinMap[] =
 
 void initVariant()
 {
-    // KRYTYCZNE DLA PRO MICRO: Przeczenie pinów P0.09 i P0.10 z trybu NFC na GPIO
-    if ((NRF_UICR->NFCPINS & 1) == 1)
-    {
-        NRF_NVMC->CONFIG = NVMC_CONFIG_WEN_Wen << NVMC_CONFIG_WEN_Pos;
-        while (NRF_NVMC->READY == NVMC_READY_READY_Busy);
-        NRF_UICR->NFCPINS = 0; // 0 = P0.09 i P0.10 dziaaj jako normalne GPIO
-        while (NRF_NVMC->READY == NVMC_READY_READY_Busy);
-        NRF_NVMC->CONFIG = NVMC_CONFIG_WEN_Ren << NVMC_CONFIG_WEN_Pos;
-        while (NRF_NVMC->READY == NVMC_READY_READY_Busy);
-        NVIC_SystemReset(); // Jednorazowy restart sprztowy w celu zaaplikowania zmian
-    }
-
-    // Zaczenie przetwornicy zasilajcej 3.3V (VCC / LoRa / I2C) przez P0.13
-    pinMode(13, OUTPUT);
-    digitalWrite(13, HIGH);
+    // Enable 3.3V peripheral rail (P0.13 -> ME6217 EN)
+    pinMode(PIN_3V3_EN, OUTPUT);
+    digitalWrite(PIN_3V3_EN, HIGH);
     delay(100);
 
-    // Zaczenie zasilania GPS (P0.24)
-    pinMode(24, OUTPUT);
-    digitalWrite(24, HIGH);
+    // Enable GPS power gate (P0.24)
+    pinMode(GPS_EN_PIN, OUTPUT);
+    digitalWrite(GPS_EN_PIN, HIGH);
 
-    // Dioda LED na Nice!Nano (P0.15)
+    // Nice!Nano on-board LED (P0.15)
     pinMode(PIN_LED1, OUTPUT);
     digitalWrite(PIN_LED1, !LED_STATE_ON);
 }
