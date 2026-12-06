@@ -35,15 +35,27 @@ struct SpecSweepRange {
     int samples;
 };
 
-// Same ranges the page used: 863-870/0.100 above 860 MHz, else 432-434/0.025; 2048 samples.
-static inline SpecSweepRange specSweepRangeFor(float freq_mhz)
+// Scan window for the node's channel (SPECTRUM-RANGE-01). The two windows of the old page stay where the
+// channel fits: 432-434 MHz in 25 kHz steps, 863-870 MHz in 100 kHz steps. A channel outside them (UK, UK8,
+// VR2, 435, 436, 442, 915, MAN) gets a window of the same width centred on it, so the scan always shows
+// the node's own channel. bw_khz is the channel bandwidth (getBW()); 0 or less counts as 250 kHz.
+static inline SpecSweepRange specSweepRangeFor(float freq_mhz, float bw_khz = 250.0f)
 {
+    const float half_ch = (bw_khz > 0 ? bw_khz : 250.0f) / 2000.0f;
     SpecSweepRange r = {432.0f, 434.0f, 0.025f, 2048};
+    float width = 2.0f;
     if (freq_mhz > 860)
     {
         r.start = 863.0f;
         r.end = 870.0f;
         r.step = 0.100f;
+        width = 7.0f;
+    }
+    if (freq_mhz - half_ch < r.start || freq_mhz + half_ch > r.end)
+    {
+        // start on the step grid (clean axis labels); one step lower at most, so the channel stays inside
+        r.start = floorf((freq_mhz - width / 2.0f) / r.step + 0.001f) * r.step;
+        r.end = r.start + width;
     }
     return r;
 }
