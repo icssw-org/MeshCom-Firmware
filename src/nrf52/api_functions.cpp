@@ -10,6 +10,11 @@
  */
 #include "configuration.h"
 
+#if defined(BOARD_FAKETEC_V4)
+#include <SPI.h>
+SPIClass SPI_LORA(NRF_SPIM2, 2, 43, 47);
+#endif
+
 #include "WisBlock-API.h"
 
 #include <debugconf.h>
@@ -149,7 +154,53 @@ uint32_t lora_t_echo_init(void)
 }
 #endif
 
-#if not defined(USE_HELTEC_T114) and not defined (USE_T_ECHO)
+#if defined(BOARD_FAKETEC_V4)
+uint32_t lora_faketec_v4_init(void)
+{
+	_hwConfig.CHIP_TYPE = SX1262;
+	_hwConfig.PIN_LORA_RESET = 9;              // P0.09
+	_hwConfig.PIN_LORA_NSS = 45;               // P1.13
+	_hwConfig.PIN_LORA_SCLK = 43;              // P1.11
+	_hwConfig.PIN_LORA_MISO = 2;               // P0.02
+	_hwConfig.PIN_LORA_DIO_1 = 10;             // P0.10
+	_hwConfig.PIN_LORA_BUSY = 29;              // P0.29
+	_hwConfig.PIN_LORA_MOSI = 47;              // P1.15
+	_hwConfig.RADIO_TXEN = -1;
+	_hwConfig.RADIO_RXEN = 17;                 // P0.17
+	_hwConfig.USE_DIO2_ANT_SWITCH = true;
+	_hwConfig.USE_DIO3_TCXO = true;
+	_hwConfig.TCXO_CTRL_VOLTAGE = TCXO_CTRL_1_8V;
+	_hwConfig.USE_DIO3_ANT_SWITCH = false;
+	_hwConfig.USE_RXEN_ANT_PWR = true;
+	_hwConfig.USE_LDO = false;
+
+	TimerConfig();
+
+	SPI_LORA.setPins(_hwConfig.PIN_LORA_MISO, _hwConfig.PIN_LORA_SCLK, _hwConfig.PIN_LORA_MOSI);
+	delay(50);
+	SPI_LORA.end();
+	delay(50);
+	SPI_LORA.begin();
+	delay(50);
+
+	SX126xIoInit();
+
+	uint16_t readSyncWord = 0;
+	SX126xReadRegisters(REG_LR_SYNCWORD, (uint8_t *)&readSyncWord, 2);
+
+	Serial.printf("[FAKETEC]...LoRa SyncWord = %04X\n", readSyncWord);
+
+	if (readSyncWord != 0xFFFF && readSyncWord != 0x0000)
+	{
+		if (start_lora_task())
+			return 0;
+		return 1;
+	}
+	return 1;
+}
+#endif
+
+#if not defined(USE_HELTEC_T114) and not defined (USE_T_ECHO) and not defined(BOARD_FAKETEC_V4)
 uint32_t lora_rak4630_meshcom_init(void)
 {
 	_hwConfig.CHIP_TYPE = SX1262;		   // Chip type, SX1261 or SX1262
@@ -308,7 +359,9 @@ void api_wake_loop(uint16_t reason)
 uint32_t api_init_lora(void)
 {
 #ifdef NRF52_SERIES
-#ifdef _VARIANT_ISP4520_
+#if defined(BOARD_FAKETEC_V4)
+	return lora_faketec_v4_init();
+#elif defined(_VARIANT_ISP4520_)
 	return lora_isp4520_init(SX1262);
 #else
 #ifdef USE_HELTEC_T114

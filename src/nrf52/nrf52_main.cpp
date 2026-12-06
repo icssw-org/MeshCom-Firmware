@@ -1018,11 +1018,19 @@ void nrf52setup()
     {
         //gps init
         #if defined(ENABLE_RAK_GPS)
+        #if defined(BOARD_FAKETEC_V4)
+        pinMode(GPS_EN_PIN, OUTPUT);
+        digitalWrite(GPS_EN_PIN, 0);
+        delay(1000);
+        digitalWrite(GPS_EN_PIN, 1);
+        delay(1000);
+        #else
         pinMode(WB_IO2, OUTPUT);
         digitalWrite(WB_IO2, 0);
         delay(1000);
         digitalWrite(WB_IO2, 1);
         delay(1000);
+        #endif
         
         Serial.println("=====================================");
 
@@ -1166,7 +1174,10 @@ void nrf52setup()
 #endif
 
     // I2C init
-    #if not defined(USE_HELTEC_T114)
+    #if defined(BOARD_FAKETEC_V4)
+        Wire.setPins(PIN_WIRE_SDA, PIN_WIRE_SCL);
+        Wire.begin();
+    #elif not defined(USE_HELTEC_T114)
         Wire.begin();
     #endif
 

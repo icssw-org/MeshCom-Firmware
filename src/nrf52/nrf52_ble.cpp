@@ -145,6 +145,10 @@ void init_ble(void)
 	ble_dis.setManufacturer("Insight_SIP");
 
 	ble_dis.setModel("ISP4520");
+#elif defined(BOARD_FAKETEC_V4)
+	ble_dis.setManufacturer("FakeTec");
+
+	ble_dis.setModel("FakeTec v4");
 #else
 	ble_dis.setManufacturer("RAKwireless");
 

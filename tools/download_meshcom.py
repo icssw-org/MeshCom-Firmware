@@ -62,6 +62,8 @@ def get_target_hardware(asset):
     "heltec_t114.zip" : "heltec_t114_zip",
     "t_echo.uf2" : "t_echo_uf2",
     "t_echo.zip" : "t_echo_zip",
+    "faketec_v4.uf2" : "faketec_v4_uf2",
+    "faketec_v4.zip" : "faketec_v4_zip",
     }
 
     bootloader_dict = {
@@ -98,6 +100,8 @@ def get_target_hardware(asset):
     "heltec_t114.zip" : "heltec_t114.zip",
     "t_echo.uf2" : "t_echo.uf2",
     "t_echo.zip" : "t_echo.zip",
+    "faketec_v4.uf2" : "faketec_v4.uf2",
+    "faketec_v4.zip" : "faketec_v4.zip",
     }
 
     safeboot_dict = {
@@ -134,6 +138,8 @@ def get_target_hardware(asset):
     "heltec_t114.zip" : "heltec_t114.zip",
     "t_echo.uf2" : "t_echo.uf2",
     "t_echo.zip" : "t_echo.zip",
+    "faketec_v4.uf2" : "faketec_v4.uf2",
+    "faketec_v4.zip" : "faketec_v4.zip",
     }
 
 
@@ -176,7 +182,7 @@ if __name__ == "__main__":
 
                 Path(target_asset_path).mkdir(parents=True, exist_ok=True)
 
-                if target_hw == "rak4631_uf2" or target_hw == "rak4631_zip" or target_hw == "heltec_t114_uf2" or target_hw == "heltec_t114_zip"  or target_hw == "t_echo_uf2" or target_hw == "t_echo_zip":
+                if target_hw == "rak4631_uf2" or target_hw == "rak4631_zip" or target_hw == "heltec_t114_uf2" or target_hw == "heltec_t114_zip"  or target_hw == "t_echo_uf2" or target_hw == "t_echo_zip" or target_hw == "faketec_v4_uf2" or target_hw == "faketec_v4_zip":
                     target_filename = target_asset_path + target_bootloader
                 else:
                     target_filename = target_asset_path + "firmware.bin"
@@ -186,7 +192,7 @@ if __name__ == "__main__":
                     print(tagname + " - " + filename +  " downloading")
                     urllib.request.urlretrieve(asset_url, target_filename)
 
-                if target_hw != "rak4631_uf2" and target_hw != "rak4631_zip" and target_hw != "heltec_t114_uf2" and target_hw != "heltec_t114_zip"  and target_hw != "t_echo_uf2" and target_hw != "t_echo_zip":
+                if target_hw != "rak4631_uf2" and target_hw != "rak4631_zip" and target_hw != "heltec_t114_uf2" and target_hw != "heltec_t114_zip"  and target_hw != "t_echo_uf2" and target_hw != "t_echo_zip" and target_hw != "faketec_v4_uf2" and target_hw != "faketec_v4_zip":
                     # Download corresponding bootloader + safeboot + partitions + otadata
                     download_asset(release['assets'],target_bootloader,target_asset_path + "bootloader.bin")
                     download_asset(release['assets'],target_safeboot,target_asset_path + "safeboot.bin")

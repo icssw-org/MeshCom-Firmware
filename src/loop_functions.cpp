@@ -712,6 +712,9 @@ U8G2 *u8g2;
     // Wire selbst haengt auf diesen Boards an den Sensoren (I2C_SDA/I2C_SCL).
     U8G2_SSD1306_128X64_NONAME_F_2ND_HW_I2C u8g2_1(U8G2_R0, 21);
     U8G2_SH1106_128X64_NONAME_F_2ND_HW_I2C u8g2_2(U8G2_R0, 21);
+#elif defined(BOARD_FAKETEC_V4)
+    U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2_1(U8G2_R0, U8X8_PIN_NONE, PIN_WIRE_SCL, PIN_WIRE_SDA);
+    U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2_2(U8G2_R0, U8X8_PIN_NONE, PIN_WIRE_SCL, PIN_WIRE_SDA);
 #elif defined(BOARD_RAK4630)
     U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2_1(U8G2_R0);  //RESET CLOCK DATA
     U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2_2(U8G2_R0);  //RESET CLOCK DATA
@@ -1254,6 +1257,9 @@ bool bShowHead = false;;
 // see https://github.com/olikraus/u8g2/discussions/2088
 int esp32_isSSD1306(int address)
 {
+    #if defined(BOARD_FAKETEC_V4)
+        return 1;
+    #endif
     byte buffer[1];
 
     #if defined (BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4)
