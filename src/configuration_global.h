@@ -221,6 +221,9 @@ static inline bool flashLayoutCompatible(int stored)
 #define ESP32_LORAPRS_E22 59
 #define ESP32_LORAPRS_RA01 60
 #define T_WATCH_S3 61
+#define FAKETEC_V4_HW 62        // FakeTec v4 (nRF52840 + HT-RA62), PR #1351
+#define EBYTE_EORA_S3_HW 63     // Ebyte EoRa-S3-400TB (ESP32-S3 + SX1268), issue #1387
+#define KFR_LR2012_V1_HW 64     // KFR-LR2012-V1 (Semtech LR2012 board, in development)
 
 // Boards mit dem 2.13"-E-Ink-Panel (E0213A367/SSD1680) UND dem gemeinsamen WP-Display-Pfad:
 // Wireless Paper + Vision Master E213. Beide nutzen identisches Layout, fette 9pt-Schrift,

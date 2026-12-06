@@ -46,7 +46,7 @@ static int8_t spectralSweepRunOnce(void)
         }
     }
 
-    const SpecSweepRange r = specSweepRangeFor(getFreq());
+    const SpecSweepRange r = specSweepRangeFor(getFreq(), getBW());
 
     if (sx126x_spectral_init_scan(r.start) != RADIOLIB_ERR_NONE)
     {
