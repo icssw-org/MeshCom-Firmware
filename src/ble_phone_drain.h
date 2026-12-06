@@ -139,8 +139,46 @@ static inline void blePhoneTimeTag(uint32_t unix_time, uint8_t out[4])
     out[3] = (uint8_t)(unix_time & 0xFFu);
 }
 
+typedef BlePhoneSend (*BlePhoneSinkSeqFn)(void *ctx, const uint8_t *buf, uint16_t len, uint32_t seq);
+
+// Adapter: blePhoneDrainOne() runs the one drain body below with the plain sink behind this.
+struct BlePhonePlainSink
+{
+    BlePhoneSinkFn fn;
+    void *ctx;
+};
+
+static inline BlePhoneSend blePhonePlainSinkCall(void *ctx, const uint8_t *buf, uint16_t len, uint32_t seq)
+{
+    (void)seq;
+    BlePhonePlainSink *p = (BlePhonePlainSink *)ctx;
+    return p->fn(p->ctx, buf, len);
+}
+
 /**
- * @brief One drain window: peek -> frame -> send -> pop on success.
+ * @brief Cell to wire telegram: zero `wire`, frame the cell (blePhoneFrame), length blelen+2
+ *        clamped to wire_size. The ONE place live drain and AppLink replay share.
+ * @return bytes to send, 0 if the cell cannot be framed (or wire_size < BLE_PHONE_WIRE_MIN).
+ */
+static inline uint16_t blePhoneCellToWire(const uint8_t *cell, uint8_t celllen,
+                                          uint8_t *wire, uint16_t wire_size)
+{
+    if (wire_size < BLE_PHONE_WIRE_MIN)
+        return 0;
+    memset(wire, 0, wire_size);
+    if (!blePhoneFrame(cell, celllen, wire, wire_size))
+        return 0;
+    // Uint16: blelen+2 is 257 for a full 255 B cell and wrapped to 1 in the
+    // old uint8_t arithmetic.
+    uint16_t sendlen = (uint16_t)((uint16_t)celllen + 2u);
+    if (sendlen > wire_size)
+        sendlen = wire_size;
+    return sendlen;
+}
+
+/**
+ * @brief The drain body (one for both variants): peek -> frame -> send -> pop on success.
+ *        The sink also gets the frame's seq (bf_peek_gen_seq).
  *
  * @param ring       ring to drain (single consumer).
  * @param st         retry state of THIS ring.
@@ -152,12 +190,12 @@ static inline void blePhoneTimeTag(uint32_t unix_time, uint8_t out[4])
  * @param wire_size  size of wire, >= BLE_PHONE_WIRE_MIN.
  * @param info       optional, for the caller's debug line.
  */
-static inline BlePhoneDrain blePhoneDrainOne(byte_fifo_t *ring, BlePhoneDrainState *st,
-                                             BlePhoneStats *stats,
-                                             BlePhoneSinkFn sink, void *ctx,
-                                             uint16_t mtu,
-                                             uint8_t *wire, uint16_t wire_size,
-                                             BlePhoneDrainInfo *info)
+static inline BlePhoneDrain blePhoneDrainCore(byte_fifo_t *ring, BlePhoneDrainState *st,
+                                              BlePhoneStats *stats,
+                                              BlePhoneSinkSeqFn sink, void *ctx,
+                                              uint16_t mtu,
+                                              uint8_t *wire, uint16_t wire_size,
+                                              BlePhoneDrainInfo *info)
 {
     // CONC-18: work on a copy. The producer (OnRxDone, the timer-service task
     // on nRF52) may evict from the ring at any time; peek() copies under the
@@ -179,7 +217,8 @@ static inline BlePhoneDrain blePhoneDrainOne(byte_fifo_t *ring, BlePhoneDrainSta
     // producer evicting in between would pair frame A with B's generation and
     // the pop below would take B, never sent.
     uint16_t gen = 0;
-    uint8_t blelen = bf_peek_gen(ring, snap, sizeof(snap), &gen);
+    uint32_t seq = 0;
+    uint8_t blelen = bf_peek_gen_seq(ring, snap, sizeof(snap), &gen, &seq);
     if (blelen == 0)
         return BLE_DRAIN_EMPTY;
 
@@ -192,8 +231,9 @@ static inline BlePhoneDrain blePhoneDrainOne(byte_fifo_t *ring, BlePhoneDrainSta
         st->armed = 1;
     }
 
-    memset(wire, 0, wire_size);
-    if (!blePhoneFrame(snap, blelen, wire, wire_size))
+    // Cell to wire in ONE helper (also the AppLink resume replay uses it).
+    uint16_t sendlen = blePhoneCellToWire(snap, blelen, wire, wire_size);
+    if (sendlen == 0)
     {
         // Unframeable (does not fit): it cannot ever be sent, do not let it
         // block the ring.
@@ -201,12 +241,6 @@ static inline BlePhoneDrain blePhoneDrainOne(byte_fifo_t *ring, BlePhoneDrainSta
         st->armed = 0;
         return BLE_DRAIN_BAD;
     }
-
-    // Uint16: blelen+2 is 257 for a full 255 B cell and wrapped to 1 in the
-    // old uint8_t arithmetic.
-    uint16_t sendlen = (uint16_t)((uint16_t)blelen + 2u);
-    if (sendlen > wire_size)
-        sendlen = wire_size;
 
     bool oversize = (mtu != 0) && (sendlen > (uint16_t)(mtu > 3u ? mtu - 3u : 0u));
 
@@ -218,7 +252,7 @@ static inline BlePhoneDrain blePhoneDrainOne(byte_fifo_t *ring, BlePhoneDrainSta
         info->oversize = oversize ? 1 : 0;
     }
 
-    BlePhoneSend r = sink(ctx, wire, sendlen);
+    BlePhoneSend r = sink(ctx, wire, sendlen, seq);
 
     // A producer that evicted the tail frame while we were sending moved the
     // tail: what sits there now is another frame, do not pop it. bf_pop_if()
@@ -269,6 +303,36 @@ static inline BlePhoneDrain blePhoneDrainOne(byte_fifo_t *ring, BlePhoneDrainSta
     if (stats)
         stats->retried++;
     return BLE_DRAIN_RETRY;
+}
+
+/**
+ * @brief One drain window: peek -> frame -> send -> pop on success.
+ *
+ * Parameters as blePhoneDrainCore(); the sink gets no seq.
+ */
+static inline BlePhoneDrain blePhoneDrainOne(byte_fifo_t *ring, BlePhoneDrainState *st,
+                                             BlePhoneStats *stats,
+                                             BlePhoneSinkFn sink, void *ctx,
+                                             uint16_t mtu,
+                                             uint8_t *wire, uint16_t wire_size,
+                                             BlePhoneDrainInfo *info)
+{
+    BlePhonePlainSink plain = { sink, ctx };
+    return blePhoneDrainCore(ring, st, stats, blePhonePlainSinkCall, &plain, mtu, wire, wire_size, info);
+}
+
+/**
+ * @brief blePhoneDrainOne() with the frame's seq (bf_seq_*) handed to the sink. A busy
+ *        retry hands the same seq again; after an eviction the next frame's seq.
+ */
+static inline BlePhoneDrain blePhoneDrainOneSeq(byte_fifo_t *ring, BlePhoneDrainState *st,
+                                                BlePhoneStats *stats,
+                                                BlePhoneSinkSeqFn sink, void *ctx,
+                                                uint16_t mtu,
+                                                uint8_t *wire, uint16_t wire_size,
+                                                BlePhoneDrainInfo *info)
+{
+    return blePhoneDrainCore(ring, st, stats, sink, ctx, mtu, wire, wire_size, info);
 }
 
 /**

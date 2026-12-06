@@ -162,7 +162,7 @@ class ElegantOTAClass{
     // esp32-safeboot / esp32-S3-safeboot, both ASYNC=1) and was left
     // otherwise untouched per the wave brief.
 
-    // Dual-format upload: the first body byte
+    // Dual-format upload (docs/safeboot-ota-contract.md): the first body byte
     // decides between a raw image and a zlib stream (.autoupdate), which is
     // inflated on the fly into Update. All of this is touched only from the
     // AsyncTCP task (upload handler, /ota/start, disconnect closure).

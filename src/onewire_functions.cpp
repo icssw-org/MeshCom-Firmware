@@ -11,7 +11,10 @@ byte data[9];
 byte addr[8];
 float celsius, fahrenheit;
 
-bool dht_ok = false;   // DHT-PROBE-01: last DHT read gave valid T and H (--info status word)
+// SENS-03: a DS18x20 delivered a CRC-valid reading (set with node_temp2). Unlike one_found, which only says
+// the pin was opened, this tells RM `sens` a DS18B20 really sits on the bus (a DHT leaves it false).
+bool ds18_found = false;
+bool dht_ok = false;   // SENS-03: last DHT read gave valid T and H
 // DHT-PROBE-01: dht_found latches on the first valid read (dht_probe_step); until then up to DHT_PROBE_TRIES reads are tried.
 uint8_t dht_probe_left = 0;
 
@@ -101,8 +104,10 @@ bool loop_onewire_dht()
 {
     if(dht == nullptr || !(dht_found || dht_probe_left > 0))
     {
+        dht_ok = false;
         return false;
     }
+    bool read_ok = true;   // SENS-03
 
     // Delay between measurements.
     /* defined by mainloop
@@ -111,8 +116,6 @@ bool loop_onewire_dht()
     if(bWXDEBUG)
         Serial.printf("delayMS: %u\n", delayMS);
     */
-
-    bool read_ok = true;   // DHT-PROBE-01: this read returned numbers for T and H
 
     // Get temperature event and print its value.
     sensors_event_t event;
@@ -191,6 +194,7 @@ void PrintBytes(const uint8_t* addr, uint8_t count, bool newline=false)
 void init_onewire_ds18(void)
 {
     one_found = false;
+    ds18_found = false;
 
     if(!bONEWIRE)
         return;
@@ -234,6 +238,7 @@ bool loop_onewire_ds18()
 {
     if(!one_found)
     {
+        ds18_found = false;
         meshcom_settings.node_temp2 = 0;
         return false;
     }
@@ -247,6 +252,7 @@ bool loop_onewire_ds18()
                 Serial.println("No more OneWire addresses.");
             }
             ds.reset_search();
+            ds18_found = false;
             return false;
         }
 
@@ -264,6 +270,7 @@ bool loop_onewire_ds18()
         {
             Serial.println("OneWire CRC is not valid!");
             one_found=false;
+            ds18_found = false;
             return false;
         }
 
@@ -294,6 +301,7 @@ bool loop_onewire_ds18()
                 if(bWXDEBUG && bDisplayCont)
                     Serial.println("Device is not a DS18x20 family device.");
                 one_found=false;
+                ds18_found = false;
                 return false;
         } 
 
@@ -385,9 +393,11 @@ bool loop_onewire_ds18()
         }
 
         meshcom_settings.node_temp2 = celsius;
+        ds18_found = true;
     }
     else
     {
+        ds18_found = false;
         if(bWXDEBUG)
         {
             Serial.println("Temperature (DS18) = CRC ERROR");

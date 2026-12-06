@@ -1,0 +1,884 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neue Konsolenkommandos seit v4.40a · MeshCom</title>
+<style>
+/* Gemeinsames Aussehen der MeshCom-Dokumentationsseiten.
+ *
+ * Jede Seite bindet diese Datei ein und haelt nur noch seitenspezifisches CSS
+ * inline (Folien-Mechanik, Rechner, einzelne Diagramme). Farben ausschliesslich
+ * ueber die Tokens unten, damit Hell und Dunkel ueberall gleich funktionieren.
+ * Dunkel ist der Standard; Hell folgt der Systemeinstellung.
+ */
+
+:root {
+  color-scheme: dark light;
+  --bg: #0f172a;
+  --bg2: #151f36;
+  --bg3: #1c2846;
+  --line: #2a3654;
+  --fg: #e6ecff;
+  --fg2: #9fb0cc;
+  --fg3: #6f7f9c;
+  --acc: #6366f1;
+  --acc2: #e879f9;
+  --ok: #34d399;
+  --warn: #fbbf24;
+  --bad: #f87171;
+  --ok-bg: rgba(52, 211, 153, 0.1);
+  --warn-bg: rgba(251, 191, 36, 0.1);
+  --bad-bg: rgba(248, 113, 113, 0.1);
+  --acc-bg: rgba(99, 102, 241, 0.12);
+  --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --radius: 12px;
+  --measure: 72ch;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #fbfcfe;
+    --bg2: #ffffff;
+    --bg3: #f1f4fa;
+    --line: #dfe5f0;
+    --fg: #111a2b;
+    --fg2: #4a5a72;
+    --fg3: #6b788d;
+    --acc: #4f46e5;
+    --acc2: #c026d3;
+    --ok: #047857;
+    --warn: #b45309;
+    --bad: #b91c1c;
+    --ok-bg: rgba(4, 120, 87, 0.08);
+    --warn-bg: rgba(180, 83, 9, 0.08);
+    --bad-bg: rgba(185, 28, 28, 0.07);
+    --acc-bg: rgba(79, 70, 229, 0.08);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--sans);
+  line-height: 1.6;
+  padding: clamp(1.5rem, 5vw, 4rem) 16px;
+  overflow-wrap: break-word;
+}
+
+main,
+.page {
+  max-width: 900px;
+  margin: 0 auto;
+}
+
+/* --- Kopf ------------------------------------------------------------ */
+
+.eyebrow {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--fg3);
+}
+
+h1 {
+  font-size: clamp(1.7rem, 4vw, 2.5rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  margin: 0.4rem 0 0.8rem;
+  background: linear-gradient(90deg, var(--acc), var(--acc2));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+h2 {
+  font-size: 1.35rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+  margin: 2.6rem 0 0.8rem;
+  padding-top: 1.2rem;
+  border-top: 1px solid var(--line);
+}
+
+h3 {
+  font-size: 1.05rem;
+  font-weight: 600;
+  margin: 1.8rem 0 0.5rem;
+}
+
+h4 {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--fg3);
+  margin: 1.2rem 0 0.4rem;
+}
+
+p,
+ul,
+ol {
+  max-width: var(--measure);
+  margin: 0 0 0.9rem;
+}
+
+ul,
+ol {
+  padding-left: 1.2rem;
+}
+
+li {
+  margin: 0.25rem 0;
+}
+
+li > ul,
+li > ol {
+  margin: 0.2rem 0 0.3rem;
+}
+
+li strong:first-child {
+  color: var(--fg);
+}
+
+a {
+  color: var(--fg);
+  text-decoration: underline;
+  text-decoration-color: var(--acc);
+  text-underline-offset: 2px;
+}
+
+a:hover {
+  color: var(--acc);
+}
+
+code,
+kbd,
+samp {
+  font-family: var(--mono);
+  font-size: 0.88em;
+  background: var(--bg3);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 0.05em 0.35em;
+}
+
+pre {
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  line-height: 1.5;
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.9rem 1rem;
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+pre code {
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+/* Meta-Liste unter dem Titel: eine Zeile je Angabe (Stand, Autor, Quellen) */
+.meta {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 1.6rem;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--fg3);
+}
+
+.meta li {
+  margin: 0.1rem 0;
+}
+
+.meta a {
+  color: var(--fg2);
+}
+
+/* --- BLUF und Kernfakten -------------------------------------------- */
+
+.bluf {
+  background: var(--bg2);
+  border: 1px solid var(--acc);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+  padding: 1.1rem 1.3rem;
+  margin: 0 0 1.4rem;
+}
+
+.bluf > :last-child {
+  margin-bottom: 0;
+}
+
+.bluf .lead {
+  font-size: 1.08rem;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.reco {
+  font-weight: 700;
+  color: var(--fg);
+  border-left: 3px solid var(--acc);
+  padding-left: 0.8rem;
+}
+
+.keyfacts {
+  margin-bottom: 1.4rem;
+}
+
+/* Hinweiskaesten: .callout.warn / .ok / .bad / .note */
+.callout {
+  border: 1px solid var(--line);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+  padding: 0.8rem 1.1rem;
+  margin: 0 0 1.2rem;
+  background: var(--bg2);
+  max-width: var(--measure);
+}
+
+.callout > :last-child {
+  margin-bottom: 0;
+}
+
+.callout.warn {
+  border-left-color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.callout.ok {
+  border-left-color: var(--ok);
+  background: var(--ok-bg);
+}
+
+.callout.bad {
+  border-left-color: var(--bad);
+  background: var(--bad-bg);
+}
+
+.callout.note {
+  border-left-color: var(--acc);
+  background: var(--acc-bg);
+}
+
+/* Status-Marken in Tabellen und Listen */
+.tag {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  line-height: 1.5;
+  padding: 0 0.45em;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  color: var(--fg2);
+  white-space: nowrap;
+}
+
+.tag.ok {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.tag.warn {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.tag.bad {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+
+/* --- Inhaltsverzeichnis --------------------------------------------- */
+
+.toc {
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.8rem 1.1rem 0.8rem 2.2rem;
+  margin: 0 0 1.6rem;
+  font-size: 0.95rem;
+  color: var(--fg2);
+}
+
+/* --- Ausklappbare Schicht (Tiefe fuer Entwickler, Historie) ---------- */
+
+details {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg2);
+  padding: 0.6rem 1rem;
+  margin: 0 0 1rem;
+  max-width: 100%;
+}
+
+details > summary {
+  cursor: pointer;
+  color: var(--fg2);
+  font-weight: 500;
+}
+
+details[open] > summary {
+  margin-bottom: 0.6rem;
+}
+
+details.dev > summary::before {
+  content: "Für Entwickler · ";
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--acc);
+}
+
+/* --- Tabellen ------------------------------------------------------- */
+
+.table-wrap {
+  overflow-x: auto;
+  margin: 0 0 1.2rem;
+  max-width: 100%;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.92rem;
+}
+
+th,
+td {
+  text-align: left;
+  vertical-align: top;
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid var(--line);
+}
+
+th {
+  font-weight: 600;
+  color: var(--fg2);
+  background: var(--bg2);
+}
+
+td.num,
+th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- Abbildungen ---------------------------------------------------- */
+
+figure {
+  margin: 0 0 1.6rem;
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 1rem;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+figure svg,
+figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+}
+
+figcaption {
+  margin-top: 0.7rem;
+  font-size: 0.88rem;
+  color: var(--fg2);
+}
+
+figcaption b,
+figcaption strong {
+  color: var(--fg);
+}
+
+/* SVG-Klassen fuer Diagramme: nur Tokens, damit Hell/Dunkel stimmen */
+svg .d-box {
+  fill: var(--bg3);
+  stroke: var(--line);
+  stroke-width: 1.2;
+}
+
+svg .d-box-acc {
+  fill: var(--acc-bg);
+  stroke: var(--acc);
+  stroke-width: 1.4;
+}
+
+svg .d-box-ok {
+  fill: var(--ok-bg);
+  stroke: var(--ok);
+  stroke-width: 1.4;
+}
+
+svg .d-box-warn {
+  fill: var(--warn-bg);
+  stroke: var(--warn);
+  stroke-width: 1.4;
+}
+
+svg .d-box-bad {
+  fill: var(--bad-bg);
+  stroke: var(--bad);
+  stroke-width: 1.4;
+}
+
+svg .d-zone {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
+}
+
+svg .d-line {
+  fill: none;
+  stroke: var(--fg3);
+  stroke-width: 1.5;
+}
+
+svg .d-line-acc {
+  fill: none;
+  stroke: var(--acc);
+  stroke-width: 2;
+}
+
+svg .d-line-bad {
+  fill: none;
+  stroke: var(--bad);
+  stroke-width: 1.8;
+  stroke-dasharray: 6 4;
+}
+
+svg .d-fill-acc {
+  fill: var(--acc);
+}
+
+svg .d-fill-ok {
+  fill: var(--ok);
+}
+
+svg .d-fill-warn {
+  fill: var(--warn);
+}
+
+svg .d-fill-bad {
+  fill: var(--bad);
+}
+
+svg text {
+  font-family: var(--sans);
+  font-size: 12px;
+  fill: var(--fg);
+}
+
+svg .d-t2 {
+  fill: var(--fg2);
+}
+
+svg .d-t3 {
+  fill: var(--fg3);
+  font-size: 11px;
+}
+
+svg .d-mono {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+svg .d-b {
+  font-weight: 600;
+}
+
+/* --- Fuss und Navigation -------------------------------------------- */
+
+.nav-top {
+  font-size: 0.85rem;
+  margin-bottom: 1.2rem;
+}
+
+.nav-top a {
+  color: var(--fg2);
+}
+
+.foot {
+  margin-top: 3rem;
+  padding-top: 1.2rem;
+  border-top: 1px solid var(--line);
+  color: var(--fg2);
+  font-size: 0.88rem;
+}
+
+.foot p {
+  max-width: var(--measure);
+}
+
+.foot .note {
+  color: var(--fg3);
+  font-size: 0.82rem;
+}
+
+/* --- Karten (Startseite, Uebersichten) ------------------------------ */
+
+.cards {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+}
+
+.card {
+  display: block;
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 1.2rem 1.3rem;
+  text-decoration: none;
+  color: inherit;
+  transition:
+    border-color 0.2s,
+    transform 0.2s;
+}
+
+a.card:hover {
+  border-color: var(--acc);
+  transform: translateY(-2px);
+  color: inherit;
+}
+
+.card.wide {
+  grid-column: 1 / -1;
+  border-color: var(--acc);
+}
+
+.card h2,
+.card h3 {
+  border: 0;
+  padding: 0;
+  margin: 0.15rem 0 0.5rem;
+  font-size: 1.15rem;
+}
+
+.card p,
+.card ul {
+  color: var(--fg2);
+  font-size: 0.95rem;
+}
+
+.card .card-meta {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  color: var(--fg3);
+  margin-top: 0.8rem;
+}
+
+/* --- Druck ---------------------------------------------------------- */
+
+@media print {
+  :root {
+    --bg: #fff;
+    --bg2: #fff;
+    --bg3: #f4f4f4;
+    --fg: #000;
+    --fg2: #333;
+    --fg3: #555;
+    --line: #ccc;
+  }
+
+  body {
+    padding: 0;
+  }
+
+  details {
+    border: 0;
+    padding: 0;
+  }
+
+  h1 {
+    color: #000;
+    background: none;
+  }
+}
+
+code { font-family: var(--mono); font-size: 0.88em; }
+td:first-child code { white-space: nowrap; }
+td.pr { white-space: nowrap; font-family: var(--mono); font-size: 0.82em; color: var(--fg2); }
+.foot { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--line); font-size: 0.85rem; color: var(--fg2); }
+</style>
+</head>
+<body>
+<main>
+
+<p class="eyebrow">Referenz · Konsolenkommandos · upstream dev</p>
+<h1>Seit v4.40a kennt die Konsole 72 neue Kommandoformen, dazu 26 nur für Messfirmware</h1>
+<ul class="meta">
+  <li>Stand: 06.12.2026, ausgezählt im Code</li>
+  <li>Von: erstes v4.40a auf upstream, PR #1186 (02.10.2026, Commit <code>6966c527</code>)</li>
+  <li>Bis: <code>upstream/dev</code> <code>bb261670</code> (PR #1386, 05.12.2026)</li>
+  <li>Quelle: <code>src/command_functions.cpp</code> (Parser und <code>--help</code>-Texte)</li>
+</ul>
+
+<div class="bluf">
+  <p class="lead"><strong>Zwischen dem ersten v4.40a und heute sind auf upstream 98 Kommandoformen dazugekommen und 4 weggefallen. Für den Alltag zählen 72 davon; die übrigen 26 gibt es nur in Messfirmware mit <code>INSTRUMENT_ENABLED=1</code>.</strong></p>
+  <p class="reco">Empfehlung: <code>--nbrreport</code> aus Skripten und Anleitungen streichen; es wird ab PR #1386 nicht mehr erkannt.</p>
+</div>
+
+<div class="callout warn">
+  <p><strong>Handlungsbedarf</strong></p>
+  <ul>
+    <li><strong><code>--nbrreport on|off|auto</code> gibt es nicht mehr</strong> (PR #1386, BL-01). Der Nachbarschaftsbericht läuft mit einer festen Regel.</li>
+    <li><strong><code>--setinet on|off</code> ist nur noch ein Alias:</strong> neu ist <code>--setnet auto|inet|hamnet</code> (PR #1213). Das nackte <code>--setinet</code> fiel mit PR #1209 weg.</li>
+    <li><strong><code>--ethmtu</code> heißt jetzt <code>--mtu</code>:</strong> der alte Name geht weiter als Alias (PR #1207).</li>
+  </ul>
+</div>
+
+<h2 id="kern">Kernfakten</h2>
+<ul class="keyfacts">
+  <li><strong>Zählweise:</strong> eine Kommandoform ist ein Text, den der Parser erkennt. <code>--beep on</code> und <code>--beep off</code> sind zwei Formen eines Kommandos.</li>
+  <li><strong>Größte Gruppen:</strong> Beeper (13 Formen), APRS-IS-Wetter (9), Display und Hintergrundlicht (12), Firmware-Update (4 Kommandos mit Unterbefehlen).</li>
+  <li><strong>Viele gelten nur auf bestimmten Boards:</strong> Update, APRS-IS-Wetter und GPIO nur auf ESP32; Hintergrundlicht und Schriftgröße nur auf dem T-Deck.</li>
+  <li><strong>Herkunft:</strong> 13 PRs.</li>
+  <li><strong>Gekommen und wieder gegangen:</strong> <code>--webhost</code> kam mit PR #1328 und ging mit PR #1349. <code>--aprswx on|off</code> kam mit PR #1219, wurde mit PR #1223 zurückgenommen und kam mit PR #1269 wieder.</li>
+</ul>
+
+<nav class="toc">
+  <strong>Inhalt</strong>
+  <ol>
+    <li><a href="#netz">Netz, Gateway, Fernwartung</a></li>
+    <li><a href="#update">Firmware-Update und Board-Kennung</a></li>
+    <li><a href="#wetter">Wetter, Sensoren, Strom</a></li>
+    <li><a href="#io">GPS, GPIO, LEDs</a></li>
+    <li><a href="#display">Display und Bedienung</a></li>
+    <li><a href="#beep">Beeper</a></li>
+    <li><a href="#weg">Weggefallen</a></li>
+    <li><a href="#grenzen">Was nicht geprüft ist</a></li>
+    <li><a href="#instr">Nur in Messfirmware (technisch)</a></li>
+  </ol>
+</nav>
+
+<h2 id="netz">1. Netz, Gateway, Fernwartung</h2>
+<p>Gateways wählen ihr Netz jetzt selbst, und Fernwartung und AppLink haben eigene Schalter. Alle Kommandos hier gelten auf jedem Board, sofern nicht anders vermerkt.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Kommando</th><th>Wirkung</th><th>Boards</th><th>Seit</th></tr></thead>
+  <tbody>
+    <tr><td><code>--setnet auto|inet|hamnet</code><br><code>--setnet</code></td><td>Netz des Gateway-Servers. <code>auto</code> nimmt Hamnet, wenn die eigene IP eine 44.x ist. Ohne Argument: zeigt die Einstellung.</td><td>alle</td><td class="pr">#1213<br>18.10.2026</td></tr>
+    <tr><td><code>--setinet on</code><br><code>--setinet auto</code></td><td>Alte Schreibweise, Alias für <code>--setnet inet</code> und <code>--setnet auto</code>.</td><td>alle</td><td class="pr">#1209, #1213</td></tr>
+    <tr><td><code>--mtu 1280-1500</code></td><td>MTU der Netzschnittstelle, Standard 1280. Alias <code>--ethmtu</code>.</td><td>alle</td><td class="pr">#1207<br>12.10.2026</td></tr>
+    <tr><td><code>--blockcall &lt;liste&gt;|none</code></td><td>Gesperrte Rufzeichen: ihre Pakete werden verworfen und nicht weitergeleitet. <code>CALL</code> ohne SSID sperrt alle SSIDs.</td><td>alle</td><td class="pr">#1238<br>25.10.2026</td></tr>
+    <tr><td><code>--remotemgmt on|off</code></td><td>Fernwartung über LoRa (RM1). Braucht ein mit <code>--passwd</code> gesetztes Passwort.</td><td>alle</td><td class="pr">#1238</td></tr>
+    <tr><td><code>--rmstrictsecurity on|off</code></td><td>Schutz der Fernwartung gegen Durchprobieren: Sperre je Absender, Ratenbegrenzung. Standard aus.</td><td>alle</td><td class="pr">#1238</td></tr>
+    <tr><td><code>--stor on|off</code><br><code>--stor</code></td><td>Postfach-Rufzeichen an den Server melden (STOR). Standard aus. Ohne Argument: zeigt den Zustand.</td><td>alle</td><td class="pr">#1238</td></tr>
+    <tr><td><code>--applink on|off</code><br><code>--applink</code></td><td>AppLink: die App spricht über das LAN mit dem Knoten, Port 8002. Ohne Argument: Status.</td><td>nicht T114 und T-Echo</td><td class="pr">#1386<br>05.12.2026</td></tr>
+    <tr><td><code>--relaynoise on|off</code></td><td>Die Wartezeit vor dem Weiterleiten wächst mit dem eigenen Empfängerrauschen.</td><td>alle</td><td class="pr">#1386</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="update">2. Firmware-Update und Board-Kennung</h2>
+<p>Das Auto-Update ist planbar, und ein Update lässt sich von Hand auslösen. Alles außer <code>--id</code> gibt es nur auf ESP32.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Kommando</th><th>Wirkung</th><th>Boards</th><th>Seit</th></tr></thead>
+  <tbody>
+    <tr><td><code>--autoupdate notify|auto</code><br><code>--autoupdate</code></td><td>Update-Modus: nur melden oder selbst installieren. Ohne Argument: Modus und geplante Installation.</td><td>ESP32</td><td class="pr">#1238<br>25.10.2026</td></tr>
+    <tr><td><code>--autoupdate status</code></td><td>Modus und geplante Installation.</td><td>ESP32</td><td class="pr">#1238</td></tr>
+    <tr><td><code>--autoupdate delay 0-7</code></td><td>Installation so viele Tage nach dem Release, Standard 3.</td><td>ESP32</td><td class="pr">#1238</td></tr>
+    <tr><td><code>--autoupdate day off|mon..sun</code></td><td>Installation an einem Wochentag, ersetzt <code>delay</code>.</td><td>ESP32</td><td class="pr">#1238</td></tr>
+    <tr><td><code>--autoupdate time HH:MM</code></td><td>Uhrzeit der Installation, Standard 03:00.</td><td>ESP32</td><td class="pr">#1238</td></tr>
+    <tr><td><code>--update check|install|status|apply</code></td><td>Update sofort, in den Schritten prüfen, installieren, Status, anwenden.</td><td>ESP32</td><td class="pr">#1238</td></tr>
+    <tr><td><code>--updchan prod</code><br><code>--updchan</code></td><td>Quelle der Updates. Offizielle Builds kennen nur <code>prod</code>, die ICSSW-Releases. <code>dev</code> gibt es nur in Builds mit <code>MC_AU_DEV_CHANNEL=1</code>.</td><td>ESP32</td><td class="pr">#1238</td></tr>
+    <tr><td><code>--id</code></td><td>Eine Zeile Board-Kennung: Build-Umgebung, Hardware-ID, Build-Tag. Liest der Web-Flasher zur Board-Erkennung.</td><td>alle</td><td class="pr">#1238</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="wetter">3. Wetter, Sensoren, Strom</h2>
+<p>Ein Knoten kann Wetterdaten selbst an APRS-IS melden, und neue Sensoren haben eigene Schalter.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Kommando</th><th>Wirkung</th><th>Boards</th><th>Seit</th></tr></thead>
+  <tbody>
+    <tr><td><code>--aprswx on|off</code><br><code>--aprswx</code></td><td>Wetterberichte über WLAN an APRS-IS. Ohne Argument: Status.</td><td>ESP32</td><td class="pr">#1269<br>20.11.2026</td></tr>
+    <tr><td><code>--aprswxint 5..1440</code></td><td>Minuten zwischen zwei Berichten.</td><td>ESP32</td><td class="pr">#1269</td></tr>
+    <tr><td><code>--aprswxcall &lt;call-ssid&gt;</code></td><td>Rufzeichen der Wetterstation. Pflicht, nicht das Knotenrufzeichen; <code>-</code> löscht.</td><td>ESP32</td><td class="pr">#1269</td></tr>
+    <tr><td><code>--aprsis server &lt;host&gt;</code><br><code>--aprsis port &lt;n&gt;</code><br><code>--aprsis pass &lt;n&gt;</code></td><td>APRS-IS-Server, Port und Passcode.</td><td>ESP32</td><td class="pr">#1269</td></tr>
+    <tr><td><code>--sendaprswx</code></td><td>Einen Bericht sofort senden.</td><td>ESP32</td><td class="pr">#1269</td></tr>
+    <tr><td><code>--uv on|off</code></td><td>UV-Sensor LTR390.</td><td>Builds mit LTR390</td><td class="pr">#1251<br>02.11.2026</td></tr>
+    <tr><td><code>--wind on|off</code></td><td>Windmesser.</td><td>Builds mit Windmesser</td><td class="pr">#1251</td></tr>
+    <tr><td><code>--windpin &lt;gpio&gt;</code></td><td>GPIO des Windmessers.</td><td>ESP32</td><td class="pr">#1251</td></tr>
+    <tr><td><code>--windcal &lt;km/h je Hz&gt;</code></td><td>Kalibrierung des Windmessers, etwa <code>2.4</code>.</td><td>ESP32</td><td class="pr">#1251</td></tr>
+    <tr><td><code>--dht 11|22</code></td><td>Typ des 1-Wire-DHT-Sensors. Andere Werte werden abgelehnt.</td><td>alle</td><td class="pr">#1277<br>14.11.2026</td></tr>
+    <tr><td><code>--ina226 tx on|off</code></td><td>INA226-Messwerte im Positionsbeacon senden. Aus: Wetterfelder statt INA226-Werte. Standard an.</td><td>Builds mit INA226</td><td class="pr">#1386<br>05.12.2026</td></tr>
+    <tr><td><code>--lowbattsleep on|off</code></td><td>Tiefschlaf bei leerem Akku.</td><td>T-Beam 1W; andere melden "not supported"</td><td class="pr">#1386</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="io">4. GPS, GPIO, LEDs</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Kommando</th><th>Wirkung</th><th>Boards</th><th>Seit</th></tr></thead>
+  <tbody>
+    <tr><td><code>--gpsfilter on|off</code></td><td>Filter für GPS-Positionen. Wird nicht gespeichert.</td><td>Boards mit Positionsfilter</td><td class="pr">#1235<br>23.10.2026</td></tr>
+    <tr><td><code>--gpiocontrol on|off</code></td><td>Hauptschalter für die Steuerung freier GPIOs.</td><td>ESP32; andere melden "not on this board"</td><td class="pr">#1281<br>20.11.2026</td></tr>
+    <tr><td><code>--gpio list</code><br><code>--gpio &lt;n&gt; on|off|in|release</code></td><td>Freie GPIOs und ihre Pegel anzeigen; einen Pin setzen, lesen oder freigeben.</td><td>ESP32</td><td class="pr">#1281</td></tr>
+    <tr><td><code>--charge led on|off</code></td><td>Lade-LED folgt dem Ladezustand oder bleibt aus.</td><td>Boards mit AXP192 oder AXP2101</td><td class="pr">#1196<br>11.10.2026</td></tr>
+    <tr><td><code>--board led steady</code></td><td>Board-LED leuchtet dauernd, statt zu blinken.</td><td>Boards mit Board-LED</td><td class="pr">#1281</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="display">5. Display und Bedienung</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Kommando</th><th>Wirkung</th><th>Boards</th><th>Seit</th></tr></thead>
+  <tbody>
+    <tr><td><code>--msgwake on|off</code></td><td>Eine eingehende Nachricht weckt ein ausgeschaltetes Display. Standard an.</td><td>alle</td><td class="pr">#1316<br>22.11.2026</td></tr>
+    <tr><td><code>--theme auto|dark|light</code><br><code>--theme</code></td><td>Helles oder dunkles Farbschema; <code>auto</code> ist hell. Ohne Argument: aktuelles Schema.</td><td>T-Deck, T114</td><td class="pr">#1277<br>14.11.2026</td></tr>
+    <tr><td><code>--bl</code></td><td>Zustand des Hintergrundlichts.</td><td>T-Deck</td><td class="pr">#1238</td></tr>
+    <tr><td><code>--bl auto on|off</code></td><td>Automatischer Wechsel zwischen Tag und Nacht.</td><td>T-Deck</td><td class="pr">#1238</td></tr>
+    <tr><td><code>--bl day|night 1-16</code></td><td>Gespeicherte Helligkeit für Tag und Nacht.</td><td>T-Deck</td><td class="pr">#1238</td></tr>
+    <tr><td><code>--bl mode auto|day|night</code></td><td>Anzeigemodus fest wählen.</td><td>T-Deck</td><td class="pr">#1277</td></tr>
+    <tr><td><code>--chatfont s|m|l</code></td><td>Schriftgröße im Chat: 12, 14 oder 16 px.</td><td>T-Deck</td><td class="pr">#1277</td></tr>
+    <tr><td><code>--ble on|off</code></td><td>BLE-Werbung zur Laufzeit ein oder aus, gespeichert. Andere ESP32-Boards antworten mit einem Hinweis und ändern nichts.</td><td>T-Deck, T-Deck Pro</td><td class="pr">#1386<br>05.12.2026</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="beep">6. Beeper</h2>
+<p>Ein Summer meldet Nachrichten akustisch, eine Direktnachricht als Rufzeichen in Morse. Er kam zuerst für den T114 und gilt jetzt für jedes ESP32-Board außer dem T-Deck, das <code>--mute</code> nutzt.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Kommando</th><th>Wirkung</th><th>Boards</th><th>Seit</th></tr></thead>
+  <tbody>
+    <tr><td><code>--beep on|off</code></td><td>Ton bei einer Nachricht. Ohne gesetzten Pin kommt ein Hinweis.</td><td>T114, ESP32 außer T-Deck</td><td class="pr">#1347<br>03.12.2026</td></tr>
+    <tr><td><code>--beep</code></td><td>Zeigt die Beeper-Einstellungen.</td><td>T114, ESP32 außer T-Deck</td><td class="pr">#1386</td></tr>
+    <tr><td><code>--beep pin &lt;gpio&gt;</code></td><td>Pin des Summers, 0 = keiner. Strapping-Pins werden abgelehnt.</td><td>ESP32 außer T-Deck</td><td class="pr">#1386</td></tr>
+    <tr><td><code>--beep led &lt;gpio&gt;</code></td><td>Pin einer LED, die mitblinkt, 0 = keine.</td><td>ESP32 außer T-Deck</td><td class="pr">#1386</td></tr>
+    <tr><td><code>--beep pol high|low</code></td><td>Ausgangspolarität.</td><td>ESP32 außer T-Deck</td><td class="pr">#1386</td></tr>
+    <tr><td><code>--beep alarm on|off</code></td><td>Alarm wiederholen bei Direktnachricht oder Notfallgruppe.</td><td>T114, ESP32 außer T-Deck</td><td class="pr">#1386</td></tr>
+    <tr><td><code>--beep time 10..3600</code></td><td>Alarmdauer in Sekunden.</td><td>T114, ESP32 außer T-Deck</td><td class="pr">#1386</td></tr>
+    <tr><td><code>--beep emgrp &lt;n&gt;</code></td><td>Notfallgruppe, 0 = keine.</td><td>T114, ESP32 außer T-Deck</td><td class="pr">#1386</td></tr>
+    <tr><td><code>--beep test</code><br><code>--beep clear</code></td><td>Probealarm; laufenden Alarm beenden.</td><td>T114, ESP32 außer T-Deck</td><td class="pr">#1386</td></tr>
+    <tr><td><code>--beeptest &lt;100..8000 Hz&gt; [1..2000 ms]</code></td><td>Einzelner Testton.</td><td>T114, ESP32 außer T-Deck</td><td class="pr">#1347</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="weg">7. Weggefallen</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Kommando</th><th>Was stattdessen gilt</th><th>Entfernt</th></tr></thead>
+  <tbody>
+    <tr><td><code>--nbrreport on|off|auto</code></td><td>Nicht mehr einstellbar; der Nachbarschaftsbericht folgt einer festen Auto-Regel (BL-01).</td><td class="pr">#1386<br>05.12.2026</td></tr>
+    <tr><td><code>--setinet</code> ohne Argument</td><td><code>--setinet on</code>, später <code>--setnet</code>.</td><td class="pr">#1209<br>12.10.2026</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="grenzen">8. Was nicht geprüft ist</h2>
+<p>Die Liste ist aus dem Code gezählt, nicht auf Hardware getippt. Die Wirkung steht so, wie <code>--help</code> und die Kommentare am Parser sie beschreiben.</p>
+<ul>
+  <li><strong>Nicht am Knoten ausgeführt:</strong> kein Kommando dieser Liste wurde für dieses Dokument auf einem Knoten ausgeführt.</li>
+  <li><strong>Nur der Konsolen-Parser:</strong> Einstellungen, die nur über Web-Oberfläche oder BLE erreichbar sind, fehlen. Unterbefehle wie <code>--autoupdate delay</code> zerlegt ein Handler; sie stehen hier nach dem Hilfetext.</li>
+  <li><strong>Boards nach Build-Schaltern:</strong> die Spalte "Boards" folgt den <code>#if</code>-Bedingungen im Code. Ob ein bestimmtes Board den Schalter setzt, bestimmt seine Variante.</li>
+  <li><strong>Kommandos aus der Basis:</strong> was PR #1186 mit dem ersten v4.40a selbst mitbrachte, etwa <code>--airgap</code> oder <code>--store</code>, zählt hier nicht als neu.</li>
+</ul>
+
+<details class="dev" id="instr">
+<summary>Nur in Messfirmware: 26 Kommandoformen (technisch)</summary>
+<p>Diese Kommandos gibt es nur in Builds mit <code>-D INSTRUMENT_ENABLED=1</code> (<code>src/instrument.h</code>). Offizielle Release-Builds erkennen sie nicht. Alle kamen mit PR #1386 am 05.12.2026. Sie senden nichts über Funk und speichern nichts.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Kommando</th><th>Wirkung</th><th>Boards</th></tr></thead>
+  <tbody>
+    <tr><td><code>--heaplog &lt;s&gt;</code></td><td>Heap-Zeile alle s Sekunden, 0 = aus</td><td>ESP32</td></tr>
+    <tr><td><code>--heapeat &lt;kb&gt;</code></td><td>Belegt kb KB internen Heap, 0 = frei</td><td>ESP32</td></tr>
+    <tr><td><code>--heaptrace mark &lt;name&gt;</code></td><td>Marke im Allokations-Trace</td><td>ESP32, Build mit <code>INSTR_HEAPTRACE</code></td></tr>
+    <tr><td><code>--heapwatch on|off|dump|clear</code></td><td>Live-Tabelle der internen Allokationen</td><td>ESP32, Build mit <code>INSTR_HEAPWATCH</code></td></tr>
+    <tr><td><code>--heapgap</code></td><td>Freie interne Blöcke und Lücken</td><td>ESP32</td></tr>
+    <tr><td><code>--heapstep on [bytes]|off</code></td><td>Meldung bei jedem Schritt des freien Heaps, Standard 5120 B</td><td>ESP32</td></tr>
+    <tr><td><code>--heapsites live|all</code></td><td>Heap je Aufrufstelle</td><td>ESP32, Build mit <code>INSTR_HEAPWATCH</code></td></tr>
+    <tr><td><code>--heapowners [reset]</code></td><td>Heap je Besitzer: BLE, WLAN, TCP/IP, Loop, Update</td><td>ESP32</td></tr>
+    <tr><td><code>--heapmap</code></td><td>Alle internen Blöcke nach Adresse</td><td>ESP32</td></tr>
+    <tr><td><code>--heapprobe list|&lt;id&gt;|all</code></td><td>RAM-Bedarf einer Funktion messen</td><td>ESP32</td></tr>
+    <tr><td><code>--wifips none|min|max</code></td><td>WLAN-Energiesparmodus setzen</td><td>ESP32</td></tr>
+    <tr><td><code>--autest [args]</code></td><td>Auto-Update-Planung testen; keine Installation, kein Download</td><td>ESP32</td></tr>
+    <tr><td><code>--udphold [status|outage on|off]</code></td><td>Puffer bei Serverausfall; <code>outage</code> spielt einen Ausfall vor</td><td>alle</td></tr>
+    <tr><td><code>--clockstat</code></td><td>Eine Zeile Uhrzeit-Statistik des Displays</td><td>alle</td></tr>
+    <tr><td><code>--timesrc all|cet|none</code></td><td>Zeitquellen der Displayuhr sperren oder freigeben</td><td>alle</td></tr>
+    <tr><td><code>--cetsrc</code></td><td>Zeitquellen nebeneinander, etwa für die NMEA-Latenz</td><td>alle</td></tr>
+    <tr><td><code>--oledshot</code></td><td>OLED-Inhalt als Base64 auf die Konsole</td><td>alle</td></tr>
+    <tr><td><code>--oledtext [-10] [-t&lt;s&gt;] &lt;text&gt;</code></td><td>Testtext auf dem OLED</td><td>alle</td></tr>
+    <tr><td><code>--tdshot</code></td><td>T-Deck-Bildschirm als Base64</td><td>T-Deck</td></tr>
+    <tr><td><code>--tdpattern &lt;0..4&gt; [bl &lt;1..16&gt;]|off</code></td><td>Kontrast-Testbild</td><td>T-Deck</td></tr>
+    <tr><td><code>--redrawlog obj</code><br><code>--redrawlog refr</code></td><td>Neuzeichnen protokollieren, nach Objekt oder Refresh</td><td>T-Deck</td></tr>
+    <tr><td><code>--rxlatch</code><br><code>--rxlatch state</code></td><td>Empfangs-Sperre einmal setzen; Zustand lesen</td><td>ESP32, RAK4631</td></tr>
+    <tr><td><code>--ethdrop hw</code></td><td>Hardware-Reset des W5100S erzwingen</td><td>nRF52</td></tr>
+    <tr><td><code>--gateway lab &lt;host[:port]&gt;</code></td><td>Labor-Server statt Gateway-Server, startet neu</td><td>alle</td></tr>
+  </tbody>
+</table>
+</div>
+<ul>
+  <li><strong>Zählung:</strong> Kommandoformen aus drei Mustern im Parser: <code>commandCheck(msg_text+2, "...")</code>, <code>commandMatches(...)</code> und Zeilen der Schaltertabelle <code>{ "--...", ... }</code>. Verglichen wurden <code>6966c527</code> und <code>bb261670</code>; die PR-Zuordnung je Merge-Commit auf <code>upstream/dev</code> gegen seinen Vorgänger.</li>
+  <li><strong>Herkunft der Wirkungstexte:</strong> <code>--help</code>-Ausgabe und Kommentare in <code>src/command_functions.cpp</code> auf <code>bb261670</code>.</li>
+</ul>
+</details>
+
+<details>
+<summary>PRs mit neuen Kommandos, nach Datum (02.10. bis 05.12.2026)</summary>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>PR</th><th>Datum</th><th>Neue Kommandos</th></tr></thead>
+  <tbody>
+    <tr><td class="pr">#1196</td><td>11.10.2026</td><td><code>--charge led on|off</code></td></tr>
+    <tr><td class="pr">#1207</td><td>12.10.2026</td><td><code>--mtu</code>, <code>--settz</code></td></tr>
+    <tr><td class="pr">#1209</td><td>12.10.2026</td><td><code>--setinet on</code></td></tr>
+    <tr><td class="pr">#1213</td><td>18.10.2026</td><td><code>--setnet</code>, <code>--setinet auto</code></td></tr>
+    <tr><td class="pr">#1235</td><td>23.10.2026</td><td><code>--gpsfilter on|off</code></td></tr>
+    <tr><td class="pr">#1238</td><td>25.10.2026</td><td><code>--autoupdate</code>, <code>--update</code>, <code>--updchan</code>, <code>--id</code>, <code>--bl</code>, <code>--blockcall</code>, <code>--remotemgmt</code>, <code>--rmstrictsecurity</code>, <code>--stor</code></td></tr>
+    <tr><td class="pr">#1251</td><td>02.11.2026</td><td><code>--uv</code>, <code>--wind</code>, <code>--windpin</code>, <code>--windcal</code></td></tr>
+    <tr><td class="pr">#1277</td><td>14.11.2026</td><td><code>--theme</code>, <code>--chatfont</code>, <code>--bl mode</code>, <code>--dht</code></td></tr>
+    <tr><td class="pr">#1281</td><td>20.11.2026</td><td><code>--gpiocontrol</code>, <code>--gpio</code>, <code>--board led steady</code></td></tr>
+    <tr><td class="pr">#1269</td><td>20.11.2026</td><td><code>--aprswx</code>, <code>--aprswxint</code>, <code>--aprswxcall</code>, <code>--aprsis</code>, <code>--sendaprswx</code></td></tr>
+    <tr><td class="pr">#1316</td><td>22.11.2026</td><td><code>--msgwake on|off</code></td></tr>
+    <tr><td class="pr">#1347</td><td>03.12.2026</td><td><code>--beep on|off</code>, <code>--beeptest</code></td></tr>
+    <tr><td class="pr">#1386</td><td>05.12.2026</td><td>Rest der <code>--beep</code>-Familie, <code>--applink</code>, <code>--ble</code>, <code>--ina226 tx</code>, <code>--lowbattsleep</code>, <code>--relaynoise</code>, alle 26 Messkommandos</td></tr>
+  </tbody>
+</table>
+</div>
+</details>
+
+<div class="foot">
+  <p>Quellen: <code>src/command_functions.cpp</code> auf <code>upstream/dev</code> <code>bb261670</code> und <code>6966c527</code>; Merge-Historie von <code>upstream/dev</code>.</p>
+  
+</div>
+
+</main>
+</body>
+</html>

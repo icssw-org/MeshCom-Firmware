@@ -1,4 +1,4 @@
-// rm_exec_ext.h -- executors of the extended RM commands.
+// rm_exec_ext.h -- executors of the extended RM commands (docs/rm-gui/extended-commands-concept.md 3).
 //
 // rm_runtime.cpp execute() asks both after its own table. Firmware-only glue: the gathering of node
 // state lives here, every reply text is built by the pure formatters of rm_format.h and every
@@ -23,7 +23,7 @@ int rmExecRead(const RmCmd &c, char *res, size_t n);
 // writes: name <text>, atxt <text>, pos <lat> <lon> <alt>, upd check | upd go <tag>
 int rmExecWrite(const RmCmd &c, char *res, size_t n);
 
-// ---- pure formatters of the net / upd replies ----
+// ---- pure formatters of the net / upd replies (Arduino-free, host-tested in test/test_rm_format) ----
 // Bodies are the text after "ok " (the executor adds it); they return the length, 0 when it does not fit.
 
 // net -> "mtu=<1280..1500> srv=<CC> net=<auto|inet|hamnet> eff=<inet|hamnet|->"
@@ -105,6 +105,28 @@ inline size_t rmFmtUpd(char *out, size_t n, const RmAuState &st)
 inline bool rmUpdResultOk(RmAuResult r, bool isGo)
 {
     return r == RM_AU_STARTED || (isGo && r == RM_AU_APPLYING);
+}
+
+// Reply of "upd chan <prod|dev>": chan = the requested channel (0 prod, 1 dev). Returns the length, 0 if it does not fit.
+inline size_t rmFmtChanResult(char *out, size_t n, RmAuResult r, uint8_t chan)
+{
+    if (out == nullptr || n == 0)
+        return 0;
+    int w;
+    switch (r)
+    {
+    case RM_AU_CHAN_OK: w = snprintf(out, n, "ok chan %s", chan ? "dev" : "prod"); break;
+    case RM_AU_BUSY: w = snprintf(out, n, "err aubusy"); break;
+    case RM_AU_UNSUPPORTED: w = snprintf(out, n, "err unsupported"); break;
+    case RM_AU_NODEV: w = snprintf(out, n, "err blocked"); break;
+    default: w = snprintf(out, n, "err failed"); break;
+    }
+    if (w <= 0 || (size_t)w >= n)
+    {
+        out[0] = '\0';
+        return 0;
+    }
+    return (size_t)w;
 }
 
 inline size_t rmFmtUpdResult(char *out, size_t n, bool isGo, RmAuResult r, const char *tag, const char *avail)

@@ -10,6 +10,7 @@
 
 #include <Arduino.h>
 #include "utilities.h"
+#include "clock_valid.h"   // LIVE-HAZ-01: build-year clock validity
 #include <GxEPD2_BW.h>
 #include <TouchDrvCSTXXX.hpp>
 #include <TinyGPS++.h>
@@ -45,7 +46,7 @@ uint8_t *decodebuffer = NULL;
 lv_timer_t *flush_timer = NULL;
 int disp_refr_mode = DISP_REFR_MODE_PART;
 
-const char HelloWorld1[] = "   T-Deck-Pro\n\n   MeshCom 4.0\n";
+const char HelloWorld1[] = "   T-Deck-Pro\n\n   " MESHCOM_TITLE "\n";
 const char HelloWorld2[] = "   @ by icssw.org\n   OE1KBC & OE1KFR";
 
 bool peri_init_st[E_PERI_NUM_MAX] = {0};
@@ -630,20 +631,14 @@ unsigned int tdeck_get_gps()
     ui_gps_get_speed(&speed);
     ui_gps_get_fix(&fix);
 
-    if(year > 2023)
+    if(mcClockYearValid(year, mcBuildYear(__DATE__)))
     {
         CLK_SRC("GPS");
         MyClock.setCurrentTime(meshcom_settings.node_utcoff, year, month, day, (uint16_t)hour, (uint16_t)min, (uint16_t)sec);
         snprintf(cTimeSource, sizeof(cTimeSource), (char*)"GPS");
     }
         
-    meshcom_settings.node_date_year = MyClock.Year();
-    meshcom_settings.node_date_month = MyClock.Month();
-    meshcom_settings.node_date_day = MyClock.Day();
-
-    meshcom_settings.node_date_hour = MyClock.Hour();
-    meshcom_settings.node_date_minute = MyClock.Minute();
-    meshcom_settings.node_date_second = MyClock.Second();
+    syncNodeDateFromClock();
 
     if(fix == 0)
     {

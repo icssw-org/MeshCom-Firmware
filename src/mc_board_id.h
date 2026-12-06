@@ -1,5 +1,5 @@
-// Board identity marker embedded in every firmware image (web flasher
-// autodetect, WF-05).
+// F4-1a: board identity marker embedded in every firmware image (web flasher
+// autodetect, docs/campaign-webflasher-autodetect-20261019.md "F4 / WF-05").
 // ESP32: lives at firmware.bin offset 0x120, right behind esp_app_desc_t.
 // Little-endian, exactly 128 bytes.
 #pragma once
@@ -23,7 +23,7 @@ typedef struct {
 } mc_board_id_t;
 
 static_assert(sizeof(mc_board_id_t) == 128, "mc_board_id_t must be 128 bytes");
-// Web flasher tools read these fields by offset: keep the layout fixed.
+// tools/pages_flasher.py and pages/flash/identity.js read these fields by offset.
 static_assert(offsetof(mc_board_id_t, format) == 8 && offsetof(mc_board_id_t, hwid) == 10 &&
                   offsetof(mc_board_id_t, env) == 12 && offsetof(mc_board_id_t, tag) == 44,
               "mc_board_id_t field offsets are fixed by the flasher parsers");

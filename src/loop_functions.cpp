@@ -11,14 +11,16 @@
 #endif
 
 #include "loop_functions.h"
-#include "display_clock_gate.h"   // sendDisplayTime() redraw decision
-#include "page_ring.h"           // DISP-PAGE-01/03: ring count, WP browse window
+#include "display_clock_gate.h"   // CLK-01: sendDisplayTime() redraw decision (test_display_clock)
+#include "page_ring.h"           // DISP-PAGE-01/03: ring count, WP browse window (test_page_ring)
+#include "clock_instrument.h"    // CLK-01 W0: [DISPCLK] lines (INSTRUMENT builds only)
 #include "gfx_charmap.h"   // national characters on the GFXfont displays (E290, WP, E213)
 #include "text_fold.h"     // CHARS-01: fold what the display font lacks
 #include "ack_attribution.h"
 #include "txring_functions.h"
 #include "bp_notice_frame.h"
 #include "dedup_functions.h"
+#include "id_table_find.h"
 #include "beacon_rate.h"
 #include "autosymbol.h"   // GPS-AUTOSYM-02/03
 #include "posinfo_next.h"   // POSINFO-NEXT-01: clamped NEXT countdown
@@ -32,13 +34,20 @@
 #include "batt_functions.h"
 #include "udp_functions.h"
 #include "extudp_functions.h"
+#include "pos_ina226_tx.h"   // EXTUDP-STATUS-01 N1: posTagSet()
+#include "udp_frame.h"   // EXTUDP-STATUS-01 A9: externAckMirror()
 #include "kiss_functions.h"
 #include "configuration.h"
+#if defined(BOARD_E290)
+#include "onebutton_functions.h"   // WXPAGE-01: wxBtnForeignDraw()
+#endif
 #include "loop_functions_extern.h"   // REMOTE_LED_PIN rule + RM LED levels
 #include "cet_age.h"   // CET-AGE-01: back-step limits used by cet_filter.h
 #include "cet_filter.h" // CET-SCATTER-01 Part A: forward-only {CET} filter
 #include "time_rank.h"  // CET-SCATTER-01 Part B: time-source rank with holdover
 #include "board_led.h"
+#include "clock_valid.h"   // LIVE-08: mcUtcOffsetSeconds
+#include "num_parse.h"     // LIVE-HAZ-01: mcParseInt for received position fields
 #if defined(ESP32)
 #include "esp32/esp32_pmu.h"   // chargeLedFitted()
 #endif
@@ -68,16 +77,19 @@
 #include "lora_functions.h"   // rm1StoppedForget()
 #include "dm_text_escape.h"   // P14/P15: {ping}/{SET}-Ausnahme vom Klammer-Escape
 #include "nbr_matrix.h"   // nbrMatrix, nbrBuildReport(), nbrLog -- sendNbrReport() unten
-#include "ping_target.h"   // One ping-target rule
+#include "ping_target.h"   // LRF 2.1: one ping-target rule
 #include "pong_format.h"   // {pong} payload id as unsigned, display of last 3 digits
 #include "own_msg_status.h"   // durable delivery state of own text messages (web GUI ticks)
 
 static TimeRankState s_timeRank;   // CET-SCATTER-01 Part B
 static CetFilter s_cetFilter;   // CET-SCATTER-01 Part A (zero-initialised; Part B needs file scope)
-// Called by CLK_SRC() at every set site (clock.h). A higher source also references the
+// Called by CLK_SRC() at every set site (clock_instrument.h). A higher source also references the
 // {CET} filter, so a later beacon is filtered instead of taken as FIRST.
 void timeRankNoteSrc(const char *src)
 {
+    #if INSTRUMENT_ENABLED
+    if(clockInstrGated()) return;   // --timesrc: this set is discarded, so it is not a time source
+    #endif
     timeRankNoteRef(&s_timeRank, &s_cetFilter, timeRankOf(src), millis());
 }
 bool gpsDetected = false;
@@ -396,14 +408,6 @@ bool bNBRCANCEL = false;  // on: Abbruch und Backoff nach Fall wirklich anwenden
 // NBR_SYM_MIN_SNR fuer die Schwelle. Bit seit 2026-09-25 auf 0x2000 (vorher
 // 0x0080, kollidierte mit upstream KISS/TCP), siehe settings_sanitize.h.
 bool bNBRSYM = true;
-// --nbrreport off|auto|on (Stufe 3, HN-Bericht): zwei Bits in node_sset4 --
-// 0x0100 "off" (nie senden), 0x0200 "on" (immer senden), keines von beiden
-// "auto" (Default fuer jeden bestehenden Knoten, keine Migration noetig):
-// Bericht nur, wenn weder bMESH noch bGATEWAY (siehe sendNbrReport()-Aufrufer
-// in esp32_main.cpp/nrf52_main.cpp). Modell wie --nbrrelay oben: EIN Bool je
-// Bit, jede Kommandozeile schreibt nur ihr eigenes.
-bool bNBRRPTOFF = false;   // 0x0100 gesetzt
-bool bNBRRPTON = false;    // 0x0200 gesetzt
 uint32_t stat_nbr_relay_a = 0;          // eingereihte Relays Fall A (Allein-Maske != 0)
 uint32_t stat_nbr_relay_b = 0;          // eingereihte Relays Fall B
 uint32_t stat_nbr_cancel = 0;           // abgebrochene Relays (nur on)
@@ -836,7 +840,7 @@ byte_fifo_t udpOutRing = BYTE_FIFO_INIT(udpOutStore);
 // phoneRingsAttach() allocates 2 + 3 KB at BLE start and esp32BlePause() releases them, so the
 // TLS job gets the 5 KB (heap verdict 2026-10-18, lever 3).
 #if PHONE_RINGS_DYNAMIC
-byte_fifo_t phoneRing = {NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+byte_fifo_t phoneRing = {NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 #else
 static uint8_t phoneStore[RING_BYTES_PHONE];
 byte_fifo_t phoneRing = BYTE_FIFO_INIT(phoneStore);
@@ -852,7 +856,7 @@ static uint8_t phoneComStore[RING_BYTES_PHONECOM];
 static_assert(RING_BYTES_PHONECOM >= 12 * (245 + 1),
               "phoneComRing must hold the whole BLE config burst (12 x 246 B)");
 #if PHONE_RINGS_DYNAMIC
-byte_fifo_t phoneComRing = {NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+byte_fifo_t phoneComRing = {NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
 bool phoneRingsAttach(void)
 {
@@ -912,6 +916,8 @@ std::atomic<uint32_t> stat_util_tx_5m{0};  // TX-Luftzeit im 5-min-Fenster (ms)
 // (txring_functions.cpp), im STAT-Druck zurueckgesetzt.
 std::atomic<uint8_t> stat_ring_max{0};
 
+PhoneLinkState g_phoneLink = { PL_NONE, 0 };   // phone-link owner (BLE or AppLink); changed in the loop task only
+bool bAPPLINK = false;     // --applink on, restored at boot (applinkSettingOn, node_sset2)
 int isPhoneReady = 0;      // flag we receive from phone when itis ready to receive data
 bool bAckInfo = false;     // --ackinfo on: volatile session flag, reset on BLE disconnect, never in flash
 
@@ -997,7 +1003,8 @@ unsigned long web_timer = 0;
 // Function that gets current epoch time
 unsigned long getUnixClock()
 {
-	struct tm timeinfo;
+	struct tm timeinfo = {};
+	timeinfo.tm_isdst = 0;   // LIVE-08: no stack garbage into mktime
 
 
     timeinfo.tm_year = meshcom_settings.node_date_year - 1900;
@@ -1009,12 +1016,12 @@ unsigned long getUnixClock()
     timeinfo.tm_sec = meshcom_settings.node_date_second;
 
     unsigned long ut = (unsigned long)mktime(&timeinfo);
-    unsigned long ot = (unsigned long)(meshcom_settings.node_utcoff * 3600.0); // utcoff in sec
+    int32_t ot = mcUtcOffsetSeconds(meshcom_settings.node_utcoff); // utcoff in sec, signed (LIVE-08)
 
     //printfdeb("Date: %i.%i.%i %i:%i:%i %lu %f %lu\n",timeinfo.tm_year, timeinfo.tm_mon, timeinfo.tm_mday, timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec, ut, meshcom_settings.node_utcoff, ot);
 
 
-	return ut - ot;
+	return (unsigned long)((long)ut - (long)ot);
 }
 
 /** @brief Function adding messages into outgoing BLE ringbuffer
@@ -1058,7 +1065,7 @@ void addBLEOutBuffer(uint8_t *buffer, uint16_t len)
  */
 void addBLEComToOutBuffer(uint8_t *buffer, uint16_t len)
 {
-    if (!g_ble_uart_is_connected && !bWEBSERVER)
+    if (!g_ble_uart_is_connected && !bWEBSERVER && !phoneLinkOwnedBy(&g_phoneLink, PL_NET))
         return;
 
     if (len > 245)
@@ -1108,22 +1115,11 @@ int checkOwnTx(unsigned int msg_id)
     if(msg_id == 0)
         return -1;
 
-    unsigned int own_id=0;
+    const int ilo = idTableFindU32(own_msg_id, MAX_RING, msg_id);
+    if(ilo >= 0 && bDisplayInfo)
+        printfdeb("%s checkOwnTx:%08X own_msg_id:%08X <%02X%02X%02X%02X> %02X\n", getTimeString().c_str(), msg_id, msg_id, own_msg_id[ilo][3], own_msg_id[ilo][2], own_msg_id[ilo][1], own_msg_id[ilo][0], own_msg_id[ilo][4]);
 
-    for(int ilo=0; ilo<MAX_RING; ilo++)
-    {
-        own_id = own_msg_id[ilo][0] | (own_msg_id[ilo][1] << 8) | (own_msg_id[ilo][2] << 16) | (own_msg_id[ilo][3] << 24);
-
-        if(own_id == msg_id)
-        {
-            if(bDisplayInfo)
-                printfdeb("%s checkOwnTx:%08X own_msg_id:%08X <%02X%02X%02X%02X> %02X\n", getTimeString().c_str(), msg_id, own_id, own_msg_id[ilo][3], own_msg_id[ilo][2], own_msg_id[ilo][1], own_msg_id[ilo][0], own_msg_id[ilo][4]);
-
-            return ilo;
-        }
-    }
-
-    return -1;
+    return ilo;
 }
 
 // The ONE write path for the delivery state of an own message
@@ -1914,13 +1910,13 @@ void oledStat()
 }
 
 #include "batt_label.h"     // TDECK-VOLT-01: shared battery label (OLED, TFT, T-Deck)
+#include "beep.h"           // NOTIFY-01: unified beeper (trigger in sendDisplayText, tone in sendDisplayPosition)
 
 #if defined(BOARD_HELTEC_T114)
 #include "t114_gps_page.h"
 #include "t114_pos_list.h"
 #include "t114_dm_list.h"
 #include "t114_wx_page.h"
-#include "t114_beep.h"
 extern bool nrf52LastRxQuality(int16_t *rssi, int8_t *snr);   // nrf52_main.cpp
 #endif
 
@@ -2127,9 +2123,9 @@ void sendDisplayTrack()
     }
 
     #if defined(BOARD_HELTEC_T114)
-    // In track mode a click opens the graphic GPS page and the next click closes it
-    // (onebutton_functions.cpp). Without this guard the per-second clock line below
-    // would re-send the track page buffer over the GPS page.
+    // Merge of upstream #1266: in track mode a click opens the graphic GPS page and the next click
+    // closes it (onebutton_functions.cpp). Without this guard the per-second clock line below
+    // (CLK-01 W2) would re-send the track page buffer over the GPS page.
     if(t114GpsPageActive())
     {
         bSetDisplay=false;
@@ -2261,6 +2257,14 @@ void sendDisplayWX()
     iDisplayType=9;
 
     sendDisplayMainline();
+
+    // WXPAGE-01 D1: no weather sensor on -> say so (a BOOT press must be visibly registered)
+    if(!(bBMPON || bBMP3ON || bBMEON || bBME680ON || bMCU811ON || bAHT20ON || bSHT21ON || bLPS33 || bONEWIRE))
+    {
+        sendDisplay1306(false, true, 3, dzeile[1], (char*)"no sensor");
+        bSetDisplay=false;
+        return;
+    }
 
     #if MC_HAS_U8G2   // CHARS-01: u8g2 drawStr takes Latin-1 bytes, the degree sign is 0xB0 (not UTF-8 C2 B0)
     snprintf(msg_text, sizeof(msg_text), "TEMP : %.1f \xB0" "C", meshcom_settings.node_temp);
@@ -2396,7 +2400,14 @@ static void sendDisplayClockLine()
         sendDisplay1306(false, true, 0, 0, (char*)"#N");
     #endif
     if(dcDecision != DispClkDecision::Draw)
+    {
+        #if INSTRUMENT_ENABLED
+        // "nodisplay" (no u8g2 / e-paper / T-Deck: no clock line here) would only be noise once a second
+        if(dcDecision != DispClkDecision::SkipNoDisplay)
+            clockInstrDispSkip(dispClkReason(dcDecision));
+        #endif
         return;
+    }
 
     bSetDisplay = true;
 
@@ -2455,6 +2466,10 @@ static void sendDisplayClockLine()
         }
         #endif
 
+        #if INSTRUMENT_ENABLED
+        clockInstrDispDraw(meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second, iDisplayType);
+        #endif
+
         memcpy(pageText[0], msg_text, 20);
         pageLine[0][0] = 3;
         pageLine[0][1] = dzeile[0];
@@ -2486,7 +2501,7 @@ void sendDisplayMainline()
 
     char cbatt[10];
     char cstatus[10];
-    char nodetype[5];
+    char nodetype[5] = "";   // LIVE-13: was never set; empty keeps the one-column layout
 
     // TDECK-VOLT-01 (#1312): one label helper for OLED, TFT and T-Deck; OLED output unchanged
     #if defined (HAS_TFT) || defined(HAS_TFT_114) || defined(HAS_TFT_CONNECT) || defined(BOARD_T_ECHO)
@@ -2934,6 +2949,9 @@ void mainStartTimeLoop()
                     {
                         // weder neues Update noch faellige Rueckblende -> Normalansicht stehen lassen,
                         // nur die Uhr in der Statuszeile auffrischen.
+                        #if INSTRUMENT_ENABLED
+                        clockInstrDispDraw(meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second, iDisplayType);
+                        #endif
                         wpRefreshClock();
                     }
                     #else
@@ -2965,7 +2983,16 @@ void mainStartTimeLoop()
                     // der Statuszeile), statt sekuendlich. sendDisplayTime() ist fuer E-Paper
                     // ohnehin deaktiviert. Im aus-Zustand (--display off) NICHT refreshen.
                     if(!bDisplayIsOff && meshcom_settings.node_date_second % 10 == 0)
+                    {
+                        #if INSTRUMENT_ENABLED
+                        clockInstrDispDraw(meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second, iDisplayType);
+                        #endif
                         wpRefreshClock();
+                    }
+                    #if INSTRUMENT_ENABLED
+                    else
+                        clockInstrDispSkip(bDisplayIsOff ? "off" : "gate15");   // WP_DISP: 10 s gate
+                    #endif
                     #else
                     // CLK-PING-01: immer aufrufen (Button-Seiten-Haltezaehler in sendDisplayTime());
                     // eine gehaltene, wirklich gezeichnete Vollbild-Seite (bHeldFrameDrawn) sperrt nur die Uhrzeile
@@ -3043,6 +3070,9 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
         fdur=fdur/1000;
         snprintf(cdur, sizeof(cdur), "D:%.3f s", fdur);
 
+        #if defined(BOARD_E290)
+        wxBtnForeignDraw();   // WXPAGE-01: the pong replaces the BOOT weather page
+        #endif
         DisplayPong((char*)cmsg, (char*)aprsmsg.msg_source_call, (char*)cset, (char*)cdur);
 
         // text immer meshcom_settings.node_pingtime stehenlassen und Display immer ON
@@ -3186,7 +3216,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     if(mcStartsWith(aprsmsg.msg_payload, "{CET}") > 0)
     {
         // CET-SCATTER-01 Part B: rank gate inside the filter call below (cetBeaconGate); a higher
-        // source (live flag or holdover) holds the beacon.
+        // source (live flag or holdover) holds the beacon. --timesrc cet (INSTRUMENT) bypasses the live flags.
         {
             uint16_t Year=2000;
             uint16_t Month=1;
@@ -3207,7 +3237,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
             Minute = (uint16_t)mcSliceToLong(aprsmsg.msg_payload, 19, 21);
             Second = (uint16_t)mcSliceToLong(aprsmsg.msg_payload, 22, 24);
 
-            if(Year > 2023)
+            if(mcClockYearValid(Year, mcBuildYear(__DATE__)))
             {
                 // CET-SCATTER-01 Part A: forward-only filter. Delay only adds to the payload age, so
                 // a forward step never overshoots; a step back needs a quorum of stale beacons.
@@ -3233,6 +3263,10 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
                 #endif
                 TimeRank cetLive = bNTPDateTimeValid ? TR_NTP : (cetGpsLive ? TR_GPS : (bRTCON ? TR_RTC : TR_NONE));
                 TimeRankState *cetRank = &s_timeRank;
+                #if INSTRUMENT_ENABLED
+                TimeRankState cetNoRank = {};
+                if(clockInstrCetOnly()) { cetLive = TR_NONE; cetRank = &cetNoRank; }   // --timesrc cet: bypass rank
+                #endif
                 const CetGateOut cetG = cetBeaconGate(cetRank, &s_cetFilter, cetLive, cetPlOk, cetNowOk, (int32_t)cetDeltaS, millis());
                 const CetVerdict cetV = cetG.v;
 
@@ -3269,6 +3303,10 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
             bPosDisplay=false;
     }
 
+    // NOTIFY-01: the one beeper trigger of every board (RF, UDP gateway, store-node release); ping, pong,
+    // and the remote-control, hop and clock frames returned above. Runs before the display-busy return.
+    beepOnText(aprsmsg, CheckGroup(aprsmsg.msg_destination_call));
+
     #if defined(BOARD_HELTEC_T114)
     t114DmStore(aprsmsg);   // a direct message stays until the user has paged to it, even if the display is busy
     #endif
@@ -3277,6 +3315,9 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
         return;
 
     bSetDisplay=true;
+    #if defined(BOARD_E290)
+    wxBtnForeignDraw();   // WXPAGE-01: the message replaces the BOOT weather page
+    #endif
 
     ///////////////////////////////////////////////////////////
     // text immer 30 sec stehenlassen und Display immer ON
@@ -3292,13 +3333,6 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     }
 
     #if defined(BOARD_HELTEC_T114)
-    // beeper (--beep on): a message gives one tone, a DM to this node gives the sender's callsign in Morse code
-    if(strcmp(aprsmsg.msg_destination_call, meshcom_settings.node_call) == 0)
-        t114BeepMorse(aprsmsg.msg_source_call);
-    else if(CheckGroup(aprsmsg.msg_destination_call))
-        t114BeepGroup();
-    else
-        t114BeepMsg();
     t114GpsPageClose();   // draws nothing: the GPS page must be inactive so the next click shows the message
     t114PosPageClose();
     t114DmPageClose();
@@ -3722,8 +3756,9 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
 
     #if defined(BOARD_HELTEC_T114)
     t114PosListStore(aprsmsg, rssi);   // kept for the button list, whatever the display state is
-    t114BeepPos();   // --beep on: one short tone for every received position
     #endif
+
+    beepPos();   // --beep on: one short tone for every received position (every board with an output)
 
     //printfdeb("bPosDisplay:%i DisplayOffWait:%i bSetDisplay:%i pageHold:%i bDisplayTrack:%i bDisplayIsOff:%i\n", bPosDisplay, DisplayOffWait, bSetDisplay, pageHold, bDisplayTrack, bDisplayIsOff);
 
@@ -3849,7 +3884,12 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     {
         if((aprsmsg.msg_payload[itxt] == 'N' || aprsmsg.msg_payload[itxt] == 'S'))
         {
-            sscanf(scan_text, "%lf", &lat);
+            // LIVE-HAZ-01: network input, write only on a complete, finite, in-range parse
+            {
+                double dlat = 0.0;
+                if(sscanf(scan_text, "%lf", &dlat) == 1 && isfinite(dlat) && dlat >= -90.0 && dlat <= 90.0)
+                    lat = dlat;
+            }
 
             #if defined(BOARD_T_ECHO)
             snprintf(msg_text, sizeof(msg_text), "LAT: %s%c", scan_text, aprsmsg.msg_payload[itxt]);
@@ -3882,7 +3922,11 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     {
         if((aprsmsg.msg_payload[itxt] == 'W' || aprsmsg.msg_payload[itxt] == 'E'))
         {
-            sscanf(scan_text, "%lf", &lon);
+            {
+                double dlon = 0.0;
+                if(sscanf(scan_text, "%lf", &dlon) == 1 && isfinite(dlon) && dlon >= -180.0 && dlon <= 180.0)
+                    lon = dlon;
+            }
 
             float von_dir_to[10]     = {0.0, 22.5, 67.5, 112.5, 157.5, 202.5, 247.5, 292.5, 337.5, 360.0};
             char von_c_dir_to[10][4] = {"",  "N",  "NE",  "E",  "SE",  "S",   "SW",   "W",   "NW",  "N"} ;
@@ -3916,6 +3960,7 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     }
 
     int bat = 0;
+    (void)bat;   // read only on the display boards below; -Werror=unused-but-set-variable on the others
     int alt = 0;
 
     memset(scan_text, 0x00, sizeof(scan_text));
@@ -3931,7 +3976,11 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
                 // ENDE
                 if(aprsmsg.msg_payload[id] == '/' || aprsmsg.msg_payload[id] == ' ' || id == strlen(aprsmsg.msg_payload))
                 {
-                    sscanf(scan_text, "%d", &bat);
+                    {
+                        int32_t ibat = 0;
+                        if(mcParseInt(scan_text, strlen(scan_text), 0, 100, &ibat))
+                            bat = (int)ibat;
+                    }
                     break;
                 }
 
@@ -3978,7 +4027,13 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
                 // ENDE
                 if(aprsmsg.msg_payload[id] == '/' || aprsmsg.msg_payload[id] == ' ' || id == strlen(aprsmsg.msg_payload))
                 {
-                    sscanf(scan_text, "%d", &alt);
+                    // raw value is feet for fw > 13, metres otherwise; -2000..300000 covers both
+                    // (about -600..91000 m); out of range keeps the default 0
+                    {
+                        int32_t ialt = 0;
+                        if(mcParseInt(scan_text, strlen(scan_text), -2000, 300000, &ialt))
+                            alt = (int)ialt;
+                    }
 
                     if(aprsmsg.msg_source_fw_version > 13)
                         alt = (int)((float)alt * 0.3048);
@@ -4304,7 +4359,7 @@ void DisplayPong(char line1[20], char line2[20], char line3[20], char line4[20])
         //TODO
         #elif defined (BOARD_STICK_V3)
             u8g2->setFont(u8g2_font_6x10_tf);
-            u8g2->drawStr(36, 42, "MeshCom 4");
+            u8g2->drawStr(36, 42, MESHCOM_TITLE);
             snprintf(cvers, sizeof(cvers), "%s/%s %s", SOURCE_VERSION, SOURCE_VERSION_SUB, getCountry(meshcom_settings.node_country).c_str());
             u8g2->drawStr(36, 52, cvers);
             u8g2->drawStr(36, 62, "icssw.org");
@@ -4322,6 +4377,94 @@ void DisplayPong(char line1[20], char line2[20], char line3[20], char line4[20])
 
     #endif
 }
+
+#if INSTRUMENT_ENABLED && MC_HAS_U8G2
+#include "oled_shot.h"
+
+// GET /screen.oled source: the u8g2 buffer itself, no copy. A torn read is fine for a bench tool.
+int oledShotSource(const uint8_t **buf, size_t *len, int *w, int *h)
+{
+    if(u8g2 == NULL)
+        return 1;
+    if(bDisplayIsOff || bDisplayOff)
+        return 2;
+    if(u8g2->getBufferTileHeight() * 8 < u8g2->getDisplayHeight())
+        return 3;
+    *w = (int)u8g2->getBufferTileWidth() * 8;
+    *h = (int)u8g2->getBufferTileHeight() * 8;
+    *len = (size_t)(*w) * (size_t)(*h) / 8u;
+    *buf = u8g2->getBufferPtr();
+    return 0;
+}
+
+// --oledtext: the message path's fold (text_fold -> Latin-1) and fonts (6x10_tf as sendDisplay1306,
+// 10x20_mf as DisplayPong), drawn straight into the panel like DisplayPong. Nothing is transmitted.
+// DisplayOffWait holds the frame; when it runs out esp32_main/nrf52_main resume the normal pages.
+int oledTextTest(const char *utf8, int font, int hold_s)
+{
+    if(u8g2 == NULL)
+        return 1;
+    if(utf8 == NULL || utf8[0] == 0x00)
+        return 2;
+
+    char fold[200];
+    size_t n = text_fold(utf8, strnlen(utf8, 160), fold, sizeof(fold), TF_LATIN1);
+    for(size_t i = 0; i < n; i++)
+        if((uint8_t)fold[i] < 0x20)
+            fold[i] = ' ';
+    fold[n] = 0x00;
+
+    const bool big = (font == 1);
+    const int cols = big ? 12 : 21;                 // 128 px / glyph width
+    const int rows = big ? 3 : 6;
+    const int step = big ? 20 : 10;
+    const int base = big ? 17 : 9;                  // baseline of row 0
+
+    char lines[6][23];
+    int nl = 0;
+    size_t pos = 0;
+    while(pos < n && nl < rows)
+    {
+        while(pos < n && fold[pos] == ' ' && nl > 0)   // no blank lead on continuation lines
+            pos++;
+        size_t take = n - pos;
+        if(take > (size_t)cols)
+        {
+            take = cols;
+            if(fold[pos + cols] != ' ')
+                for(size_t k = cols; k > 0; k--)          // back up to the last blank in the row
+                    if(fold[pos + k - 1] == ' ')
+                    {
+                        take = k;
+                        break;
+                    }
+        }
+        memcpy(lines[nl], fold + pos, take);
+        lines[nl][take] = 0x00;
+        pos += take;
+        nl++;
+    }
+
+    u8g2->clearDisplay();
+    oledInvalidate();
+    u8g2->firstPage();
+    do
+    {
+        u8g2->setFont(big ? u8g2_font_10x20_mf : u8g2_font_6x10_tf);
+        for(int i = 0; i < nl; i++)
+            u8g2->drawStr(0, base + i * step, lines[i]);   // Latin-1 bytes, as the message display
+    } while (u8g2->nextPage());
+
+    if(hold_s < 1) hold_s = 1;
+    if(hold_s > 600) hold_s = 600;
+    DisplayOffWait = millis() + (unsigned long)hold_s * 1000UL;
+    bHeldFrameDrawn = true;   // CLK-PING-01
+    heldFrameUntilMs = 0;     // PING-HOLD-01: hold text keeps its own duration (DisplayOffWait)
+    if(DisplayOffWait == 0) DisplayOffWait = 1;
+    bDisplayIsOff = false;
+    return 0;
+}
+#endif
 
 // D3-02: shared epilogue for locally originated APRS frames -- advance the
 // message-id counter, persist it only at the high-water mark (see
@@ -4369,7 +4512,7 @@ PingResult sendPing(char msg_call[10])
     }
     bPingTrackNoticeShown = false;
 
-    // Last guard, before the msg_id advances and before any pool write.
+    // LRF 2.1 (D1): last guard, before the msg_id advances and before any pool write.
     // Group, special target, own call or junk never leaves the node (a group ping
     // only draws gateway ACKs, it can never be answered). Once per episode.
     static bool bPingInvalidNoticeShown = false;
@@ -5076,7 +5219,7 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
         }
     }
 
-    // A manual {ping} only makes sense towards a callsign. After the
+    // LRF 2.1 (D1): a manual {ping} only makes sense towards a callsign. After the
     // {ZIEL} parse (a bare {ping} parses as destination PING), before any msg_id.
     if(strMsg.startsWith("{ping}") &&
        !pingTargetValid(strDestinationCall.c_str(), meshcom_settings.node_call))
@@ -5290,9 +5433,12 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
     // 4500 ms) und kollidiert mit den Relays der Nachbarn; Hintergrund siehe
     // addTxRingEntryOnce()-Doku in txring_functions.cpp.
     bool bUseOnce = false;
+    // KISS-RATE-01 W3: a KISS client's frame (src_override) is sent once and labelled "kiss_msg"
+    // (MSG_PRIO_KISS in addTxRingEntryCore(); a retry ladder would keep it at prio 1 READY)
+    const bool bKissOrigin = (src_override && src_override[0]);
     if (msg_buffer[0] == 0x3A) // only Messages
     {
-        if(dmTextSendOnce(aprsmsg.msg_payload, bDM))
+        if(bKissOrigin || dmTextSendOnce(aprsmsg.msg_payload, bDM))
             bUseOnce = true;
         else
             user_msg_status = 0x00; // retransmission active (PN, RM1 command: 40 s ladder)
@@ -5307,7 +5453,7 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
     if(bUseOnce && bDM && !(src_override && src_override[0]) && dmTextIsRm1Reply(aprsmsg.msg_payload))
         w = addTxRingEntryRmReply(msg_buffer, (uint16_t)aprsmsg.msg_len, "user_msg");   // RM-LOSTREPLY-01
     else
-        w = bUseOnce ? addTxRingEntryOnce(msg_buffer, (uint16_t)aprsmsg.msg_len, "user_msg", 0)
+        w = bUseOnce ? addTxRingEntryOnce(msg_buffer, (uint16_t)aprsmsg.msg_len, bKissOrigin ? "kiss_msg" : "user_msg", 0)
                       : addTxRingEntry(msg_buffer, (uint16_t)aprsmsg.msg_len, user_msg_status, "user_msg", 0);
 
     if(bDisplayRetx && w >= 0)
@@ -5379,6 +5525,15 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
             }
         }
 
+    }
+
+    // EXTUDP-STATUS-01 A9 (D6): the same status for the EXTUDP client, also when the text came from
+    // EXTUDP itself (no hasMsgFromPhone). Own messages only (decision 8): not a KISS client's text.
+    // Loop task only: the loop ring.
+    if(!bKissOrigin && gwLinkServerAlive(bGATEWAY, meshcom_settings.node_hasIPaddress, millis()))
+    {
+        if(!bDM && (strcmp(aprsmsg.msg_destination_call, "*") == 0 || CheckGroup(strDestinationCall)))
+            externAckMirror(false, aprsmsg.msg_id, 0x01, meshcom_settings.node_call, "udp");   // EXTUDP-STATUS-01 A9: loop ring
     }
 
     #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
@@ -5619,12 +5774,16 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     //meshcom_settings.node_vcurrent=meshcom_settings.node_vcurrent+1.0;
     //////////
 
-    if(strlen(meshcom_settings.node_parm) != 0 && strcmp(meshcom_settings.node_parm, "none") != 0)
+    // EXTUDP-STATUS-01 S5/D1: tag family via posTagSet(); INA226 on with "transmit INA226" off
+    // keeps the INA226 local and sends the weather tags
+    const PosTagSet posTags = posTagSet(strlen(meshcom_settings.node_parm) != 0 && strcmp(meshcom_settings.node_parm, "none") != 0,
+                                        bINA226ON, meshcom_settings.node_inatx);
+    if(posTags == POS_TAGS_NONE)
     {
         // keine automatischen Werte
     }
     else
-    if(bINA226ON)
+    if(posTags == POS_TAGS_INA226)
     {
         snprintf(cversion, sizeof(cversion), "%s", "/V=5");
         if(alt > 0)
@@ -5990,7 +6149,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
                 do
                 {
                     u8g2->setFont(u8g2_font_10x20_mf);
-                    u8g2->drawStr(5, 16, "MeshCom 4.0");
+                    u8g2->drawStr(5, 16, MESHCOM_TITLE);
                     u8g2->setFont(u8g2_font_6x10_mf);
                     u8g2->drawStr(5, 30, (char*)"");
                     u8g2->drawStr(5, 40, (char*)"       TRACK");
@@ -6377,14 +6536,14 @@ void sendHey()
     }
 }
 
-// HN-Bericht (Nachbarschaftsmatrix Stufe 3, --nbrreport off|auto|on): periodischer
+// HN-Bericht (Nachbarschaftsmatrix Stufe 3, fest "auto" seit BL-01): periodischer
 // HEY-artiger Bericht "wen ich direkt mit welchem SNR hoere" (Nachbau von
 // sendHey() oben) an das eigene Ziel "HN", max_hop 0 explizit gesetzt --
 // dieser Bericht wird NIE weiterrelayt (siehe OnRxDone-Abfangpunkt in
 // lora_functions.cpp, der ihn ausschliesslich in die eigene Matrix fuettert
 // und aus jedem anderen Pfad heraushaelt). Der Aufrufer (Timer in
-// esp32_main.cpp/nrf52_main.cpp) entscheidet Takt und ob der --nbrreport-Modus
-// ueberhaupt senden soll; diese Funktion prueft den Modus nicht noch einmal.
+// esp32_main.cpp/nrf52_main.cpp) entscheidet Takt und ob ueberhaupt gesendet
+// werden soll (nbrReportTick()); diese Funktion prueft das nicht noch einmal.
 //
 // Wie sendHey() (GW-01) geht der Bericht NUR ueber addTxRingEntry() auf die
 // LoRa-TX-Seite: finalizeAndSendAPRS() ruft weder addNodeData() (Server-
@@ -6457,9 +6616,9 @@ void sendNbrReport()
 
 // Takt fuer sendNbrReport() (Stufe 3): laeuft UNABHAENGIG vom Trickle-
 // Intervall und wird NIE unterdrueckt -- der Zeitpunkt der naechsten Pruefung
-// ruckt immer weiter, auch bei --nbrreport off, damit ein spaeteres Umschalten
-// auf auto/on nicht sofort einen aufgestauten Bericht nachholt. Nur der
-// SEND-Entscheid haengt am Modus (siehe unten).
+// ruckt immer weiter, auch wenn nicht gesendet wird (Mesh-Relay/Gateway), damit
+// ein spaeterer Wechsel nicht sofort einen aufgestauten Bericht nachholt. Nur
+// der SEND-Entscheid haengt an Relay-/Gateway-Betrieb (siehe unten).
 static unsigned long nbrreport_timer = 0;
 static unsigned long nbrreport_due_ms = (unsigned long)NBR_REPORT_FIRST_S * 1000UL;
 
@@ -6468,17 +6627,11 @@ void nbrReportTick()
     if((uint32_t)(millis() - nbrreport_timer) < nbrreport_due_ms)
         return;
 
-    // off (bNBRRPTOFF) nie, on (bNBRRPTON) immer, sonst auto: nur wenn weder
+    // Fest "auto" (Option --nbrreport entfernt, BL-01): nur senden, wenn weder
     // Mesh-Relay noch Gateway-Betrieb an sind -- ein Gateway hoert die
     // eigentliche Information laengst aus dem Server, ein Mesh-Relay flutet
     // ohnehin schon.
-    bool bSend;
-    if(bNBRRPTON)
-        bSend = true;
-    else if(bNBRRPTOFF)
-        bSend = false;
-    else
-        bSend = (!bMESH && !bGATEWAY);
+    bool bSend = (!bMESH && !bGATEWAY);
 
     if(bSend)
         sendNbrReport();

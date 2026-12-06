@@ -311,7 +311,8 @@ bool decodeTinyXML(String document)
         if(strTELE_UTCOFF.charAt(0) == '-')
           offset = -offset;
 
-        if(meshcom_settings.node_utcoff != offset)
+        // LIVE-HAZ-01 W7: station timezone only inside -12..14 h (as config_json.h node_utcof), minutes < 60
+        if(minPart.toInt() < 60 && offset >= -12.0f && offset <= 14.0f && meshcom_settings.node_utcoff != offset)
         {
           meshcom_settings.node_utcoff = offset;
           save_settings();

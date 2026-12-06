@@ -23,6 +23,7 @@
 // in addTxRingEntryCore() below for every caller (addTxRingEntry() and
 // addTxRingEntryOnce() alike).
 #include <dm_stats.h>
+#include <csma_timing.h>
 
 #if defined(NATIVE_BUILD)
 // Native Testbuild: loop_functions.cpp (die kanonische Definitionsstelle
@@ -52,6 +53,13 @@ std::atomic<uint8_t> stat_ring_max;
 bool bNBRCANCEL;
 // GWRX-01: addUdpRxRingEntry() liest bNBRRELAY, gleiche Begruendung.
 bool bNBRRELAY;
+// CSMA-01: csmaRearmOnEnqueue() liest/schreibt die CSMA-Zustandsglobals; kanonisch in
+// loop_functions.cpp / lora_functions.cpp / *_main.cpp, hier nativ als Ersatz.
+int cad_attempt;
+unsigned long csma_timeout;
+uint8_t csma_armed_prio = 0xFF;
+long csma_armed_jitter;
+unsigned long iReceiveTimeOutTime;
 #endif
 
 // SL-03/SL-06 (siehe txring_functions.h): Herkunft je Ring-Slot. Anders als
@@ -68,6 +76,10 @@ uint8_t ringSource[MAX_RING] = {0};
 NbrMask  ringNeed[MAX_RING]  = {};
 NbrMask  ringAlone[MAX_RING] = {};
 uint8_t  ringKind[MAX_RING]  = {0};
+bool     ringRxRelay[MAX_RING] = {false};   // RELAY-ORDER-01 W2
+
+// RELAY-ORDER-01: default penalty source; the radio glue overrides it (strong definition).
+__attribute__((weak)) uint32_t relayNoiseCurrentPenaltyMs(void) { return 0; }
 
 //////////////////////////////////////////////////////////////////////////
 // LoRa TX functions
@@ -124,7 +136,7 @@ static uint8_t classifyFrame(const uint8_t *frame, int len, uint8_t status,
     if(msg_type == MSG_TYPE_ACK)
         return MSG_PRIO_CRITICAL;
 
-    // The node's OWN position/WX/HEY is treated like an own group
+    // LRF W1b / D2: the node's OWN position/WX/HEY is treated like an own group
     // message (prio 2). A relayed beacon (own_beacon false) stays 4/5. The
     // status byte cannot tell them apart (both are stored DONE), see
     // txRingSourceIsOwnBeacon().
@@ -174,7 +186,7 @@ static uint8_t classifyFrame(const uint8_t *frame, int len, uint8_t status,
             if(strcmp(dest, "*") == 0)
                 return MSG_PRIO_HIGH; // Broadcast
 
-            if(CheckGroup(String(dest)) != 0)
+            if(CheckGroup(dest) != 0)
                 return MSG_PRIO_HIGH; // Group message
 
             return MSG_PRIO_CRITICAL; // Personal DM
@@ -191,7 +203,7 @@ static uint8_t classifyFrame(const uint8_t *frame, int len, uint8_t status,
 /**
  * Determine message priority from ring buffer slot content.
  * Ring buffer layout: [0]=len, [1]=status, [2]=payload_type, [3-6]=msg_id, [7]=flags, [8+]=path
- * The slot does not keep the enqueue `source`, so an own beacon (prio 2 in
+ * LRF D2: the slot does not keep the enqueue `source`, so an own beacon (prio 2 in
  * ringPriority[]) re-classifies here as 4/5. ringPriority[] is authoritative; this
  * helper has no production caller (tests and the trace replay only).
  */
@@ -403,14 +415,19 @@ unsigned long txringCaseBackoffSlot(int slot, int attempt, uint32_t now_ms)
         // Fall A: Vorrang, unveraendert -- nur Fall B litt unter dem
         // re-armten Hold (Feldlauf 23.09.), Fall A war nie betroffen.
         if((uint32_t)(now_ms - ringEnqueueTime[slot]) >= NBR_RELAY_CASE_A_MAX_WAIT_MS)
-            return NBR_RELAY_CASE_A_SHORT_MS +
-                   (unsigned long)random(0, NBR_RELAY_CASE_A_SLOTS) * CSMA_SLOT_SIZE;
+        {
+            long jit_s = random(0, NBR_RELAY_CASE_A_SLOTS);
+            csma_armed_jitter = jit_s;  // CSMA-05: real spread for csmaRearmOnEnqueue()
+            return NBR_RELAY_CASE_A_SHORT_MS + (unsigned long)jit_s * CSMA_SLOT_SIZE;
+        }
 
         unsigned long base_a = NBR_RELAY_CASE_A_BASE_MS;
         if(attempt >= 2) base_a = base_a * 2 / 3;
         else if(attempt >= 1) base_a = base_a * 5 / 6;
 
-        return base_a + (unsigned long)random(0, NBR_RELAY_CASE_A_SLOTS) * CSMA_SLOT_SIZE;
+        long jit_a = random(0, NBR_RELAY_CASE_A_SLOTS);
+        csma_armed_jitter = jit_a;  // CSMA-05
+        return base_a + (unsigned long)jit_a * CSMA_SLOT_SIZE;
     }
 
     // Fall B (ringAlone[slot]==0). Text ist bereits vom Aufrufer
@@ -432,8 +449,10 @@ unsigned long txringCaseBackoffSlot(int slot, int attempt, uint32_t now_ms)
     // Normale Fall-B-Basis: heutiger Wert OHNE NBR_RELAY_CASE_B_EXTRA_MS --
     // die frueher bei JEDEM Re-Arm neu addierte Sperre entfaellt hier, sie
     // wirkt nur noch unten als einmalige Deadline.
+    long jit_b = random(0, 3);
+    csma_armed_jitter = jit_b;  // CSMA-05 (the fixed SLOT_START offset is not spread)
     unsigned long normal_b = base_b +
-        (unsigned long)(NBR_RELAY_CASE_B_SLOT_START + random(0, 3)) * CSMA_SLOT_SIZE;
+        (unsigned long)(NBR_RELAY_CASE_B_SLOT_START + jit_b) * CSMA_SLOT_SIZE;
 
     if(waited < NBR_RELAY_CASE_B_EXTRA_MS)
     {
@@ -451,8 +470,9 @@ unsigned long txringCaseBackoffSlot(int slot, int attempt, uint32_t now_ms)
     // 60s-Deckel (NBR_RELAY_CASE_B_MAX_WAIT_MS, Feldlauf 23.09.: 82% der
     // Abbrueche fielen in die ersten 60s): danach wie Fall A nur noch die
     // Kurzsuche -- Schutzabstand nach Empfangsende, dann CAD.
-    return NBR_RELAY_CASE_A_SHORT_MS +
-           (unsigned long)random(0, NBR_RELAY_CASE_A_SLOTS) * CSMA_SLOT_SIZE;
+    long jit_c = random(0, NBR_RELAY_CASE_A_SLOTS);
+    csma_armed_jitter = jit_c;  // CSMA-05
+    return NBR_RELAY_CASE_A_SHORT_MS + (unsigned long)jit_c * CSMA_SLOT_SIZE;
 }
 
 /**
@@ -461,7 +481,7 @@ unsigned long txringCaseBackoffSlot(int slot, int attempt, uint32_t now_ms)
  * TXP W1b (slot pool): counts OCCUPIED slots (ringBuffer[i][0] > 0) over ALL
  * MAX_RING slots. Every slot holding a frame counts: queued (READY/DONE), on
  * air (INFLIGHT), waiting for an ACK (parked SENT) and external-radio pending
- * (EXT_PENDING) -- design decision D5 of the TX pool. "Full" is
+ * (EXT_PENDING) -- decision D5 of docs/campaign-tx-pool.md. "Full" is
  * depth == MAX_RING; the QRS/QRT back-pressure thresholds read this number.
  *
  * (History: BP-02 / DJ8MEH-RCA 2026-08-31 -- an 8-minute QRT episode ran on a
@@ -481,6 +501,27 @@ int txRingDepth(void)
         if(ringBuffer[i][0] > 0)
             depth++;
     return depth;
+}
+
+/**
+ * KISS-RATE-01 W2 (P6 a): see txring_functions.h. Same lock-free scan as txRingDepth().
+ */
+bool txRingUserWaiting(void)
+{
+    for(int i = 0; i < MAX_RING; i++)
+    {
+        if(ringBuffer[i][0] == 0)
+            continue;
+        uint8_t st = ringBuffer[i][1];
+        uint8_t prio = ringPriority[i];
+        if(prio == MSG_PRIO_CRITICAL && (st == RING_STATUS_READY || st == RING_STATUS_DONE) &&
+           !txRingFrameIsAck(ringBuffer[i] + 2, ringBuffer[i][0]))
+            return true;
+        if(prio == MSG_PRIO_HIGH && (st == RING_STATUS_READY || st == RING_STATUS_DONE) &&
+           ringBuffer[i][2] == MSG_TYPE_TEXT)
+            return true;
+    }
+    return false;
 }
 
 /**
@@ -663,7 +704,8 @@ void txRingAgeBackground(uint32_t now_ms, const CetClock &clk)
 // Nur das {CET}-Gate, direkt vor dem Senden (doTX()).
 void txRingDropStaleCet(const CetClock &clk)
 {
-    txRingSweep(0, clk, true);
+    // CET-AGE-LOG-01: real time, only for the RING_DROP_STALE age_s print (the CET verdict does not use it)
+    txRingSweep((uint32_t)millis(), clk, true);
 }
 
 // ---- TXP W1c (D3, Konzept 5.4.1): Supersede in place -----------------------
@@ -726,6 +768,42 @@ static bool supersedeIsCetText(const uint8_t *frame, int len)
 static inline bool supersedeStatusOk(uint8_t st)
 {
     return st == RING_STATUS_READY || st == RING_STATUS_DONE;
+}
+
+// CSMA-01 (2026-11-07): OnRxDone arms the CSMA wait (iReceiveTimeOutTime/csma_timeout) for whatever
+// heads the ring at that moment. A reply enqueued afterwards (RM1: ~600 ms later from the loop)
+// would sit in that wait with no priority benefit. Called after every accepted enqueue: if a wait
+// is armed and the new entry is strictly higher priority than the one it was armed for, the wait
+// is replaced by the new priority's timeout, SHORTEN ONLY (csmaRearm), on the same anchor.
+// Normally no random(): the jitter slot of the armed draw is reused (clamped to the new class's
+// range), so the PRNG sequence is unchanged. Exception (CSMA-05 idle re-anchor, csma_armed_prio ==
+// 0xFF): no draw sits behind that wait (it is only the ceiling), so exactly one random() is drawn
+// here, for the first entry after an idle period. A fresh entry has age 0, the age floor does not
+// apply; if the armed wait already used the floor it is shorter and stays.
+// Context: OnRxDone (arm) and doTX/loop (consume) share csma_timeout. On nRF52 the enqueue may run
+// in the LORA task while the loop reads it, so the read-modify-write sits in a critical section
+// (a 32-bit store is atomic, the section keeps the min() from overwriting a concurrent re-arm).
+// On ESP32 OnRxDone, the enqueue callers and the expiry check all run in the Arduino loop task.
+static void csmaRearmOnEnqueue(uint8_t prio, uint32_t extra_ms)
+{
+#if defined(NRF52_SERIES)
+    taskENTER_CRITICAL();
+#endif
+    if(csmaShouldRearm(iReceiveTimeOutTime != 0, csma_armed_prio, prio))
+    {
+        long maxj = csmaSlotsForPrio(prio);
+        // 0xFF = idle-armed (CSMA-05): no draw behind this wait, so draw one now.
+        long jit = (csma_armed_prio == 0xFF) ? (long)random(0, maxj + 1) : csma_armed_jitter;
+        if(jit > maxj) jit = maxj;
+        unsigned long before = csma_timeout;
+        csma_timeout = csmaRearm(csma_timeout,
+                                csmaTimeoutPrio(cad_attempt, prio, jit) + extra_ms);
+        if(csma_timeout != before)
+            csma_armed_prio = prio;
+    }
+#if defined(NRF52_SERIES)
+    taskEXIT_CRITICAL();
+#endif
 }
 
 /**
@@ -854,11 +932,14 @@ static int addTxRingEntryCore(const uint8_t* frame, uint16_t len,
     uint32_t dropId = 0, newLostId = 0;
 
     // TXP W1b: classify the NEW frame up front, from the frame itself and
-    // outside the lock (CheckGroup() builds a String): a pool without a free
+    // outside the lock: a pool without a free
     // slot must know the priority before it decides to evict or drop.
     // ringBuffer[slot][2..] = frame, so frame[k] = ringBuffer[slot][k+2].
     prio = classifyFrame(frame, len, classify_status,
                          txRingSourceIsOwnBeacon(source));
+    // KISS-RATE-01 W2: a KISS-injected frame gets the KISS class, except an ACK (stays prio 1)
+    if(txRingSourceIsKiss(source) && !txRingFrameIsAck(frame, len))
+        prio = MSG_PRIO_KISS;
     msgType = frame[0];
     mid = ((uint32_t)frame[4] << 24) | ((uint32_t)frame[3] << 16) |
           ((uint32_t)frame[2] << 8)  |  (uint32_t)frame[1];
@@ -1054,6 +1135,7 @@ static int addTxRingEntryCore(const uint8_t* frame, uint16_t len,
         // neuen Eintrag stillschweigend behalten (Regression: der Mithoer-Scan
         // in lora_functions.cpp bricht dann gegen die FALSCHE Nachricht ab).
         ringKind[w]  = kind;
+        ringRxRelay[w] = txRingSourceIsRxRelay(source);   // RELAY-ORDER-01 W2
         ringNeed[w]  = need  ? *need  : nbrMaskNone();
         ringAlone[w] = alone ? *alone : nbrMaskNone();
         // Length last: the slot only counts as occupied once it is complete.
@@ -1066,6 +1148,13 @@ static int addTxRingEntryCore(const uint8_t* frame, uint16_t len,
 #endif
 
     // ---- Ab hier ausserhalb des Locks ----
+
+    if(resultSlot >= 0)
+    {
+        // RELAY-ORDER-01 W2: an RF relay keeps its noise penalty on a shortened wait
+        uint32_t extra = txRingSourceIsRxRelay(source) ? relayNoiseCurrentPenaltyMs() : 0;
+        csmaRearmOnEnqueue(prio, extra);   // CSMA-01
+    }
 
     if(supKeepNew)
     {
@@ -1197,6 +1286,11 @@ bool txRingRearmRetry(int slot, const uint8_t *frame, uint16_t len, uint8_t expe
 #if defined(NRF52_SERIES)
     taskEXIT_CRITICAL();
 #endif
+
+    // CSMA-05: the slot is READY again, like a fresh enqueue. After an idle re-anchor the wait is
+    // the ceiling (armed prio 0xFF); pull it down to this entry's class (shorten-only).
+    if(ok)
+        csmaRearmOnEnqueue(ringPriority[slot], ringRxRelay[slot] ? relayNoiseCurrentPenaltyMs() : 0);
 
     if(ok)
     {

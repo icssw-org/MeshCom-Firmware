@@ -1,3 +1,4 @@
+#if HAS_NRF_ETH   // W5100S Ethernet; not built when HAS_NRF_ETH=0
 /**
    @brief  Sets up a UDP client to transmit the buffers we receive from Lora
 **/
@@ -7,6 +8,7 @@
 #include <RAK13800_W5100S.h> // Click to install library: http://librarymanager/All#RAK13800_W5100S
 #include <Arduino.h>
 #include <nrf_eth.h>
+#include "udp_frame_platform.h"   // handleUdpFrame()
 #include <debugconf.h>
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
@@ -17,6 +19,7 @@
 #include <lora_setchip.h>
 #include <lora_functions.h>
 #include <extudp_functions.h>
+#include "applink.h"   // ETH-06: applinkChipReset()
 
 #include "ntp_async.h"
 #include "eth_dns.h"   // RAK-ETH-DNS-01: own DNS on static IP
@@ -235,12 +238,22 @@ static void ethClearLog(int site, int rc)
 // nur den UDP-Socket neu; ein zweites --ethdrop ohne UDP-RX dazwischen macht volles
 // DHCP (ein reiner Webserver-Knoten zaehlt nie UDP-RX, dort also immer). Kein
 // Kabel-Ereignis -- das kann nur der Operator ausloesen (N-20-Soak).
-void ethDrop()
+void ethDrop(bool forceHwReset)
 {
   if(!neth.hasETHHardware)
   {
     Serial.println("[ETH];drop;err;no ETH hardware");
     return;
+  }
+  if(forceHwReset)
+  {
+    // ETH-06 bench hook (--ethdrop hw, INSTRUMENT builds): the state DB0AIS was in on 2026-11-14 -- two failed
+    // DHCP attempts, no lease held, no reset in the last 5 min -- so eth_recovery::decide() takes the production
+    // HwResetThenDhcp path (initETH_HW() with the EXTUDP/AppLink socket drops, then DHCP).
+    s_leaseHeld = false;
+    s_recov.dhcp_fail_streak = eth_recovery::kHwResetAfterFails;
+    s_recov.hw_reset_done = false;
+    Serial.println("[ETH];drop;force_hw_reset");
   }
   uint32_t t0 = millis();
   Serial.printf("[ETH];drop;ms;%lu\n", (unsigned long)t0);
@@ -394,9 +407,12 @@ void NrfETH::initethDHCP()
 // never looks at Udp.write()'s result, so the only failure nRF52 can report is
 // endPacket()'s. ESP32 checks the write and can reset the socket on it. That
 // asymmetry is D1 drift-matrix material; preserved here, not fixed.
+// F1: destination port, 1990 unless the lab server (--gateway lab ip:port) says otherwise.
+static uint16_t s_gwDestPort = UDP_PORT;
+
 bool udpBeginRaw_nrf52()
 {
-  return Udp.beginPacket(neth.udp_dest_addr, UDP_PORT) != 0;
+  return Udp.beginPacket(neth.udp_dest_addr, s_gwDestPort) != 0;
 }
 
 bool udpWriteRaw_nrf52(const uint8_t *buf, uint16_t len)
@@ -405,12 +421,13 @@ bool udpWriteRaw_nrf52(const uint8_t *buf, uint16_t len)
   if (len >= 4 && memcmp(buf, "KEEP", 4) == 0)
     gwRegNoteKeep((uint32_t)neth.udp_dest_addr, millis());
 
+  size_t written = 0;
   for (int i=0; i<len; i++)
   {
-    Udp.write(buf[i]);
+    written += Udp.write(buf[i]);
   }
 
-  return true;
+  return written == len;
 }
 
 bool udpEndRaw_nrf52()
@@ -433,9 +450,9 @@ bool NrfETH::sendUDP(uint8_t buffer [UDP_TX_BUF_SIZE], uint16_t rx_buf_size)
     printBuffer(buffer, rx_buf_size);
   }
 
-  udpWriteRaw_nrf52(buffer, rx_buf_size);
+  bool wrote = udpWriteRaw_nrf52(buffer, rx_buf_size);
 
-  bool ok = udpEndRaw_nrf52();
+  bool ok = udpEndRaw_nrf52() && wrote;
   uint32_t d = (uint32_t)(millis() - t0);
   if(d > s_ethUdpTxMaxMs) s_ethUdpTxMaxMs = d;
   if(!ok) s_ethUdpTxFail++;
@@ -446,7 +463,7 @@ bool NrfETH::sendUDP(uint8_t buffer [UDP_TX_BUF_SIZE], uint16_t rx_buf_size)
   if(bUDPLOG)
     Serial.printf("[UDP];tx;ip;%d.%d.%d.%d;port;%u;len;%u;ok;%d;ms;%lu\n",
                    udp_dest_addr[0], udp_dest_addr[1], udp_dest_addr[2], udp_dest_addr[3],
-                   (unsigned)UDP_PORT, (unsigned)rx_buf_size,
+                   (unsigned)s_gwDestPort, (unsigned)rx_buf_size,
                    ok ? 1 : 0, (unsigned long)millis());
 
   return ok;
@@ -525,7 +542,7 @@ int NrfETH::getUDP()
       return 0;
     }
 
-    if(handleUdpFrame_nrf52(inc_udp_buffer, packetSize, remote_ip) == 0)
+    if(handleUdpFrame(inc_udp_buffer, packetSize, remote_ip) == 0)
     {
       // zero out the inc buffer
       memset(inc_udp_buffer, 0, UDP_TX_BUF_SIZE);
@@ -823,6 +840,7 @@ void NrfETH::initETH_HW()
   // ETH-06: the reset below wipes every socket in the chip. Drop the EXTUDP socket first, or the next datagram
   // waits forever in socketSendUDP() (DB0AIS-12, 2026-11-14). No-op at boot (no socket open yet).
   externUdpChipReset();
+  applinkChipReset();     // same for the AppLink listener/session socket (no-op without AppLink)
   pinMode(WB_IO2, OUTPUT);
   digitalWrite(WB_IO2, HIGH); // Enable power supply.
 
@@ -981,10 +999,17 @@ static const char *nrfApplyServerTarget(const uint8_t ownIp[4], uint8_t mode)
 {
   GwTarget t;
   if(!gwResolveNode(meshcom_settings.node_gwsrv, mode, ownIp,
-                    meshcom_settings.node_ownntp, false /* nRF52 has no DNS resolver */, &t))
+                    meshcom_settings.node_ownntp, false /* nRF52 has no DNS resolver */, &t,
+                    meshcom_settings.node_gwlab))
   {
     printlndeb("[UDP-DEST] gwResolveNode failed - destination unchanged");
     return "inet";
+  }
+  s_gwDestPort = t.srv_port;
+  if(t.lab_fallback)
+  {
+    printlndeb("[UDP-DEST] LB not usable, using OE:");
+    printlndeb(t.lab_fallback);
   }
 
   neth.udp_dest_addr = IPAddress(t.srv_ip[0], t.srv_ip[1], t.srv_ip[2], t.srv_ip[3]);
@@ -1142,7 +1167,7 @@ void NrfETH::startFIXUDP()
   cfgIp.fromString(meshcom_settings.node_ownip);
   const uint8_t ownIp[4] = {cfgIp[0], cfgIp[1], cfgIp[2], cfgIp[3]};
   // 0 = unset/legacy keeps the old static rule (44er -> Hamnet); 1 Hamnet, 2 auto, 3 Internet
-  // (an explicit Internet choice now works on a 44er node, D2).
+  // (an explicit Internet choice now works on a 44er node, D2). docs/gw-servers-unification.md section 4.
   const uint8_t staticMode = gwEffectiveMode((uint8_t)meshcom_settings.node_hamnet_only, ownIp, true);
   const char *srv_path = nrfApplyServerTarget(ownIp, staticMode);
 
@@ -1167,4 +1192,5 @@ void nrfEthRestartUDP()
     extern NrfETH neth;
     neth.startServerLink();
 }
+#endif
 #endif

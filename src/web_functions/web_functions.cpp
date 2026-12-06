@@ -1,8 +1,10 @@
+#if !defined(NRF52_SERIES) || HAS_NRF_ETH   // web GUI is reachable over Ethernet only on nRF52
 /**
  *  @author      Ralph Weich (DD5RW)
  *  @date        2025-12-03
  */
 #include "mc_text.h"
+#include "num_parse.h"   // FORMAL-02 7b step 6 (B5): strict slot number of mboxpurge / mboxdeliver
 #include "msg_body.h"      // CHARS-01: strip only the trailing {NNN ACK marker
 #include "posinfo_next.h"   // POSINFO-NEXT-01: clamped NEXT countdown
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
@@ -16,16 +18,24 @@
 #include "gpio_status_json.h" // GET /gpiostatus: pure JSON formatter (test/test_pin_status)
 #include "gpio_control.h"      // GPIO-01 Part B: state of the free-GPIO control (glue calls ESP32 only)
 #include "web_functions.h"
+#include "spectral_sweep.h" // B8: spectrum sweep on "Scan now", last result rendered by the page
+#include "web_io.h"      // FORMAL-02 7b step 7: webReadBody, the shared body reader
+#include "web_config.h"  // FORMAL-02 9g: sub_config_download/upload, WEB_TIMEOUT_TIME
+#include "web_request.h" // FORMAL-02 web step 3: request-head accumulator of work_webpage()
+#include "web_query.h"   // FORMAL-02 web step 5a: webQueryFirst for setparam / getparam
+#include "web_route.h"   // FORMAL-02 web step 4: route table, the router of work_webpage
+#include "web_oled_shot.h"
 #include "web_txbuf.h"     // WEB-TX-01: webTxBeginChunked in send_http_header
 #include "esp32/netif_mtu.h" // NMTU-01 (lwIP part ESP32 only)
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
+#include <applink.h>      // HAS_APPLINK, bAPPLINK: AppLink switch and info line
 #include <time.h>
 #include <vector>
+#include <ctype.h>
 #include <lora_setchip.h>
 #include <rtc_functions.h>
 #include <time_functions.h>
-#include <spectral_scan.h>
 #include <maxhop.h>         // CS-02: drop-down values for the text hop limit
 #include <config_json.h>   // CS-03: config download/upload as one JSON object
 #include <loop_breadcrumb.h> // INS-05: loopCrumbClear() before a deliberate reboot
@@ -61,27 +71,19 @@
 #include "esp32/esp32_pmu.h"    // LED-02: effective charge-LED mode (RM override)
 #endif
 #include "web_auth.h"           // WEB-AUTH-01: nonce login + cookie sessions
+#include "command_dash.h"       // B7: commandFoldDashes(), the fold commandAction() runs before its "--" splitter
 #include "web_guard.h"          // webGuardCorsAllowed, webGuardSetparamAllowed (the guard itself is off, WEB-GUARD-OFF-01)
-#include "web_rm_util.h"       // RM GUI G1: rm_wipe / rm_wipe_string / rm_form_decode / rm_json_str shared with web_rm_page.cpp
+#include "web_rm_util.h"       // RM GUI G1: rm_wipe / rm_wipe_string / rm_json_str shared with web_rm_page.cpp
 #include "web_rm_page.h"       // RM GUI W2b: sub_page_remote(), rmScaffoldJs()
 #include "web_rm_handlers.h"   // RM GUI W2a: /rmpasswd, /rmnodes, /rmheard, rmSendBySlot()
 #include "web_rm_parse.h"      // RM GUI W2a: rmParseSendBody()
 #include "web_assets.h"        // gzip blobs of the GUI's CSS/JS (tools/gen_web_assets.py); include here only
-// RM GUI W1c: set per request by the guard in work_webpage(). No CORS headers are emitted any more
-// (the GUI is same-origin and there is no documented cross-origin consumer); kept for the guard plumbing.
+// RM GUI W1c: set per request in work_webpage() (webGuardCorsAllowed). No CORS headers are emitted any more
+// (the GUI is same-origin and there is no documented cross-origin consumer); kept for the request plumbing.
 static bool web_cors_ok = true;
 #if defined(ESP32)
 #include "esp32/fw_update_net.h" // AU-09 (#1187): FwNetStatus/fwNetGetStatus for the info row and the update banner
-#include <esp_timer.h>    // AU web GUI: /austatus "up" (seconds since boot)
-#include <esp_idf_version.h>
-#if ESP_IDF_VERSION_MAJOR >= 5
-#include <esp_app_desc.h> // AU web GUI: /austatus "img" (running image ELF SHA-256)
-#define MC_RUNNING_APP_DESC() esp_app_get_description()
-#else
-#include <esp_ota_ops.h>  // AU web GUI: /austatus "img" (running image ELF SHA-256); IDF 4.4 name
-#define MC_RUNNING_APP_DESC() esp_ota_get_app_description()
-#endif
-#include "au_ui_state.h"  // AU web GUI: AuUiIn/auStatusJson for GET /austatus, auEtaS
+#include "esp32/au_web.h"  // AU web GUI: auWebStatusJson for GET /austatus
 #include "safeboot/safeboot_ver.h" // AU-12: AU_SAFEBOOT_MIN for the Firmware Update card footnote (header-only)
 #ifndef MC_ENV_NAME
 #define MC_ENV_NAME ""
@@ -134,235 +136,34 @@ static void __attribute__((noinline)) sub_pin_status();
 static void __attribute__((noinline)) sub_pin_assign();
 static void __attribute__((noinline)) sub_gpio_status();
 
-// GPIO-01 Part B: the pins the board lists as free (PIN_FREE when no function claims anything), at most `max`. A pin that an
-// enabled function or the board LED claims right now gets that owner (pinFuncName() / "led") and no switch; the others come with
-// the gpio control state. ESP32 only: nRF52 has no gpio control, the count is 0 and the code compiles away.
-static size_t gpioStatusCollect(GpioStatusPin *out, size_t max)
-{
-#if defined(ESP32)
-    PinContext base = pinBoardContext(PIN_FN_COUNT);
-    const uint64_t claimedAll = pinBoardClaimed(PIN_FN_COUNT);
-    base.claimed = 0;
-    GpioPinRow rows[GPIO_STATUS_MAX_PINS];
-    const size_t nr = out ? gpioCtlSnapshot(rows, GPIO_STATUS_MAX_PINS) : 0;
-    size_t n = 0;
-    for (int p = 0; p <= pinChipMax(base.chip) && p < 64; p++)
-    {
-        if (pinClassify(base, p) != PIN_FREE) continue;
-        if (!out) return 1; // only asked whether there is any
-        if (n >= max) break;
-        GpioStatusPin &o = out[n++];
-        o.pin = p;
-        o.own = "";
-        o.dir = 0;
-        o.level = -1;
-        if (claimedAll & pinBit(p))
-        {
-            o.own = "fn"; // two functions on one pin
-            for (int f = 0; f < (int)PIN_FN_COUNT; f++)
-                if (!(pinBoardClaimed((PinFunc)f) & pinBit(p)))
-                {
-                    o.own = pinFuncName((PinFunc)f);
-                    break;
-                }
-#if defined(BOARD_LED)
-            if (p == (int)(BOARD_LED + 0) && o.own[0] == 'f') o.own = "led";
-#endif
-            continue;
-        }
-        for (size_t i = 0; i < nr; i++)
-            if (rows[i].pin == p)
-            {
-                o.dir = (int)rows[i].dir;
-                o.level = (int)rows[i].level;
-            }
-    }
-    return n;
-#else
-    (void)out;
-    (void)max;
-    return 0;
-#endif
-}
-
-// GPIO-01 W2: may the Pins page change this assignment on this build? The same guards as the wsParams rows of
-// web_setup.cpp (writable rows only). Used by GET /pinassign and by the nav button, so the page is reachable
-// whenever it has something to offer.
-static bool pinAssignAvail(PinFunc f)
-{
-    switch (f)
-    {
-    case PIN_FN_ONEWIRE:
-#if defined(OneWire_GPIO)
-        return true;
-#else
-        return false;
-#endif
-    case PIN_FN_BUTTON:
-#if !defined(BOARD_T_DECK_PRO)
-        return true;
-#else
-        return false;
-#endif
-    case PIN_FN_ANALOG:
-#if defined(ANALOG_PIN)
-        return true;
-#else
-        return false;
-#endif
-    case PIN_FN_WIND:
-#if defined(ENABLE_WIND) && defined(ESP32)
-        return true;
-#else
-        return false;
-#endif
-    default:
-        return false;
-    }
-}
 
 
 String web_header;
+// FORMAL-02 web step 3: the head accumulator (~2.4 kB) of work_webpage(), one heap block for the life of
+// the server, never on the loop stack. Allocated by startWebserver(); web_head_acc_get() retries.
+static WebHeadAcc *web_head_acc = NULL;
 
 unsigned long web_currentTime = millis(); // Current time
 unsigned long web_previousTime = 0;       // Previous time
-#define WEB_TIMEOUT_TIME 2000             // Define timeout time in milliseconds (example: 2000ms = 2s)
 bool bweb_server_running = false;
 
+// The accumulator, allocated on first use (startWebserver() calls this once at server start); NULL when the
+// heap is exhausted, work_webpage() then answers 503 and keeps the server alive.
+WebHeadAcc *web_head_acc_get(void)
+{
+    if (web_head_acc == NULL)
+        web_head_acc = (WebHeadAcc *)malloc(sizeof(WebHeadAcc));
+    return web_head_acc;
+}
+
 #if defined(BOARD_RAK4630)
-/**
- * Issue #1183: the W5100S has no path-MTU discovery and sends full 1460-byte MSS
- * segments with DF set. Behind a tunnel with a path MTU below 1500 (HAMNET) the
- * first large web page chunk is blackholed and the socket times out. The user-set
- * Ethernet MTU therefore caps the MSS (MTU - 40) the web server advertises.
- *
- * Sn_MSSR is latched by the chip at Sock_OPEN (datasheet 3.2.9); writing it on a
- * socket that is already LISTENing changes nothing. So the target is pre-written
- * to every CLOSED socket (the register survives CLOSE, and whichever index
- * socketBegin() picks next latches it; a UDP socket inheriting it is harmless,
- * its datagrams stay far below 548 B), and a port-80 LISTEN socket that latched
- * an older value is closed and re-opened through web_server.begin().
- *
- * Called after every available() (which re-listens on a fresh socket) and once
- * after begin(). Steady state: SR (+MSSR) reads only, no writes. The clamp keeps
- * a corrupt stored value away from MSS 0 or above 1460.
- */
-static void webApplyEthMss()
-{
-    int mtu = meshcom_settings.node_ethmtu;
-
-    if (mtu < 1280) mtu = 1280;
-    if (mtu > 1500) mtu = 1500;
-
-    const uint16_t mss = (uint16_t)(mtu - 40);
-
-    // same cap as EthernetServer::available(): W5100S/W5100 have 4 sockets, and
-    // chip 0 means no Ethernet hardware (no SPI traffic then)
-    const uint8_t chip = W5100.getChip();
-    if (!chip)
-        return;
-
-    uint8_t nsock = MAX_SOCK_NUM;
-    if (nsock > 4 && (chip == 50 || chip == 51))
-        nsock = 4;
-
-    bool closedStale = false;
-
-    // pass A: pre-write CLOSED sockets, close a stale port-80 LISTEN socket
-    for (uint8_t i = 0; i < nsock; i++)
-    {
-        SPI.beginTransaction(SPI_ETHERNET_SETTINGS);
-
-        const uint8_t sr = W5100.readSnSR(i);
-
-        if (sr == SnSR::CLOSED)
-        {
-            if (W5100.readSnMSSR(i) != mss)
-                W5100.writeSnMSSR(i, mss);
-        }
-        else if (sr == SnSR::LISTEN && EthernetServer::server_port[i] == 80 && W5100.readSnMSSR(i) != mss)
-        {
-            W5100.execCmdSn(i, Sock_CLOSE);
-            EthernetServer::server_port[i] = 0;
-            closedStale = true;
-        }
-
-        SPI.endTransaction();
-    }
-
-    if (!closedStale)
-        return;
-
-    // pass B: the socket just closed must hold the target before it is re-opened
-    for (uint8_t i = 0; i < nsock; i++)
-    {
-        SPI.beginTransaction(SPI_ETHERNET_SETTINGS);
-
-        if (W5100.readSnSR(i) == SnSR::CLOSED && W5100.readSnMSSR(i) != mss)
-            W5100.writeSnMSSR(i, mss);
-
-        SPI.endTransaction();
-    }
-
-    web_server.begin();   // socketBegin() takes the first CLOSED index and latches its MSSR
-}
+#include "nrf52/eth_mss.h"   // ethApplyWebServerMss (W5100S MSS glue, #1183)
 #endif
 
-// WEB-AUTH-01: platform random source for login nonces and session tokens (web_auth.h WebAuthRng)
-#if defined(ESP32)
-#include <esp_random.h>
-static bool web_auth_rng(uint8_t *out, size_t n)
-{
-    esp_fill_random(out, n); // hardware TRNG
-    return true;
-}
-#elif defined(NRF52_SERIES)
-#include <nrf_soc.h>
-#include <nrf_sdm.h>
-static bool web_auth_rng(uint8_t *out, size_t n)
-{
-    // via the SoftDevice when it is enabled (NRF_RNG is owned by it then), else the peripheral directly
-    uint8_t sd_en = 0;
-    sd_softdevice_is_enabled(&sd_en);
-    size_t i = 0;
-    uint32_t t0 = millis();
-    if (sd_en)
-    {
-        while (i < n && (uint32_t)(millis() - t0) < 200)
-        {
-            uint8_t avail = 0;
-            sd_rand_application_bytes_available_get(&avail);
-            size_t want = n - i;
-            if (avail > 0 && want > avail)
-                want = avail;
-            if (avail > 0 && sd_rand_application_vector_get(out + i, (uint8_t)want) == NRF_SUCCESS)
-                i += want;
-            else
-                delay(1);
-        }
-    }
-    else
-    {
-        NRF_RNG->EVENTS_VALRDY = 0;
-        NRF_RNG->TASKS_START = 1;
-        while (i < n)
-        {
-            uint32_t t1 = millis();
-            while (!NRF_RNG->EVENTS_VALRDY && (uint32_t)(millis() - t1) < 50)
-                ;
-            if (!NRF_RNG->EVENTS_VALRDY)
-                break;
-            out[i++] = (uint8_t)NRF_RNG->VALUE;
-            NRF_RNG->EVENTS_VALRDY = 0;
-        }
-        NRF_RNG->TASKS_STOP = 1;
-    }
-    // the hardware RNG did not answer in time (should never happen): no nonce, no session
-    return i == n;
-}
-#else
-#error "web_auth_rng: no random source for this platform"
-#endif
+// WEB-AUTH-01: login nonces and session tokens draw from mcRandomFill (hw_random.h, WebAuthRng signature)
+#include "hw_random.h"
+#include "clock_valid.h"
+#include "tbeam1w_pa_cap.h"  // TBEAM1W-PWR-02: effective TX power text (T-Beam 1W)
 
 // WEB-AUTH-01: client address for the serial log lines (IPAddress::toString() does not exist on nRF52)
 static const char *web_remote_ip(char *buf, size_t n)
@@ -429,6 +230,13 @@ void startWebserver()
 
     s_noIpLogged = false;               // IP is set now; log again if it goes away
 
+    static bool s_noAccLogged = false; // FORMAL-02 web step 3: request-head accumulator, once per boot; log once
+    if (web_head_acc_get() == NULL && !s_noAccLogged)
+    {
+        s_noAccLogged = true;
+        Serial.println("[WEB]...no heap for the request head accumulator, requests answer 503");
+    }
+
 #ifdef ESP32
     // Check if WiFi is actually connected or AP is active before trying to start MDNS
     bool is_connected = (WiFi.status() == WL_CONNECTED);
@@ -477,6 +285,8 @@ void startWebserver()
         }
     }
 
+    applinkMdnsRefresh();   // AppLink: MDNS.end()/begin() above dropped its _meshcom._tcp service
+
     netif_mtu::applyConfiguredMtu(meshcom_settings.node_ethmtu); // NMTU-01: before the first accept
     web_server.begin();
 
@@ -487,7 +297,7 @@ void startWebserver()
         web_server.begin();
     }
     #if defined(BOARD_RAK4630)
-    webApplyEthMss();
+    ethApplyWebServerMss(web_server);
     #endif
 #endif
     bweb_server_running = true;
@@ -514,6 +324,7 @@ void stopWebserver()
     web_server.stop();
 #endif
     bweb_server_running = false;
+    applinkMdnsRefresh();   // AppLink: MDNS.end() dropped its service; it re-registers and owns mDNS now
 
     if (bDEBUG)
     {
@@ -549,7 +360,7 @@ void loopWebserver()
     web_client = web_server.available(); // Create a client connection.
 
     #if defined(BOARD_RAK4630)
-    webApplyEthMss();   // #1183: available() may just have re-listened on a fresh socket
+    ethApplyWebServerMss(web_server);   // #1183: available() may just have re-listened on a fresh socket
     #endif
 
     // HTML Page formating
@@ -577,95 +388,6 @@ void web_client_html(CommonWebClient web_client)
 
     // WEB-AUTH-01: the login state is a session cookie, checked in work_webpage()
     work_webpage();
-}
-
-/**
- * ###########################################################################################################################
- * CS-03: config download / upload
- *
- * One buffer serves both directions -- the export never runs while an upload
- * body is being read. The worst-case export (every string field filled to its
- * limit) measures about 3.1 kB, so CONFIG_JSON_MAX is roughly a factor of two
- * of headroom and at the same time the hard cap on what an upload may send.
- *
- * On the heap, NOT in BSS: 6 kB of static buffer overflows dram0_0_seg on the
- * plain ESP32 (E22-DevKitC links with ~4 kB to spare). It is allocated for the
- * duration of one /config.json or POST /config request and released again --
- * both are rare, operator-triggered requests.
- */
-static char *web_cfg_buf = NULL;
-
-static bool web_cfg_alloc(void)
-{
-    if (web_cfg_buf == NULL)
-        web_cfg_buf = (char *)malloc(CONFIG_JSON_MAX + 1);
-
-    if (web_cfg_buf != NULL)
-        web_cfg_buf[0] = '\0';
-
-    return web_cfg_buf != NULL;
-}
-
-static void web_cfg_free(void)
-{
-    if (web_cfg_buf != NULL)
-    {
-        free(web_cfg_buf);
-        web_cfg_buf = NULL;
-    }
-}
-
-/**
- * Reads the request BODY.
- *
- * work_webpage() has only ever read the request HEADER -- it stops at the
- * blank line and answers. A file upload is the first thing here that carries
- * a body, so this is the reader for it: bounded by the Content-Length the
- * caller picked out of the header, hard-capped at CONFIG_JSON_MAX, and given
- * up on after WEB_TIMEOUT_TIME without a byte so a lying Content-Length
- * cannot pin the loop.
- *
- * @return bytes read into web_cfg_buf (NUL-terminated), or negative:
- *         -1 no/!invalid Content-Length, -2 too large, -3 short read.
- */
-static int web_read_body(long content_length)
-{
-    web_cfg_buf[0] = '\0';
-
-    if (content_length <= 0)
-        return -1;
-
-    if (content_length > (long)CONFIG_JSON_MAX)
-        return -2;
-
-    long          got = 0;
-    unsigned long last = millis();
-    const unsigned long start = last;
-
-    // Total deadline as well as the idle one: a client dripping one byte per
-    // ~2 s would otherwise pin the loop task past the 5 s ESP32 task WDT.
-    while (got < content_length && (millis() - last) <= WEB_TIMEOUT_TIME && (millis() - start) <= 4000UL)
-    {
-        yield();
-
-        if (web_client.available())
-        {
-            int c = web_client.read();
-            if (c < 0)
-                break;
-
-            web_cfg_buf[got++] = (char)c;
-            last = millis();
-        }
-        else if (!web_client.connected())
-        {
-            break;
-        }
-    }
-
-    web_cfg_buf[got] = '\0';
-
-    return (got == content_length) ? (int)got : -3;
 }
 
 /**
@@ -731,7 +453,8 @@ static void sub_rm_send(long content_length)
 
     rm_wipe(body, sizeof(body)); // dst/pw/cmd/args point into it: the password is gone from here on
 
-    send_http_header(ok ? 200 : 422, RESPONSE_TYPE_JSON);
+    // B10: a body that stalled before Content-Length bytes arrived is a 408, not a 422
+    send_http_header(ok ? 200 : (strcmp(err, "short") == 0 ? 408 : 422), RESPONSE_TYPE_JSON);
     if (ok)
         web_client.printf("{\"ok\":true,\"ctr\":%lu%s}\n", (unsigned long)ctr, viaSync ? ",\"viaSync\":true" : "");
     else
@@ -831,139 +554,6 @@ static void sub_rm_status(void)
 }
 
 /**
- * GET /config.json -- the whole configuration as a downloadable file.
- *
- * Sends its own header instead of send_http_header(): only this response
- * carries a Content-Disposition, which is what turns a browser navigation
- * into a download instead of a page full of JSON.
- */
-static void sub_config_download(void)
-{
-    if (!web_cfg_alloc())
-    {
-        send_http_header(422, RESPONSE_TYPE_JSON);
-        web_client.println("{\"error\":\"out of memory\"}");
-        return;
-    }
-
-    size_t n = configExportJson(web_cfg_buf, CONFIG_JSON_MAX);
-
-    if (n == 0)
-    {
-        web_cfg_free();
-        send_http_header(422, RESPONSE_TYPE_JSON);
-        web_client.println("{\"error\":\"config export did not fit the buffer\"}");
-        return;
-    }
-
-    /* the callsign goes into a filename -- keep it to characters that cannot
-     * break out of the quoted header value or of a directory */
-    char fname[16];
-    size_t fi = 0;
-    for (const char *p = meshcom_settings.node_call; *p && fi < sizeof(fname) - 1; p++)
-    {
-        char c = *p;
-        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-')
-            fname[fi++] = c;
-    }
-    fname[fi] = '\0';
-    if (fi == 0)
-        snprintf(fname, sizeof(fname), "node");
-
-    web_client.printf("HTTP/1.1 200 OK \n");
-    web_client.println("Content-type:application/json");
-    web_client.printf("Content-Disposition: attachment; filename=\"meshcom-%s.json\"\n", fname);
-    web_client.printf("Content-Length: %u\n", (unsigned int)n);
-    web_client.println("Connection: close");
-    web_client.println("Cache-Control: no-cache, no-store, must-revalidate");
-    web_client.println("Pragma: no-cache");
-    web_client.println("Expires: 0");
-    web_client.println();
-
-    web_client.print(web_cfg_buf);
-
-    web_cfg_free();
-}
-
-/**
- * POST /config -- restore a configuration file and reboot once.
- *
- * Nothing is written unless configImportJson() accepted every value; on
- * failure the answer is a 400 with the reason and NVRAM is untouched. On
- * success the response is flushed and the connection closed BEFORE the reset,
- * otherwise the browser never sees the answer. Reboot pattern copied from
- * commandAction()'s --cleanflash/--reboot (command_functions.cpp).
- */
-static void sub_config_upload(long content_length)
-{
-    char err[160] = {0};
-
-    if (!web_cfg_alloc())
-    {
-        send_http_header(400, RESPONSE_TYPE_TEXT);
-        web_client.printf("<p>upload rejected: out of memory</p>");
-        return;
-    }
-
-    int n = web_read_body(content_length);
-
-    if (n < 0)
-    {
-        web_cfg_free();
-        send_http_header(400, RESPONSE_TYPE_TEXT);
-        web_client.printf("<p>upload rejected: %s</p>",
-                          (n == -2) ? "file too large" : (n == -1) ? "no Content-Length" : "incomplete upload");
-        /* own marker: these codes are the body reader's, not configImportJson()'s */
-        Serial.printf("[CONFIG];upload;rc;%d;len;%ld\n", n, content_length);
-        return;
-    }
-
-    int rc = configImportJson(web_cfg_buf, (size_t)n, err, sizeof(err));
-
-    web_cfg_free();
-
-    if (rc != 0)
-    {
-        send_http_header(400, RESPONSE_TYPE_TEXT);
-        web_client.printf("<p>config import failed: %s</p>", err);
-        return;
-    }
-
-    // Production lock: a file from an earlier build may hold values the setters refuse now (ptime 1800,
-    // pingmax 100, locked spectrum/NBR values). The import accepts them; repair before they are persisted.
-    {
-#if defined(NRF52_SERIES)
-        const bool hasAu = false;
-#else
-        const bool hasAu = true;
-#endif
-        const int locked = prodLockNormalise(meshcom_settings, INSTRUMENT_ENABLED != 0, hasAu);
-        if(locked > 0)
-            Serial.printf("[CONFIG];import;normalised;%d\n", locked);
-    }
-
-    save_settings();
-
-    send_http_header(200, RESPONSE_TYPE_TEXT);
-    web_client.printf("<html><body><h3>config imported</h3><p>%s</p><p>the node reboots now.</p></body></html>", err);
-    web_client.flush();
-    web_client.stop();
-
-    Serial.printf("[CONFIG];reboot;after;import\n");
-
-    delay(2000);
-
-    #ifdef ESP32
-        loopCrumbClear();   // INS-05: deliberate reboot, no LAST_LOOP_SECTION at the next boot
-        ESP.restart();
-    #endif
-
-    #if defined NRF52_SERIES
-        NVIC_SystemReset();     // resets the device
-    #endif
-}
-
-/**
  * ###########################################################################################################################
  * Serves one of the static GUI assets (web_assets.h): gzip blob, own header (send_http_header() says no-cache and
  * text/html). Needs no login: the login page is the scaffold and loads them too. The URL carries the content tag
@@ -1001,23 +591,126 @@ static bool deliver_web_asset(const String &req)
     else
         return false;
 
-    web_client.println("HTTP/1.1 200 OK");
-    web_client.print("Content-type:");
-    web_client.println(type);
-    web_client.println("Content-Encoding: gzip");
-    web_client.print("Content-Length: ");
-    web_client.println((unsigned)len);
-    web_client.println("Cache-Control: public, max-age=31536000, immutable");
-    web_client.println("Connection: close");
-    web_client.println();
+    webSendFixedHead(200, type, len, "Content-Encoding: gzip\r\n", "public, max-age=31536000, immutable");
     web_client.write(blob, len);
     return true;
 }
+
+#if INSTRUMENT_ENABLED && (defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS))
+// First request: switch the shadow on and force a redraw, 503 until the frame is there. Afterwards
+// every flush is already in the copy, so a later request is current.
+static void sub_screen_rgb565(void)
+{
+    const uint8_t *buf = tdeck_dbg_shadow_buf();
+    if (buf == NULL)
+    {
+        tdeck_dbg_shadow_on();
+        webSendFixedHead(503, NULL, 0, "Retry-After: 1\r\n", NULL);
+        return;
+    }
+    const size_t len = tdeck_dbg_shadow_bytes();
+    webSendFixedHead(200, "application/octet-stream", len, "X-Screen-Format: rgb565be\r\n", "no-store");
+    web_client.write(buf, len);
+}
+#endif
 
 /**
  * ###########################################################################################################################
  * Handle Web requests and call the matching sub function
  */
+
+/**
+ * The 404 / 405 answer of a parsed request no built table route serves (B1): a short JSON body, and for 405 an Allow
+ * header built from the method mask. Never the scaffold.
+ */
+static void web_send_refusal(uint8_t route, uint8_t allow)
+{
+    if (route == WRD_NOT_ALLOWED)
+    {
+        char allow_hdr[40]; // "Allow: GET, POST, HEAD, OPTIONS" is 31 bytes
+        webRouteFormatAllow(allow_hdr, sizeof(allow_hdr), allow);
+        send_http_header(405, RESPONSE_TYPE_JSON, allow_hdr);
+        web_client.println("{\"ok\":false,\"err\":\"method not allowed\"}");
+    }
+    else
+    {
+        send_http_header(404, RESPONSE_TYPE_JSON);
+        web_client.println("{\"ok\":false,\"err\":\"not found\"}");
+    }
+}
+
+/**
+ * Decision (c): the request head (web_header, a global String whose buffer outlives the request) and the request line
+ * (wg_path, freed unwiped when work_webpage leaves the block) are overwritten on EVERY exit after the head is complete.
+ * Covers these two Strings only. The API handlers (setparam / getparam / call_function / send_message) read the parsed
+ * request and wipe their decoded copies since step 5; the login argument and a few setter copies are still freed
+ * unwiped (BACKLOG WEB-WIPE-COPIES-01).
+ */
+static void web_wipe_request(String &head, String &line)
+{
+    rm_wipe_string(head);
+    rm_wipe_string(line);
+}
+
+/**
+ * What the router knows about the request in the window (B1, B2): parsed = webReqParse accepted the head;
+ * page_shaped = GET "/" whose first query key is "page" (decision (a)); route = webRouteDecideCore's answer (a table
+ * route, WRL_PAGE_UNKNOWN, WRD_NOT_FOUND or WRD_NOT_ALLOWED; a refused parse never routes, it is a 400); allow = the method
+ * mask of the Allow header of a WRD_NOT_ALLOWED.
+ */
+struct WebRouteVerdict
+{
+    uint8_t route;
+    uint8_t allow;
+    bool parsed;
+    bool page_shaped;
+    uint8_t wrq; // webReqParse's code (WRQ_OK when parsed); webRouteBadRequest(wrq) answers 400 right after the guard
+    WebReq req;  // the parsed request (valid when parsed); its spans point into web_acc->head, which lives to the end of the request block
+};
+
+/**
+ * The route of the request in the window (B1 + B2, exact match): a parsed request goes to the table's route when its
+ * handler is built into this board (feature mask below), to the 404 page when it is page-shaped, else to the 404 / 405
+ * refusal (never the scaffold; GET / is the table's scaffold row). A request the parser refuses (B3/B6) is a 400 since
+ * step 4 and never gets here. The rules are webRouteDecideCore / webRouteRefusal (web_route.h, unit-tested); this
+ * function only gathers the inputs and returns the route, the whole verdict is in *out.
+ */
+static uint8_t __attribute__((noinline)) webRouteDecide(const WebHeadAcc *acc, WebRouteVerdict *out)
+{
+    WebRouteVerdict &v = *out; // the parse lands in out->req: the router switch reads it, nothing is parsed twice
+    v.allow = 0;
+    v.page_shaped = false;
+    WebReq &wr = v.req;
+    uint8_t table = WR_NONE;
+    v.wrq = webReqParse(acc->head, acc->head_len, (acc->flags & WEB_HF_CUT) != 0, &wr);
+    v.parsed = v.wrq == WRQ_OK;
+    if (v.parsed)
+        table = webRouteMatch(wr.method, wr.path, wr.query);
+    // the build's features: the same conditions as the guarded cases of the router switch (and deliver_web_asset for
+    // /mcau.js), read here, after every include (OLED_SHOT_WEB comes from web_oled_shot.h)
+    static constexpr uint8_t built = 0
+#if defined(ESP32)
+                                     | WRB_ESP32
+#endif
+#if defined(ENABLE_MSGSTORE)
+                                     | WRB_MSGSTORE
+#endif
+#if OLED_SHOT_WEB
+                                     | WRB_OLED_SHOT
+#endif
+#if INSTRUMENT_ENABLED && (defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS))
+                                     | WRB_RGB565
+#endif
+        ;
+    uint8_t refusal = WRD_NOT_FOUND;
+    if (v.parsed)
+    {
+        v.page_shaped = webRouteIsPageShaped(wr.method, wr.path, wr.query);
+        refusal = webRouteRefusal(wr.path, wr.query, built, &v.allow);
+    }
+    v.route = webRouteDecideCore(v.parsed, table, v.page_shaped, refusal, built);
+    return v.route;
+}
 
 void work_webpage(void)
 {
@@ -1031,25 +724,32 @@ void work_webpage(void)
     // Byte weniger zur Laufzeit; sie entlastet die Linkregion, die auf den
     // klassischen ESP32 knapp ist.
     static const uint16_t WEB_HEADER_MAX = 1023;
+    static_assert(WEB_HEADER_MAX == WEB_HEAD_MAX, "web_header window and the head accumulator window must match");
     web_header.reserve(WEB_HEADER_MAX + 1);
     web_header = "";
 
+    // FORMAL-02 web step 3: the head loop runs on the accumulator of web_request.h. It holds the 1023-byte
+    // window, the line in progress, the Content-Length (CS-03: picked off the line as it completes, so it
+    // does not depend on the window) and the "mcs=" cookie pair (WEB-AUTH-01). web_header is built from the
+    // window once, when the blank line arrives.
+    WebHeadAcc *web_acc = web_head_acc_get();
+    if (web_acc == NULL)
+    {
+        // no heap for the accumulator: refuse cleanly, the server stays up
+        static const char kNoMem[] = "{\"ok\":false,\"err\":\"out of memory\"}";
+        web_cors_ok = false;
+        webSendFixedHead(503, NULL, sizeof(kNoMem) - 1, "Content-Type: application/json\r\n", NULL);
+        web_client.write((const uint8_t *)kNoMem, sizeof(kNoMem) - 1);
+        web_client.stop();
+        return;
+    }
+    webHeadInit(web_acc);
+
     web_currentTime = millis();
     web_previousTime = web_currentTime;
-    String web_currentLine = ""; // make a String to hold incoming data from the client
 
-    // CS-03: an upload needs its body length, and the header may well be
-    // longer than WEB_HEADER_MAX. Picked off the line as it completes,
-    // so it does not depend on that 1 kB window.
-    long web_content_length = -1;
     bool web_rm_quiet = false; // W2-1: set once the request line is /rmsend, suppresses the bDEBUG echo
                                // (WEB-AUTH-01: also /?login= and the legacy /?nodepassword=)
-    bool web_line_quiet = false; // WEB-AUTH-01: the current line is the Cookie header, not echoed
-    // WEB-AUTH-01: Cookie header value, captured as its line completes (it often arrives behind the
-    // WEB_HEADER_MAX window of web_header)
-    char web_cookie[256];
-    size_t web_cookie_len = 0;
-    web_cookie[0] = 0;
 
     if (bDEBUG)
     {
@@ -1059,44 +759,52 @@ void work_webpage(void)
         Serial.println("New Client."); // print a message out in the serial port
     }
        
+    bool web_head_bytes = false; // B10: at least one byte of the head arrived
     while (web_client.connected() && (web_currentTime - web_previousTime) <= WEB_TIMEOUT_TIME)
     { // loop while the client's connected
         yield();
+        meshcom_wdt_feed(); // B10: bounded by WEB_TIMEOUT_TIME
         web_currentTime = millis();
         if (web_client.available())
         {
             // if there's bytes to read from the client,
             char c = web_client.read(); // read a byte, then
+            web_head_bytes = true;
 
-            if (web_header.length() < WEB_HEADER_MAX)
-                web_header += c;
+            // the byte enters the window (while < WEB_HEADER_MAX), the line, and the Cookie/Content-Length logic
+            const WebHeadRes web_hres = webHeadPush(web_acc, c);
 
             // W2-1: nothing of a /rmsend request is echoed to the serial monitor (its body is never
             // read here, but a GET variant would carry the target password in the request line)
-            if (!web_rm_quiet && ((web_header.length() == 8 && web_header.startsWith("POST /rm")) ||
-                                  (web_header.length() == 7 && web_header.startsWith("GET /rm"))))
+            if (!web_rm_quiet && ((web_acc->head_len == 8 && memcmp(web_acc->head, "POST /rm", 8) == 0) ||
+                                  (web_acc->head_len == 7 && memcmp(web_acc->head, "GET /rm", 7) == 0)))
                 web_rm_quiet = true; // /rmsend, /rmpasswd, /rmnodes, ... (RM GUI W2 adds more /rm* paths)
-            if (!web_rm_quiet && ((web_header.length() == 12 && web_header.startsWith("GET /?login=")) ||
-                                  (web_header.length() == 19 && web_header.startsWith("GET /?nodepassword="))))
+            if (!web_rm_quiet && ((web_acc->head_len == 12 && memcmp(web_acc->head, "GET /?login=", 12) == 0) ||
+                                  (web_acc->head_len == 19 && memcmp(web_acc->head, "GET /?nodepassword=", 19) == 0)))
                 web_rm_quiet = true; // WEB-AUTH-01: login argument / legacy plaintext password
-            if (web_currentLine.length() == 7 && web_currentLine.equalsIgnoreCase("cookie:"))
-                web_line_quiet = true; // WEB-AUTH-01: session token
 
-            if (bDEBUG && !web_rm_quiet && (!web_line_quiet || c == '\n'))
+            // WEB-AUTH-01: the Cookie line (session token) is not echoed; the accumulator sets the flag
+            // before the byte after "cookie:" and clears it at the line end, as the old web_line_quiet did
+            if (bDEBUG && !web_rm_quiet && (!(web_acc->flags & WEB_HF_QUIET) || c == '\n'))
                 Serial.write(c); // print it out the serial monitor
 
-            if (c == '\n')
+            if (web_hres == WH_DONE)
             {
-                // if the byte is a newline character
-                // if the current line is blank, you got two newline characters in a row.
-                // that's the end of the client HTTP request, so send a response:
-                if (web_currentLine.length() == 0)
+                // the blank line: the head is complete.
                 {
+                    // the router and the guard keep reading web_header (the 1023-byte window), byte for byte
+                    // (NUL bytes included, the guard gets the length). Appended per byte on purpose: the nRF52
+                    // String::concat(const char *, unsigned) is a strcpy and would stop at a NUL.
+                    for (uint16_t wi = 0; wi < web_acc->head_len; wi++)
+                        web_header += web_acc->head[wi];
+                    const char *const web_cookie = web_acc->cookie;
+                    const size_t web_cookie_len = web_acc->cookie_len;
+                    const long web_content_length = webHeadContentLength(web_acc);
                     // Serial.println(web_header);
 
                     // WEB-GUARD-OFF-01 (2026-12-02): no request guard any more (Host allowlist, cross-site
                     // and X-MC rules refused DynDNS names, reverse proxies and scripts; web_guard.h). The
-                    // request path is still derived here for the CORS flag.
+                    // request path is still derived here for the router, the AU admission and the CORS flag.
                     String wg_path = "/";
                     {
                         int wa = web_header.indexOf(' ');
@@ -1105,6 +813,22 @@ void work_webpage(void)
                             wg_path = web_header.substring(wa + 1, wb);
                     }
                     web_cors_ok = webGuardCorsAllowed(wg_path.c_str(), web_header.startsWith("POST"));
+
+                    // B1/B3/B6: the router decides once, here (parse, table, refusal); the no-session gate below reads the
+                    // same verdict. A request the parser refuses (B3 request line, B6 Content-Length in the window) or whose
+                    // Content-Length the accumulator refused on any head line, also past the 1023-byte window (B6), is a 400
+                    // -- after the guard (its 403 stays first), before the AU-busy 503, assets, login and every route, with
+                    // or without a session.
+                    WebRouteVerdict web_verdict;
+                    webRouteDecide(web_acc, &web_verdict);
+                    if (webRouteBadRequest(web_verdict.wrq) || webHeadBadContentLength(web_acc))
+                    {
+                        web_wipe_request(web_header, wg_path);
+                        send_http_header(400, RESPONSE_TYPE_JSON);
+                        web_client.println("{\"ok\":false,\"err\":\"bad request\"}");
+                        web_client.stop();
+                        continue;
+                    }
 
 #if defined(ESP32)
                     // OTA-LOWHEAP-01 A4: while an AU session runs (gate to TLS end) only /austatus and the GUI assets
@@ -1121,25 +845,21 @@ void work_webpage(void)
                         const char *body = page ? kBusyHtml : kBusy;
                         const unsigned blen = (unsigned)(page ? sizeof(kBusyHtml) - 1 : sizeof(kBusy) - 1);
                         web_cors_ok = false;
-                        web_client.println("HTTP/1.1 503 Service Unavailable");
-                        web_client.println("Retry-After: 10");
-                        web_client.println(page ? "Content-Type: text/html; charset=utf-8" : "Content-Type: application/json");
-                        web_client.print("Content-Length: ");
-                        web_client.println(blen);
-                        web_client.println("Connection: close");
-                        web_client.println();
+                        webSendFixedHead(503, NULL, blen,
+                                         page ? "Retry-After: 10\r\nContent-Type: text/html; charset=utf-8\r\n"
+                                              : "Retry-After: 10\r\nContent-Type: application/json\r\n",
+                                         NULL);
                         web_client.write((const uint8_t *)body, blen);
-                        rm_wipe_string(web_header);
-                        rm_wipe_string(web_currentLine);
+                        web_wipe_request(web_header, wg_path);
                         web_client.stop();
                         continue;
                     }
 #endif
 
-
                     // static CSS/JS of the GUI: before the login gate (the login page needs them), after the guard
                     if (deliver_web_asset(web_header))
                     {
+                        web_wipe_request(web_header, wg_path);
                         web_client.stop();
                         continue;
                     }
@@ -1148,7 +868,7 @@ void work_webpage(void)
                     if (wg_path.startsWith("/?loginnonce"))
                     {
                         char nonce[33];
-                        if (webAuthIssueNonce(millis(), web_auth_rng, nonce))
+                        if (webAuthIssueNonce(millis(), mcRandomFill, nonce))
                         {
                             send_http_header(200, RESPONSE_TYPE_TEXT);
                             web_client.print(nonce);
@@ -1158,6 +878,7 @@ void work_webpage(void)
                             send_http_header(403, RESPONSE_TYPE_JSON);
                             web_client.println("{\"ok\":false,\"err\":\"throttled\"}");
                         }
+                        web_wipe_request(web_header, wg_path);
                         web_client.stop();
                         continue;
                     }
@@ -1170,7 +891,7 @@ void work_webpage(void)
                         char token[33];
                         char wa_ip[20];
                         WebAuthResult war = webAuthLogin(wa_arg.c_str(), wa_arg.length(), meshcom_settings.node_webpwd, millis(),
-                                                         web_auth_rng, token);
+                                                         mcRandomFill, token);
                         if (war == WA_OK)
                         {
                             char hdr[96];
@@ -1191,9 +912,7 @@ void work_webpage(void)
                                           web_remote_ip(wa_ip, sizeof(wa_ip)));
                         }
                         rm_wipe_string(wa_arg);
-                        rm_wipe_string(wg_path);
-                        rm_wipe_string(web_header);
-                        rm_wipe_string(web_currentLine);
+                        web_wipe_request(web_header, wg_path);
                         web_client.stop();
                         continue;
                     }
@@ -1203,15 +922,14 @@ void work_webpage(void)
                         send_http_header(200, RESPONSE_TYPE_TEXT, "Set-Cookie: mcs=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict");
                         if (bDEBUG)
                             Serial.println("WebUI requested logout");
+                        web_wipe_request(web_header, wg_path);
                         web_client.stop();
                         continue;
                     }
                     if (wg_path.startsWith("/?nodepassword="))
                     {
                         // legacy plaintext login: refused, the value is neither used nor logged
-                        rm_wipe_string(wg_path);
-                        rm_wipe_string(web_header);
-                        rm_wipe_string(web_currentLine);
+                        web_wipe_request(web_header, wg_path);
                         send_http_header(403, RESPONSE_TYPE_JSON);
                         web_client.println("{\"ok\":false,\"err\":\"plaintext\"}");
                         web_client.stop();
@@ -1225,264 +943,210 @@ void work_webpage(void)
                     // in every other case, we check if authentication is required but not yet provided
                     if (bget_password)
                     {
-                        // user requested a page ? Send a login page instead.
-                        if (web_header.indexOf("/?page=") >= 0)
+                        // only a parsed request gets here (a refused parse is a 400 right after the guard)
+                        const uint8_t gate = webRouteNoSession(web_verdict.page_shaped, web_verdict.route);
+                        switch (gate)
                         {
+                        case WRD_LOGIN_PAGE: // user requested a page ? Send a login page instead.
                             send_http_header(200, RESPONSE_TYPE_TEXT);
                             sub_page_login();
-                        }
-                        // user requested anything else (but not just "/")? Send a 401 - Unauthorized as answear
-                        else if (web_header.indexOf("/") >= 0 && web_header.indexOf("HTTP/1.1") > web_header.indexOf("/") + 2)
-                        {
+                            break;
+                        case WRD_UNAUTH: // user requested anything else (but not just "/")? Send a 401 - Unauthorized as answear
                             send_http_header(401, RESPONSE_TYPE_TEXT);
-                        }
-                        else
-                        {
+                            break;
+                        case WRD_NOT_FOUND: // B1: no route there, no session: the same 404 / 405 as with a session
+                        case WRD_NOT_ALLOWED:
+                            web_send_refusal(gate, web_verdict.allow);
+                            break;
+                        default: // WR_SCAFFOLD: just "/", the login scaffold
                             Serial.print(getTimeString());
                             {
                                 char wa_ip[20];
                                 Serial.printf(" WEBServer no session IP:<%s> show LOGIN\n", web_remote_ip(wa_ip, sizeof(wa_ip)));
                             }
                             deliver_scaffold(true);
+                            break;
                         }
                     }
                     else
                     {
 
-                        if (web_header.startsWith("POST /rmsend"))
-                        { // W2-1: remote management send, the password is in the BODY, read by the handler
-                            sub_rm_send(web_content_length);
-                        }
-                        else if (web_header.startsWith("GET /rmsend"))
-                        { // W2-1: refused, and the request line is wiped in case it carried a password
-                            rm_wipe_string(web_header);
-                            send_http_header(405, RESPONSE_TYPE_JSON);
-                            web_client.println("{\"ok\":false,\"err\":\"use POST\"}");
-                        }
-                        else if (web_header.startsWith("GET /rmstatus"))
-                        { // W2: status + sent list for the remote management card
-                            sub_rm_status();
-                        }
-                        else if (web_header.startsWith("POST /rmpasswd"))
-                        { // RM GUI: set / clear node_passwd, the password is in the BODY
-                            sub_rm_passwd(web_content_length);
-                        }
-                        else if (web_header.startsWith("POST /rmwebpwd"))
-                        { // WEB-PWD-01: set / clear the web login password, the password is in the BODY
-                            sub_web_passwd(web_content_length);
-                        }
-                        else if (web_header.startsWith("GET /pinstatus"))
-                        { // Pins page: cached state of the board LED, charge LED and MCP23017 pins, read-only, GET only
-                            sub_pin_status();
-                        }
-                        else if (web_header.startsWith("GET /pinassign"))
-                        { // Pins page: the four pin assignments (1-Wire, button, analog, anemometer), read-only, GET only
-                            sub_pin_assign();
-                        }
-                        else if (web_header.startsWith("GET /gpiostatus"))
-                        { // Pins page: the free GPIOs and the gpio control state, read-only, GET only
-                            sub_gpio_status();
-                        }
-                        else if (web_header.startsWith("GET /rmnodes"))
-                        { // RM GUI: the three saved nodes (slot, used, call), never a key
-                            sub_rm_nodes_get();
-                        }
-                        else if (web_header.startsWith("POST /rmnodes"))
-                        { // RM GUI: save / delete / forget saved nodes, the password is in the BODY
-                            sub_rm_nodes_post(web_content_length);
-                        }
-                        else if (web_header.startsWith("GET /rmheard"))
-                        { // RM GUI: up to 12 heard nodes for the Remote page chips
-                            sub_rm_heard();
-                        }
-                        else if (web_header.indexOf("/?page=remote") >= 0)
-                        { // RM GUI: the Remote page
-                            send_http_header(200, RESPONSE_TYPE_TEXT);
-                            sub_page_remote();
-                        }
-#if defined(ESP32)
-                        else if (web_header.startsWith("GET /austatus"))
-                        { // AU web GUI: read-only update state for the Info page row, no CORS (node-local)
-                            web_cors_ok = false;
-                            sub_au_status();
-                        }
-#endif
-                        else if (web_header.indexOf("/callfunction/") >= 0)
-                        { // user requested to invoke a function
-                            // ### !!function will generate a HTML header itself
-                            call_function(web_header);
-                        }
-                        else if (web_header.indexOf("/?sendmessage") >= 0)
-                        { // user requested to send a message to the mesh
-                            send_http_header(200, RESPONSE_TYPE_TEXT);
-                            send_message(web_header);
-                        }
-                        else if (web_header.indexOf("/?getmessages") >= 0)
-                        { // user requested to retrieve the stored messages
-                            send_http_header(200, RESPONSE_TYPE_TEXT);
-                            sub_content_messages();
-                        }
-                        else if (web_header.indexOf("/setparam/") >= 0)
-                        { // user requested to set a parameter
-                            // ### !!function will generate a HTML header itself
-                            setparam(web_header);
-                        }
-                        else if (web_header.indexOf("/getparam/") >= 0)
-                        { // user requested to get a parameter
-                            // ### !!function will generate a HTML header itself
-                            getparam(web_header);
-                        }
-                        else if (web_header.indexOf("/config.json") >= 0)
-                        { // CS-03: download the configuration as a file
-                            // ### !!function will generate a HTML header itself
-                            sub_config_download();
-                        }
-                        else if (web_header.indexOf("POST /config") >= 0)
-                        { // CS-03: restore a configuration file, then reboot
-                            // ### !!function will generate a HTML header itself
-                            sub_config_upload(web_content_length);
-                        }
-                        else if (web_header.indexOf("/?page=setup") >= 0)
-                        { // user requested the position page
-                            send_http_header(200, RESPONSE_TYPE_TEXT);
-                            sub_page_setup();
-                        }
-                        else if (web_header.indexOf("/?page=position") >= 0)
-                        { // user requested the position page
-                            send_http_header(200, RESPONSE_TYPE_TEXT);
-                            sub_page_position();
-                        }
-                        else if (web_header.indexOf("/?page=wx") >= 0)
-                        { // user requested the weather page
-                            send_http_header(200, RESPONSE_TYPE_TEXT);
-                            sub_page_wx();
-                        }
-                        else if (web_header.indexOf("/?page=mheard") >= 0)
-                        { // user requested the mheard page
-                            send_http_header(200, RESPONSE_TYPE_TEXT);
-                            sub_page_mheard();
-                        }
-                        else if (web_header.indexOf("/?page=neighbours") >= 0)
-                        { // NBR-W2: user requested the neighbour-matrix page
-                            send_http_header(200, RESPONSE_TYPE_TEXT);
-                            sub_page_neighbours();
-                        }
-                        else if (web_header.indexOf("/?page=messages") >= 0)
-                        { // user requested the messages page
-                            send_http_header(200, RESPONSE_TYPE_TEXT);
-                            sub_page_messages();
-                        }
-#if defined(ENABLE_MSGSTORE)
-                        else if (web_header.indexOf("/?page=mailbox") >= 0)
-                        { // user requested the mailbox (store node) page, stage 3
-                            send_http_header(200, RESPONSE_TYPE_TEXT);
-                            sub_page_mailbox();
-                        }
-#endif
-                        else if (web_header.indexOf("/?page=rxlog") >= 0)
-                        { // user requested the rx log page
-                            send_http_header(200, RESPONSE_TYPE_TEXT);
-                            sub_page_rxlog();
-                        }
-                        else if (web_header.indexOf("/?page=path") >= 0)
-                        { // user requested the path page
-                            send_http_header(200, RESPONSE_TYPE_TEXT);
-                            sub_page_path();
-                        }
-                        else if (web_header.indexOf("/?page=spectrum") >= 0)
-                        { // user requested the path page
-                            send_http_header(200, RESPONSE_TYPE_TEXT);
-                            sub_page_spectrum();
-                        }
-                        else if (web_header.indexOf("/?page=mcp23017") >= 0)
-                        { // user requested the path page
-                            send_http_header(200, RESPONSE_TYPE_TEXT);
-                            sub_page_mcp23017();
-                        }
-                        else if (web_header.indexOf("/?page=mcp23017") >= 0)
-                        { // user requested the path page
-                            send_http_header(200, RESPONSE_TYPE_TEXT);
-                            sub_page_mcp23017();
-                        }
-                        else if (web_header.indexOf("/?page=pins") >= 0)
-                        { // user requested the pins page
-                            send_http_header(200, RESPONSE_TYPE_TEXT);
-                            sub_page_pins();
-                        }
-                        else if (web_header.indexOf("/?page=info") >= 0)
-                        { // user requested the info page
-                            send_http_header(200, RESPONSE_TYPE_TEXT);
-                            sub_page_info();
-                        }
-                        else if (web_header.indexOf("/?page=") >= 0)
-                        { // user requested a page we do not know
-                            send_http_header(404, RESPONSE_TYPE_TEXT);
-                            sub_page_unknown();
-                        }
-                        else
+                        switch (web_verdict.route)
                         {
-                            deliver_scaffold(bget_password);
+                        case WR_RM_SEND: // W2-1: remote management send, the password is in the BODY, read by the handler
+                                sub_rm_send(web_content_length);
+                                break;
+                        case WR_RM_STATUS: // W2: status + sent list for the remote management card
+                                sub_rm_status();
+                                break;
+                        case WR_RM_PASSWD: // RM GUI: set / clear node_passwd, the password is in the BODY
+                                sub_rm_passwd(web_content_length);
+                                break;
+                        case WR_WEB_PASSWD: // WEB-PWD-01: set / clear the web login password, the password is in the BODY
+                                sub_web_passwd(web_content_length);
+                                break;
+                        case WR_PIN_STATUS: // Pins page: cached state of the board LED, charge LED and MCP23017 pins, read-only, GET only
+                                sub_pin_status();
+                                break;
+                        case WR_PIN_ASSIGN: // Pins page: the four pin assignments (1-Wire, button, analog, anemometer), read-only, GET only
+                                sub_pin_assign();
+                                break;
+                        case WR_GPIO_STATUS: // Pins page: the free GPIOs and the gpio control state, read-only, GET only
+                                sub_gpio_status();
+                                break;
+                        case WR_RM_NODES_GET: // RM GUI: the three saved nodes (slot, used, call), never a key
+                                sub_rm_nodes_get();
+                                break;
+                        case WR_RM_NODES_POST: // RM GUI: save / delete / forget saved nodes, the password is in the BODY
+                                sub_rm_nodes_post(web_content_length);
+                                break;
+                        case WR_RM_HEARD: // RM GUI: up to 12 heard nodes for the Remote page chips
+                                sub_rm_heard();
+                                break;
+                        case WR_PAGE_REMOTE: // RM GUI: the Remote page
+                                send_http_header(200, RESPONSE_TYPE_TEXT);
+                                sub_page_remote();
+                                break;
+#if defined(ESP32)
+                        case WR_AU_STATUS: // AU web GUI: read-only update state for the Info page row, no CORS (node-local)
+                                web_cors_ok = false;
+                                sub_au_status();
+                                break;
+#endif
+                        case WR_CALLFUNCTION: // user requested to invoke a function
+                                // ### !!function will generate a HTML header itself
+                                call_function(web_verdict.req, web_header);
+                                break;
+                        case WR_SENDMESSAGE: // user requested to send a message to the mesh
+                                send_http_header(200, RESPONSE_TYPE_TEXT);
+                                send_message(web_verdict.req);
+                                break;
+                        case WR_GETMESSAGES: // user requested to retrieve the stored messages
+                                send_http_header(200, RESPONSE_TYPE_TEXT);
+                                sub_content_messages();
+                                break;
+                        case WR_SETPARAM: // user requested to set a parameter
+                                // ### !!function will generate a HTML header itself
+                                setparam(web_verdict.req, web_header);
+                                break;
+                        case WR_GETPARAM: // user requested to get a parameter
+                                // ### !!function will generate a HTML header itself
+                                getparam(web_verdict.req);
+                                break;
+#if INSTRUMENT_ENABLED && (defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS))
+                        case WR_SCREEN_RGB565: // bench screenshot, tools/bench/tdeck_screenshot.py
+                                sub_screen_rgb565();
+                                break;
+#endif
+#if OLED_SHOT_WEB
+                        case WR_SCREEN_OLED: // bench screenshot, tools/bench/oled_screenshot.py
+                                sub_screen_oled();
+                                break;
+#endif
+                        case WR_CONFIG_GET: // CS-03: download the configuration as a file
+                                // ### !!function will generate a HTML header itself
+                                sub_config_download();
+                                break;
+                        case WR_CONFIG_POST: // CS-03: restore a configuration file, then reboot
+                                // ### !!function will generate a HTML header itself
+                                sub_config_upload(web_content_length);
+                                break;
+                        case WR_PAGE_SETUP:
+                                send_http_header(200, RESPONSE_TYPE_TEXT);
+                                sub_page_setup();
+                                break;
+                        case WR_PAGE_POSITION:
+                                send_http_header(200, RESPONSE_TYPE_TEXT);
+                                sub_page_position();
+                                break;
+                        case WR_PAGE_WX:
+                                send_http_header(200, RESPONSE_TYPE_TEXT);
+                                sub_page_wx();
+                                break;
+                        case WR_PAGE_MHEARD:
+                                send_http_header(200, RESPONSE_TYPE_TEXT);
+                                sub_page_mheard();
+                                break;
+                        case WR_PAGE_NEIGHBOURS: // NBR-W2: the neighbour-matrix page
+                                send_http_header(200, RESPONSE_TYPE_TEXT);
+                                sub_page_neighbours();
+                                break;
+                        case WR_PAGE_MESSAGES:
+                                send_http_header(200, RESPONSE_TYPE_TEXT);
+                                sub_page_messages();
+                                break;
+#if defined(ENABLE_MSGSTORE)
+                        case WR_PAGE_MAILBOX: // the mailbox (store node) page, stage 3
+                                send_http_header(200, RESPONSE_TYPE_TEXT);
+                                sub_page_mailbox();
+                                break;
+#endif
+                        case WR_PAGE_RXLOG:
+                                send_http_header(200, RESPONSE_TYPE_TEXT);
+                                sub_page_rxlog();
+                                break;
+                        case WR_PAGE_PATH:
+                                send_http_header(200, RESPONSE_TYPE_TEXT);
+                                sub_page_path();
+                                break;
+                        case WR_PAGE_SPECTRUM:
+                                send_http_header(200, RESPONSE_TYPE_TEXT);
+                                sub_page_spectrum();
+                                break;
+                        case WR_PAGE_MCP23017:
+                                send_http_header(200, RESPONSE_TYPE_TEXT);
+                                sub_page_mcp23017();
+                                break;
+                        case WR_PAGE_PINS:
+                                send_http_header(200, RESPONSE_TYPE_TEXT);
+                                sub_page_pins();
+                                break;
+                        case WR_PAGE_INFO:
+                                send_http_header(200, RESPONSE_TYPE_TEXT);
+                                sub_page_info();
+                                break;
+                        case WRL_PAGE_UNKNOWN: // user requested a page we do not know
+                                send_http_header(404, RESPONSE_TYPE_TEXT);
+                                sub_page_unknown();
+                                break;
+                        case WRD_NOT_FOUND: // B1: no route, never the scaffold
+                        case WRD_NOT_ALLOWED: // B1: the path has a route for another method, 405 + Allow
+                                web_send_refusal(web_verdict.route, web_verdict.allow);
+                                break;
+                        default: // WR_SCAFFOLD: GET /
+                                deliver_scaffold(bget_password);
+                                break;
                         }
                     } // if (bget_password)
 
+                    // decision (c): the request head and the request line leave no trace, on every exit
+                    web_wipe_request(web_header, wg_path);
                     web_client.stop();
-                }
-                else
-                { // if you got a newline, then clear currentLine
-                    if (web_content_length < 0)
-                    {
-                        String hdr_name = web_currentLine;
-                        hdr_name.toLowerCase();
-                        if (hdr_name.startsWith("content-length:"))
-                            web_content_length = web_currentLine.substring(15).toInt();
-                    }
-
-                    if (web_line_quiet)
-                    {
-                        // WEB-AUTH-01: keep our "mcs=" pair of the Cookie header in its own bounded buffer
-                        // (found anywhere in the line, so foreign cookies of the same host cannot push it
-                        // out; a second Cookie header without "mcs=" keeps the first one's value)
-                        web_line_quiet = false;
-                        int k = 6;
-                        while ((k = web_currentLine.indexOf("mcs=", k + 1)) >= 0 &&
-                               !(web_currentLine[k - 1] == ':' || web_currentLine[k - 1] == ' ' || web_currentLine[k - 1] == ';'))
-                            ;
-                        if (k >= 0)
-                        {
-                            web_cookie_len = 0;
-                            for (; k < (int)web_currentLine.length() && web_currentLine[k] != ';' &&
-                                   web_cookie_len < sizeof(web_cookie) - 1; k++)
-                                web_cookie[web_cookie_len++] = web_currentLine[k];
-                            web_cookie[web_cookie_len] = 0;
-                        }
-                        rm_wipe_string(web_currentLine);
-                    }
-
-                    if (web_currentLine.startsWith("GET /rmsend") || web_currentLine.startsWith("GET /?nodepassword=") ||
-                        web_currentLine.startsWith("GET /?login="))
-                        rm_wipe_string(web_currentLine); // W2-1: never leave a password in a freed String
-
-                    web_currentLine = "";
                 }
             }
-            else if (c != '\r')
+            else if (web_hres == WH_LINE_TOO_BIG)
             {
-                if (web_currentLine.length() >= WEB_HEADER_MAX)
-                {
-                    rm_wipe_string(web_currentLine); // a GET /rmsend line may carry the password
-                    rm_wipe_string(web_header);
-                    web_cors_ok = false;
-                    send_http_header(431, RESPONSE_TYPE_JSON);
-                    web_client.println("{\"ok\":false,\"err\":\"header line too large\"}");
-                    web_client.stop();
-                    break;
-                }
-                // if you got anything else but a carriage return character,
-                web_currentLine += c; // add it to the end of the currentLine
+                // a line longer than WEB_HEADER_MAX: the accumulator has wiped its line and window (a GET
+                // /rmsend line may carry the password)
+                rm_wipe_string(web_header);
+                web_cors_ok = false;
+                send_http_header(431, RESPONSE_TYPE_JSON);
+                web_client.println("{\"ok\":false,\"err\":\"header line too large\"}");
+                web_client.stop();
+                break;
             }
         }
     }
-
+    // B10: the loop ran into the deadline with the peer still connected (a completed head and a 431 both stop the
+    // client): the head never ended. Answer 408 when something arrived; a connection that sent nothing at all
+    // (browser preconnect) is closed silently.
+    if (web_head_bytes && web_client.connected() && (web_currentTime - web_previousTime) > WEB_TIMEOUT_TIME)
+    {
+        web_cors_ok = false;
+        send_http_header(408, RESPONSE_TYPE_JSON);
+        web_client.println("{\"ok\":false,\"err\":\"timeout\"}");
+        web_client.stop();
+    }
     if (bDEBUG)
     {
         Serial.println("Client disconnected.");
@@ -1492,19 +1156,87 @@ void work_webpage(void)
         #endif
     }
 
-    memset(web_cookie, 0, sizeof(web_cookie));
+    // the session cookie, and any request line still in the accumulator (a /rmsend or login line)
+    memset(web_acc->cookie, 0, sizeof(web_acc->cookie));
+    memset(web_acc->head, 0, sizeof(web_acc->head));
+    memset(web_acc->line, 0, sizeof(web_acc->line));
 }
 
 /**
  * ###########################################################################################################################
  * decodes Percent-Coded Strings (e.g. URLs and its parameters)
  */
-String decodeURLPercentCoding(String input)
+String decodeURLPercentCoding(const String &input)
 {
     // #1173: full UTF-8 decode instead of a fixed list of escapes -- see url_decode.h
     std::vector<char> buf(input.c_str(), input.c_str() + input.length() + 1);
-    url_percent_decode(buf.data(), input.length()); // NUL-terminates, drops %00
+    urlDecode(buf.data(), input.length(), URLD_LEGACY); // NUL-terminates, drops %00
     return String(buf.data());
+}
+
+/**
+ * The same decode as decodeURLPercentCoding() for a span of the parsed request (FORMAL-02 web step 5a): URLD_LEGACY, the
+ * result is a String (the handlers keep their setupStruct Strings until B7). The temporary decode buffer is wiped before it
+ * is freed: a value can be a password (setpwd).
+ */
+static String webDecodeSpan(WebSpan s)
+{
+    std::vector<char> buf(s.n + 1, 0);
+    if (s.n != 0)
+        memcpy(buf.data(), s.p, s.n);
+    urlDecode(buf.data(), s.n, URLD_LEGACY); // NUL-terminates, drops %00
+    String out(buf.data());
+    rm_wipe(buf.data(), buf.size());
+    return out;
+}
+
+/**
+ * The span ends at the first raw NUL: today's String searches (indexOf = strstr) and c_str() decodes stop there, so the
+ * text of a handler does too.
+ */
+static WebSpan webCutAtNul(WebSpan w)
+{
+    for (size_t i = 0; i < w.n; i++)
+        if (w.p[i] == 0)
+        {
+            w.n = i;
+            break;
+        }
+    return w;
+}
+
+/**
+ * Offset of the first occurrence of the literal `lit` in the span, or -1 (indexOf on the cut text).
+ */
+static int webFindLit(WebSpan w, const char *lit)
+{
+    const size_t ll = strlen(lit);
+    for (size_t i = 0; ll > 0 && i + ll <= w.n; i++)
+        if (memcmp(w.p + i, lit, ll) == 0)
+            return (int)i;
+    return -1;
+}
+
+/**
+ * The text setparam / getparam / call_function take their name and value from: the query. A request without '?'
+ * ("GET /setparam/") has no query; today's header scan then cuts the header from byte 10 ("GET /setparam/" minus 10 =
+ * "ram/") up to the HTTP version, and the name becomes "ram/" (a 422 answer). That window is kept in step 5a so no answer
+ * changes; the target of such a request is exactly "/setparam/", "/getparam/" or "/callfunction/" (the route table
+ * matches nothing else); `skip` is where the text starts inside the target: 6 for the param routes, 10 for
+ * "/callfunction/" (the scan starts at indexOf("/callfunction/?") + 15 = 14 of "GET /callfunction/", "GET " is 4 bytes).
+ * getparam keeps that window; setparam (B4, step 5b) takes an absent query as empty (legacyWindow = false) and refuses it,
+ * like any query without '='.
+ */
+static WebSpan webParamText(const WebReq &wr, bool legacyWindow, uint16_t skip = 6)
+{
+    WebSpan w = wr.query;
+    if (legacyWindow && wr.path.n == wr.target.n && wr.target.n > skip)
+    {
+        w = wr.target;
+        w.p += skip;
+        w.n -= skip;
+    }
+    return webCutAtNul(w);
 }
 
 #if defined(ESP32)
@@ -1563,7 +1295,7 @@ void deliver_scaffold(bool bget_password)
     // WEB-AUTH-01: login(), logout(), mcLoginFocus() -- challenge-response, must stay after the X-MC wrapper (mc.js above)
     webLoginScaffoldJs();
     // this function is used to load content depending on the navigation button pressed
-    web_client.println("function loadPage(page,sender,useSpinner) {" AU_LP_LEAVE "if(typeof rmPageLeave=='function')rmPageLeave();if(typeof pinsLeave=='function')pinsLeave();cpage=page;csender=sender;if(useSpinner){document.getElementById(\"content_layer\").innerHTML=\"<span class=\\\"loader\\\"></span>\"};var xhttp = new XMLHttpRequest(); xhttp.onreadystatechange=function(){if(this.readyState==4 && this.status==200){document.getElementById(\"content_layer\").innerHTML=this.responseText;if(typeof mcLoginFocus=='function')mcLoginFocus();if(typeof mcClockTick=='function')mcClockTick();if(typeof mcCardsApply=='function')mcCardsApply();mcRenderQueue();if(page=='messages' && document.getElementById('messages_panel'))mcRenderHistory();if(page=='remote'&&cpage=='remote')rmPageInit();if(page=='pins'&&cpage=='pins'&&typeof pinsInit=='function')pinsInit();" AU_LP_INIT "if(page=='setup'&&typeof raSt=='function')raSt();if(page=='setup'&&typeof mcLookMark=='function')mcLookMark();}else if(this.readyState==4&&useSpinner)document.getElementById('content_layer').innerHTML='Node did not answer completely. Please reload.';};xhttp.open(\"GET\",\"?page=\"+page,true);xhttp.send();Array.from(document.querySelectorAll('.nav_button.nbactive ')).forEach((el) => el.classList.remove('nbactive')); sender.classList.add('nbactive');}\n");
+    web_client.println("function loadPage(page,sender,useSpinner) {" AU_LP_LEAVE "if(typeof rmPageLeave=='function')rmPageLeave();if(typeof pinsLeave=='function')pinsLeave();if(cpage=='spectrum'&&page!='spectrum'&&typeof specLeave=='function')specLeave();cpage=page;csender=sender;if(useSpinner){document.getElementById(\"content_layer\").innerHTML=\"<span class=\\\"loader\\\"></span>\"};var xhttp = new XMLHttpRequest(); xhttp.onreadystatechange=function(){if(this.readyState==4 && this.status==200){document.getElementById(\"content_layer\").innerHTML=this.responseText;if(typeof mcLoginFocus=='function')mcLoginFocus();if(typeof mcClockTick=='function')mcClockTick();if(typeof mcCardsApply=='function')mcCardsApply();mcRenderQueue();if(page=='messages' && document.getElementById('messages_panel'))mcRenderHistory();if(page=='remote'&&cpage=='remote')rmPageInit();if(page=='pins'&&cpage=='pins'&&typeof pinsInit=='function')pinsInit();if(page=='neighbours'&&cpage=='neighbours'&&typeof nbrFit=='function')nbrFit();if(page=='spectrum'&&cpage=='spectrum'&&typeof specAfterLoad=='function')specAfterLoad();" AU_LP_INIT "if(page=='setup'&&typeof raSt=='function')raSt();if(page=='setup'&&typeof mcLookMark=='function')mcLookMark();}else if(this.readyState==4&&useSpinner)document.getElementById('content_layer').innerHTML='Node did not answer completely. Please reload.';};xhttp.open(\"GET\",\"?page=\"+page,true);xhttp.send();Array.from(document.querySelectorAll('.nav_button.nbactive ')).forEach((el) => el.classList.remove('nbactive')); sender.classList.add('nbactive');}\n");
     web_client.println("</script>\n");
 #if defined(ESP32)
     web_client.println("<script src=\"/mcau.js?v=" WEB_MC_AU_JS_TAG "\" onerror=\"mcRe(this)\"></script>"); // AU web GUI: Info page Auto update row
@@ -1603,7 +1335,7 @@ void deliver_scaffold(bool bget_password)
         bool pinAsg = false;
         for (int i = 0; i < (int)PIN_FN_COUNT; i++)
             pinAsg = pinAsg || pinAssignAvail((PinFunc)i);
-        if (pinHw.board || pinHw.charge || bMCP23017 || pinAsg || gpioStatusCollect(NULL, 0))
+        if (pinHw.board || pinHw.charge || bMCP23017 || pinAsg || pinFreeRows(NULL, 0))
             web_client.println("<Button class=\"nav_button\" title=\"Pins\" aria-label=\"Pins\" onclick=\"loadPage('pins',this,true)\"><svg viewBox=\"0 0 24 24\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><g stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\"><circle cx=\"7\" cy=\"7\" r=\"2.5\"></circle><circle cx=\"17\" cy=\"7\" r=\"2.5\" fill=\"currentColor\"></circle><circle cx=\"7\" cy=\"17\" r=\"2.5\" fill=\"currentColor\"></circle><circle cx=\"17\" cy=\"17\" r=\"2.5\"></circle></g></svg></Button>\n");
     }
     web_client.println("<Button class=\"nav_button\" onclick=\"loadPage('position',this,true)\"><svg viewBox=\"0 0 512 512\" xmlns=\"http://www.w3.org/2000/svg\" fill=\"currentColor\" stroke=\"currentColor\"><g stroke-width=\"0\"></g><g istroke-linecap=\"round\" stroke-linejoin=\"round\"></g><g><path fill=\"currentColor\" d=\"M256 17.108c-75.73 0-137.122 61.392-137.122 137.122.055 23.25 6.022 46.107 11.58 56.262L256 494.892l119.982-274.244h-.063c11.27-20.324 17.188-43.18 17.202-66.418C393.122 78.5 331.73 17.108 256 17.108zm0 68.56a68.56 68.56 0 0 1 68.56 68.562A68.56 68.56 0 0 1 256 222.79a68.56 68.56 0 0 1-68.56-68.56A68.56 68.56 0 0 1 256 85.67z\"></path></g></svg></Button>\n");
@@ -1865,6 +1597,17 @@ void sub_page_rxlog()
 }
 
 /**
+ * one sensor row of the WX table: "off", or "on (found)" / "on (error)" as in --info
+ */
+static void _wx_sensor_row(const char *label, bool on, bool found)
+{
+    if (on)
+        web_client.printf("<tr><td>%s</td><td>on (%s)</td></tr>\n", label, (found ? "found" : "error"));
+    else
+        web_client.printf("<tr><td>%s</td><td>off</td></tr>\n", label);
+}
+
+/**
  * ###########################################################################################################################
  * delivers the wx-page to be injected into the scaffold
  */
@@ -1890,10 +1633,25 @@ void sub_page_wx()
     web_client.printf("<tr><td>BME(P)280</td><td>%s %s</td></tr>\n", (bBMX ? "on" : "off"), cbme);
     web_client.printf("<tr><td>BME680</td><td>%s %s</td></tr>\n", (bBME680ON ? "on" : "off"), c680);
     web_client.printf("<tr><td>MCU811</td><td>%s %s</td></tr>\n", (bMCU811ON ? "on" : "off"), c811);
+    // WEB-WX-01 (telegram P-0394): every I2C sensor that can feed Temperature/Humidity gets a row,
+    // so a node with only an AHT20 no longer shows all sensors "off" next to live values.
+    #if defined(ENABLE_BMP390)
+    _wx_sensor_row("BMP390", bBMP3ON, bmp3_found);
+    #endif
+    #if defined(ENABLE_AHT20)
+    _wx_sensor_row("AHT20", bAHT20ON, aht20_found);
+    #endif
+    #if defined(ENABLE_SHT21)
+    _wx_sensor_row("SHT21", bSHT21ON, sht21_found);
+    #endif
+    #if defined(ENABLE_INA226)
+    _wx_sensor_row("INA226", bINA226ON, ina226_found);
+    #endif
     web_client.printf("<tr><td>LPS33</td><td>%s (RAK)</td></tr>\n", (bLPS33 ? "on" : "off"));
     web_client.printf("<tr><td>1-Wire</td><td>%s (GPIO %i, DHT%i)</td></tr>\n", (bONEWIRE ? "on" : "off"), meshcom_settings.node_owgpio, meshcom_settings.node_dht_type); // SENS-05(c): DHT11 or DHT22 (--dht)
-    web_client.printf("<tr><td>Temperature</td><td>%.1f &deg;C</td></tr>\n", meshcom_settings.node_temp);
-    web_client.printf("<tr><td>Tout</td><td>%.1f &deg;C</td></tr>\n", meshcom_settings.node_temp2);
+    // the air format carries one I2C and one 1-Wire temperature; the offsets are --tempoff in / out
+    web_client.printf("<tr><td>Temperature (I2C)</td><td>%.1f &deg;C</td></tr>\n", meshcom_settings.node_temp);
+    web_client.printf("<tr><td>Tout (1-Wire)</td><td>%.1f &deg;C</td></tr>\n", meshcom_settings.node_temp2);
     web_client.printf("<tr><td>Humidity</td><td>%.1f%% rH</td></tr>\n", meshcom_settings.node_hum);
     web_client.printf("<tr><td>QFE</td><td>%.1f hPa</td></tr>\n", meshcom_settings.node_press);
     web_client.printf("<tr><td>QNH</td><td>%.1f hPa</td></tr>\n", meshcom_settings.node_press_asl);
@@ -1974,10 +1732,10 @@ void sub_page_mheard()
     // dieselbe Uhr.
     uint16_t now_min = uptimeMin16();
 
-    // Konzept 4.6, Regel 2: ohne gueltige Uhr (Jahr < 2025, wie bisher
+    // Konzept 4.6, Regel 2: ohne gueltige Uhr (Jahr vor dem Firmware-Baujahr, wie bisher
     // isWallClockValid() in mheard_functions.cpp) bleibt die Topologie
     // gueltig -- DATE/TIME zeigt dann nur das Alter in Minuten.
-    bool bClockValid = (meshcom_settings.node_date_year >= 2025);
+    bool bClockValid = (mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)));
     unsigned long nowEpoch = bClockValid ? getUnixClock() : 0;
 
     _create_meshcom_subheader("MHeard Information");
@@ -2707,7 +2465,10 @@ void sub_page_neighbours()
     // ein Wrapper-div fuer das seitliche Scrollen wuerde die Matrix aus dem
     // Selektor werfen (Bench 2026-09-20: Matrix ohne Rahmen). Deshalb
     // scrollt die Tabelle selbst als Block.
-    web_client.println("<table class=\"table\" style=\"display:inline-block;overflow-x:auto;width:auto;max-width:100%;\">");
+    // WEB-NBR-SCROLL-01: data-xscroll lets nbrFit() (mc.js) turn the sideways
+    // scrolling off when the matrix fits; Safari with classic scroll bars drew a bar
+    // under a small matrix.
+    web_client.println("<table class=\"table\" data-xscroll style=\"display:inline-block;overflow-x:auto;width:auto;max-width:100%;\">");
     web_client.print("<thead><tr class=\"font-bold\">");
     web_client.print("<td></td>");
     web_client.print("<td title=\"Direct: heard by me over the air. Indirect: only via a neighbour.\">D/I</td>");
@@ -3267,6 +3028,12 @@ void sub_page_setup()
     web_client.println("<button onclick=\"setvalue('setctry', document.getElementById('country').value,false)\"><i class=\"btncheckmark\"></i></button>");
 
     _create_setup_numberinput_element("txpower", "TX Power", meshcom_settings.node_power, (int)TX_POWER_MIN, (int)TX_POWER_MAX, "txpower"); // D10: number input with the board range
+    #if defined(BOARD_TBEAM_1W)
+    {
+        // TBEAM1W-PWR-02: chip power vs antenna port, current cap (hint only, range and stored value unchanged)
+        web_client.printf("<div class=\"font-small\" style=\"grid-column:1/-1\">Chip power setting; about +14 dB at the antenna port. Current supply limit: setting %i</div>\n", (int)tbeam1wCurrentCap());
+    }
+    #endif
 
     // CS-02: Max-Hop als Drop-down. Angeboten werden 4/3/2; hat --maxhop einen
     // Wert ausserhalb dieser Liste gesetzt (1, 5, 6), steht er zusaetzlich drin,
@@ -3416,7 +3183,6 @@ void sub_page_setup()
             _create_setup_textinput_element("autime", "Planned install: time (HH:MM)", String(s_tms), "03:00", "autime", 5, false, false);
             web_client.println("<p class=\"font-small\" style=\"grid-column:1/-1\">The plan is shown on the Info page. A weekday replaces the delay. Automatic install is not active in this firmware: the node does not install by itself, use Download or Install on the Info page.</p>");
         }
-
         if (!au_sb_ok && !fwNetBootloaderQio())
         {
             // AU-16: a DIO bootloader cannot start the Safeboot; the web flasher renews both
@@ -3532,6 +3298,9 @@ void sub_page_setup()
     _create_setup_switch_element("netmode", "Ethernet Mode", "switch between WiFi and Ethernet", meshcom_settings.node_netmode == 1);
     #endif
     _create_setup_switch_element("extudp", "ext UDP", "enable ext. UDP", bEXTUDP); // create Switch-Element inclucing Label and Description
+    #if defined(HAS_APPLINK)
+    _create_setup_switch_element("applink", "AppLink", "app over LAN (port 8002, needs --passwd; RAK: not together with ext UDP)", bAPPLINK);
+    #endif
     #if !defined(BOARD_RAK4630) && !defined(DISABLE_NET_CONSOLE)
     _create_setup_switch_element("netconsole", "net console", "enable net console (port 2323, HMAC auth)", bNETCONSOLE); // create Switch-Element inclucing Label and Description
     #endif
@@ -3544,6 +3313,10 @@ void sub_page_setup()
     _create_setup_switch_element("gateway", "Gateway", "enable gateway", bGATEWAY);   // create Switch-Element inclucing Label and Description
     // BF-01: remote-management brute-force protection (--rmstrictsecurity). Console and web only, never over RM.
     _create_setup_switch_element("rmstrict", "RM strict security", "brute-force protection: lockout and rate limits for remote management", meshcom_settings.node_rmstrict == 1);
+    #if defined(BAT_UVLO_SUPPORT) && defined(ESP32)
+    // TBEAM1W-UVLO-01 (--lowbattsleep): deep sleep below the cut-off voltage, timer wake until the pack is recharged
+    _create_setup_switch_element("lowbattsleep", "Low battery sleep", "deep sleep when the battery is low, wakes by itself once recharged", meshcom_settings.node_lowbattsleep == 1);
+    #endif
     web_client.println("</div></div>");
 
     // Position Settings Section
@@ -3593,6 +3366,16 @@ void sub_page_setup()
     #if defined(ENABLE_WIND)
     _create_setup_textinput_element("windpin", "Anemometer GPIO", String(meshcom_settings.node_wind_pin), "0", "windpin", 2, false, false);
     _create_setup_textinput_element("windcal", "Anemometer km/h per Hz", String(meshcom_settings.node_wind_cal, 2), "2.4", "windcal", 6, false, false);
+    #endif
+    // NOTIFY-01 beeper (ESP32 boards with the beeper; the T-Deck uses --mute, no other web board has one)
+    #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
+    _create_setup_switch_element("beep", "Beeper", "tone for a new message, callsign in Morse for a DM", meshcom_settings.node_beep);
+    _create_setup_switch_element("beepalarm", "Beeper alarm", "repeat the DM pattern until a click or the time-out", meshcom_settings.node_beep_alarm != 0);
+    _create_setup_textinput_element("beeptime", "Beeper alarm time (s)", String(meshcom_settings.node_beep_time), "60", "beeptime", 4, false, false);
+    _create_setup_textinput_element("beepemgrp", "Beeper emergency group", String(meshcom_settings.node_beep_emgrp), "0", "beepemgrp", 6, false, false);
+    _create_setup_textinput_element("beeppinf", "Beeper GPIO", String(meshcom_settings.node_beep_pin), "0", "beeppin", 2, false, false);
+    _create_setup_textinput_element("beepledf", "Beeper LED GPIO", String(meshcom_settings.node_beep_led), "0", "beepled", 2, false, false);
+    _create_setup_switch_element("beeppol", "Beeper active low", "buzzer module triggered by a low level", meshcom_settings.node_beep_pol != 0);
     #endif
 
     web_client.println("</div><div class=\"grid grid2\">");
@@ -3648,6 +3431,7 @@ void sub_page_setup()
     #endif
     #if defined (ENABLE_INA226)
     _create_setup_switch_element("ina226", "INA226", "enable INA226 sensor", bINA226ON);                   // create Switch-Element inclucing Label and Description
+    _create_setup_switch_element("inatx", "INA226 transmit", "send the INA226 values in the position frame (off: weather tags)", meshcom_settings.node_inatx);
     #endif
     #if defined(ENABLE_AHT20)
     _create_setup_switch_element("aht20", "AHT20", "enable AHT20 sensor", bAHT20ON);                       // create Switch-Element inclucing Label and Description
@@ -3941,113 +3725,29 @@ void sub_page_spectrum()
 {
     _create_meshcom_subheader("Spectrum Scan");
     web_client.println("<div id=\"content_inner\">");
-#if defined(SX1262X) || defined(SX126X) || defined(SX1262_V3) || defined(SX1262_E290) || defined(USING_SX1262)
-
-    // Local values only: the page used to overwrite (and persist) the node_spec* settings, which
-    // broke the production-locked 432/434/0.025/2048 (docs/production-locked-settings.md).
-    float spec_start = 432.0;
-    float spec_end = 434.0;
-    float spec_step = 0.025;
-    int spec_samples = 2048;
-
-    if(getFreq() > 860)
+    // B8 (FORMAL-02 wave 8, operator 2026-11-27): opening the page shows the last result only; the sweep runs on
+    // "Scan now" (/callfunction/?spectrumscan, guarded like every state-changing request) as one blocking run in
+    // src/spectral_sweep.cpp, which also re-arms LoRa RX afterwards. The page reloads itself after every scan.
+    if (spectralSweepSupported())
     {
-        spec_start = 863.0;
-        spec_end = 870.0;
-        spec_step = 0.100;
-        spec_samples = 2048;
+        // SPECTRUM-AUTO-01: the button latches (specToggle() in mc.js): up to 10 scans back to back, a second click stops.
+        web_client.println("<p><button id=\"spec_btn\" aria-pressed=\"false\" onclick=\"specToggle()\">Scan now</button> "
+                           "LoRa is off the air while a scan runs. A click starts up to 10 scans in a row, a second click stops.</p>");
+        const int8_t rc = spectralSweepLastRc();
+        if (rc == SPS_BUSY)
+            web_client.println("<p>The radio was busy with a packet. Try again.</p>");
+        else if (rc == SPS_INIT)
+            web_client.println("<p>unable to initialize spectrum scan</p>");
+        else if (rc == SPS_TIMEOUT)
+            web_client.println("<p>The scan timed out.</p>");
+        else if (rc == SPS_NOMEM)
+            web_client.println("<p>Not enough memory for the scan.</p>");
+        else if (rc == SPS_REINIT)
+            web_client.println("<p>The radio could not be restored after the scan (see the serial log). Reboot the node.</p>");
+        else if (rc == SPS_NORADIO)
+            web_client.println("<p>No radio.</p>");
     }
-
-    float spec_curr_freq = spec_start; // scan start frequency
-
-    uint16_t step_pixel_width = 10;  // the amout of pixel we use for a single frequency step
-    uint16_t step_pixel_height = 10; // the amout of pixel we use for a single frequency step
-
-    uint16_t num_fsteps = roundf((spec_end - spec_curr_freq) / spec_step);
-    #if not defined(BOARD_T_DECK_PRO)
-    uint16_t current_fStep = 0;                                       // current iteration  counter
-    #endif
-    uint16_t start_x = 60;                                            // x-position where the diagramm starts
-    uint16_t start_y = 10;                                            // y-position where the diagramm starts
-    uint16_t end_x = start_x + ((num_fsteps + 1) * step_pixel_width); // calculate the end. Use one more fstep as the last frequency step also starts a scan and giving a result
-    uint16_t end_y = start_y + (RADIOLIB_SX126X_SPECTRAL_SCAN_RES_SIZE * step_pixel_height);
-
-    uint16_t own_freq_marker_width = round(((meshcom_settings.node_bw / 1000) / spec_step) * step_pixel_width);
-    uint16_t own_freq_marker_center = start_x + (((meshcom_settings.node_freq - spec_curr_freq) / spec_step) * step_pixel_width);
-    uint16_t own_freq_marker_start = own_freq_marker_center - (own_freq_marker_width / 2);
-
-
-
-    #if defined(BOARD_T_DECK_PRO)
-        web_client.println("<p>unable to initialize spectrum scan</p>");
-    #else
-    if (sx126x_spectral_init_scan(spec_curr_freq) != RADIOLIB_ERR_NONE)
-    {
-        web_client.println("<p>unable to initialize spectrum scan</p>");
-    }
-    else
-    #endif
-    {
-        web_client.printf("<svg viewbox=\"0, 0, %d, %d\" id=\"spectrum_display\" style=\"font-size:var(--fs-s);\">", end_x + 40, end_y + 60);
-
-        web_client.printf("<line x1=\"%d\" y1=\"%d\" x2=\"%d\" y2=\"%d\" style=\"stroke:black;stroke-width:1\"/>\n", start_x, end_y, end_x, end_y);                    // X-Line at bottom
-        web_client.printf("<line x1=\"%d\" y1=\"%d\" x2=\"%d\" y2=\"%d\" style=\"stroke:black;stroke-width:1\"/>\n", start_x, start_y, start_x, end_y);                // Y-Line at left
-        web_client.printf("<text x=\"%d\" y=\"%d\" style=\"color: black;\">Freq [MHz]</text>\n", start_x, end_y + 40);                                // caption for X-Line (frequency)
-        web_client.printf("<text x=\"0\" y=\"0\" f style=\"color: black;\" transform=\"translate(10, %d) rotate(-90)\")>RSSI [dBm]</text>\n", end_y); // caption for Y-Line (power bins)
-
-        web_client.printf("<rect width=\"%d\" height=\"%d\" x=\"%d\" y=\"%d\" fill=\"rgba(0, 110, 129, 0.2)\" />", own_freq_marker_width, end_y - start_y, own_freq_marker_start, start_y); // mark the frequency we are on
-        web_client.printf("<line x1=\"%d\" y1=\"%d\" x2=\"%d\" y2=\"%d\" style=\"stroke:rgba(114, 0, 129, 0.2); stroke-width:1\"/>\n", own_freq_marker_center, start_y, own_freq_marker_center, end_y);
-
-        // draw y axis titles and lines
-        for (uint8_t i = 0; i < RADIOLIB_SX126X_SPECTRAL_SCAN_RES_SIZE; i++)
-        {
-            if (i % 3 == 0)
-            {                                                                                                                                                                                                            // print frequency value every 3 steps
-                web_client.printf("<line x1=\"%d\" y1=\"%d\" x2=\"%d\" y2=\"%d\" style=\"stroke:grey; stroke-width:1\"/>\n", start_x - 10, start_y + (i * step_pixel_height), end_x, start_y + (i * step_pixel_height)); // axis lines for Y axis
-                web_client.printf("<text x=\"%d\" y=\"%d\" style=\"color: black;\">-%d</text>\n", start_x - 40, start_y + (i * step_pixel_height) + 6, 11 + (i * 4));                                   // axis title for Y-axis (power)
-            }
-        }
-
-        #if not defined(BOARD_T_DECK_PRO)
-        while (spec_curr_freq < spec_end)
-        {                                                                                                 // loop through the frequency range
-            uint16_t *res = sx126x_spectral_scan_freq(spec_curr_freq, spec_samples); // get spectrum analysis for this given frequency
-            for (uint8_t i = 0; i < RADIOLIB_SX126X_SPECTRAL_SCAN_RES_SIZE; i++)
-            { // loop through the power bins (usually 33)
-                if (res[i] > 0)
-                {                                                               // did the scan found anything above zero?
-                    float alpha = (res[i] / spec_samples); // calculate the alpha-value (transperancy) ranging 0.0 - 1.0
-                    if (alpha < 0.2)
-                        alpha = 0.2; // use a minimum of alpha. Smaller values might be hard to see
-                    web_client.printf("<rect width=\"%d\" height=\"%d\" x=\"%d\" y=\"%d\" fill=\"rgba(0,0,0,%0.3f)\"/>", step_pixel_width, step_pixel_height, start_x + (current_fStep * step_pixel_width), start_y + (i * step_pixel_height), alpha);
-                }
-            }
-
-            // draw scale values
-            if (current_fStep % 5 == 0)                                                                                                                                                                                                      // draw axis line every 5 steps
-                web_client.printf("<line x1=\"%d\" y1=\"%d\" x2=\"%d\" y2=\"%d\" style=\"stroke:grey; stroke-width:1\"/>\n", start_x + (current_fStep * step_pixel_width), end_y, start_x + (current_fStep * step_pixel_width), end_y + 10); // axis lines for X-axis
-            if (current_fStep % 10 == 0)                                                                                                                                                                                                     // draw axis title every 10 steps
-                web_client.printf("<text x=\"%d\" y=\"%d\" style=\"color: black;\">%.3f</text>\n", start_x + (current_fStep * step_pixel_width) - 10, end_y + 25, spec_curr_freq);                                          // axis title for X-axis (frequency)
-
-            delay(50); // lets wait for a moment (the example code used 100ms but 50ms seems to work, too)
-            yield();   // this loop runs for a long time, pet the watchdog and give other tasks a chance to operate
-            current_fStep++;
-            spec_curr_freq += spec_step;
-        }
-        #endif
-
-        web_client.println("</svg>");
-
-        #if not defined(BOARD_T_DECK_PRO)
-        sx126x_spectral_finish_scan(); // finish scan, return to normale lora operation
-        #endif
-    }
-
-    web_client.printf("<p>The Node scans the frequency range (%.3fMHz - %.3fMHz) in small steps using a given scan bandwith (%.3fMHz).</p>\n", spec_start, spec_end, spec_step);
-    web_client.printf("<p>It performs %i measurements each step and puts them into %i power-bins. That is why you will see several measurement-dots for each step. The darker the dot, the more measurements have been put into that certain power bin.</p>", spec_samples, RADIOLIB_SX126X_SPECTRAL_SCAN_RES_SIZE);
-#else
-    web_client.println("<p>Spectrum scan is not supported on this device.</p>");
-#endif
+    spectralSweepRender(web_client);
     web_client.println("</div>");
 }
 
@@ -4111,6 +3811,9 @@ void sub_page_info()
                               rm.rej_rate + rm.rej_lockout + rm.rej_disabled;
         web_client.printf("Remote management (RM1): %s (ok=%lu rej=%lu)<br>", (meshcom_settings.node_rm == 1 ? "on" : "off"), (unsigned long)rm.ok, rmRej);
         web_client.printf("RM strict security: %s<br>", (meshcom_settings.node_rmstrict == 1 ? "on" : "off")); // BF-01
+        #if defined(BAT_UVLO_SUPPORT) && defined(ESP32)
+        web_client.printf("Low battery sleep: %s<br>", (meshcom_settings.node_lowbattsleep == 1 ? "on" : "off")); // TBEAM1W-UVLO-01, matches the setup switch label
+        #endif
     }
     web_client.printf("Via: %s<br>", (bVIA ? "on" : "off"));
     web_client.printf("Userbutton: %s<br>", (bButtonCheck ? "on" : "off"));
@@ -4145,6 +3848,9 @@ void sub_page_info()
     web_client.printf("Ethernet Mode: %s<br>", (meshcom_settings.node_netmode == 1 ? "on" : "off"));
     #endif
     web_client.printf("ext UDP: %s<br>", (bEXTUDP ? "on" : "off"));
+    #if defined(HAS_APPLINK)
+    web_client.printf("AppLink: %s<br>", (bAPPLINK ? "on" : "off"));
+    #endif
     #if !defined(BOARD_RAK4630) && !defined(DISABLE_NET_CONSOLE)
     web_client.printf("net console: %s<br>", (bNETCONSOLE ? "on" : "off"));
     #endif
@@ -4176,6 +3882,12 @@ void sub_page_info()
     #endif
     #if defined (ENABLE_INA226)
     web_client.printf("INA226: %s<br>", (bINA226ON ? "on" : "off"));
+    web_client.printf("INA226 transmit: %s<br>", (meshcom_settings.node_inatx ? "on" : "off"));
+    #endif
+    #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
+    web_client.printf("Beeper: %s<br>", (meshcom_settings.node_beep ? "on" : "off"));
+    web_client.printf("Beeper alarm: %s<br>", (meshcom_settings.node_beep_alarm ? "on" : "off"));
+    web_client.printf("Beeper active low: %s<br>", (meshcom_settings.node_beep_pol ? "on" : "off"));
     #endif
     #if defined(ENABLE_AHT20)
     web_client.printf("AHT20: %s<br>", (bAHT20ON ? "on" : "off"));
@@ -4256,7 +3968,15 @@ void sub_page_info()
     web_client.printf("<tr><td>Bandwidth</td><td>%.0f kHz</td></tr>\n", getBW());
     web_client.printf("<tr><td>Spreading Factor (SF)</td><td>%i</td></tr>\n", getSF());
     web_client.printf("<tr><td>Coding Rate (CR)</td><td>%i</td></tr>\n", getCR());
+    #if defined(BOARD_TBEAM_1W)
+    {
+        char _ptxt[96];   // TBEAM1W-PWR-02: setting, effective setting, estimated output
+        tbeam1wPowerText(_ptxt, sizeof(_ptxt), getPower(), tbeam1wCurrentCap(), tbeam1wCapBatteryBand());
+        web_client.printf("<tr><td>TX Power</td><td>%s</td></tr>\n", _ptxt);
+    }
+    #else
     web_client.printf("<tr><td>TX Power</td><td>%i dBm (%.2f mW)</td></tr>\n", getPower(), 1000 * powf(10, ((float)getPower() - 30) / 10));
+    #endif
 
     #if defined(HAS_ETHERNET)
     web_client.printf("<tr><td>Netmode</td><td>%s</td></tr>\n", (meshcom_settings.node_netmode == 1 ? "Ethernet" : "WiFi"));
@@ -4501,7 +4221,7 @@ void sub_page_pins()
  * ###########################################################################################################################
  * GET /pinassign -- the four user pin assignments with board default, pin in use and the pins the policy accepts
  * (src/pin_assign_json.h documents the shape). Read-only and GET only; behind the WEB-AUTH gate like the pages.
- * Writes go through /setparam/ (onewiregpio, buttongpio, angpio, windpin) -> console setters -> pinCanAssign().
+ * Writes go through /setparam/ (onewiregpio, buttongpio, angpio, windpin, beeppin, beepled) -> console setters -> pinCanAssign().
  */
 static void __attribute__((noinline)) sub_pin_assign()
 {
@@ -4529,6 +4249,10 @@ static void __attribute__((noinline)) sub_pin_assign()
 #if defined(ESP32)
     in.fn[PIN_FN_WIND].pin = meshcom_settings.node_wind_pin;
     in.fn[PIN_FN_WIND].on = bWINDON;
+    in.fn[PIN_FN_BUZZER].pin = meshcom_settings.node_beep_pin;
+    in.fn[PIN_FN_BUZZER].on = meshcom_settings.node_beep_pin > 0;
+    in.fn[PIN_FN_BEEPLED].pin = meshcom_settings.node_beep_led;
+    in.fn[PIN_FN_BEEPLED].on = meshcom_settings.node_beep_led > 0;
 #endif
 
 #if defined(NRF52_SERIES)
@@ -4548,15 +4272,15 @@ static void __attribute__((noinline)) sub_pin_assign()
 /**
  * ###########################################################################################################################
  * GET /gpiostatus -- the free GPIOs with owner, direction and level (src/gpio_status_json.h documents the shape). Read-only,
- * GET only, node-local. Switching goes through /setparam/?gpio<N>=on|off|in|release (web_setup.cpp); the master
- * switch has one web path, /setparam/?gpioctl=on|off, besides the console --gpiocontrol. nRF52: always the empty document.
+ * GET only, node-local. Switching goes through /setparam/?gpio<N>=on|off|in|release (web_setup.cpp, needs X-MC); the master
+ * switch has one web path, /setparam/?gpioctl=on|off (X-MC), besides the console --gpiocontrol. nRF52: always the empty document.
  */
 static void __attribute__((noinline)) sub_gpio_status()
 {
 #if defined(ESP32)
     GpioStatusPin pins[GPIO_STATUS_MAX_PINS];
     GpioStatusIn in = {false, false, pins, 0};
-    in.n = gpioStatusCollect(pins, GPIO_STATUS_MAX_PINS);
+    in.n = pinFreeRows(pins, GPIO_STATUS_MAX_PINS);
     in.avail = in.n > 0;
     in.master = gpioCtlMaster();
     char body[GPIO_STATUS_JSON_MAX];
@@ -4630,43 +4354,12 @@ static void __attribute__((noinline)) sub_pin_status()
 /**
  * ###########################################################################################################################
  * Sends a valid HTTP header. Takes care of the status code.
- * We may need to set more status_text cases once we need them.
+ * The reason phrases are webStatusText() (web_io.h); the status line ends in CRLF like every other line (D14).
  */
 void send_http_header(uint16_t http_status_code, uint8_t content_type, const char *extra_header)
 {
-    String status_text = "";
-    switch (http_status_code)
-    {
-    case 200:
-        status_text = "OK";
-        break; // use this when ever a request was successful
-    case 400:
-        status_text = "Bad Request";
-        break; // use this when a request body was rejected (CS-03 config upload)
-    case 431:
-        status_text = "Request Header Fields Too Large";
-        break;
-    case 401:
-        status_text = "Unauthorized";
-        break; // use this when ever a request was successful
-    case 403:
-        status_text = "Forbidden";
-        break; // RM GUI W1c: web guard (rebinding Host / cross-site request)
-    case 404:
-        status_text = "Not Found";
-        break; // use this if a request was not known
-    case 405:
-        status_text = "Method Not Allowed";
-        break; // W2-1: GET /rmsend (the password must travel in a POST body)
-    case 422:
-        status_text = "Unprocessable Entity";
-        break; // use this if a parameter was not processable (e.g. out of bounds or somehow wrong)
-    default:
-        status_text = "Unknown"; // fallback
-    }
-
     // Serial.println("STATUS_TEXT="+status_text);
-    web_client.printf("HTTP/1.1 %i %s \n", http_status_code, status_text.c_str());
+    web_client.printf("HTTP/1.1 %u %s\r\n", (unsigned)http_status_code, webStatusText(http_status_code)); // D14: CRLF, no space before it
     if (content_type == RESPONSE_TYPE_JSON)
         web_client.println("Content-type:application/json");
     else
@@ -4791,20 +4484,36 @@ __attribute__((unused)) static void _create_setup_led_mode_element(const char id
  * ToDo: this might be better located anywhere else - maybe nodefunctioncalls?
  * ToDo: switch response to JSON
  */
-void send_message(String web_header)
+void send_message(const WebReq &wr)
 {
-    if ((web_header.indexOf("&tocall=") >= 0) && (web_header.indexOf("&message=") >= 0))
+    // FORMAL-02 web step 5c: tocall and message come from the parsed query (no header scan); the query ends where the
+    // request line's " HTTP/1.1" starts, so no version or header text lands in the message (B3). Text ends at a raw NUL (strstr).
+    const WebSpan q = webCutAtNul(wr.query);
+    WebSpan tspan, mspan;
+    bool have = false;
+    const int first_tocall = webFindLit(q, "&tocall=");
+    const int first_message = webFindLit(q, "&message=");
+    if (first_tocall >= 0 && first_message >= 0)
     { // check if all neccessary parameters are there
-        if (web_header.lastIndexOf(" HTTP/1.1") >= 0)
-        {
-            web_header = web_header.substring(0, web_header.lastIndexOf(" HTTP/1.1")); // remove last occurance of " HTTP/1.1" wich is path of the html header
-        }
-        String tocall = web_header.substring(web_header.indexOf("&tocall=") + 8, web_header.indexOf("&message"));
-        String message = web_header.substring(web_header.indexOf("&message=") + 9);
-
+        mspan.p = q.p + first_message + 9; // message = everything after the first "&message=" (webQueryTail)
+        mspan.n = (uint16_t)(q.n - (size_t)first_message - 9);
+        // tocall is read by its name (B11): the text after "&tocall=" up to the next "&message" after it, or to the end.
+        // (Before B11 a "&message" BEFORE "&tocall=" made substring(a, b) swap its bounds, and the message went to the
+        // garbage destination "&message=..&tocall=".)
+        const size_t from = (size_t)first_tocall + 8;
+        WebSpan rest;
+        rest.p = q.p + from;
+        rest.n = (uint16_t)(q.n - from);
+        const int stop = webFindLit(rest, "&message");
+        tspan.p = rest.p;
+        tspan.n = stop >= 0 ? (uint16_t)stop : rest.n;
+        have = true;
+    }
+    if (have)
+    {
         // replace Percent-Coded Chars with its original Char (e.g.: replace %20 with SPACE)
-        tocall = decodeURLPercentCoding(tocall);
-        message = decodeURLPercentCoding(message);
+        String tocall = webDecodeSpan(tspan);
+        String message = webDecodeSpan(mspan);
 
         tocall.trim();
         message.trim();
@@ -4842,11 +4551,14 @@ void send_message(String web_header)
             // new massage has to be different from previous message
             if (iml > 0)
             {
+                // LIVE-HAZ-01 W7: the flag marks "text came from a phone" for sendMessage; restore it so a
+                // pending AppLink text from this loop pass is not erased by the web send
+                const bool prevMsgFromPhone = hasMsgFromPhone;
                 hasMsgFromPhone = true;
                 setMsgOrigin(ORIGIN_WEB);   // BP-01: notice goes back to the web GUI
                 int bp_rc = sendMessage(message_text, iml);
                 setMsgOrigin(ORIGIN_NONE);
-                hasMsgFromPhone = false;
+                hasMsgFromPhone = prevMsgFromPhone;
                 // Serial.print("Message send: ");
                 // Serial.println(message_text);
 
@@ -4860,6 +4572,8 @@ void send_message(String web_header)
             }
         }
 
+        rm_wipe_string(tocall); // WEB-WIPE-COPIES-01: the decoded text must not stay in freed heap
+        rm_wipe_string(message);
         web_client.println(bp_result_text);
     }
     else
@@ -4876,64 +4590,8 @@ void send_message(String web_header)
  */
 static void sub_au_status()
 {
-    FwNetStatus au;
-    fwNetGetStatus(au);
-    AuUiIn in;
-    memset(&in, 0, sizeof(in));
-    const char *stn = "idle";
-    if (au.state == FWS_BUSY)
-        stn = "busy";
-    else if (au.state == FWS_DONE_OK)
-        stn = "ok";
-    else if (au.state == FWS_DONE_FAIL)
-        stn = "fail";
-    const char *jobn = "none";
-    if (au.job == FWJ_CHECK)
-        jobn = "check";
-    else if (au.job == FWJ_DOWNLOAD)
-        jobn = "download";
-    else if (au.job == FWJ_STAGELAN)
-        jobn = "stagelan";
-    snprintf(in.st, sizeof(in.st), "%s", stn);
-    snprintf(in.job, sizeof(in.job), "%s", jobn);
-    snprintf(in.run, sizeof(in.run), "%.23s", MC_BUILD_TAG[0] ? MC_BUILD_TAG : "local");
-    snprintf(in.avail, sizeof(in.avail), "%.23s", au.availTag);
-    snprintf(in.staged, sizeof(in.staged), "%.23s", au.staged ? au.stagedTag : "");
-    snprintf(in.err, sizeof(in.err), "%.23s", au.state == FWS_BUSY ? "" : au.lastErr);
-    snprintf(in.mode, sizeof(in.mode), "%s", meshcom_settings.node_autoupd == 2 ? "auto" : "notify"); // never "off" (D1)
-    snprintf(in.chan, sizeof(in.chan), "%s", meshcom_settings.node_updchan ? "dev" : "prod");
-    in.newer = (au.availNewer && au.availTag[0]) ? 1 : 0;
-    in.inst = au.installable ? 1 : 0;
-    // pct: compressed bytes written / the length the running job stages (progLen), only while a download runs
-    const bool dl = au.state == FWS_BUSY && (au.job == FWJ_DOWNLOAD || au.job == FWJ_STAGELAN);
-    if (dl)
-        in.pct = fwProgressPct(au.bytesDone, au.progLen);
-    in.phone = fwNetPhoneHeld() ? 1 : 0; // same expression as the lowheap_phone token
-    in.guard = auBleGuardActive() ? 1 : 0; // BLE guard (campaign-au-webgui-ux section 7)
-    in.sbok = fwNetSafebootCapable() ? 1 : 0;
-    snprintf(in.sbwhy, sizeof(in.sbwhy), "%s", fwNetSafebootWhy()); // ok|old|dio, tells the page why the install is blocked
-    in.etaS = auEtaS(au.stagedIlen);
-    fwNetHeapNow(&in.ifree, &in.iblk);
-
     char body[832];
-    size_t n = auStatusJson(in, body, sizeof(body));
-    { // install schedule: the countdown notice rides outside auStatusJson (its golden strings stay as they are)
-        FwSchedView sv;
-        fwNetSchedGet(sv);
-        n = auAppendSched(body, sizeof(body), n, sv.text);
-    }
-    // AU-30 "vpend": the staged record's dry run was deferred to the install (the page says "checked at install").
-    // One NVS read, only while a record is staged.
-    n = auAppendVpend(body, sizeof(body), n, (au.staged && fwNetVerifyPending(au.stagedTag)) ? 1 : 0);
-
-    // "up": seconds since boot, appended outside auStatusJson. The page compares it across the install restart
-    // when the build tag cannot be compared (an image built without MC_BUILD_TAG reports run "local").
-    n = fwJsonAppendUp(body, sizeof(body), n, (uint32_t)(esp_timer_get_time() / 1000000));
-    // "img": first 8 hex of the running image's ELF SHA-256. With run "local" the page counts the install as done
-    // only when it changed: a Safeboot fallback restarts the node too (uptime drops) but keeps the old image.
-    const esp_app_desc_t *d = MC_RUNNING_APP_DESC();
-    if (d != NULL)
-        n = fwJsonAppendImg(body, sizeof(body), n, d->app_elf_sha256, sizeof(d->app_elf_sha256));
+    const size_t n = auWebStatusJson(body, sizeof(body));
     send_http_header(n ? 200 : 500, RESPONSE_TYPE_JSON);
     if (n)
         web_client.println(body);
@@ -4947,49 +4605,35 @@ static void sub_au_status()
  * Tries to execute a Web-API function call.
  * This will return a JSON containing the result of the function execution ("ok" or "failed")
  */
-void call_function(String web_header)
+void call_function(const WebReq &wr, const String &full_header)
 {
-    web_header = web_header.substring(web_header.indexOf("/callfunction/?") + 15, web_header.indexOf("HTTP/1.1"));
-    web_header.trim();
+    (void)full_header;
+    // full_header: no longer read (the X-MC gate of the update actions is gone, WEB-GUARD-OFF-01); name and parameter come
+    // from the parsed query (FORMAL-02 web step 5c). The text is trimmed before the split; name = up to the first '=' when that is not the first
+    // byte, the rest is the parameter (a further '=' or '&' stays); else the whole text is the name.
+    WebSpan text = webParamText(wr, true, 10);
+    while (text.n > 0 && isspace((unsigned char)text.p[0]))
+    {
+        text.p++;
+        text.n--;
+    }
+    while (text.n > 0 && isspace((unsigned char)text.p[text.n - 1]))
+        text.n--;
     funCallStruct functionData;
 
-    if (web_header.indexOf("=") > 0)
+    WebSpan k, v;
+    if (webQueryFirst(text, &k, &v) && k.n > 0)
     {
-        functionData.functionName = decodeURLPercentCoding(web_header.substring(0, web_header.indexOf("=")));
-        functionData.functionParameter = decodeURLPercentCoding(web_header.substring(web_header.indexOf("=") + 1));
+        functionData.functionName = webDecodeSpan(k);
+        functionData.functionParameter = webDecodeSpan(v);
     }
     else
     {
-        functionData.functionName = decodeURLPercentCoding(web_header);
+        functionData.functionName = webDecodeSpan(text);
         functionData.functionParameter = "";
     }
 
-#if defined(ENABLE_MSGSTORE)
-    // Stage 3 store node operator actions (docs/dm-stage3-wave-plan-20260914.md). Handled here
-    // rather than in webFunctionCall() (web_nodefunctioncalls.cpp, out of this file's exclusive
-    // set) -- both keep the same WF_RETURNCODE_OKAY/FAIL convention call_function() already
-    // serialises below, so the mailbox page's callfunction() calls need no special handling.
-    if (functionData.functionName.equals("mboxpurge"))
-    {
-        if (functionData.functionParameter.equals("all"))
-        {
-            msgstorePurgeAll();
-            functionData.returnCode = WF_RETURNCODE_OKAY;
-        }
-        else
-        {
-            functionData.returnCode = msgstorePurge(functionData.functionParameter.toInt()) ? WF_RETURNCODE_OKAY : WF_RETURNCODE_FAIL;
-        }
-    }
-    else if (functionData.functionName.equals("mboxdeliver"))
-    {
-        functionData.returnCode = msgstoreDeliverNow(functionData.functionParameter.toInt()) ? WF_RETURNCODE_OKAY : WF_RETURNCODE_FAIL;
-    }
-    else
-#endif
-    {
-        webFunctionCall(&functionData); // try to execute that command
-    }
+    webFunctionCall(&functionData); // try to execute that command (the mailbox actions mboxpurge / mboxdeliver included)
 
     send_http_header(functionData.returnCode == WF_RETURNCODE_OKAY ? 200 : 422, RESPONSE_TYPE_JSON); // send header, either 200 if command was executed or 422 if not
 
@@ -5001,6 +4645,45 @@ void call_function(String web_header)
     doc[functionData.functionName] = (functionData.returnCode == WF_RETURNCODE_OKAY) ? "ok" : "failed"; // {"functionName":"ok|failed"}
     serializeJson(doc, web_client);
     web_client.println();
+    rm_wipe_string(functionData.functionParameter); // WEB-WIPE-COPIES-01: a parameter can be a secret
+    rm_wipe_string(functionData.functionName);
+}
+
+/**
+ * B7 (step 5b): may this decoded setparam value reach the setter? 0 = yes, else a refusal (1 too long, 2 "--", 3 leading
+ * "&&"). A value over 200 bytes is refused for every name (the setters' own buffers may still cut a value near that
+ * length; text rows then read back FAIL). Every name
+ * except manualcommand: the value lands in a "--<cmd> %s" line that commandAction() splits on "--" only, so a "--" inside
+ * the value would run a second command; the look-alike dash fold of commandAction (CMD-DASH-01) runs first, so the scan
+ * sees the text after the same fold. A leading "&&" is the manualcommand spelling of "--" (webSetup_setParam) and refused
+ * the same way, judged on the decoded value as is (no trim); "&&" further in is no splitter and stays allowed.
+ */
+static uint8_t webSetparamValueVerdict(const char *name, const char *value, size_t len)
+{
+    const size_t kMax = 200; // longest value accepted
+    if (len > kMax)
+        return 1;
+    if (strcmp(name, "manualcommand") == 0)
+        return 0;
+    if (len >= 2 && value[0] == '&' && value[1] == '&')
+        return 3;
+    char buf[kMax + 1];
+    memcpy(buf, value, len);
+    buf[len] = 0;
+    // the setters may trim (tz) or lower-case the value before they build the line: fold what they could
+    // produce, so ASCII upper case is folded to lower case and every other blank String::trim() removes becomes a space
+    // (a fold boundary)
+    for (size_t i = 0; i < len; i++)
+    {
+        if (buf[i] >= 'A' && buf[i] <= 'Z')
+            buf[i] = (char)(buf[i] - 'A' + 'a');
+        else if (buf[i] == '\r' || buf[i] == '\n' || buf[i] == '\v' || buf[i] == '\f')
+            buf[i] = ' ';
+    }
+    commandFoldDashes(buf);
+    const bool dashes = strstr(buf, "--") != NULL;
+    rm_wipe(buf, sizeof(buf)); // a setpwd value
+    return dashes ? 2 : 0;
 }
 
 /**
@@ -5008,13 +4691,21 @@ void call_function(String web_header)
  * Set the Value of a parameter (if known)
  * This will return a JSON containing the result like {"parameterName":"parameterValue"} using a HTTP return code (e.g. 200 or 422)
  */
-void setparam(String web_header)
+void setparam(const WebReq &wr, const String &full_header)
 {
-    const String full_header = web_header; // no longer read by the check below (WEB-GUARD-OFF-01)
-
-    web_header = web_header.substring(web_header.indexOf("/setparam/?") + 11, web_header.indexOf(" HTTP/1.1"));
-    String param_name = decodeURLPercentCoding(web_header.substring(0, web_header.indexOf("=")));
-    String param_value = decodeURLPercentCoding(web_header.substring(web_header.indexOf("=") + 1));
+    // full_header: no longer read by the check below (WEB-GUARD-OFF-01); name and value come from the parsed query
+    // name = up to the first '=', value = everything after it (a further '&' stays in the value); no '=': both are the whole query (D2)
+    const WebSpan text = webParamText(wr, false);
+    WebSpan nspan = text, vspan = text;
+    WebSpan k, v;
+    const bool hasEq = webQueryFirst(text, &k, &v);
+    if (hasEq)
+    {
+        nspan = k;
+        vspan = v;
+    }
+    String param_name = webDecodeSpan(nspan);
+    String param_value = webDecodeSpan(vspan);
     param_name.toLowerCase();
 
     // GPIO-01: the GPIO master has one web path, the name gpioctl; a --gpiocontrol chained into any value is refused.
@@ -5026,6 +4717,21 @@ void setparam(String web_header)
         web_cors_ok = false;
         send_http_header(403, RESPONSE_TYPE_JSON);
         web_client.println("{\"ok\":false,\"err\":\"forbidden\"}");
+        rm_wipe_string(param_value); // WEB-WIPE-COPIES-01: a setpwd value must not stay in freed heap
+        return;
+    }
+
+    // B4: a query without '=' (also "?" and no query) sets nothing; the guard above saw name = value = the query as before.
+    // B7: so does a value the setter would split into a second command or cut (webSetparamValueVerdict); the guard 403 stays first
+    if (!hasEq || webSetparamValueVerdict(param_name.c_str(), param_value.c_str(), param_value.length()) != 0)
+    {
+        send_http_header(422, RESPONSE_TYPE_JSON);
+        JsonDocument refused;
+        refused["returncode"] = WS_RETURNCODE_FAIL;
+        refused[param_name] = "";
+        serializeJson(refused, web_client);
+        web_client.println();
+        rm_wipe_string(param_value);
         return;
     }
 
@@ -5117,6 +4823,10 @@ void setparam(String web_header)
     doc[setupData.paramName] = setupData.returnValue;
     serializeJson(doc, web_client);
     web_client.println();
+    // WEB-WIPE-COPIES-01: the decoded value (a setpwd password) and its copies must not stay in freed heap
+    rm_wipe_string(param_value);
+    rm_wipe_string(setupData.paramValue);
+    rm_wipe_string(setupData.returnValue);
 }
 
 /**
@@ -5124,7 +4834,7 @@ void setparam(String web_header)
  * Get the Value of a parameter (if known)
  * This will return a JSON containing the result like {"parameterName":"parameterValue"} using a HTTP return code (e.g. 200 or 422)
  */
-void getparam(String web_header)
+void getparam(const WebReq &wr)
 {
     // CS-04, zwei Fehler in zwei Zeilen -- beide auf DK5EN-98 nachgestellt:
     //
@@ -5140,15 +4850,23 @@ void getparam(String web_header)
     // Damit war JEDES Lesen ueber die Web-API defekt, waehrend /setparam/
     // funktionierte -- die Web-GUI faellt es nicht auf, weil sie ihre Werte aus
     // den gerenderten Seiten nimmt, nicht ueber /getparam/.
-    web_header = web_header.substring(web_header.indexOf("/getparam/?") + 11, web_header.indexOf(" HTTP/1.1"));
-    if (web_header.indexOf("=") > 0)
+    // FORMAL-02 web step 5a: the name comes from the parsed query (no header scan). Up to the first '=' when that is not
+    // the first byte (maybe there is an unintended "=" or anything more. We only do need the parameter Name), else the
+    // whole query (D2); trimmed like String::trim() before the decode.
+    const WebSpan text = webParamText(wr, true);
+    WebSpan nspan = text;
+    WebSpan k, v;
+    if (webQueryFirst(text, &k, &v) && k.n > 0)
+        nspan = k;
+    while (nspan.n > 0 && isspace((unsigned char)nspan.p[0]))
     {
-        web_header = web_header.substring(0, web_header.indexOf("=")); // maybe there is an unintended "=" or anything more. We only do need the parameter Name.
+        nspan.p++;
+        nspan.n--;
     }
+    while (nspan.n > 0 && isspace((unsigned char)nspan.p[nspan.n - 1]))
+        nspan.n--;
 
-    web_header.trim();
-
-    String param_name = decodeURLPercentCoding(web_header);
+    String param_name = webDecodeSpan(nspan);
     param_name.toLowerCase();
 
     setupStruct setupData;
@@ -5177,3 +4895,4 @@ void getparam(String web_header)
     serializeJson(doc, web_client);
     web_client.println();
 }
+#endif

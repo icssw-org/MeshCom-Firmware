@@ -71,7 +71,7 @@ static bool s_blocked_episode_active = false;
 
 // ---------------------------------------------------------- lock counters
 // Host build only: msgstore_lock.h maps MSGSTORE_LOCK()/UNLOCK() onto these so
-// the host test can prove pairing, no nesting and no env callback inside
+// test/test_msgstore can prove pairing, no nesting and no env callback inside
 // the critical section. Firmware builds never compile this.
 #if defined(NATIVE_BUILD)
 static uint32_t s_lock_enters    = 0;

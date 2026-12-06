@@ -26,13 +26,15 @@
 #if defined(ESP_PLATFORM) && !defined(NATIVE_BUILD)
 #include "esp_idf_version.h"
 #endif
-#if defined(ESP32) && !defined(NATIVE_BUILD) && defined(ESP_IDF_VERSION_MAJOR) && ESP_IDF_VERSION_MAJOR == 4
+#if (defined(ESP32) && !defined(NATIVE_BUILD) && defined(ESP_IDF_VERSION_MAJOR) && ESP_IDF_VERSION_MAJOR == 4) || \
+    defined(MESHCOM_DHCPS_HOST_TEST)
 
 #include <stdint.h>
 #include <stdbool.h>
 
 /* MESHCOM-PATCH DS-02 (IDF #2, GHSA-g764-gwc3-75m5): bounds-checked DHCP option walker.
- * Pure function (no lwIP types).
+ * Pure function (no lwIP types) so a host test can include this file with
+ * -DMESHCOM_DHCPS_HOST_TEST and exercise it alone.
  *   opts  : first option byte, avail : number of option bytes that are really in the packet
  *   pos   : offset of the option to read
  * Returns 1 and fills code/vlen/next when a complete option (code, length byte, vlen value bytes)
@@ -65,7 +67,7 @@ static int dhcps_opt_step(const uint8_t *opts, uint16_t avail, uint16_t pos,
     return 1;
 }
 
-#endif /* ESP32 IDF4 */
+#endif /* ESP32 IDF4 || host test */
 
 #if defined(ESP32) && !defined(NATIVE_BUILD) && defined(ESP_IDF_VERSION_MAJOR) && ESP_IDF_VERSION_MAJOR == 4
 

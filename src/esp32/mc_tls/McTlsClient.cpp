@@ -104,11 +104,12 @@ int McTlsClient::connect(const char *host, uint16_t port, int32_t timeout)
     return connect(host, port);
 }
 
-// WiFi.hostByName() ran dns_gethostbyname() in the calling (AU) task, but with core
+// FORMAL-01 IDF #3: WiFi.hostByName() ran dns_gethostbyname() in the calling (AU) task, but with core
 // locking off the lwIP DNS table may only be touched from the tcpip thread. mcDnsGethostbyname() makes
 // that call in the tcpip thread. For ERR_INPROGRESS the result arrives later from the found-callback
 // (also tcpip thread); the caller waits on a binary semaphore for the 15 s hostByName() waited.
-// The callback never touches the caller's stack: it writes a static slot guarded by a request id. After a timeout the id is bumped, so
+// The callback never touches the caller's stack: it writes a static slot guarded by a request id (same
+// idea as AE-03 / DNS_CB_PATCHED in tools/arduino_esp32_patch.py). After a timeout the id is bumped, so
 // a late callback of that request carries an old id and does nothing (no write, no semaphore give).
 // Callers are serialised by a mutex, so the slot has one owner at a time. Residual window (as in AE-03):
 // a callback already past its id check while the caller times out may still store its word; the next

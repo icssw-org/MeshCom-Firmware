@@ -24,13 +24,9 @@
 
 #include "time.h"
 
-// CET-SCATTER-01 Part B: every clock set site names its source (NTP, GPS, RTC, PHONE, CMD, SER, CET) right
-// before MyClock.setCurrentTime(); loop_functions.cpp keeps the time-source rank, so {CET} beacons are only
-// taken while no higher source is live or recent.
-void timeRankNoteSrc(const char *src);
-#define CLK_SRC(s) timeRankNoteSrc(s)
-
 #pragma once
+
+#include "clock_instrument.h"   // CLK-01 W0: CLK_SRC() (no-op outside INSTRUMENT builds)
 
 class Clock {
 public:
@@ -128,6 +124,11 @@ public:
 	// @return true on day, false on night
 	inline bool IsDay() { return ((suClock_m.tm_hour >= 6) && (suClock_m.tm_hour <= 18)); }
 	
+#if INSTRUMENT_ENABLED
+	// CLK-01 W0: epoch for [CLOCK];stat (tsClock_m, node-local convention)
+	inline time_t Epoch() const { return tsClock_m; }
+#endif
+
 	// loop operation - either call Loop() or CheckEvent() in order to keep the clock synchronized
 	inline void Loop() { CheckEvent(); }
 	
@@ -200,6 +201,9 @@ public:
 };
 
 extern Clock MyClock;
+
+// Copy MyClock (year..second) into meshcom_settings.node_date_*; hundredths untouched.
+void syncNodeDateFromClock();
 
 // TZ-01 (docs/ntp-tz-rtc-wave-plan.md W3): POSIX-TZ-Regel aus
 // meshcom_settings.node_tz. Leer oder ungueltig = fester node_utcoff wie bisher.

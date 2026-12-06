@@ -1,7 +1,7 @@
 #ifndef _GW_UDP_RING_H_
 #define _GW_UDP_RING_H_
 
-// GWRX-01: gemeinsamer Einreihepunkt
+// GWRX-01 (docs/rca-gwrx01-20261023.md, Option b): gemeinsamer Einreihepunkt
 // fuer Server-Frames ("udp_rx") auf ESP32 und nRF52, damit beide nicht
 // auseinanderlaufen. `path_as_rx` ist der Pfad WIE VOM SERVER EMPFANGEN, also
 // VOR dem Anhaengen des eigenen Rufzeichens (danach waere es schon die eigene

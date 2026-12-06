@@ -19,6 +19,7 @@
 #include "rm_exec_ext.h"
 #include "rm_runtime.h"
 #include "rm_sender_policy.h"
+#include "clock_valid.h"
 #include "rm_validate.h"
 #if defined(LED_PIN) && !defined(BOARD_LED) && !defined(NRF52_SERIES) && defined(LED_PIXEL) && LED_PIXEL > 0
 #include <Adafruit_NeoPixel.h>
@@ -457,10 +458,10 @@ bool peerGet(const char *dst, uint32_t &hwm)
     return false;
 }
 
-// true when the node clock is trustworthy (NTP, RTC or GPS fix) and plausible (>= 2024-01-01)
+// true when the node clock is trustworthy (NTP, RTC or GPS fix) and plausible (year >= the firmware build year, LIVE-12 D2)
 bool clockUnix(uint32_t &out)
 {
-    if (!(bNTPDateTimeValid || bRTCON || posinfo_fix) || meshcom_settings.node_date_year < 2024)
+    if (!(bNTPDateTimeValid || bRTCON || posinfo_fix) || !mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)))
         return false;
     const uint32_t t = (uint32_t)getUnixClock();
     if (t < 1704067200u)

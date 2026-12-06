@@ -114,8 +114,14 @@ size_t fieldCount();
     /* SENS-04: one-wire DHT type (11 or 22), --dht; persisted, not exported. */                  \
     X("node_dht",       CFG_INT, node_dht_type,   11.0, 22.0, CFG_NOESC)                         \
     X("node_gwrc",      CFG_STR, node_gwrc,       CFG_NORANGE, CFG_NOESC)                        \
+    /* F1 lab hub "host[:port]" for gateway code LB (--gateway lab); not exported to JSON. */   \
+    X("node_gwlab",     CFG_STR, node_gwlab,      CFG_NORANGE, CFG_NOESC)                        \
     /* T114 piezo beeper (--beep): persisted, not exported. */                    \
     X("node_beep",      CFG_BOOL, node_beep,      CFG_NORANGE, CFG_NOESC)                        \
+    /* NOTIFY-01 unified beeper (--beep): alarm 0/1, timeout s, emergency group; persisted, not exported. */ \
+    X("node_beepalarm", CFG_INT, node_beep_alarm, 0.0, 1.0,        CFG_NOESC)                        \
+    X("node_beeptime",  CFG_INT, node_beep_time,  10.0, 3600.0,    CFG_NOESC)                        \
+    X("node_beepemg",   CFG_INT, node_beep_emgrp, 0.0, 99999.0,    CFG_NOESC)                        \
     SETTINGS_PERSIST_ONLY_LIST_PLATFORM(X)
 
 /* Platform-only persisted-but-not-exported fields: the 13 T-Deck device
@@ -145,7 +151,12 @@ size_t fieldCount();
         X("node_aprsissrv", CFG_STR, node_aprsisserver, CFG_NORANGE,    CFG_NOESC)                   \
         X("node_aprsisprt", CFG_INT, node_aprsisport,   1.0, 65535.0,   CFG_NOESC)                   \
         X("node_aprsispas", CFG_STR, node_aprsispass,   CFG_NORANGE,    CFG_NOESC)                   \
-        X("node_gpioctl", CFG_INT, node_gpioctl, 0.0, 1.0,     CFG_NOESC)
+        X("node_gpioctl", CFG_INT, node_gpioctl, 0.0, 1.0,     CFG_NOESC)                        \
+        X("node_lbsleep", CFG_INT, node_lowbattsleep, 0.0, 1.0, CFG_NOESC)                       \
+        /* NOTIFY-01: beeper pin / LED pin (0 = none) and polarity; persisted, not exported. */      \
+        X("node_beeppin", CFG_INT, node_beep_pin, 0.0, 48.0, CFG_NOESC)                          \
+        X("node_beepled", CFG_INT, node_beep_led, 0.0, 48.0, CFG_NOESC)                          \
+        X("node_beeppol", CFG_INT, node_beep_pol, 0.0, 1.0,  CFG_NOESC)
     #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
         #define SETTINGS_PERSIST_ONLY_LIST_PLATFORM(X)                                           \
             SETTINGS_PERSIST_WX(X)                                                               \
@@ -162,6 +173,7 @@ size_t fieldCount();
             X("node_immsave",  CFG_BOOL, node_immediate_save,   CFG_NORANGE, CFG_NOESC)          \
             X("node_kblsync",  CFG_BOOL, node_kbl_sync,         CFG_NORANGE, CFG_NOESC)          \
             X("node_wifion",   CFG_BOOL, node_wifion,           CFG_NORANGE, CFG_NOESC)          \
+            X("node_bleon",    CFG_BOOL, node_bleon,            CFG_NORANGE, CFG_NOESC)          \
             X("node_blday",    CFG_INT,  node_bl_day,           CFG_NORANGE, CFG_NOESC)          \
             X("node_blnight",  CFG_INT,  node_bl_night,         CFG_NORANGE, CFG_NOESC)          \
             X("node_blauto",   CFG_BOOL, node_bl_auto,          CFG_NORANGE, CFG_NOESC)          \

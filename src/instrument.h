@@ -59,6 +59,29 @@ void instrument_note_loop_tick(void);
  *  samples up with the stimulus that produced them. */
 void instrument_report_heap(const char *tag);
 
+/** Bench heap/WiFi diagnostics for the T-Deck Plus investigation.
+ *  [INSTR-HEAP] every `s` seconds from the loop tick (0 = off), or once on demand. */
+void instrument_heaplog_set(uint32_t s);
+void instrument_report_heapwifi(void);
+
+/** TD-21 bench: starve the internal heap. Allocates `kb` KB in 256 B chunks
+ *  (MALLOC_CAP_INTERNAL) until done or a malloc fails; 0 frees everything.
+ *  Prints [INSTR-HEAPEAT];held_kb;<n>;ifree;<free internal>. ESP32 only. */
+void instrument_heapeat(uint32_t kb);
+
+#if defined(ESP32)
+/* --heapwatch / --heapgap / --heapstep / --heapsites / --heapmap, low-water API: see instrument_heap.h */
+#include "instrument_heap.h"
+#endif
+
+/** Failed-alloc capture for the whole boot (plain stores, any task, no printf/malloc/lock).
+ *  Armed at boot from instrument_report_prev_boot(); fw_update_net.cpp's callback
+ *  forwards here too, so its per-job counters keep their semantics. */
+void instrument_note_alloc_fail(size_t size, uint32_t caps, const char *fn);
+
+/** --wifips none|min|max; prints [INSTR-WIFIPS]. */
+void instrument_wifips(const char *mode);
+
 /** Accumulated flush/loop statistics since the last reset. */
 void instrument_report_timing(void);
 
@@ -92,7 +115,7 @@ struct InstrSection
 #define INSTR_CAT(a, b)      INSTR_CAT2(a, b)
 #define INSTR_SECTION(name)  InstrSection INSTR_CAT(_instr_sec_, __LINE__)(name)
 
-/* R1-F: OnRxDone time split into
+/* R1-F (docs/rca-onrxdone-r0-findings-20261013.md): OnRxDone time split into
  * print time vs the rest, plus DIO1-IRQ -> readData latency. ESP32 only.
  * Records go into a ring of 16 inside OnRxDone (no printing there) and are
  * emitted by instrument_onrx_drain() from the main loop as
@@ -141,11 +164,16 @@ void instrument_irq_drop(void);                  /* frame read but OnRxDone not 
 #define INSTR_FLUSH(v)   instrument_note_flush((uint32_t)(micros() - (v)))
 #define INSTR_LOOPTICK() instrument_note_loop_tick()
 
+/* RELAY-NOISE-HOLD-01: penalty histogram of armed RF relays, one [INS] RELAYNOISE line per 5 min. */
+void instrument_relaynoise_note(uint32_t pen_ms);
+#define INSTR_RELAYNOISE(pen_ms) instrument_relaynoise_note(pen_ms)
+
 #else   /* INSTRUMENT_ENABLED == 0 */
 
 #define INSTR_T0(v)      do {} while (0)
 #define INSTR_FLUSH(v)   do {} while (0)
 #define INSTR_LOOPTICK() do {} while (0)
+#define INSTR_RELAYNOISE(pen_ms) do {} while (0)
 #define INSTR_SECTION(name) do {} while (0)
 #define INSTR_ONRX 0
 #define INSTR_ONRX_BEGIN(len)  do {} while (0)

@@ -7,6 +7,11 @@
 #include "gfx_charmap.h"
 
 #include "onebutton_functions.h"
+#include "beep.h"   // NOTIFY-01: beepAlarmClear() in singleClick()
+#include "wx_btn_page.h"   // WXPAGE-01: gate and state of the E290 BOOT-button weather page
+#if defined(BOARD_E290)
+#include "pin_board.h"
+#endif
 
 #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
 #include <lvgl.h>
@@ -33,10 +38,13 @@
 
 #if defined(WP_DISP)
 extern bool wpArrived;     // loop_functions.cpp: a message arrived since the last click (T114-DARK-01)
+extern bool wpLiveNewest;   // loop_functions.cpp: the panel shows the newest message of an arrival no click has stepped from
 #endif
 
 void singleClick()
 {
+  if(beepAlarmClear()) return;   // NOTIFY-01: the click that ends a beeper alarm does nothing else
+
   if(bDisplayCont)
     Serial.println("SingleClick");
 
@@ -556,9 +564,96 @@ void TBeamDuringLongPress()
 }
 #endif
 
+#if defined(BOARD_E290)
+// WXPAGE-01: BOOT button (GPIO 0) shows the weather page on the E290. Second press or WX_BTN_HOLD_S ends it.
+// Own OneButton instance, not tied to bButtonCheck. The gate runs per press (--analog check is switchable at runtime).
+static OneButton btnWx;
+static WxBtnState wxBtnState;
+// pageHold (loop_functions_extern.h): > 0 keeps sendDisplayHead()/TRACK from redrawing over the page
+
+static WxBtnGate wxBtnGateNow(bool analogCheckOn)
+{
+    WxBtnGateIn g;
+    g.boardHasFeature = true;
+    g.displayOn = !bDisplayOff;
+    g.analogCheckOn = analogCheckOn;
+    g.analogPin = wxAnalogPinInUse(meshcom_settings.node_analog_pin, ANALOG_PIN);
+    g.buttonPin = pinBoardInUse(PIN_FN_BUTTON);
+    g.onewirePin = pinBoardInUse(PIN_FN_ONEWIRE);
+    g.windPin = pinBoardInUse(PIN_FN_WIND);
+    return wxBtnGate(g);
+}
+
+static void wxBtnApply(WxBtnAction a)
+{
+    if(a == WXB_ACT_OPEN)
+    {
+        pageHold = WX_BTN_HOLD_S + 1;   // our timeout fires first; the hold only blocks redraws meanwhile
+        sendDisplayWX();
+        Serial.println("[WXB]...weather page opened");
+    }
+    else if(a == WXB_ACT_RELEASE)
+    {
+        pageHold = 0;   // a message was drawn over the page: no redraw, only drop the hold
+        Serial.println("[WXB]...weather page replaced by a new screen");
+    }
+    else if(a == WXB_ACT_CLOSE)
+    {
+        pageHold = 0;
+        sendDisplayHead(true);
+        Serial.println("[WXB]...weather page closed");
+    }
+}
+
+static void wxBtnClick()
+{
+    if(beepAlarmClear()) return;   // the click that ends a beeper alarm does nothing else
+
+    const WxBtnGate gate = wxBtnGateNow(bAnalogCheck);
+    if(gate != WXB_OK)
+    {
+        if(wxBtnState.shown)   // never leave the page up when the gate shuts
+            wxBtnApply(wxBtnStep(wxBtnState, WXB_EV_PRESS, millis()));
+        Serial.printf("[WXB]...refused: %s\n", wxBtnGateText(gate));
+        return;
+    }
+    wxBtnApply(wxBtnStep(wxBtnState, WXB_EV_PRESS, millis()));
+}
+
+void wxBtnPageTick()
+{
+    btnWx.tick();
+    if(wxBtnState.shown)
+        wxBtnApply(wxBtnStep(wxBtnState, WXB_EV_TICK, millis()));
+}
+
+// Called by sendDisplayText() when it draws a message or pong over whatever is on screen.
+void wxBtnForeignDraw()
+{
+    if(wxBtnState.shown)
+        wxBtnApply(wxBtnStep(wxBtnState, WXB_EV_FOREIGN, millis()));
+}
+
+static void wxBtnInit()
+{
+    // The stored --analog check decides (bAnalogCheck is loaded before init_onebutton()). A later
+    // --analog check on re-inits the pin as INPUT (no pull-up) and the per-press gate refuses the click.
+    if(wxBtnGateNow(bAnalogCheck) == WXB_PIN_CLASH)
+    {
+        Serial.printf("[WXB]...BOOT weather page off: %s\n", wxBtnGateText(WXB_PIN_CLASH));
+        return;
+    }
+    btnWx.setup(0, INPUT_PULLUP, true);
+    btnWx.attachClick(wxBtnClick);
+}
+#endif
+
 // setup code here, to run once:
 void init_onebutton()
 {
+  #if defined(BOARD_E290)
+  wxBtnInit();
+  #endif
   if(bButtonCheck)
   {
     Serial.printf("[OBUT]...One Button GPIO(%i) started\n", iButtonPin);
@@ -588,7 +683,7 @@ void init_onebutton()
   }
 }
 
-// BTN-OFF-01 (#1294): "--button off" detaches every handler init_onebutton() attached (OneButton
+// BTN-OFF-01 (P-0345): "--button off" detaches every handler init_onebutton() attached (OneButton
 // ignores a null callback), so the button stops acting at once instead of at the next reboot.
 // btn.tick() stays unguarded at its call sites, and the INSTRUMENT "--btn" hook still reaches
 // the handlers directly. Keep this list in step with init_onebutton().

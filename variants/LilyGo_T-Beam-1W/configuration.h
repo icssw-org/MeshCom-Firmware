@@ -74,6 +74,12 @@ definitions for LilyGo T-BEAM 1W Board OE3WAS
   #define ADC_MULTIPLIER          BAT_MULTIPLIER
   #define BAT_MAX_VOLTAGE         8.1       // [--maxv 4.1] für Volt => Proz Umrechnung, definiert durch Akku
   #define BAT_MIN_VOLTAGE         6.5       // für Volt => Proz Umrechnung, definiert durch LDO
+  // TBEAM1W-UVLO-01: low-battery deep sleep (src/batt_uvlo.h). Cut-off and recovery are unloaded 2S pack
+  // voltages; BAT_MIN_VOLTAGE above stays the 0 % point of the percentage curve.
+  #define BAT_UVLO_SUPPORT                  // compile the guard and --lowbattsleep (shared code: off)
+  #define BAT_UVLO_DEFAULT_ON     1         // setting default for this board (--lowbattsleep on)
+  #define BAT_CUTOFF_VOLTAGE      6.9       // below this for 60 s (filtered): deep sleep
+  #define BAT_RECOVER_VOLTAGE     7.2       // timer wake (10 min) boots again at or above this, unloaded
   #define BAT_VOLT_COMPENSATION   0.005    // offset
   #define BAT_VOLT_OFFSET         0         //offset
   #define BAT_VOLT_FACTOR         1.00      //factor

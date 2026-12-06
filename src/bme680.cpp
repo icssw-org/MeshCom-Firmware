@@ -156,7 +156,10 @@ void getBME680()
   meshcom_settings.node_temp = bme.temperature + meshcom_settings.node_tempi_off;
   meshcom_settings.node_hum = bme.humidity;
   meshcom_settings.node_press = fBasePress = bme.pressure / 100.0;
-  int bme_alt = bme.readAltitude(SEALEVELPRESSURE_HPA + COMPENSATE_ALTITUDE);
+  static int bme_alt = 0;   // previous value is kept when the reading is not plausible
+  float bme_alt_f = bme.readAltitude(SEALEVELPRESSURE_HPA + COMPENSATE_ALTITUDE);
+  if (isfinite(bme_alt_f) && bme_alt_f >= -500.0f && bme_alt_f <= 9000.0f)
+    bme_alt = (int)bme_alt_f;
   meshcom_settings.node_press_asl = getPressASL680(meshcom_settings.node_alt);
   meshcom_settings.node_press_alt = bme_alt;
   meshcom_settings.node_gas_res = bme.gas_resistance / 1000.0;

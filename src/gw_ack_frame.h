@@ -3,7 +3,7 @@
 // GWACK-01: the gateway's double ACK (0x41) for a heard group or "*" text
 // (OnRxDone, if(bGATEWAY) -> bSendAckGateway, ring tags rx_dm_ack_gw and
 // rx_dm_ack_new). Pure functions, no globals, so the pair is native-testable
-// and callable from the nRF52 LORA task.
+// (test/test_gw_ack_frame) and callable from the nRF52 LORA task.
 //
 // Wire (12 bytes, same layout as before):
 //   [0]      0x41
@@ -13,6 +13,7 @@
 //   [10]     0x01 ack from a gateway
 //   [11]     0x00 no appendix
 //
+// Measurement and decision: docs/campaign-gwack01-20261024.md.
 
 #include <stdint.h>
 #include <string.h>

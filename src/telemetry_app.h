@@ -1,4 +1,4 @@
-// telemetry_app.h -- which telemetry source the periodic T# timer serves. Header-only, Arduino-free.
+// telemetry_app.h -- which telemetry source the periodic T# timer serves (TLM-03). Header-only, Arduino-free.
 //
 // sendTelemetry(ID) (loop_functions.cpp) knows two sources:
 //   ID 1 (SOFTSER_APP_ID)  the soft-serial app ("Pegelmesser"): node_parm_1 / strSOFTSERAPP_ID

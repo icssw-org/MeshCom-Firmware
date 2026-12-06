@@ -1,5 +1,5 @@
 #pragma once
-// Read-only SX126x diagnostic snapshot for the RX_SILENCE line (ESP32 counterpart of
+// LRF W2b: read-only SX126x diagnostic snapshot for the RX_SILENCE line (ESP32 counterpart of
 // nrf52/nrf52_radio.h). Only SX126x-family radios (SX1262, SX1268, LLCC68) are read; the caller
 // guards the call with MC_RADIO_SX126X_FAMILY (defined in esp32_main.cpp). Board independent.
 #include <stdint.h>

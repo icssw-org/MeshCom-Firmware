@@ -1,16 +1,21 @@
 // ext_queue_core.h -- pure writer step of the deferred sendExtern ring
-// (queueExtern() in extudp_functions.cpp). Header-only so it can be tested on the host.
+// (queueExtern() in extudp_functions.cpp). Header-only so it runs on the host
+// (test/test_ext_queue).
 //
-// The old writer never read `used`, so a full ring was overwritten under the
-// reader (duplicate, silent drop or torn frame). Checking after the copy is not
-// enough: the copy has already torn the slot the reader is sending.
+// FORMAL-01 F2-14. TLA+ model: specs/tla/extqueue.tla, Fix = "check",
+// CountDrops = TRUE. Proven by specs/tla/extqueue_fix_esp32_b5.cfg (ESP32,
+// burst of 5) and specs/tla/extqueue_fix_nrf52.cfg (nRF52). The old writer
+// never read `used`, so a full ring was overwritten under the reader
+// (duplicate / silent drop / torn frame; the extqueue_today_*.cfg files).
+// "checklate" (check after the copy, mutation) is NOT sufficient: the copy has
+// already torn the slot the reader is sending.
 //
-// Order:
+// Ordering the model assumes:
 //   1. read wr once, check used[wr] BEFORE touching the slot;
 //   2. busy: count the drop, leave wr unchanged, return;
-//   3. fill the slot, then used.store(true, release);
-//   4. only then advance wr.
-// The reader (flushExternQueue) clears used with a release store after sendExtern.
+//   3. fill the slot, then used.store(true, release) (W3);
+//   4. only then advance wr (W4).
+// The reader (flushExternQueue) clears used with a store after sendExtern.
 #pragma once
 #include <atomic>
 #include <stdint.h>

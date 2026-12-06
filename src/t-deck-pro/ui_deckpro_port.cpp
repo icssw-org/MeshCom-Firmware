@@ -312,7 +312,8 @@ bool ui_battery_27220_get_charge_finish(void) { return bq27220.getCharingFinish(
 uint16_t ui_battery_27220_get_status(void) 
 {
     BQ27220BatteryStatus batt;
-    bq27220.getBatteryStatus(&batt);
+    if(!bq27220.getBatteryStatus(&batt))
+        return 0;   // LIVE-FU-02: failed bus read -- no status bits instead of an uninitialised union
     return batt.full;
 }
 uint16_t ui_battery_27220_get_voltage(void) { return bq27220.getVoltage(); }

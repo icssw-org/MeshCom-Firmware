@@ -2,6 +2,8 @@
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
 #include <clock.h>
+#include <num_parse.h>
+#include <softser_rx.h>
 
 #include <Arduino.h>
 
@@ -82,23 +84,19 @@ bool loopSOFTSER(int ID)
                 snprintf(cText, sizeof(cText), "/cl/data/get/%s", strSOFTSER_BUF.substring(i02+6, 20).c_str());
             }
 
-            unsigned int year;
-            unsigned int month;
-            unsigned int day;
-            unsigned int hour;
-            unsigned int minute;
-            unsigned int second;
-
             char ctime_buf[30];
 
             snprintf(ctime_buf, sizeof(ctime_buf), "%s", strSOFTSER_BUF.substring(6, 20).c_str());
 
-            sscanf(ctime_buf, "%04u%02u%02u%02u%02u%02u", &year, &month, &day, &hour, &minute, &second);
-
-            CLK_SRC("SER");
-            MyClock.setCurrentTime(meshcom_settings.node_utcoff, year, month, day, hour, minute, second);
-
-            snprintf(cTimeSource, sizeof(cTimeSource), (char*)"SER");
+            McDateTime mcdt;
+            if(mcParseCompactDateTime(ctime_buf, strlen(ctime_buf), &mcdt))
+            {
+                CLK_SRC("SER");
+                MyClock.setCurrentTime(meshcom_settings.node_utcoff, mcdt.y, mcdt.mo, mcdt.d, mcdt.h, mcdt.mi, mcdt.s);
+                snprintf(cTimeSource, sizeof(cTimeSource), (char*)"SER");
+            }
+            else
+                Serial.printf("[SOFTSER]...time stamp reject: <%s>\n", ctime_buf);
 
             softserFunktion = 2;
         }
@@ -224,8 +222,8 @@ bool getSOFTSER()
         return false;
     }
 
-    String tmp_data = "";
-    char tmp_hex[7] = {0};
+    SoftserRx rx;
+    softserRxReset(&rx);
 
     strSOFTSER_BUF = "";
 
@@ -255,21 +253,17 @@ bool getSOFTSER()
             if(bSOFTSERDEBUG)
                 Serial.print(c);
 
-            if((c < 0x20 || c > 0x7f) && c != 0x0d && c != 0x0a)
-            {
-                snprintf(tmp_hex, sizeof(tmp_hex), "<0x%02x>", c);
-                tmp_data += tmp_hex;
-                
-            }
-            else
-                tmp_data += c;
+            softserRxPush(&rx, (uint8_t)c);
         }
         
         if((millis() - start) > 6000)
             bgrun=false;
     }
 
-    strSOFTSER_BUF.concat(tmp_data);
+    if(rx.dropped > 0)
+        Serial.printf("[SOFTSER]...rx overflow, %u bytes dropped\n", (unsigned)rx.dropped);
+
+    strSOFTSER_BUF.concat(rx.buf);
     strSOFTSER_BUF.concat("\r\n");
 
     if(bSOFTSERDEBUG)

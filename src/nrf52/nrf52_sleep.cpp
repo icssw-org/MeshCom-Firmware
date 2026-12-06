@@ -3,7 +3,7 @@
 #include "nrf52_sleep.h"
 #if defined(BOARD_HELTEC_T114)
 #include "t114_backlight.h"
-#include "t114_beep.h"
+#include "beep.h"
 #endif
 
 #include <Arduino.h>
@@ -57,7 +57,7 @@ void nrf52EnterDeepSleep()
 {
     // The beeper first, while everything else still runs: the power-on tones in reverse order (--beep on).
     #if defined(BOARD_HELTEC_T114)
-    t114BeepSleep();
+    beepSleep();
     #endif
 
     // (a) Radio to sleep first, so it stops burning RX current while the rest

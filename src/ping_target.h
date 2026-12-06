@@ -1,5 +1,5 @@
 /**
- * Ping target rule: a ping target is a plain
+ * Ping target rule (LRF 2.1, operator decision D1): a ping target is a plain
  * callsign. No group, no special target ("*", "H", "HG", "TEST", ...), not the
  * node's own callsign. Only a node whose own call is the destination answers
  * {pong}, so everything else measures nothing and only draws gateway ACKs.

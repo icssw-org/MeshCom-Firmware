@@ -1,6 +1,6 @@
 #pragma once
-// RX-silence tracker. Pure C++, no Arduino/platform dependencies, host-testable,
-// shared by nRF52 and ESP32.
+// RX-silence tracker (LRF W1c, D5). Pure C++, no Arduino/platform dependencies, host-testable,
+// shared by nRF52 (W1c) and ESP32 (W2b).
 //
 // Fed with RX events (OnRxDone, OnRxError, header detect, ACK frame) and "now" (ms, wrap-safe uint32).
 // - Silence starts when no RX event was seen for RX_SILENCE_MS (default 60 s, override with -DRX_SILENCE_MS=..).

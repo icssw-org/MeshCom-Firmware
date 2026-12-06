@@ -28,9 +28,9 @@ static const char *mc_pers = "esp32-tls";
 static_assert(FW_TLS_BADCERT_EXPIRED == MBEDTLS_X509_BADCERT_EXPIRED, "fw_tls_time.h flag value");
 static_assert(FW_TLS_BADCERT_FUTURE == MBEDTLS_X509_BADCERT_FUTURE, "fw_tls_time.h flag value");
 
-// mbedtls_ssl_conf_verify callback, called for every certificate of the chain (depth 0 = leaf, up to the
-// trust anchor). Only sets date flags; the chain result stays mbedTLS's. The decision is fw_tls_time.h:
-// now_eff = max(node UTC if the node clock is valid, build floor).
+// FORMAL-01 #1: mbedtls_ssl_conf_verify callback, called for every certificate of the chain (depth 0 = leaf,
+// up to the trust anchor). Only sets date flags; the chain result stays mbedTLS's. The decision is
+// fw_tls_time.h: now_eff = max(node UTC if the node clock is valid, build floor).
 static int mcVerifyDates(void *p_ctx, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
 {
     (void)depth;
@@ -114,7 +114,7 @@ int mc_ssl_prepare(mc_ssl_context *ctx, const char *hostname, bool insecure)
         mbedtls_ssl_conf_verify(&ctx->ssl_conf, mcVerifyDates, ctx);
     }
 
-    // TLS 1.2 minimum (major 3, minor 3); no cipher-suite restriction.
+    // #7: TLS 1.2 minimum (major 3, minor 3); no cipher-suite restriction.
     mbedtls_ssl_conf_min_version(&ctx->ssl_conf, MBEDTLS_SSL_MAJOR_VERSION_3, MBEDTLS_SSL_MINOR_VERSION_3);
 
     mbedtls_ssl_conf_rng(&ctx->ssl_conf, mbedtls_ctr_drbg_random, &ctx->drbg_ctx);

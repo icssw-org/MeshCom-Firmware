@@ -1,5 +1,5 @@
 // rm_runtime.h -- loop-task side of the authenticated remote management DM ("RM1").
-// Issue #1189.
+// docs/concept-open-issues-20261004.md sections 6.2-6.5 (issue #1189).
 //
 // The protocol core (remote_cmd.h) only decides; this file drains the 2-slot queue that OnRxDone
 // fills (rm_queue.h), runs the verified command through ONE literal console string from a fixed

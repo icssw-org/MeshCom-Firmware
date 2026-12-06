@@ -2,7 +2,10 @@
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 #include "node_position.h"   // nodeSignedLat/Lon: own position as signed degrees (#1279)
 #include "csma_timing.h"   // W0.6: CSMA back-off arithmetic, native-tested
+#include "relay_noise.h"   // RELAY-NOISE-HOLD-01: noise estimate and relay hold, native-tested
+#include "txring_ttl.h"    // ACK-AGE-01: txRingFrameIsAck() for the earlier ACK age stage
 #include "mesh_policy.h"   // BL-01: meshTxAllowed(), --mesh off = nur kein Repeat fremder Frames
+#include "maxhop.h"      // IDEE-04: relayHopNext(), native-tested
 #include "Arduino.h"
 #include "configuration.h"
 
@@ -10,6 +13,7 @@
 #include "txring_functions.h"
 #include "ack_functions.h"
 #include "ack_attribution.h"
+#include "ack_rx_core.h"    // FORMAL-02: ackRxDecide(), the pure decision part of handleACK()
 #include "gw_ack_frame.h"   // GWACK-01: the gateway's double ACK, one id for both copies
 #include "capture_functions.h"
 #include "dedup_functions.h"
@@ -117,6 +121,7 @@
 #include <batt_functions.h>
 #include <udp_functions.h>
 #include <extudp_functions.h>
+#include <udp_frame.h>   // EXTUDP-STATUS-01: externAckMirror()
 #include <kiss_functions.h>
 #include <lora_setchip.h>
 
@@ -126,6 +131,7 @@
 
 #include "via_functions.h"
 #include "gw_link_status.h"
+#include "clock_valid.h"
 
 #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
 #include <t-deck/lv_obj_functions.h>
@@ -153,6 +159,11 @@ void loraDeepSleep()
 
                                         // flag to indicate if we are after receiving
 extern unsigned long iReceiveTimeOutTime;
+
+// CSMA-01: what the running CSMA wait was armed for. Written by every arm (csma_compute_timeout_slot_nofloor
+// and the single draw in csma_compute_timeout_prio), read by csmaRearmOnEnqueue() in txring_functions.cpp.
+uint8_t csma_armed_prio = 0xFF;
+long    csma_armed_jitter = 0;
 
 int sendlng = 0;
 uint8_t lora_tx_buffer[UDP_TX_BUF_SIZE+10];  // lora tx buffer
@@ -406,8 +417,7 @@ static bool extTxqAckInvalidateIfOwned(int slot)
  * ein ACK auf die urspruengliche msg-id auch einen auf Retry-Variante
  * umgeschriebenen Slot stoppt (nur eigene pending Slots im Scope).
  *
- * Non-static: auch vom Server-ACK-Pfad gerufen (udp_frame_esp32.cpp,
- * udp_frame_nrf52.cpp), der auf nRF52 im Loop-Task laeuft, waehrend
+ * Non-static: auch vom Server-ACK-Pfad gerufen (udp_frame.cpp), der auf nRF52 im Loop-Task laeuft, waehrend
  * OnRxDone() im LORA-Task laeuft -- Scan und Status-Schreiben deshalb auf
  * RAK4631 unter derselben Ring-Sperre wie anderswo in dieser Datei
  * (queueDisplayText() etc.).
@@ -563,17 +573,18 @@ static uint32_t gwAckMillis(void)
  */
 static bool handleACK(uint8_t *payload, uint16_t size, int rssi, int snr)
 {
-    if(payload[0] != MSG_TYPE_ACK)
-        return false;
+    // FORMAL-02: decisions in ackRxDecide() (ack_rx_core.h, pure, differential test test_ack_rx_core),
+    // the side effects below run in the order the former inline code had.
+    AckRxVerdict v = ackRxDecide(payload, size, ringBufferLoraRX, own_msg_id, _GW_ID, bAckInfo, bMESH);
 
-    if(size < 12)
+    if(v.action == ACK_RX_NOT_ACK)
         return false;
 
     // Plausibilitaetspruefung vor jeder weiteren Verarbeitung: 0x41 ist als
     // ASCII der Buchstabe 'A', ohne diese Pruefung laeuft jedes Bruchstueck,
     // das damit beginnt, durch den ACK-Pfad und wird mit Prio 1 weitergesendet.
     // Begruendung und Feldmessung siehe ack_functions.h.
-    if(!isPlausibleAckFrame(payload, size, MAX_HOP_LIMIT))
+    if(v.action == ACK_RX_IMPLAUSIBLE)
     {
         if(bLORADEBUG)
             printfdeb("[MC-DBG] ACK_REJECT b5=%02X len=%u\n", payload[5], (unsigned)size);
@@ -581,17 +592,24 @@ static bool handleACK(uint8_t *payload, uint16_t size, int rssi, int snr)
         return false;
     }
 
-    uint8_t print_buff[30];
-
-    uint8_t n = ackWireAppendixLen(payload, size);
-    memcpy(print_buff, payload, 12 + n);
+    uint8_t print_buff[ACK_WIRE_MAX_LEN];
+    memcpy(print_buff, v.frame, v.frameLen);
+    const uint8_t n = v.n;
 
     if(n == ACK_WIRE_APPENDIX_LEN && bLORADEBUG)
-        printfdeb("[MC-DBG] ACK_APPENDIX hash=%06X len=%u\n", ackWireHash(payload), (unsigned)size);
+        printfdeb("[MC-DBG] ACK_APPENDIX hash=%06X len=%u\n", v.appendixHash, (unsigned)size);
 
     // SL-01: Dedup-Verdikt vor dem Druck, damit die [LOG]-Zeile `DUP:` fuehren
-    // kann. is_new_packet() ist eine reine Suche ohne Seiteneffekt.
-    bool bIsNew = setlogCountDedup(is_new_packet(print_buff+1));
+    // kann. Die Suche im Dedup-Ring ist reine Lesesicht (v.isNew), is_new_packet()
+    // loggt dasselbe unter bLORADEBUG.
+    if(bLORADEBUG)
+    {
+        if(v.isNew)
+            printfdeb("[MC-DBG] RX_DEDUP_NEW msg_id=%08X\n", v.rxId);
+        else
+            printfdeb("[MC-DBG] RX_DEDUP_DUP msg_id=%08X slot=%d\n", v.rxId, v.dedupSlot);
+    }
+    bool bIsNew = setlogCountDedup(v.isNew);
 
     if(bDisplayLog)
     {
@@ -601,75 +619,66 @@ static bool handleACK(uint8_t *payload, uint16_t size, int rssi, int snr)
         printBuffer_ack((char*)"[LOG]", payload, (int16_t)size, tail);
     }
 
-    bool bServerFlag = false;
-    if((print_buff[5] & 0x80) == 0x80)
-        bServerFlag=true;
-
-    unsigned msg_id = print_buff[6] | (print_buff[7] << 8) | (print_buff[8] << 16) | (print_buff[9] << 24);
-
     // PN-Wiederholung (XOR, pn_retry.h): quittiert ein Relay oder Gateway eine
     // Retry-Kopie, traegt das ACK deren id (Bits 10-11 gekippt). own_msg_id[]
     // kennt nur die Original-id -- ohne Zurueckfalten fand checkOwnTx() nichts:
     // kein 0x01-Frame ans Telefon, kein Stopp der Wiederholung, und das ACK
-    // wurde als fremdes weitergesendet. Ab hier gilt die Original-id.
-    msg_id = pnOwnTxLookupId(msg_id, _GW_ID);
-    int itxcheck = checkOwnTx(msg_id);
-    if(itxcheck < 0)
+    // wurde als fremdes weitergesendet. Ab hier gilt die Original-id (v.ackedId).
+    const unsigned msg_id = v.ackedId;
+    const int itxcheck = v.ownSlot;
+    if(itxcheck >= 0 && bDisplayInfo)
+        printfdeb("%s checkOwnTx:%08X own_msg_id:%08X <%02X%02X%02X%02X> %02X\n", getTimeString().c_str(), msg_id, msg_id, own_msg_id[itxcheck][3], own_msg_id[itxcheck][2], own_msg_id[itxcheck][1], own_msg_id[itxcheck][0], own_msg_id[itxcheck][4]);
+    if(v.lateAck)
         ownMsgStatusSet(msg_id, 0x02);   // late ACK (a held DM is acked hours later): the ring slot is gone, the durable status row is not
 
-    if(bIsNew || itxcheck >= 0)
+    if(v.addRx)
+        addLoraRxBuffer(v.rxId, v.serverFlag);
+
+    if(itxcheck >= 0)
     {
-        // add rcvMsg to forward to LoRa TX
-        if(bIsNew)
+        // Status frame to the phone is origin-gated: own_msg_id[] also holds
+        // foreign msg_ids that a gateway only forwarded from the server to LoRa
+        // (see docs/ack-heard-foreign-msgids-fix.md). The state write below stays
+        // unconditional so the web rxlog heard/ACK ticks keep working as today.
+        if(v.phoneStatus)   // bAckInfo || status 00...not heard, 01...heard (< 02...ACK)
         {
-            unsigned int mid=(print_buff[1]) | (print_buff[2]<<8) | (print_buff[3]<<16) | (print_buff[4]<<24);
-            addLoraRxBuffer(mid, bServerFlag);
-        }
-
-        if(itxcheck >= 0)
-        {
-            // Status frame to the phone is origin-gated: own_msg_id[] also holds
-            // foreign msg_ids that a gateway only forwarded from the server to LoRa
-            // (see docs/ack-heard-foreign-msgids-fix.md). The state write below stays
-            // unconditional so the web rxlog heard/ACK ticks keep working as today.
-            if(bAckInfo || own_msg_id[itxcheck][4] < 2)   // 00...not heard, 01...heard, 02...ACK
+            if(v.phoneFrame)
             {
-                if(ackMsgIdFromNode(msg_id, _GW_ID))
-                {
-                    uint8_t phone_buff[ACK_PHONE_MAX_LEN];
-                    uint16_t plen = buildAckPhoneFrame(phone_buff, msg_id, 0x01, "");
-                    addBLEOutBuffer(phone_buff, plen);
-                    dmstat_gw_ack.fetch_add(1);   // 0.3: itxcheck >= 0 already gates this block
-
-                    if(bDisplayInfo)
-                    {
-                        printfdeb("\n%s", getTimeString().c_str());
-                        printfdeb(" ACK to Phone  %02X %02X%02X%02X%02X %02X %02X", phone_buff[0], phone_buff[4], phone_buff[3], phone_buff[2], phone_buff[1], phone_buff[5], phone_buff[6]);
-                    }
-                }
-
-                setOwnMsgStatus(itxcheck, 0x02);   // 02...ACK
-            }
-
-            // stop retransmission in ring buffer for this msg_id
-            int ackSlot = findAndStopRingSlotNoRm1(msg_id);
-            if(ackSlot >= 0 && bDisplayRetx)
-                printfdeb("\n[RETX] binary ACK for retid:%i stop retransmit msg-id:%08X\n",
-                              ackSlot, msg_id);
-        }
-        else
-        {
-            // ACK nur weitersenden wenn es eine neue MSG-ID ist && MESH = on && nicht eine MSG-ID ist welche nicht selbst ausgesendet wurde
-            if((print_buff[5] & 0x7F) > 0x00 && meshTxAllowed(MESH_TX_FOREIGN_RELAY, bMESH) && itxcheck < 0 && !checkServerRx(print_buff+6))
-            {
-                print_buff[5]--;
-
-                addTxRingEntry(print_buff, 12 + n, RING_STATUS_DONE, "rx_ack_fwd", 0);
+                uint8_t phone_buff[ACK_PHONE_MAX_LEN];
+                uint16_t plen = buildAckPhoneFrame(phone_buff, msg_id, 0x01, "");
+                addBLEOutBuffer(phone_buff, plen);
+                externAckMirror(true, msg_id, 0x01, "", "lora");   // EXTUDP-STATUS-01 A1: LoRa task -> radio ring
+                dmstat_gw_ack.fetch_add(1);   // 0.3: itxcheck >= 0 already gates this block
 
                 if(bDisplayInfo)
                 {
-                    printfdeb(" This packet to mesh");
+                    printfdeb("\n%s", getTimeString().c_str());
+                    printfdeb(" ACK to Phone  %02X %02X%02X%02X%02X %02X %02X", phone_buff[0], phone_buff[4], phone_buff[3], phone_buff[2], phone_buff[1], phone_buff[5], phone_buff[6]);
                 }
+            }
+
+            setOwnMsgStatus(itxcheck, 0x02);   // 02...ACK
+        }
+
+        // stop retransmission in ring buffer for this msg_id
+        int ackSlot = findAndStopRingSlotNoRm1(msg_id);
+        if(ackSlot >= 0 && bDisplayRetx)
+            printfdeb("\n[RETX] binary ACK for retid:%i stop retransmit msg-id:%08X\n",
+                          ackSlot, msg_id);
+    }
+    else if(v.fwdCandidate)
+    {
+        // ACK nur weitersenden wenn es eine neue MSG-ID ist && MESH = on && nicht eine MSG-ID ist welche nicht selbst ausgesendet wurde.
+        // checkServerRx() stays here: it must see the ring after addLoraRxBuffer() above.
+        if(!checkServerRx(print_buff+6))
+        {
+            print_buff[5]--;
+
+            addTxRingEntry(print_buff, v.frameLen, RING_STATUS_DONE, "rx_ack_fwd", 0);
+
+            if(bDisplayInfo)
+            {
+                printfdeb(" This packet to mesh");
             }
         }
     }
@@ -730,10 +739,10 @@ static NbrDirectInfo nbrBuildDirectInfo(const struct aprsMessage &aprsmsg, int16
     info.rssi = rssi_here;
 
     // Sekunde aus der Wanduhr, wenn sie steht (gleicher Jahres-Test wie
-    // frueher das MHeard (bis Welle 4): "< 2025" heisst
+    // frueher das MHeard (bis Welle 4): "vor dem Firmware-Baujahr" heisst
     // "noch kein NTP/GPS/Telefon-Sync seit Boot"), sonst aus millis() (CONTRACT
     // in nbr_matrix.h).
-    info.sec = (meshcom_settings.node_date_year >= 2025)
+    info.sec = (mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)))
                    ? (uint8_t)meshcom_settings.node_date_second
                    : (uint8_t)((millis() / 1000UL) % 60);
 
@@ -867,11 +876,67 @@ bool pnRxIsRepeat(const struct aprsMessage &aprsmsg, uint8_t msg_type)
     return false;
 }
 
+// RELAY-NOISE-HOLD-01: receiver noise estimate from the RSSI of frames that are
+// (nearly) noise-level. The sample ring is written only here (OnRxDone; LoRa task on
+// nRF52, so the push runs in a critical section); readers take the published snapshot
+// (median, sample count, newest sample time) and never the ring, so the getter below
+// takes no lock and prints nothing: it is called after the txring lock is released
+// (txring_functions.cpp, resultSlot >= 0 block) and inside the nRF52 CSMA critical
+// section at the idle re-anchor (nrf52_main.cpp).
+static RelayNoise s_relayNoise;   // static zero state == relayNoiseInit()
+static volatile int16_t  s_rnPubMedian = 0;
+static volatile uint8_t  s_rnPubN      = 0;
+static volatile uint32_t s_rnPubLastMs = 0;
+
+static void relayNoiseOnRx(int16_t rssi, int8_t snr)
+{
+    if(!relayNoiseSampleOk(rssi, snr))
+        return;
+#if defined(BOARD_RAK4630)
+    taskENTER_CRITICAL();
+#endif
+    relayNoisePush(s_relayNoise, rssi, snr, (uint32_t)millis());
+    s_rnPubMedian = s_relayNoise.median;
+    s_rnPubN      = s_relayNoise.n;
+    s_rnPubLastMs = s_relayNoise.last_ms;
+#if defined(BOARD_RAK4630)
+    taskEXIT_CRITICAL();
+#endif
+}
+
+// Snapshot for the penalty getter and the --info line. Returns true when an estimate
+// exists (>= min samples, not stale); n and age_s are filled either way (any pointer may be null).
+bool relayNoiseInfo(int16_t *est, uint8_t *n, uint32_t *age_s)
+{
+    RelayNoise snap;
+    relayNoiseInit(snap);
+    snap.n       = s_rnPubN;
+    snap.median  = s_rnPubMedian;
+    snap.last_ms = s_rnPubLastMs;
+    uint32_t now = (uint32_t)millis();
+    if(n) *n = snap.n;
+    if(age_s) *age_s = snap.n ? (uint32_t)(now - snap.last_ms) / 1000UL : 0;
+    return relayNoiseEstimate(snap, now, est);
+}
+
+// Strong definition of the weak default in txring_functions.cpp. Called after the txring
+// lock is released and inside the nRF52 CSMA critical section (idle re-anchor), so it
+// must never take a lock or print: published snapshot only.
+uint32_t relayNoiseCurrentPenaltyMs(void)
+{
+    if(!meshcom_settings.node_relaynoise)
+        return 0;
+    int16_t est = 0;
+    bool have = relayNoiseInfo(&est, nullptr, nullptr);
+    return relayNoisePenaltyMs(have, est);
+}
+
 void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
 {
 #if INSTRUMENT_ENABLED
     INSTR_ONRX_BEGIN(size);     // R1-F: print/total split, see instrument.h
 #endif
+    relayNoiseOnRx(rssi, snr);  // RELAY-NOISE-HOLD-01: noise sample for the relay hold
     // Testfang-Hook (Katalog doc 08 §4, Mechanismus 2): akzeptierte Frames als
     // Rohbytes — das Gegenstueck zum CRC_PAYLOAD-Dump der VERWORFENEN Frames
     // in checkRX (esp32_main.cpp). OnRxDone ist auf beiden Plattformen der
@@ -1742,6 +1807,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                         uint16_t plen = buildAckPhoneFrame(print_buff, heardMsgId, 0x00, aprsmsg.msg_source_last);
 
                         addBLEOutBuffer(print_buff, plen);
+                        externAckMirror(true, heardMsgId, 0x00, aprsmsg.msg_source_last, "lora");   // EXTUDP-STATUS-01 A2
 
                         if(bDisplayInfo)
                         {
@@ -1875,7 +1941,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                         // AA0AAA-99,...,99999
                         // AA0AAA-99,...,XX0XXX-99
 
-                        char destination_call[MC_CALL_LEN_Z];   // R2-04: war 20, siehe udp_frame_esp32.cpp
+                        char destination_call[MC_CALL_LEN_Z];   // R2-04: war 20, siehe udp_frame.cpp
                         snprintf(destination_call, sizeof(destination_call), "%s", aprsmsg.msg_destination_call);
 
                         bool bMeshDestination = true;
@@ -1958,6 +2024,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                         msg_counter = ((_GW_ID & 0x3FFFFF) << 10) | (iAckId & 0x3FF);
 
                                         uint16_t plen = buildAckPhoneFrame(print_buff, msg_counter, 0x02, aprsmsg.msg_source_call);
+                                        externAckMirror(true, msg_counter, 0x02, aprsmsg.msg_source_call, "lora");   // EXTUDP-STATUS-01 A3
 
                                         if(bDisplayInfo)
                                         {
@@ -2016,6 +2083,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
 
                                             uint16_t stoPlen = buildAckPhoneFrame(print_buff, msg_counter, ACK_STATUS_HELD, aprsmsg.msg_source_call);
                                             addBLEOutBuffer(print_buff, stoPlen);
+                                            externAckMirror(true, msg_counter, ACK_STATUS_HELD, aprsmsg.msg_source_call, "lora");   // EXTUDP-STATUS-01 A4
 
                                             if(bDisplayInfo)
                                             {
@@ -2318,6 +2386,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                                 uint8_t phone_buff[ACK_PHONE_MAX_LEN];
                                                 uint16_t plen = buildAckPhoneFrame(phone_buff, aprsmsg.msg_id, 0x01, meshcom_settings.node_call);
                                                 addBLEOutBuffer(phone_buff, plen);
+                                                externAckMirror(true, aprsmsg.msg_id, 0x01, meshcom_settings.node_call, "lora");   // EXTUDP-STATUS-01 A5
                                                 dmstat_gw_ack.fetch_add(1);   // 0.3: checkOwnTx >= 0 already gates this block
                                             }
                                         }
@@ -2336,7 +2405,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                                 // GWACK-01: two copies with ONE id, the clock is read once. The second copy is a
                                                 // repeat for listeners that missed the first; relays forward an id once. Two reads
                                                 // gave two ids whenever the millisecond ticked in between (DisplayInfo on), and every
-                                                // relay forwarded both.
+                                                // relay forwarded both (src/gw_ack_frame.h, docs/campaign-gwack01-20261024.md).
                                                 GwAckPair gwAck;
                                                 gwAckBuildPair(&gwAck, gwAckMillis, aprsmsg.msg_id, meshcom_settings.max_hop_text);
                                                 msg_counter = gwAck.firstId;
@@ -2517,16 +2586,17 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 if(gwLinkServerAlive(bGATEWAY, meshcom_settings.node_hasIPaddress, millis()))
                                     aprsmsg.msg_server = true;  // signal to another gateway not to send to MESHCOM-Server
 
-                                aprsmsg.max_hop--;
+                                // IDEE-04: clamp hop nibble 8-15 (old firmware) to MAX_HOP_LIMIT, then decrement
+                                static_assert(MAXHOP_RELAY_LIMIT == MAX_HOP_LIMIT, "maxhop.h MAXHOP_RELAY_LIMIT must equal MAX_HOP_LIMIT");
+                                aprsmsg.max_hop = relayHopNext(aprsmsg.max_hop);
 
                                 aprsmsg.msg_last_hw = BOARD_HARDWARE | 0x80; // hardware  last sending node   last sending node (0x80)
                                 aprsmsg.msg_source_mod = (getMOD() & 0xF) | (meshcom_settings.node_country << 4); // modulation & country
 
                                 // Loop detection: skip relay if own callsign already in path
                                 {
-                                    String searchCall = String(",") + meshcom_settings.node_call + ",";
-                                    String searchPath = String(",") + aprsmsg.msg_source_path + ",";
-                                    if(searchPath.indexOf(searchCall) >= 0)
+                                    // no String allocation; node_call is never empty (an empty call would not match here)
+                                    if(setlogPathHasCall(aprsmsg.msg_source_path, meshcom_settings.node_call))
                                     {
                                         if(bLORADEBUG)
                                             printfdeb("[MC-DBG] RELAY_LOOP_BLOCKED own_call_in_path\n");
@@ -2905,12 +2975,33 @@ void OnRxError(void)
 
 // SL-03 -- eine Zeile je gestarteter Sendung (Erfolgsausgaenge von doTX()).
 // stat_txn zaehlt auch bei --setlog off.
+#if INSTRUMENT_ENABLED
+// CSMA-04 fork-only: blind window CAD start -> CAD free -> TX start, in micros().
+// g_csma04_cad_t0 / g_csma04_free_t are stamped by the CAD code (nrf52_main.cpp:
+// CAD start + OnCadDone; esp32_main.cpp: before scanChannel + at channel_free);
+// g_csma04_tx_t at the send call (logRadioTx). Printed only after the send.
+volatile uint32_t g_csma04_cad_t0 = 0;
+volatile uint32_t g_csma04_free_t = 0;
+static volatile uint32_t g_csma04_tx_t = 0;
+#endif
+
 static void setlogPrintTx(const char *line)
 {
     stat_txn.fetch_add(1);
 
     if(bDisplayLog && line[0] != 0x00)
+    {
+#if INSTRUMENT_ENABLED
+        // CSMA-04 fork-only: append after the TX started (outside the measured window).
+        char buf[176];
+        uint32_t t0 = g_csma04_cad_t0, tf = g_csma04_free_t, tt = g_csma04_tx_t;
+        snprintf(buf, sizeof(buf), "%s cad=%lu free=+%lu tx=+%lu", line,
+                 (unsigned long)t0, (unsigned long)(uint32_t)(tf - t0), (unsigned long)(uint32_t)(tt - tf));
+        setlogPrint(buf);
+#else
         setlogPrint(line);
+#endif
+    }
 }
 
 /**@brief our Lora TX sequence — priority-based slot selection
@@ -2934,6 +3025,9 @@ static inline void logRadioTx(int len, const char *kind)
 {
     if(bLORADEBUG)
         printfdeb("[MC-DBG] RADIO_TX len=%d kind=%s\n", len, kind);
+#if INSTRUMENT_ENABLED
+    g_csma04_tx_t = micros();   // CSMA-04 fork-only: immediately before the send call
+#endif
 }
 
 bool doTX()
@@ -2967,7 +3061,7 @@ bool doTX()
         if(latency > stat_wait_hwm_ms)
             stat_wait_hwm_ms = latency;
         {
-            int _as = csmaAgeStage(latency);
+            int _as = csmaAgeStageFor(latency, txRingFrameIsAck(ringBuffer[txSlot] + 2, ringBuffer[txSlot][0]));   // ACK-AGE-01
             if(prio < 1 || prio > MSG_PRIO_NORMAL) _as = 0; // Boden gilt nur Prio 1-3
             stat_csma_aged_boot[_as]++;
         }
@@ -3565,6 +3659,7 @@ bool updateRetransmissionStatus()
                                         uint8_t giveupPhoneBuff[ACK_PHONE_MAX_LEN];
                                         uint16_t giveupPlen = buildAckPhoneFrame(giveupPhoneBuff, ring_msg_id, ACK_STATUS_FAILED, giveupMsg.msg_destination_call);
                                         addBLEOutBuffer(giveupPhoneBuff, giveupPlen);
+                                        externAckMirror(false, ring_msg_id, ACK_STATUS_FAILED, giveupMsg.msg_destination_call, "lora");   // EXTUDP-STATUS-01 A6: main loop -> loop ring
                                     }
                                 }
 
@@ -3921,7 +4016,10 @@ unsigned long externalTxBusyBackoffMs(void)
     // gives a normal base+jitter delay; this is a true delay before the next
     // external submission, not a same-pass reselect.
     // No age floor: an aged head frame must not burn its busy retries in ~2 s.
-    return csma_compute_timeout_nofloor(0);
+    // CSMA-05: the call also overwrites csma_armed_prio/jitter; keep csma_timeout consistent with
+    // them so csmaRearmOnEnqueue() never shortens against a stale value.
+    csma_timeout = csma_compute_timeout_nofloor(0);
+    return csma_timeout;
 }
 #endif  // EXTERNAL_RADIO
 
@@ -4058,11 +4156,37 @@ void OnHeaderDetect(void)
 // 5.1 -- Menschen warten darauf) sowie der generische Fallback rufen
 // csma_compute_timeout_prio() direkt; alles andere delegiert an
 // txringCaseBackoffSlot().
+static unsigned long csma_compute_timeout_slot_nofloor_today(int attempt, int slot);
 static unsigned long csma_compute_timeout_slot_nofloor(int attempt, int slot) {
+    unsigned long today = csma_compute_timeout_slot_nofloor_today(attempt, slot);
+    if(slot < 0 || !ringRxRelay[slot] || attempt >= CSMA_MAX_ATTEMPTS)
+        return today;
+    // RELAY-NOISE-HOLD-01: noisy receiver, longer hold for a relayed RF frame (never an ACK).
+    bool is_ack = txRingFrameIsAck(ringBuffer[slot] + 2, ringBuffer[slot][0]);
+    uint32_t pen = relayNoiseCurrentPenaltyMs();
+    unsigned long res = relayNoiseApply((uint32_t)today, true, is_ack, attempt, CSMA_MAX_ATTEMPTS, pen,
+                                        meshcom_settings.node_relaynoise);
+    if(!is_ack) INSTR_RELAYNOISE(pen);   // counts arms (CAD-busy and post-TX re-arms included); pen is 0 when the setting is off
+    if(bLORADEBUG && res != today)
+    {
+        int16_t est = 0;
+        relayNoiseInfo(&est, nullptr, nullptr);
+        printfdeb("[MC-DBG] RELAY_NOISE slot=%d est=%d pen=%lu hold=%lu\n", slot, (int)est, (unsigned long)pen, res);
+    }
+    return res;
+}
+
+static unsigned long csma_compute_timeout_slot_nofloor_today(int attempt, int slot) {
     if(attempt >= CSMA_MAX_ATTEMPTS)
         return CSMA_RAPID_RX_MS; // rapid-fire with preamble check, wie csma_compute_timeout_prio()
 
     uint8_t prio = (slot >= 0) ? ringPriority[slot] : MSG_PRIO_NORMAL;
+
+    // CSMA-01: remember what this wait is armed for (csmaRearmOnEnqueue() in txring_functions.cpp).
+    // The jitter is overwritten by the single draw in csma_compute_timeout_prio(); paths without
+    // that draw keep 0 (a valid draw).
+    csma_armed_prio = prio;
+    csma_armed_jitter = 0;
 
     if(bNBRCANCEL && slot >= 0 && (ringKind[slot] & 0x7F) == RING_KIND_RELAY)
     {
@@ -4101,13 +4225,14 @@ unsigned long csma_compute_timeout_slot(int attempt, int slot) {
     if(slot < 0 || attempt >= CSMA_MAX_ATTEMPTS)
         return today;
     uint32_t age = millis() - ringEnqueueTime[slot];
-    if(csmaAgeStage(age) == 0)
+    bool is_ack = txRingFrameIsAck(ringBuffer[slot] + 2, ringBuffer[slot][0]);   // ACK-AGE-01
+    if(csmaAgeStageFor(age, is_ack) == 0)
         return today;
     uint8_t prio = ringPriority[slot];
     long jit = random(0, CSMA_AGE_SLOTS + 1);
-    unsigned long res = csmaApplyAgeFloor(today, age, prio, lora_time_on_air_ms(ringBuffer[slot][0]), jit);
+    unsigned long res = csmaApplyAgeFloorEx(today, age, prio, lora_time_on_air_ms(ringBuffer[slot][0]), jit, is_ack);
     if(bLORADEBUG && prio >= 1 && prio <= MSG_PRIO_NORMAL)
-        printfdeb("[MC-DBG] CSMA_AGED slot=%d age=%lu stage=%d hold=%lu\n", slot, (unsigned long)age, csmaAgeStage(age), res);
+        printfdeb("[MC-DBG] CSMA_AGED slot=%d age=%lu stage=%d hold=%lu ack=%d\n", slot, (unsigned long)age, csmaAgeStageFor(age, is_ack), res, is_ack ? 1 : 0);
     return res;
 }
 
@@ -4129,7 +4254,9 @@ unsigned long csma_compute_timeout_prio(int attempt, uint8_t priority) {
     if(attempt >= CSMA_MAX_ATTEMPTS)
         return CSMA_RAPID_RX_MS; // rapid-fire with preamble check, keine Ziehung
 
-    return csmaTimeoutPrio(attempt, priority, random(0, csmaSlotsForPrio(priority) + 1));
+    long jitter = random(0, csmaSlotsForPrio(priority) + 1);
+    csma_armed_jitter = jitter;  // CSMA-01: the draw the running wait was armed with
+    return csmaTimeoutPrio(attempt, priority, jitter);
 }
 
 void csma_reset(void) {

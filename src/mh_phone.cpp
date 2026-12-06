@@ -21,6 +21,7 @@
 #include "node_position.h"   // nodeSignedLat/Lon: own position as signed degrees (#1279)
 #include "ble_json_frame.h"
 #include "configuration_global.h"   // BLE_JSON_PAYLOAD_MAX (unbedingt, board-unabhaengig)
+#include "clock_valid.h"
 
 #include <time.h>
 #include <math.h>
@@ -60,13 +61,13 @@ static float mhRoundDist(double dist_km)
 // aber getUnixClock() rechnet trotzdem ueber mktime() -- auf einem 32-Bit
 // time_t (nRF52) kommt dabei ein Ueberlauf-Wert heraus, auf ESP32 (64-Bit
 // time_t, auf 32 Bit gecastet) ein scheinbar gueltiges, weit in der Zukunft
-// liegendes Jahr (>= 2025, besteht also den Uhr-Test in mhJsonBuild()
+// liegendes Jahr (>= Firmware-Baujahr, besteht also den Uhr-Test in mhJsonBuild()
 // faelschlich). Deshalb hier selbst geprueft, VOR jeder Rechnung: ohne
 // gestellte Uhr 0 zurueck, mhJsonBuild(0) sendet dann nichts (der
 // Listen-Cursor laeuft trotzdem weiter, wie es sendMheard() frueher tat).
 static uint32_t mhNodeEpoch(void)
 {
-    if (meshcom_settings.node_date_year < 2025)
+    if (!mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)))
         return 0;
     return (uint32_t)getUnixClock() + (uint32_t)(int32_t)(meshcom_settings.node_utcoff * 3600.0);
 }
@@ -83,7 +84,7 @@ uint16_t mhJsonBuild(const NbrMhView &v, uint32_t now_epoch, double own_lat, dou
     // Uhr-Test ZUERST auf now_epoch selbst, nicht auf das zurueckgerechnete
     // Ereignis: eine ungestellte Uhr (now_epoch == 0 oder sonst zu klein)
     // wuerde now_epoch - age_min*60 sonst vorzeichenlos unterlaufen und ein
-    // beliebiges, womoeglich >= 2025 aussehendes Datum ergeben (Advisor R1 --
+    // beliebiges, womoeglich gueltig aussehendes Datum ergeben (Advisor R1 --
     // mhNodeEpoch() liefert seit dem Gate 0 fuer diesen Fall, aber
     // mhJsonBuild() darf sich darauf nicht allein verlassen: jeder Aufrufer
     // mit v.age_min > 0 waere sonst genauso betroffen). Ein Ereignis kurz vor
@@ -92,7 +93,7 @@ uint16_t mhJsonBuild(const NbrMhView &v, uint32_t now_epoch, double own_lat, dou
     time_t now_t = (time_t)now_epoch;
     struct tm now_tm;
     gmtime_r(&now_t, &now_tm);
-    if (now_tm.tm_year + 1900 < 2025)
+    if (!mcClockYearValid(now_tm.tm_year + 1900, mcBuildYear(__DATE__)))
         return 0;   // keine gueltige Uhr, wie heute (mheard_functions.cpp)
 
     // DATE/TIME: now_epoch - age_min*60 liefert Jahr/Monat/Tag/Stunde/Minute,
