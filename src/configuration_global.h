@@ -11,15 +11,15 @@
 #include <sdkconfig.h>
 #endif
 
-#define SOURCE_VERSION "4.40"
+#define SOURCE_VERSION "4.41"
 #define SOURCE_VERSION_SUB "a"
 #define SOURCE_VERSION_WEB_SUB "a"
 
 // BOOT-01: product title on every boot screen, TFT splash and the web logo.
-// Was a hard-coded "MeshCom 4.0" in nine places and drifted from the 4.40
+// Was a hard-coded "MeshCom 4.41" in nine places and drifted from the 4.41
 // firmware. MESHCOM_VERSION_SHORT must stay the prefix of SOURCE_VERSION
 // (checked below), so bumping SOURCE_VERSION to 4.50 without it fails the build.
-#define MESHCOM_VERSION_SHORT "4.4"
+#define MESHCOM_VERSION_SHORT "4.41"
 #define MESHCOM_TITLE "MeshCom " MESHCOM_VERSION_SHORT
 #ifdef __cplusplus
 constexpr bool meshcomVersionPrefixOk(const char *s, const char *p)
