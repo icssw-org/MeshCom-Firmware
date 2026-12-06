@@ -115,6 +115,9 @@ bool gpsInitDone = false;
 #if defined(HAS_TFT) || defined(HAS_TFT_114)
 #include "tft_display_functions.h"
 #endif
+#if defined(HAS_TFT_114)
+#include "t114_tft.h"
+#endif
 
 // CHARS-01: UTF-8 text -> what the display font can draw (text_fold). Folding can grow
 // ("deg" for a 2-byte degree sign), the buffer has room; text_fold truncates cleanly.
@@ -1668,7 +1671,7 @@ void sendDisplay1306(bool bClear, bool bTransfer, int x, int y, char *text)
 
         #if defined(BOARD_HELTEC_T114)
         if(!bDisplayIsOff)
-            digitalWrite(PIN_TFT_LEDA_CTL, LOW);   // TFT ON
+            t114TftWake();
         #endif
 
         #if defined(BOARD_T_CONNECT_PRO)
@@ -1940,7 +1943,7 @@ void sendDisplayHead(bool bInit)
     if(bDisplayIsOff)
     {
         #if defined(BOARD_HELTEC_T114)
-        digitalWrite(PIN_TFT_LEDA_CTL, HIGH);   // TFT OFF
+            t114TftSleep();
         #endif
 
         #if defined(BOARD_T_CONNECT_PRO)
@@ -1954,21 +1957,13 @@ void sendDisplayHead(bool bInit)
     else
     {
         #if defined(BOARD_HELTEC_T114)
-        digitalWrite(PIN_TFT_LEDA_CTL, LOW);   // TFT ON
+            t114TftWake();
         #endif
 
         #if defined(BOARD_T_CONNECT_PRO)
             ledcAttachPin(SCREEN_BL, 1);
         #endif
     }
-
-    #if defined(BOARD_HELTEC_T114)
-    digitalWrite(PIN_TFT_LEDA_CTL, LOW);   // TFT ON
-    #endif
-
-    #if defined(BOARD_T_CONNECT_PRO)
-        ledcAttachPin(SCREEN_BL, 1);
-    #endif
 
     iDisplayType=9;
 
@@ -2100,7 +2095,7 @@ void sendDisplayTrack()
     if(bDisplayIsOff)
     {
         #if defined(BOARD_HELTEC_T114)
-        digitalWrite(PIN_TFT_LEDA_CTL, HIGH);   // TFT OFF
+            t114TftSleep();
         #endif
 
         #if defined(BOARD_T_CONNECT_PRO)
@@ -2114,7 +2109,7 @@ void sendDisplayTrack()
     else
     {
         #if defined(BOARD_HELTEC_T114)
-        digitalWrite(PIN_TFT_LEDA_CTL, LOW);   // TFT ON
+            t114TftWake();
         #endif
 
         #if defined(BOARD_T_CONNECT_PRO)
@@ -2232,7 +2227,7 @@ void sendDisplayWX()
     if(bDisplayIsOff)
     {
         #if defined(BOARD_HELTEC_T114)
-        digitalWrite(PIN_TFT_LEDA_CTL, HIGH);   // TFT OFF
+            t114TftSleep();
         #endif
 
         #if defined(BOARD_T_CONNECT_PRO)
@@ -2246,7 +2241,7 @@ void sendDisplayWX()
     else
     {
         #if defined(BOARD_HELTEC_T114)
-        digitalWrite(PIN_TFT_LEDA_CTL, LOW);   // TFT ON
+            t114TftWake();
         #endif
 
         #if defined(BOARD_T_CONNECT_PRO)
@@ -3782,7 +3777,7 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     if(bDisplayIsOff)
     {
         #if defined(BOARD_HELTEC_T114)
-        digitalWrite(PIN_TFT_LEDA_CTL, HIGH);   // TFT OFF
+            t114TftSleep();
         #endif
 
         #if defined(BOARD_T_CONNECT_PRO)
@@ -3796,7 +3791,7 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     else
     {
         #if defined(BOARD_HELTEC_T114)
-        digitalWrite(PIN_TFT_LEDA_CTL, LOW);   // TFT ON
+            t114TftWake();
         #endif
 
         #if defined(BOARD_T_CONNECT_PRO)

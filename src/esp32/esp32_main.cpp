@@ -5503,7 +5503,7 @@ void esp32loop()
             {
                 bDisplayIsOff=true;
 
-                #if defined(BOARD_HELTEC_T114) || defined(BOARD_T_CONNECT_PRO)
+                #if defined(BOARD_T_CONNECT_PRO)
                 digitalWrite(PIN_TFT_LEDA_CTL, HIGH);   // TFT OFF
                 #endif
 
