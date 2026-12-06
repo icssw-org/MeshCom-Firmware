@@ -1,0 +1,1056 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AppLink: die App über das LAN · MeshCom</title>
+<style>
+/* Gemeinsames Aussehen der MeshCom-Dokumentationsseiten.
+ *
+ * Jede Seite bindet diese Datei ein und haelt nur noch seitenspezifisches CSS
+ * inline (Folien-Mechanik, Rechner, einzelne Diagramme). Farben ausschliesslich
+ * ueber die Tokens unten, damit Hell und Dunkel ueberall gleich funktionieren.
+ * Dunkel ist der Standard; Hell folgt der Systemeinstellung.
+ */
+
+:root {
+  color-scheme: dark light;
+  --bg: #0f172a;
+  --bg2: #151f36;
+  --bg3: #1c2846;
+  --line: #2a3654;
+  --fg: #e6ecff;
+  --fg2: #9fb0cc;
+  --fg3: #6f7f9c;
+  --acc: #6366f1;
+  --acc2: #e879f9;
+  --ok: #34d399;
+  --warn: #fbbf24;
+  --bad: #f87171;
+  --ok-bg: rgba(52, 211, 153, 0.1);
+  --warn-bg: rgba(251, 191, 36, 0.1);
+  --bad-bg: rgba(248, 113, 113, 0.1);
+  --acc-bg: rgba(99, 102, 241, 0.12);
+  --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --radius: 12px;
+  --measure: 72ch;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #fbfcfe;
+    --bg2: #ffffff;
+    --bg3: #f1f4fa;
+    --line: #dfe5f0;
+    --fg: #111a2b;
+    --fg2: #4a5a72;
+    --fg3: #6b788d;
+    --acc: #4f46e5;
+    --acc2: #c026d3;
+    --ok: #047857;
+    --warn: #b45309;
+    --bad: #b91c1c;
+    --ok-bg: rgba(4, 120, 87, 0.08);
+    --warn-bg: rgba(180, 83, 9, 0.08);
+    --bad-bg: rgba(185, 28, 28, 0.07);
+    --acc-bg: rgba(79, 70, 229, 0.08);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--sans);
+  line-height: 1.6;
+  padding: clamp(1.5rem, 5vw, 4rem) 16px;
+  overflow-wrap: break-word;
+}
+
+main,
+.page {
+  max-width: 900px;
+  margin: 0 auto;
+}
+
+/* --- Kopf ------------------------------------------------------------ */
+
+.eyebrow {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--fg3);
+}
+
+h1 {
+  font-size: clamp(1.7rem, 4vw, 2.5rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  margin: 0.4rem 0 0.8rem;
+  background: linear-gradient(90deg, var(--acc), var(--acc2));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+h2 {
+  font-size: 1.35rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+  margin: 2.6rem 0 0.8rem;
+  padding-top: 1.2rem;
+  border-top: 1px solid var(--line);
+}
+
+h3 {
+  font-size: 1.05rem;
+  font-weight: 600;
+  margin: 1.8rem 0 0.5rem;
+}
+
+h4 {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--fg3);
+  margin: 1.2rem 0 0.4rem;
+}
+
+p,
+ul,
+ol {
+  max-width: var(--measure);
+  margin: 0 0 0.9rem;
+}
+
+ul,
+ol {
+  padding-left: 1.2rem;
+}
+
+li {
+  margin: 0.25rem 0;
+}
+
+li > ul,
+li > ol {
+  margin: 0.2rem 0 0.3rem;
+}
+
+li strong:first-child {
+  color: var(--fg);
+}
+
+a {
+  color: var(--fg);
+  text-decoration: underline;
+  text-decoration-color: var(--acc);
+  text-underline-offset: 2px;
+}
+
+a:hover {
+  color: var(--acc);
+}
+
+code,
+kbd,
+samp {
+  font-family: var(--mono);
+  font-size: 0.88em;
+  background: var(--bg3);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 0.05em 0.35em;
+}
+
+pre {
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  line-height: 1.5;
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.9rem 1rem;
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+pre code {
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+/* Meta-Liste unter dem Titel: eine Zeile je Angabe (Stand, Autor, Quellen) */
+.meta {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 1.6rem;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--fg3);
+}
+
+.meta li {
+  margin: 0.1rem 0;
+}
+
+.meta a {
+  color: var(--fg2);
+}
+
+/* --- BLUF und Kernfakten -------------------------------------------- */
+
+.bluf {
+  background: var(--bg2);
+  border: 1px solid var(--acc);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+  padding: 1.1rem 1.3rem;
+  margin: 0 0 1.4rem;
+}
+
+.bluf > :last-child {
+  margin-bottom: 0;
+}
+
+.bluf .lead {
+  font-size: 1.08rem;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.reco {
+  font-weight: 700;
+  color: var(--fg);
+  border-left: 3px solid var(--acc);
+  padding-left: 0.8rem;
+}
+
+.keyfacts {
+  margin-bottom: 1.4rem;
+}
+
+/* Hinweiskaesten: .callout.warn / .ok / .bad / .note */
+.callout {
+  border: 1px solid var(--line);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+  padding: 0.8rem 1.1rem;
+  margin: 0 0 1.2rem;
+  background: var(--bg2);
+  max-width: var(--measure);
+}
+
+.callout > :last-child {
+  margin-bottom: 0;
+}
+
+.callout.warn {
+  border-left-color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.callout.ok {
+  border-left-color: var(--ok);
+  background: var(--ok-bg);
+}
+
+.callout.bad {
+  border-left-color: var(--bad);
+  background: var(--bad-bg);
+}
+
+.callout.note {
+  border-left-color: var(--acc);
+  background: var(--acc-bg);
+}
+
+/* Status-Marken in Tabellen und Listen */
+.tag {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  line-height: 1.5;
+  padding: 0 0.45em;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  color: var(--fg2);
+  white-space: nowrap;
+}
+
+.tag.ok {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.tag.warn {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.tag.bad {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+
+/* --- Inhaltsverzeichnis --------------------------------------------- */
+
+.toc {
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.8rem 1.1rem 0.8rem 2.2rem;
+  margin: 0 0 1.6rem;
+  font-size: 0.95rem;
+  color: var(--fg2);
+}
+
+/* --- Ausklappbare Schicht (Tiefe fuer Entwickler, Historie) ---------- */
+
+details {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg2);
+  padding: 0.6rem 1rem;
+  margin: 0 0 1rem;
+  max-width: 100%;
+}
+
+details > summary {
+  cursor: pointer;
+  color: var(--fg2);
+  font-weight: 500;
+}
+
+details[open] > summary {
+  margin-bottom: 0.6rem;
+}
+
+details.dev > summary::before {
+  content: "Für Entwickler · ";
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--acc);
+}
+
+/* --- Tabellen ------------------------------------------------------- */
+
+.table-wrap {
+  overflow-x: auto;
+  margin: 0 0 1.2rem;
+  max-width: 100%;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.92rem;
+}
+
+th,
+td {
+  text-align: left;
+  vertical-align: top;
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid var(--line);
+}
+
+th {
+  font-weight: 600;
+  color: var(--fg2);
+  background: var(--bg2);
+}
+
+td.num,
+th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- Abbildungen ---------------------------------------------------- */
+
+figure {
+  margin: 0 0 1.6rem;
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 1rem;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+figure svg,
+figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+}
+
+figcaption {
+  margin-top: 0.7rem;
+  font-size: 0.88rem;
+  color: var(--fg2);
+}
+
+figcaption b,
+figcaption strong {
+  color: var(--fg);
+}
+
+/* SVG-Klassen fuer Diagramme: nur Tokens, damit Hell/Dunkel stimmen */
+svg .d-box {
+  fill: var(--bg3);
+  stroke: var(--line);
+  stroke-width: 1.2;
+}
+
+svg .d-box-acc {
+  fill: var(--acc-bg);
+  stroke: var(--acc);
+  stroke-width: 1.4;
+}
+
+svg .d-box-ok {
+  fill: var(--ok-bg);
+  stroke: var(--ok);
+  stroke-width: 1.4;
+}
+
+svg .d-box-warn {
+  fill: var(--warn-bg);
+  stroke: var(--warn);
+  stroke-width: 1.4;
+}
+
+svg .d-box-bad {
+  fill: var(--bad-bg);
+  stroke: var(--bad);
+  stroke-width: 1.4;
+}
+
+svg .d-zone {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
+}
+
+svg .d-line {
+  fill: none;
+  stroke: var(--fg3);
+  stroke-width: 1.5;
+}
+
+svg .d-line-acc {
+  fill: none;
+  stroke: var(--acc);
+  stroke-width: 2;
+}
+
+svg .d-line-bad {
+  fill: none;
+  stroke: var(--bad);
+  stroke-width: 1.8;
+  stroke-dasharray: 6 4;
+}
+
+svg .d-fill-acc {
+  fill: var(--acc);
+}
+
+svg .d-fill-ok {
+  fill: var(--ok);
+}
+
+svg .d-fill-warn {
+  fill: var(--warn);
+}
+
+svg .d-fill-bad {
+  fill: var(--bad);
+}
+
+svg text {
+  font-family: var(--sans);
+  font-size: 12px;
+  fill: var(--fg);
+}
+
+svg .d-t2 {
+  fill: var(--fg2);
+}
+
+svg .d-t3 {
+  fill: var(--fg3);
+  font-size: 11px;
+}
+
+svg .d-mono {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+svg .d-b {
+  font-weight: 600;
+}
+
+/* --- Fuss und Navigation -------------------------------------------- */
+
+.nav-top {
+  font-size: 0.85rem;
+  margin-bottom: 1.2rem;
+}
+
+.nav-top a {
+  color: var(--fg2);
+}
+
+.foot {
+  margin-top: 3rem;
+  padding-top: 1.2rem;
+  border-top: 1px solid var(--line);
+  color: var(--fg2);
+  font-size: 0.88rem;
+}
+
+.foot p {
+  max-width: var(--measure);
+}
+
+.foot .note {
+  color: var(--fg3);
+  font-size: 0.82rem;
+}
+
+/* --- Karten (Startseite, Uebersichten) ------------------------------ */
+
+.cards {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+}
+
+.card {
+  display: block;
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 1.2rem 1.3rem;
+  text-decoration: none;
+  color: inherit;
+  transition:
+    border-color 0.2s,
+    transform 0.2s;
+}
+
+a.card:hover {
+  border-color: var(--acc);
+  transform: translateY(-2px);
+  color: inherit;
+}
+
+.card.wide {
+  grid-column: 1 / -1;
+  border-color: var(--acc);
+}
+
+.card h2,
+.card h3 {
+  border: 0;
+  padding: 0;
+  margin: 0.15rem 0 0.5rem;
+  font-size: 1.15rem;
+}
+
+.card p,
+.card ul {
+  color: var(--fg2);
+  font-size: 0.95rem;
+}
+
+.card .card-meta {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  color: var(--fg3);
+  margin-top: 0.8rem;
+}
+
+/* --- Druck ---------------------------------------------------------- */
+
+@media print {
+  :root {
+    --bg: #fff;
+    --bg2: #fff;
+    --bg3: #f4f4f4;
+    --fg: #000;
+    --fg2: #333;
+    --fg3: #555;
+    --line: #ccc;
+  }
+
+  body {
+    padding: 0;
+  }
+
+  details {
+    border: 0;
+    padding: 0;
+  }
+
+  h1 {
+    color: #000;
+    background: none;
+  }
+}
+
+svg .d-arrow { fill: var(--fg3); }
+svg .d-life { stroke: var(--line); stroke-width: 1.2; stroke-dasharray: 4 4; }
+figure svg { width: 100%; height: auto; display: block; }
+code { font-family: var(--mono); font-size: 0.88em; }
+td:first-child code { white-space: nowrap; }
+.foot { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--line); font-size: 0.85rem; color: var(--fg2); }
+</style>
+</head>
+<body>
+<main>
+
+<p class="eyebrow">Schnittstelle · AppLink · Vertrag v1.1</p>
+<h1>Die App spricht mit dem Knoten jetzt auch über das LAN, mit denselben Frames wie über BLE</h1>
+<ul class="meta">
+  <li>Stand: 06.12.2026, geprüft gegen den Code auf <code>dev</code> <code>bb261670</code></li>
+  <li>Firmware-Stand: <code>dev</code> seit PR #1386 (05.12.2026)</li>
+  <li>Vertrag: AppLink v1.1, vollständig in diesem Dokument</li>
+  <li>Herkunft: Upstream-Issue #1276, Kampagnen AppLink (21.11.2026) und AppLink-Wunschliste (05.12.2026)</li>
+</ul>
+
+<div class="bluf">
+  <p class="lead"><strong>AppLink trägt das BLE-Telefonprotokoll unverändert über einen WebSocket im LAN, mit Passwort-Login per HMAC. Die Firmware ist fertig und abgeschaltet ausgeliefert; handeln muss die App: sie braucht einen zweiten Transport "LAN" nach diesem Vertrag.</strong></p>
+  <p class="reco">Empfehlung: die App baut nur die Transportschicht neu und lässt Frame-Parser und Kommandos, wie sie sind. Funktionen nutzt sie nur, wenn der Knoten sie in <code>caps</code> anbietet.</p>
+</div>
+
+<div class="callout warn">
+  <p><strong>Handlungsbedarf</strong></p>
+  <ul>
+    <li><strong>App-Entwickler:</strong> LAN-Transport nach Abschnitt 9 bauen. Ohne ihn hat AppLink keinen Nutzer außer Test-Clients.</li>
+    <li><strong>Betreiber:</strong> zuerst <code>--passwd</code> setzen, dann <code>--applink on</code>. Ohne Passwort lehnt der Knoten ab.</li>
+    <li><strong>RAK4631 mit Ethernet:</strong> AppLink oder EXTUDP, nicht beides. Der W5100S hat nur vier Sockets.</li>
+    <li><strong>Nie ins Internet freigeben:</strong> der Verkehr ist unverschlüsselt, nur der Login ist geschützt.</li>
+  </ul>
+</div>
+
+<h2 id="kern">Kernfakten</h2>
+<ul class="keyfacts">
+  <li><strong>Adresse:</strong> <code>ws://&lt;Knoten-IP&gt;:8002/applink</code>, Subprotokoll <code>meshcom-applink.1</code>.</li>
+  <li><strong>Zwei Nachrichtenarten:</strong> Textnachrichten sind Steuer-JSON, Binärnachrichten sind genau ein Telefon-Frame wie über BLE.</li>
+  <li><strong>Login:</strong> der Knoten schickt eine Zufallszahl, die App antwortet mit einer HMAC-SHA256 über das Knotenpasswort. Das Passwort geht nie über das Netz.</li>
+  <li><strong>Eine Telefonsitzung je Knoten:</strong> wer sich zuletzt erfolgreich anmeldet, BLE oder LAN, übernimmt. Der andere wird getrennt.</li>
+  <li><strong>Größere Frames:</strong> bis 257 Bytes vom Knoten statt 244 über BLE. Was BLE abschneidet, kommt über LAN ganz an.</li>
+  <li><strong>Lebenszeichen:</strong> der Knoten sendet alle 15 s ein <code>hb</code>, die App antwortet. Nach 45 s Stille gilt die Verbindung als tot.</li>
+  <li><strong>Nachholen:</strong> nach einem Wiederverbinden holt die App verpasste Nachrichten aus dem Ringpuffer des Knotens nach (<code>resume</code>), für Minuten, nicht für Stunden.</li>
+  <li><strong>Boards:</strong> alle ESP32 mit WLAN oder Ethernet, und der RAK4631 mit RAK13800-Ethernet. Nicht T114, T-Echo und RAK ohne Ethernet.</li>
+</ul>
+
+<nav class="toc">
+  <strong>Inhalt</strong>
+  <ol>
+    <li><a href="#boards">Boards und Netz</a></li>
+    <li><a href="#ein">Einschalten und Status</a></li>
+    <li><a href="#login">Login</a></li>
+    <li><a href="#msgs">Nachrichten</a></li>
+    <li><a href="#ende">Sitzungsende und Close-Codes</a></li>
+    <li><a href="#resume">Nachholen nach Wiederverbinden</a></li>
+    <li><a href="#session">BLE und LAN: eine Sitzung</a></li>
+    <li><a href="#sicher">Sicherheit</a></li>
+    <li><a href="#agent">Umsetzung in der App (für Coding-Agents)</a></li>
+    <li><a href="#grenzen">Was nicht geprüft ist</a></li>
+    <li><a href="#dev">Firmware-Seite (technisch)</a></li>
+  </ol>
+</nav>
+
+<h2 id="ablauf">Ablauf einer Sitzung</h2>
+<p>Der Knoten spricht zuerst. Erst nach <code>ok</code> darf die App Binär-Frames senden; danach läuft alles wie über BLE.</p>
+
+<figure>
+<svg viewBox="0 0 880 470" role="img" aria-label="Sequenz einer AppLink-Sitzung">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path class="d-arrow" d="M0,0 L10,5 L0,10 z"/>
+    </marker>
+  </defs>
+  <rect class="d-box-acc" x="10" y="10" width="180" height="50" rx="8"/>
+  <text class="d-b" x="100" y="31" text-anchor="middle">App</text>
+  <text class="d-t2" x="100" y="48" text-anchor="middle">WebSocket-Client</text>
+  <rect class="d-box" x="700" y="10" width="170" height="50" rx="8"/>
+  <text class="d-b" x="785" y="31" text-anchor="middle">Knoten</text>
+  <text class="d-t2" x="785" y="48" text-anchor="middle">--applink on, Port 8002</text>
+
+  <line class="d-life" x1="100" y1="60" x2="100" y2="460"/>
+  <line class="d-life" x1="785" y1="60" x2="785" y2="460"/>
+
+  <text class="d-mono" x="110" y="92">GET /applink, Sec-WebSocket-Protocol: meshcom-applink.1</text>
+  <line class="d-line" x1="100" y1="100" x2="783" y2="100" marker-end="url(#ar)"/>
+
+  <text class="d-mono" x="110" y="137">{"t":"chal","v":2,"nonce":"..32 hex..","call":"NOCALL-1","fw":"4.40a","hw":"HELTEC_V3"}</text>
+  <line class="d-line-acc" x1="785" y1="145" x2="102" y2="145" marker-end="url(#ar)"/>
+
+  <text class="d-mono" x="110" y="182">{"t":"auth","mac":"..64 hex.."}</text>
+  <line class="d-line" x1="100" y1="190" x2="783" y2="190" marker-end="url(#ar)"/>
+  <text class="d-t3" x="110" y="206">innerhalb von 10 s, sonst Close 4408</text>
+
+  <text class="d-mono" x="110" y="237">{"t":"ok","mtu":257,"caps":["bye","status","resume"],"boot":2993508277}</text>
+  <line class="d-line-acc" x1="785" y1="245" x2="102" y2="245" marker-end="url(#ar)"/>
+
+  <text class="d-mono" x="110" y="282">{"t":"resume","boot":2993508277,"last":1234}</text>
+  <line class="d-line" x1="100" y1="290" x2="783" y2="290" marker-end="url(#ar)"/>
+  <text class="d-t3" x="110" y="306">optional, nur vor dem Hello</text>
+
+  <text class="d-mono" x="110" y="337">binaer: 04 10 20 30 (Hello wie ueber BLE)</text>
+  <line class="d-line" x1="100" y1="345" x2="783" y2="345" marker-end="url(#ar)"/>
+
+  <text class="d-mono" x="110" y="382">Config-Burst, dann je Datenframe {"t":"sq","n":N} + binaer</text>
+  <line class="d-line-acc" x1="785" y1="390" x2="102" y2="390" marker-end="url(#ar)"/>
+
+  <text class="d-mono" x="110" y="427">{"t":"hb"} alle 15 s vom Knoten, die App antwortet</text>
+  <line class="d-line" x1="785" y1="435" x2="102" y2="435" marker-end="url(#ar)" marker-start="url(#ar)"/>
+</svg>
+<figcaption><strong>Abb. 1:</strong> Erst Login, dann optional Nachholen, dann das Hello wie über BLE. Werte aus einem Testlauf vom 05.12.2026 an einem Heltec V3.</figcaption>
+</figure>
+
+<h2 id="boards">1. Boards und Netz</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Board</th><th>AppLink</th><th>Netz</th><th>Hinweis</th></tr></thead>
+  <tbody>
+    <tr><td>ESP32 mit WLAN</td><td>ja</td><td>WLAN als Client oder Access Point</td><td>läuft neben EXTUDP, KISS und Netzkonsole</td></tr>
+    <tr><td>ESP32 mit W5500 (T-ETH-Elite, T-Connect Pro)</td><td>ja</td><td>Ethernet</td><td>läuft neben den anderen Diensten</td></tr>
+    <tr><td>RAK4631 mit RAK13800</td><td>ja, <strong>oder</strong> EXTUDP</td><td>Ethernet</td><td>vier Hardware-Sockets; AppLink und EXTUDP schließen sich aus</td></tr>
+    <tr><td>RAK4631 ohne Ethernet, T114, T-Echo</td><td>nein</td><td>kein IP-Netz</td><td>nur BLE</td></tr>
+  </tbody>
+</table>
+</div>
+<ul>
+  <li><strong>Knoten finden (ESP32):</strong> solange AppLink läuft, meldet der Knoten den mDNS-Dienst <code>_meshcom._tcp</code> auf Port 8002 mit den TXT-Feldern <code>call</code>, <code>fw</code>, <code>hw</code>.</li>
+  <li><strong>IP speichern, nicht den Namen:</strong> <code>&lt;CALL&gt;.local</code> geht auch, kann aber auf manchen Resolvern 5 s hängen, weil der Knoten keine IPv6-Anfrage beantwortet.</li>
+  <li><strong>RAK4631:</strong> kein mDNS, nur die IP.</li>
+</ul>
+
+<h2 id="ein">2. Einschalten und Status</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Kommando</th><th>Wirkung</th></tr></thead>
+  <tbody>
+    <tr><td><code>--applink on</code></td><td>Server auf Port 8002 starten, gespeichert. Abgelehnt ohne <code>--passwd</code>, auf dem RAK auch bei laufendem EXTUDP.</td></tr>
+    <tr><td><code>--applink off</code></td><td>Server stoppen, Sitzung mit 1001 und <code>bye off</code> schließen, gespeichert.</td></tr>
+    <tr><td><code>--applink</code></td><td>Status: an oder aus, Port, IP der Gegenstelle, Laufzeit, Frames hin und her, Login-Fehler.</td></tr>
+  </tbody>
+</table>
+</div>
+<ul>
+  <li><strong>Standard:</strong> aus. Die Web-Oberfläche zeigt den Schalter auf der Netzwerk-Seite neben EXTUDP.</li>
+  <li><strong>Status für die App:</strong> das <code>SW</code>-JSON im Config-Burst trägt am Ende <code>"AL":0|1</code> und <code>"ALPW":0|1</code> für "AppLink an" und "Passwort gesetzt".</li>
+  <li><strong>Antwort auf <code>--applink</code> aus der App:</strong> ein JSON-Frame <code>{"TYP":"AL","ON":1,"IP":"…","PORT":8002,"PW":1,"SES":1}</code>, auch nach einer Ablehnung, mit dem Zustand danach.</li>
+  <li><strong>Neue IP:</strong> bekommt der Knoten per DHCP eine neue Adresse, schickt er <code>SW</code> erneut an die verbundene App.</li>
+</ul>
+
+<h2 id="login">3. Login</h2>
+<p>Die App beweist, dass sie das Knotenpasswort kennt, ohne es zu senden. Dasselbe Passwort schützt Netzkonsole (Port 2323) und KISS (Port 8001).</p>
+<ol>
+  <li><strong><code>chal</code> lesen:</strong> <code>nonce</code> sind 16 Zufallsbytes als 32 Hex-Zeichen in Kleinbuchstaben, für jede Verbindung neu.</li>
+  <li><strong>MAC berechnen:</strong> HMAC-SHA256 mit dem Passwort als Schlüssel über <code>"MCAPPLINK1"</code> (10 ASCII-Bytes) und dahinter die 16 rohen Nonce-Bytes.</li>
+  <li><strong>Senden:</strong> <code>{"t":"auth","mac":"&lt;64 hex&gt;"}</code> in Kleinbuchstaben, innerhalb von 10 s.</li>
+  <li><strong>Antwort:</strong> <code>ok</code>, oder <code>{"t":"err","code":"auth"}</code> und Close 4401.</li>
+</ol>
+<ul>
+  <li><strong>Passwort:</strong> höchstens 14 Zeichen; der Knoten entfernt Leerzeichen am Ende. Die App tut dasselbe vor der Berechnung.</li>
+  <li><strong>Prüfwert:</strong> Passwort <code>secret</code>, Nonce <code>000102030405060708090a0b0c0d0e0f</code> ergibt <code>d9682ef87ae8fab2245f1e213ad150c0c66f4d4eeae96883339c22f3f1e9a4c0</code>. Derselbe Wert steht im Firmware-Test <code>test_applink_auth</code>.</li>
+  <li><strong>Vor dem Login sichtbar:</strong> <code>call</code>, <code>fw</code>, <code>hw</code> in <code>chal</code>. Die App zeigt damit, welchen Knoten sie erreicht hat.</li>
+  <li><strong>BLE-PIN gilt nicht:</strong> der Knoten nimmt das kurze und das lange Hello mit PIN-Hash an und ignoriert den Hash über LAN.</li>
+</ul>
+
+<h2 id="msgs">4. Nachrichten</h2>
+<h3>4.1 Steuer-JSON (Textnachrichten)</h3>
+<p>Jede Textnachricht ist ein JSON-Objekt mit dem Typfeld <code>t</code>. Unbekannte Felder und unbekannte Typen werden auf beiden Seiten ignoriert.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th><code>t</code></th><th>Richtung</th><th>Felder</th><th>Bedeutung</th></tr></thead>
+  <tbody>
+    <tr><td><code>chal</code></td><td>Knoten → App</td><td><code>v</code>, <code>nonce</code>, <code>call</code>, <code>fw</code>, <code>hw</code></td><td>Login-Aufforderung; <code>v</code> ist die Unterversion, heute 2</td></tr>
+    <tr><td><code>auth</code></td><td>App → Knoten</td><td><code>mac</code></td><td>Login-Antwort</td></tr>
+    <tr><td><code>ok</code></td><td>Knoten → App</td><td><code>mtu</code>, <code>caps</code>, <code>boot</code></td><td>angemeldet; größter Binär-Frame, angebotene Funktionen, Kennung dieses Bootvorgangs</td></tr>
+    <tr><td><code>err</code></td><td>Knoten → App</td><td><code>code</code></td><td>Login abgelehnt, danach Close 4401</td></tr>
+    <tr><td><code>hb</code></td><td>beide</td><td>keine</td><td>Lebenszeichen alle 15 s vom Knoten, die App antwortet auf jedes</td></tr>
+    <tr><td><code>bye</code></td><td>Knoten → App</td><td><code>reason</code>, <code>back</code>, <code>by</code>, <code>ip</code></td><td>Ankündigung vor dem Schließen, Abschnitt 5</td></tr>
+    <tr><td><code>resume</code></td><td>App → Knoten</td><td><code>boot</code>, <code>last</code></td><td>Nachholen anfordern, Abschnitt 6</td></tr>
+    <tr><td><code>sq</code></td><td>Knoten → App</td><td><code>n</code></td><td>Nummer des direkt folgenden Datenframes</td></tr>
+    <tr><td><code>gap</code></td><td>Knoten → App</td><td><code>from</code>, <code>to</code></td><td>diese Nummern hat der Knoten nicht mehr</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>4.2 Telefon-Frames (Binärnachrichten)</h3>
+<ul>
+  <li><strong>Eine Binärnachricht ist genau ein Frame:</strong> dieselben Bytes wie ein BLE-Write oder ein BLE-Notify. Das Format ist das der BLE-Schnittstelle der App.</li>
+  <li><strong>App → Knoten:</strong> höchstens 300 Bytes, sonst Close 1009. Ein Binär-Frame vor <code>ok</code> schließt mit 4401.</li>
+  <li><strong>Knoten → App:</strong> höchstens 257 Bytes, mit den zwei Null-Bytes am Ende wie über BLE. Der Parser der App erwartet genau diese Form.</li>
+  <li><strong>Nie fragmentiert vom Knoten:</strong> fragmentierte Nachrichten der App nimmt der Knoten bis zu den Grenzen an.</li>
+</ul>
+
+<h2 id="ende">5. Sitzungsende und Close-Codes</h2>
+<p>Der Close-Code entscheidet, was die App tut. <code>bye</code> davor ist nur eine Ankündigung und kann fehlen; bei Netzverlust kommt gar nichts, dann greift die 45-s-Grenze.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Code</th><th>Bedeutung</th><th>Reaktion der App</th></tr></thead>
+  <tbody>
+    <tr><td><code>1000</code></td><td>normales Ende durch die App</td><td>nichts</td></tr>
+    <tr><td><code>1001</code></td><td>Knoten geht weg: Neustart, <code>--applink off</code>, Netzwechsel</td><td>automatisch neu verbinden</td></tr>
+    <tr><td><code>1009</code></td><td>Nachricht zu groß</td><td>protokollieren, neu verbinden</td></tr>
+    <tr><td><code>4401</code></td><td>Login falsch, oder Binär-Frame vor dem Login</td><td>nach dem Passwort fragen, kein automatischer Versuch</td></tr>
+    <tr><td><code>4403</code></td><td>AppLink aus oder kein Passwort gesetzt</td><td>Hinweis zeigen, kein automatischer Versuch</td></tr>
+    <tr><td><code>4408</code></td><td>Login nicht in 10 s, oder 45 s Stille</td><td>automatisch neu verbinden</td></tr>
+    <tr><td><code>4409</code></td><td>eine neuere Anmeldung hat übernommen; <code>bye.by</code> sagt <code>ble</code> oder <code>lan</code></td><td>"übernommen" zeigen, nicht zurückerobern</td></tr>
+    <tr><td><code>4429</code></td><td>gesperrt nach zu vielen Fehlversuchen</td><td>Wartezeit zeigen, nach 60 s erneut</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th><code>bye.reason</code></th><th>Wann</th><th>Close</th><th><code>back</code></th></tr></thead>
+  <tbody>
+    <tr><td><code>reboot</code></td><td><code>--reboot</code>, <code>--cleanflash</code>, der verzögerte Neustart nach <code>--setssid</code>, <code>--setpwd</code>, <code>--wifiap</code></td><td>1001</td><td>15</td></tr>
+    <tr><td><code>ota</code></td><td>Neustart in den Updater, von Hand oder durch Auto-Update</td><td>1001</td><td>fehlt</td></tr>
+    <tr><td><code>deepsleep</code></td><td><code>--deepsleep</code>, Aufwachen per Taste</td><td>1001</td><td>fehlt</td></tr>
+    <tr><td><code>off</code></td><td><code>--applink off</code></td><td>1001</td><td>fehlt</td></tr>
+    <tr><td><code>passwd</code></td><td><code>--passwd</code> gelöscht</td><td>4403</td><td>fehlt</td></tr>
+    <tr><td><code>takeover</code></td><td>neuere Anmeldung; <code>by</code> = <code>ble</code> oder <code>lan</code>, bei <code>lan</code> auch <code>ip</code></td><td>4409</td><td>fehlt</td></tr>
+  </tbody>
+</table>
+</div>
+<p><code>back</code> ist die Schätzung des Knotens in Sekunden, bis AppLink wieder Verbindungen annimmt.</p>
+
+<h2 id="resume">6. Nachholen nach Wiederverbinden</h2>
+<p>Ohne Nachholen ist ein Frame weg, sobald TCP ihn angenommen hat; bei einem halbtoten Link, etwa einem schlafenden Telefon, verliert die App ihn. Mit <code>resume</code> holt sie ihn nach.</p>
+<ol>
+  <li><strong>Nur mit <code>caps</code> <code>resume</code>:</strong> bietet der Knoten es nicht an, sendet die App kein <code>resume</code>.</li>
+  <li><strong>Anfordern:</strong> nach <code>ok</code> und vor dem Hello <code>{"t":"resume","boot":B,"last":N}</code>. <code>B</code> ist das <code>ok.boot</code> der Sitzung, in der <code>N</code> ankam; <code>N</code> die höchste Nummer ohne Lücke davor. Beim ersten Mal 0 und 0.</li>
+  <li><strong>Neustart erkannt:</strong> passt <code>boot</code> nicht, behandelt der Knoten <code>last</code> als 0, denn seine Zählung begann neu.</li>
+  <li><strong>Antwort:</strong> der Knoten spielt alle noch vorhandenen Frames nach <code>N</code> nach, jeweils <code>sq</code> und Binär-Frame, dann geht es live weiter. Fehlende Bereiche meldet er je Bereich mit <code>gap</code>.</li>
+  <li><strong>Doppelte verwerfen:</strong> ein Frame kann live und im Nachspielen kommen. Die App verwirft nach Nummer oder Nachrichten-ID.</li>
+  <li><strong>Lücke ohne <code>gap</code>:</strong> springt die Nummer, sendet die App erneut <code>resume</code> mit ihrer letzten lückenlosen Nummer.</li>
+</ol>
+<ul>
+  <li><strong>Was nummeriert ist:</strong> Datenframes, also Texte, Positionen, Quittungen, Heard-Listen. Config-Burst und Antworten auf <code>--</code>-Kommandos tragen keine Nummer und werden nie nachgespielt.</li>
+  <li><strong>Wie weit zurück:</strong> der Ringpuffer fasst 1 bis 3 KB je Board. Minuten sind gedeckt, eine Stunde in einem belebten Netz nicht.</li>
+  <li><strong>Nach einer Übergabe von BLE:</strong> nachgespielte Frames können solche sein, die das BLE-Telefon schon bekam. Das ist so gewollt.</li>
+</ul>
+
+<h2 id="session">7. BLE und LAN: eine Sitzung</h2>
+<ul>
+  <li><strong>Die neueste erfolgreiche Anmeldung gewinnt:</strong> ein LAN-Login trennt ein BLE-Telefon, ein BLE-Hello schließt die LAN-Sitzung mit 4409. Ein fehlgeschlagener Login ändert nichts.</li>
+  <li><strong>Nichts geht verloren:</strong> Frames in der Warteschlange bekommt der neue Besitzer nach seinem Hello.</li>
+  <li><strong>ESP32:</strong> lauscht während einer Sitzung weiter. Ein zweiter Client bekommt <code>chal</code> und ersetzt den ersten erst nach erfolgreichem Login.</li>
+  <li><strong>RAK4631:</strong> lauscht während einer Sitzung nicht. Ein zweiter Client bekommt "connection refused", bis die erste Sitzung endet, höchstens 45 s.</li>
+</ul>
+
+<h2 id="sicher">8. Sicherheit</h2>
+<ul>
+  <li><strong>Login:</strong> Challenge-Response mit HMAC, Vergleich in konstanter Zeit. Der Präfix <code>MCAPPLINK1</code> verhindert, dass eine AppLink-Antwort für Konsole oder KISS taugt.</li>
+  <li><strong>Sperre:</strong> 5 Fehlversuche in 60 s von einer IP sperren diese IP für 60 s. 20 Fehlversuche in 60 s von allen IPs zusammen sperren alle für 60 s. Der Knoten verfolgt 8 IPs.</li>
+  <li><strong>Keine Verschlüsselung:</strong> der Verkehr im LAN ist lesbar, wie bei EXTUDP, KISS und Konsole. Inhalt ist Amateurfunkverkehr, der auf Funk ohnehin offen ist.</li>
+  <li><strong>Übernahme einer Sitzung:</strong> wer im selben LAN Pakete in die TCP-Verbindung einschleusen kann, kann eine angemeldete Sitzung kapern. Für v1 akzeptiert; ein MAC je Frame wäre ein Kandidat für v2.</li>
+</ul>
+
+<h2 id="agent">9. Umsetzung in der App (für Coding-Agents)</h2>
+<p>Dieser Abschnitt ist der Auftrag an einen Coding-Agent im App-Repo <code>Meshcom-MobileApp</code> (Ionic React, Capacitor 8, vitest). Er beschreibt die v1.1-Funktionen.</p>
+
+<h3>9.1 Auftrag in Schritten</h3>
+<ol>
+  <li><strong>Vorab prüfen:</strong> öffnet der Web-View eine <code>ws://</code>-Verbindung zu einer LAN-IP? Android braucht vermutlich Cleartext für private Netze, iOS <code>NSAllowsLocalNetworking</code> und <code>NSLocalNetworkUsageDescription</code>.</li>
+  <li><strong>Naht schaffen, ohne Verhaltensänderung:</strong> Schnittstelle <code>NodeTransport</code> mit <code>connect</code>, <code>disconnect</code>, <code>send(frame)</code>, <code>onFrame</code>, <code>onClose</code>; <code>BleTransport</code> kapselt die heutigen BLE-Aufrufe. BLE muss sich exakt wie vorher verhalten.</li>
+  <li><strong><code>LanTransport</code> bauen:</strong> Login, Heartbeat, Close-Codes, <code>resume</code> nach dieser Seite. Binär-Frames gehen als <code>DataView</code> unverändert an den bestehenden Parser.</li>
+  <li><strong>Verbinden-Seite:</strong> Umschalter "Bluetooth | LAN", Host, Passwort, gespeicherte Knoten. Nach <code>chal</code> Rufzeichen und Firmware zeigen.</li>
+  <li><strong>Wiederverbinden:</strong> 1001, 1009 und 4408 mit Backoff 2, 5, 10, 30 s; stopp bei 4401, 4403, 4409; 4429 nach 60 s.</li>
+  <li><strong>Status nutzen:</strong> <code>AL</code> und <code>ALPW</code> aus <code>SW</code> lesen; neue IP aus einem erneuten <code>SW</code> übernehmen.</li>
+</ol>
+
+<h3>9.2 Kern als TypeScript-Skizze</h3>
+<pre><code>const SUBPROTO = "meshcom-applink.1";
+const LABEL = new TextEncoder().encode("MCAPPLINK1");
+
+async function authMac(password: string, nonceHex: string): Promise&lt;string&gt; {
+  const pwd = password.replace(/ +$/, "");           // node strips trailing spaces
+  const nonce = Uint8Array.from(nonceHex.match(/../g)!.map(h =&gt; parseInt(h, 16)));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pwd),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const msg = new Uint8Array(LABEL.length + nonce.length);
+  msg.set(LABEL); msg.set(nonce, LABEL.length);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, msg));
+  return Array.from(mac, b =&gt; b.toString(16).padStart(2, "0")).join("");
+}
+
+type Resume = { boot: number; last: number };
+
+export class LanTransport {
+  private ws?: WebSocket;
+  private caps: string[] = [];
+  private boot = 0;
+  private lastSeq = 0;
+  private silence?: ReturnType&lt;typeof setTimeout&gt;;
+
+  constructor(private host: string, private password: string,
+              private onFrame: (f: DataView) =&gt; void,
+              private onClose: (code: number, bye?: any) =&gt; void,
+              private resume?: Resume) {}
+
+  connect(): void {
+    const ws = new WebSocket(`ws://${this.host}:8002/applink`, SUBPROTO);
+    ws.binaryType = "arraybuffer";
+    let bye: any;
+    ws.onmessage = async ev =&gt; {
+      this.kick();
+      if (typeof ev.data !== "string") { this.onFrame(new DataView(ev.data)); return; }
+      const m = JSON.parse(ev.data);
+      switch (m.t) {
+        case "chal": ws.send(JSON.stringify({ t: "auth", mac: await authMac(this.password, m.nonce) })); break;
+        case "ok":
+          this.caps = m.caps ?? []; this.boot = m.boot ?? 0;
+          if (this.caps.includes("resume")) {
+            const r = this.resume ?? { boot: 0, last: 0 };
+            ws.send(JSON.stringify({ t: "resume", boot: r.boot, last: r.last }));
+          }
+          ws.send(new Uint8Array([0x04, 0x10, 0x20, 0x30]));   // hello, as over BLE
+          break;
+        case "hb": ws.send('{"t":"hb"}'); break;
+        case "sq": this.lastSeq = m.n; break;                   // dedup and hole check go here
+        case "gap": break;                                      // show "messages missed"
+        case "bye": bye = m; break;
+        default: break;                                         // unknown t: ignore
+      }
+    };
+    ws.onclose = ev =&gt; { clearTimeout(this.silence); this.onClose(ev.code, bye); };
+    this.ws = ws; this.kick();
+  }
+
+  send(frame: Uint8Array): void { this.ws?.send(frame); }
+  resumePoint(): Resume { return { boot: this.boot, last: this.lastSeq }; }
+
+  private kick(): void {                                        // 45 s without any message = dead
+    clearTimeout(this.silence);
+    this.silence = setTimeout(() =&gt; this.ws?.close(4408), 45_000);
+  }
+}</code></pre>
+<p>Die Skizze zeigt den Ablauf, nicht die fertige Klasse. Es fehlen Doppel-Erkennung nach Nummer, Lückenprüfung und das Login-Zeitlimit von 10 s.</p>
+
+<h3>9.3 Testfälle, die die App bestehen muss</h3>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Nr</th><th>Fall</th><th>Erwartet</th></tr></thead>
+  <tbody>
+    <tr><td>T1</td><td>HMAC mit dem Prüfwert aus Abschnitt 3</td><td>genau <code>d9682ef8…a4c0</code></td></tr>
+    <tr><td>T2</td><td>Passwort <code>"secret    "</code> mit Leerzeichen am Ende</td><td>derselbe MAC wie <code>secret</code></td></tr>
+    <tr><td>T3</td><td>falsches Passwort</td><td>Close 4401, Passwortabfrage, kein automatischer Versuch</td></tr>
+    <tr><td>T4</td><td>kein <code>hb</code> für 45 s</td><td>Verbindung geschlossen, Neuverbinden mit Backoff</td></tr>
+    <tr><td>T5</td><td><code>bye reboot back 15</code>, Close 1001</td><td>Neuverbinden, frühestens nach etwa 15 s</td></tr>
+    <tr><td>T6</td><td>BLE-Telefon meldet sich am selben Knoten an</td><td>Close 4409, Hinweis "übernommen", kein Zurückerobern</td></tr>
+    <tr><td>T7</td><td>Knoten ohne <code>resume</code> in <code>caps</code></td><td>App sendet kein <code>resume</code></td></tr>
+    <tr><td>T8</td><td><code>resume</code> mit <code>last</code> 3 unter dem Stand des Knotens</td><td>genau die 3 fehlenden Frames, keiner doppelt angezeigt</td></tr>
+    <tr><td>T9</td><td><code>gap</code> 1200 bis 1219</td><td>Hinweis "Nachrichten verpasst", keine Fehlermeldung</td></tr>
+    <tr><td>T10</td><td>Frame mit 250 Bytes vom Knoten</td><td>kommt ganz an und wird geparst</td></tr>
+    <tr><td>T11</td><td>Textnachricht mit unbekanntem <code>t</code></td><td>ignoriert</td></tr>
+    <tr><td>T12</td><td>Verbindung über BLE danach</td><td>BLE verhält sich wie vor dem Umbau</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>9.4 Gegenprobe am echten Knoten</h3>
+<ul>
+  <li><strong>Referenz-Client:</strong> ein kleines Skript mit WebSocket und HMAC nach Abschnitt 4 genügt. Das Passwort kommt aus einer Umgebungsvariable, nie von der Kommandozeile.</li>
+  <li><strong>Firmware-Tests als Orakel:</strong> <code>test_applink_auth</code>, <code>test_applink_conn</code>, <code>test_applink_ws</code> zeigen jeden Grenzfall des Knotens.</li>
+  <li><strong>Nur Testverkehr:</strong> Gruppe <code>9999</code> oder Direktnachricht an ein eigenes Rufzeichen.</li>
+</ul>
+
+<h2 id="grenzen">10. Was nicht geprüft ist</h2>
+<p><strong>Im Testaufbau geprüft</strong> (Heltec V3 über WLAN, RAK4631 über Ethernet, T-Beam für den Speicher)</p>
+<ul>
+  <li><strong>Login, <code>caps</code>, <code>boot</code>:</strong> auf beiden Plattformen (05.12.2026).</li>
+  <li><strong>Status:</strong> <code>SW</code> mit <code>AL</code>/<code>ALPW</code>, das <code>AL</code>-JSON, mDNS-Dienst mit TXT auf NOCALL-1 (05.12.2026).</li>
+  <li><strong><code>bye reboot</code> mit <code>back</code> 15:</strong> auf NOCALL-1 (05.12.2026).</li>
+  <li><strong>Nachholen:</strong> exakt der angeforderte Bereich auf beiden Plattformen. Halbtoter Link mit eingefrorenem Client: ohne <code>resume</code> kamen 0 von 2 Direktnachrichten an, mit <code>resume</code> 2 von 2, ohne Lücke und ohne Doppelte (05.12.2026).</li>
+  <li><strong>Ethernet-Chip-Reset bei laufender Sitzung:</strong> Sitzung weg, neuer Login klappt (21.11.2026). Der Client sieht dabei kein Close, nur die 45-s-Grenze hilft.</li>
+  <li><strong>Speicher:</strong> AppLink an kostet auf dem klassischen ESP32 etwa 6 KB Heap, eine Sitzung nichts Messbares (05.12.2026).</li>
+</ul>
+<p><strong>Nicht im Testaufbau, nur Host-Tests</strong></p>
+<ul>
+  <li><strong>Falsches Passwort, Sperre, Übernahme:</strong> 4401, 4429 und 4409 in beide Richtungen.</li>
+  <li><strong><code>bye</code> für <code>ota</code>, <code>deepsleep</code>, <code>passwd</code>, <code>off</code>.</strong></li>
+  <li><strong>Die App selbst:</strong> es gibt noch keine App mit LAN-Transport. Web-View, Cleartext-Regeln, mDNS auf dem Telefon und Hintergrundbetrieb sind offen.</li>
+</ul>
+<p><strong>Akzeptierte Grenzen</strong></p>
+<ul>
+  <li><strong>RAK ohne TCP-Keepalive:</strong> die Ethernet-Bibliothek bietet keins; der RAK verlässt sich auf die 45-s-Grenze.</li>
+  <li><strong><code>--applink off</code> aus der App selbst:</strong> die <code>AL</code>-Antwort landet in der Warteschlange des nächsten Besitzers.</li>
+  <li><strong>Volle Sperrliste:</strong> wird nur bei Login-Versuchen aufgeräumt; nach etwa 49,7 Tagen Laufzeit kann eine Sperre von bis zu 60 s fälschlich gelten.</li>
+  <li><strong>Drei Texte in derselben Millisekunde:</strong> nur der letzte ging auf Funk. Das liegt nicht an AppLink und war vorher schon so.</li>
+</ul>
+
+<details class="dev" id="dev">
+<summary>Firmware-Seite (technisch)</summary>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Datei</th><th>Inhalt</th></tr></thead>
+  <tbody>
+    <tr><td><code>src/applink_ws.h</code>, <code>.cpp</code></td><td>WebSocket-Codec ohne Transport: Upgrade, Frames, Grenzen 300 und 257 Bytes, Port, Pfad, Subprotokoll</td></tr>
+    <tr><td><code>src/applink_auth.h</code></td><td>Login-Kern: <code>chal</code>, <code>ok</code> mit <code>caps</code>, HMAC, Zeitgrenzen 10/15/45 s, Sperre je IP</td></tr>
+    <tr><td><code>src/applink_conn.h</code>, <code>.cpp</code></td><td>eine Verbindung von Anfang bis Ende, <code>bye</code> und Close-Codes, Nachholen</td></tr>
+    <tr><td><code>src/applink.h</code></td><td>Schnittstelle für den Rest der Firmware, gespeicherter Schalter</td></tr>
+    <tr><td><code>src/esp32/applink_esp32.cpp</code></td><td>lwIP-Sockets, Keepalive, mDNS-Dienst, Übernahme LAN gegen LAN</td></tr>
+    <tr><td><code>src/nrf52/applink_nrf52.cpp</code></td><td>W5100S, kein Lauschen während einer Sitzung</td></tr>
+  </tbody>
+</table>
+</div>
+<ul>
+  <li><strong>Nummern fürs Nachholen:</strong> der Ringpuffer der Telefon-Frames zählt jedes Einstellen; die Nummer eines Frames ist dieser Zähler. Nachgespielte Bytes sind dieselben wie live.</li>
+  <li><strong><code>bye</code>-Stellen:</strong> Neustart <code>src/command_functions.cpp:1663</code>, <code>:1741</code>, verzögerter Neustart <code>src/esp32/esp32_main.cpp:5522</code>, Updater <code>src/command_functions.cpp:353</code>, Tiefschlaf <code>:2203</code>, BLE-Übernahme <code>src/phone_commands.cpp:437</code>.</li>
+  <li><strong>Der Grund <code>wifi-change</code></strong> ist im Code vorgesehen, wird aber nirgends gesendet; der Vertrag führt ihn deshalb nicht.</li>
+  <li><strong>Tests:</strong> <code>test_applink_ws</code>, <code>test_applink_ws_range</code>, <code>test_applink_auth</code>, <code>test_applink_conn</code>.</li>
+  <li><strong>Commits:</strong> Wunschliste <code>8b2ef2b6</code> (Status, <code>bye</code>, Sperre, mDNS, Keepalive), <code>aa604214</code> (Nachholen); upstream mit PR #1386.</li>
+</ul>
+</details>
+
+<details>
+<summary>Vorher: Vertrag v1 vom 21.11.2026, ohne Status, Nachholen und Sperre je IP</summary>
+<ul>
+  <li><strong>v1:</strong> Login, Heartbeat, Frames, Close-Codes, eine Sitzung. <code>chal.v</code> war 1, <code>ok</code> ohne <code>caps</code> und <code>boot</code>.</li>
+  <li><strong>v1.1 (05.12.2026), alles ergänzend:</strong> <code>caps</code> und <code>boot</code>, feste <code>bye</code>-Gründe mit <code>back</code>, <code>by</code>, <code>ip</code>, Status in <code>SW</code> und <code>AL</code>, mDNS-Dienst, Keepalive, Sperre je IP mit Obergrenze, Nachholen. Eine App für v1 funktioniert weiter.</li>
+  <li><strong>Verworfen:</strong> <code>--applink exclusive</code>, weil sich Nutzer aussperren würden; eigenes AppLink-Passwort, weil Flash und RAM fehlen.</li>
+</ul>
+</details>
+
+<div class="foot">
+  <p>Quellen: Code auf <code>dev</code> <code>bb261670</code> (<code>src/applink*</code>), Issue #1276.</p>
+</div>
+
+</main>
+</body>
+</html>
