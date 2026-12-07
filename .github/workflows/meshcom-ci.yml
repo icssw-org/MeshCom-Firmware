@@ -87,7 +87,8 @@ jobs:
       mv .pio/build/t_deck_pro/firmware.bin .pio/build/t_deck_pro/t_deck_pro.bin & 
       mv .pio/build/E22_XML-DevKitC/firmware.bin .pio/build/E22_XML-DevKitC/E22_XML-DevKitC.bin & 
       mv .pio/build/E22_1262_S3-DevKitC-1-N16R8/firmware.bin .pio/build/E22_1262_S3-DevKitC-1-N16R8/E22_1262_S3-DevKitC-1-N16R8.bin & 
-      mv .pio/build/E22_1268_S3-DevKitC-1-N16R8/firmware.bin .pio/build/E22_1268_S3-DevKitC-1-N16R8/E22_1268_S3-DevKitC-1-N16R8.bin & 
+      mv .pio/build/E22_1268_S3-DevKitC-1-N16R8/firmware.bin .pio/build/E22_1268_S3-DevKitC-1-N16R8/E22_1268_S3-DevKitC-1-N16R8.bin &
+      mv .pio/build/EoRa-S3-400TB/firmware.bin .pio/build/EoRa-S3-400TB/EoRa-S3-400TB.bin &
       mv .pio/build/heltec_wifi_lora_32_V2/firmware.bin .pio/build/heltec_wifi_lora_32_V2/heltec_wifi_lora_32_V2.bin &
       mv .pio/build/heltec_wifi_lora_32_V3/firmware.bin .pio/build/heltec_wifi_lora_32_V3/heltec_wifi_lora_32_V3.bin &
       mv .pio/build/heltec_wifi_lora_32_V4/firmware.bin .pio/build/heltec_wifi_lora_32_V4/heltec_wifi_lora_32_V4.bin &
@@ -144,6 +145,7 @@ jobs:
         .pio/build/E22_XML-DevKitC/E22_XML-DevKitC.bin,
         .pio/build/E22_1262_S3-DevKitC-1-N16R8/E22_1262_S3-DevKitC-1-N16R8.bin,
         .pio/build/E22_1268_S3-DevKitC-1-N16R8/E22_1268_S3-DevKitC-1-N16R8.bin,
+        .pio/build/EoRa-S3-400TB/EoRa-S3-400TB.bin,
         .pio/build/heltec_wifi_lora_32_V2/heltec_wifi_lora_32_V2.bin,
         .pio/build/heltec_wifi_lora_32_V3/heltec_wifi_lora_32_V3.bin,
         .pio/build/heltec_wifi_lora_32_V4/heltec_wifi_lora_32_V4.bin,

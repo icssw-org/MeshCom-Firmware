@@ -2228,6 +2228,13 @@ void esp32setup()
         delay(200);
         digitalWrite(LORA_RST, HIGH);
     #endif
+    #if defined(BOARD_EORA_S3_400TB)
+        pinMode(LORA_RST, OUTPUT);
+        digitalWrite(LORA_RST, LOW);
+        delay(200);
+        digitalWrite(LORA_RST, HIGH);
+        delay(200);
+    #endif
 
     #if defined(BOARD_E22) || defined(BOARD_E220) || defined(BOARD_E22_S3)
         #if defined(E22_RXEN) && defined(E22_TXEN)
@@ -2307,6 +2314,9 @@ void esp32setup()
     #endif
 
     #if defined (BOARD_TRACKER) || defined(BOARD_TBEAM_1W) || defined(BOARD_T3S3_V13)
+        SPI.begin(RADIO_SCLK_PIN, RADIO_MISO_PIN, RADIO_MOSI_PIN);
+    #endif
+    #if defined(BOARD_EORA_S3_400TB)
         SPI.begin(RADIO_SCLK_PIN, RADIO_MISO_PIN, RADIO_MOSI_PIN);
     #endif
 

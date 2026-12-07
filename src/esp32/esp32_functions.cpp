@@ -200,7 +200,7 @@ void initDisplay()
         return;
     }
 
-    #if defined(BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4) || defined(BOARD_STICK_V3)
+    #if defined(BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4) || defined(BOARD_STICK_V3) || defined(BOARD_EORA_S3_400TB)
         // OLED auf dem zweiten I2C-Controller (Wire1, Pins des Displays),
         // Wire bleibt den Sensoren; U8g2 ruft Wire1.begin() ohne Pins auf und
         // uebernimmt die hier gesetzten. 400 kHz statt 100 kHz.
@@ -220,7 +220,7 @@ void initDisplay()
 
     u8g2->begin();
 
-    #if defined(BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4) || defined(BOARD_STICK_V3)
+    #if defined(BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4) || defined(BOARD_STICK_V3) || defined(BOARD_EORA_S3_400TB)
     {
         // Boot-Diagnose: antwortet das Panel auf Wire1? (0 = ACK)
         Wire1.beginTransmission(0x3C);
