@@ -11,6 +11,7 @@ void t114TftSleep() {
     digitalWrite(PIN_TFT_LEDA_CTL, HIGH);   // backlight off
     if (!s_tftIsAsleep) {
         tft1.enableSleep(true);             // sleep-in (0x10)
+        delay(5);
         s_tftIsAsleep = true;
     }
 }
