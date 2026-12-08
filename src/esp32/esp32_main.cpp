@@ -1221,6 +1221,16 @@ int loraApplyChipExtras(void)
     int rc = RADIOLIB_ERR_NONE;
     int st;
 
+    #if defined(BOARD_EORA_S3_400TB)
+    st = radio.setDio2AsRfSwitch(true);
+    if(st != RADIOLIB_ERR_NONE) {
+        printlndeb(F("[LoRa]...DIO2 RF switch configuration failed"));
+        if(rc == RADIOLIB_ERR_NONE) rc = st;
+    }
+    else
+        printlndeb(F("[LoRa]...DIO2 RF switch enabled"));
+    #endif
+
     #if defined(BOARD_WIRELESS_PAPER) || defined(BOARD_E290) || defined(BOARD_E213)
     st = radio.setTCXO(1.8);
     if(st != RADIOLIB_ERR_NONE)
