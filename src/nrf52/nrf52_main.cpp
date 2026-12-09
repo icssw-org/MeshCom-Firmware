@@ -53,7 +53,7 @@
 bool bDEEP_SLEEP = false;
 
 #ifdef HAS_TFT_114
-#include "t114_tft.h"
+#include "display_sleep.h"
 #include <Adafruit_GFX.h>    // Core graphics library
 #include <Adafruit_ST7789.h> // Hardware-specific library for ST7789
 
@@ -2684,7 +2684,7 @@ void nrf52loop()
 
                 #if defined(BOARD_HELTEC_T114)
                 t114BacklightRelease(false);            // end of the dimmed phase, then off
-                t114TftSleep();
+                displaySleep();
                 #endif
 
                 sendDisplay1306(true, true, 0, 0, (char*)"#C");
