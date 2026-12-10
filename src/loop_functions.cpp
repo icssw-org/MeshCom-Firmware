@@ -136,8 +136,8 @@ static inline String foldForDisplay(const char *utf8, TextFoldTarget t)
 // TinyGPS
 // gps (TinyGPSPlus) wird in gps_functions.cpp unbedingt instanziiert und hier nur fuer
 // reine Distanz-/Kursberechnungen (distanceBetween/courseTo) genutzt - kein GPS-Modul noetig.
-// Daher auch fuer Wireless Paper (ohne ENABLE_GPS) sichtbar machen.
-#if defined(ENABLE_GPS) || defined(ENABLE_RAK_GPS) || defined(WP_DISP)
+// Daher auch fuer Boards ohne GPS-Modul (ENABLE_GPS_DISABLED, Wireless Paper) sichtbar machen.
+#if defined(ENABLE_GPS) || defined(ENABLE_RAK_GPS) || defined(WP_DISP) || defined(ENABLE_GPS_DISABLED)
 extern TinyGPSPlus gps;
 #endif
 
@@ -704,6 +704,10 @@ U8G2 *u8g2;
 #if defined(BOARD_HELTEC)
     U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2_1(U8G2_R0, 16, 15, 4);
     U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2_2(U8G2_R0, 16, 15, 4);
+#elif defined(BOARD_EORA_S3_400TB)
+    // OLED on Wire1; this board has no dedicated OLED reset pin.
+    U8G2_SSD1306_128X64_NONAME_F_2ND_HW_I2C u8g2_1(U8G2_R0, U8X8_PIN_NONE);
+    U8G2_SH1106_128X64_NONAME_F_2ND_HW_I2C u8g2_2(U8G2_R0, U8X8_PIN_NONE);
 #elif defined(BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4) || defined(BOARD_STICK_V3)
     // Hardware-I2C auf Wire1 (SDA_PIN/SCL_PIN werden vor begin() mit
     // Wire1.setPins() gesetzt, siehe esp32_functions.cpp) statt Software-
@@ -1257,6 +1261,9 @@ bool bShowHead = false;;
 // see https://github.com/olikraus/u8g2/discussions/2088
 int esp32_isSSD1306(int address)
 {
+    #if defined(BOARD_EORA_S3_400TB)
+        return 1;
+    #endif
     #if defined(BOARD_FAKETEC_V4)
         return 1;
     #endif

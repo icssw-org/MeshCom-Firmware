@@ -1221,6 +1221,16 @@ int loraApplyChipExtras(void)
     int rc = RADIOLIB_ERR_NONE;
     int st;
 
+    #if defined(BOARD_EORA_S3_400TB)
+    st = radio.setDio2AsRfSwitch(true);
+    if(st != RADIOLIB_ERR_NONE) {
+        printlndeb(F("[LoRa]...DIO2 RF switch configuration failed"));
+        if(rc == RADIOLIB_ERR_NONE) rc = st;
+    }
+    else
+        printlndeb(F("[LoRa]...DIO2 RF switch enabled"));
+    #endif
+
     #if defined(BOARD_WIRELESS_PAPER) || defined(BOARD_E290) || defined(BOARD_E213)
     st = radio.setTCXO(1.8);
     if(st != RADIOLIB_ERR_NONE)
@@ -2307,6 +2317,9 @@ void esp32setup()
     #endif
 
     #if defined (BOARD_TRACKER) || defined(BOARD_TBEAM_1W) || defined(BOARD_T3S3_V13)
+        SPI.begin(RADIO_SCLK_PIN, RADIO_MISO_PIN, RADIO_MOSI_PIN);
+    #endif
+    #if defined(BOARD_EORA_S3_400TB)
         SPI.begin(RADIO_SCLK_PIN, RADIO_MISO_PIN, RADIO_MOSI_PIN);
     #endif
 
