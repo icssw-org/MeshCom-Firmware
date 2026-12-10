@@ -2238,13 +2238,6 @@ void esp32setup()
         delay(200);
         digitalWrite(LORA_RST, HIGH);
     #endif
-    #if defined(BOARD_EORA_S3_400TB)
-        pinMode(LORA_RST, OUTPUT);
-        digitalWrite(LORA_RST, LOW);
-        delay(200);
-        digitalWrite(LORA_RST, HIGH);
-        delay(200);
-    #endif
 
     #if defined(BOARD_E22) || defined(BOARD_E220) || defined(BOARD_E22_S3)
         #if defined(E22_RXEN) && defined(E22_TXEN)

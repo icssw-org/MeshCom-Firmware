@@ -136,8 +136,8 @@ static inline String foldForDisplay(const char *utf8, TextFoldTarget t)
 // TinyGPS
 // gps (TinyGPSPlus) wird in gps_functions.cpp unbedingt instanziiert und hier nur fuer
 // reine Distanz-/Kursberechnungen (distanceBetween/courseTo) genutzt - kein GPS-Modul noetig.
-// Daher auch fuer Wireless Paper (ohne ENABLE_GPS) sichtbar machen.
-#if defined(ENABLE_GPS) || defined(ENABLE_RAK_GPS) || defined(WP_DISP) || defined(BOARD_EORA_S3_400TB)
+// Daher auch fuer Boards ohne GPS-Modul (ENABLE_GPS_DISABLED, Wireless Paper) sichtbar machen.
+#if defined(ENABLE_GPS) || defined(ENABLE_RAK_GPS) || defined(WP_DISP) || defined(ENABLE_GPS_DISABLED)
 extern TinyGPSPlus gps;
 #endif
 

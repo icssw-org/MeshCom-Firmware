@@ -1,4 +1,4 @@
-﻿/*
+/*
  * EBYTE EoRa-S3-400TB
  * ESP32-S3FH4R2 (4 MB flash, 2 MB PSRAM) + E22-400MM22S (SX1268, 433 MHz)
  * OLED SSD1306 on Wire1; external I2C sensors on Wire.
