@@ -21,6 +21,7 @@
   https://jgromes.github.io/RadioLib/
 */
 #include "spectral_scan.h"
+#include "spectral_sweep.h"   // SPS_RX_BW_KHZ
 #include "lora_setchip.h"
 #include "esp32/esp32_flash.h"
 #include "esp32/esp32_main.h"
@@ -74,9 +75,9 @@ int sx126x_spectral_init_scan(float freq)
     return state;
   }
 
-  // configure scan bandwidth to 234.4 kHz
+  // configure the scan receive filter (SPS_RX_BW_KHZ, 234.3 kHz, shared with the page text in spectral_sweep.h)
   // and disable the data shaping
-  state = radio.setRxBandwidth(234.3);  //any other frequwency does not work - maybe those values are somehow fixed in the binary blob of the scan patch
+  state = radio.setRxBandwidth(SPS_RX_BW_KHZ);  //any other frequwency does not work - maybe those values are somehow fixed in the binary blob of the scan patch
   //ToDo: check if that patch can be recompiled allowing a narrower bandwidth, see: https://github.com/Lora-net/sx1302_hal/blob/master/util_spectral_scan/src/spectral_scan.c
   state |= radio.setDataShaping(RADIOLIB_SHAPING_NONE);
   if (state != RADIOLIB_ERR_NONE)

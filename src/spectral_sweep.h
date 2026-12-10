@@ -124,6 +124,9 @@ struct SpecSweepResult {
 #define SPS_BIN0_DBM   (-11)
 #define SPS_BIN_DB     4
 #define SPS_MARGIN_DB  10
+// Fixed receive filter of the SX126x scan patch (no narrower value works). One value for the scan
+// (src/spectral_scan.cpp) and the page text, so the two cannot drift apart.
+#define SPS_RX_BW_KHZ  234.3f
 #define SPS_AXIS_TOP_DBM    (SPS_BIN0_DBM + SPS_BIN_DB / 2)                                  // -9
 #define SPS_AXIS_BOTTOM_DBM (SPS_BIN0_DBM - (SPS_BINS - 1) * SPS_BIN_DB - SPS_BIN_DB / 2)   // -141
 
@@ -311,7 +314,14 @@ static inline void specSweepRenderText(SpecSweepEmit emit, void *ctx, const Spec
     }
     emit(ctx, "</svg>\r\n");  // println() of the old page: CRLF
 
-    snprintf(b, sizeof b, "<p>The Node scans the frequency range (%.3fMHz - %.3fMHz) in small steps using a given scan bandwith (%.3fMHz).</p>\n", (double)r.start, (double)r.end, (double)r.step);
+    // The printed value is the step, not a bandwidth: every step is measured with the fixed SPS_RX_BW_KHZ filter,
+    // so steps narrower than the filter overlap.
+    if (r.step * 1000.0f < SPS_RX_BW_KHZ)
+        snprintf(b, sizeof b, "<p>The node scans the frequency range (%.3f MHz - %.3f MHz) in steps of %.3f MHz. Each step is measured with a fixed %.0f kHz receive filter, so neighbouring columns overlap and a narrow signal appears about %.0f kHz wide.</p>\n",
+                 (double)r.start, (double)r.end, (double)r.step, (double)SPS_RX_BW_KHZ, (double)SPS_RX_BW_KHZ);
+    else
+        snprintf(b, sizeof b, "<p>The node scans the frequency range (%.3f MHz - %.3f MHz) in steps of %.3f MHz. Each step is measured with a fixed %.0f kHz receive filter.</p>\n",
+                 (double)r.start, (double)r.end, (double)r.step, (double)SPS_RX_BW_KHZ);
     emit(ctx, b);
     snprintf(b, sizeof b, "<p>It performs %i measurements each step and puts them into %i power-bins. That is why you will see several measurement-dots for each step. The darker the dot, the more measurements have been put into that certain power bin.</p>", r.samples, SPS_BINS);
     emit(ctx, b);
