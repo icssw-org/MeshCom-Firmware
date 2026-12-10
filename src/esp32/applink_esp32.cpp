@@ -25,6 +25,7 @@
 #include "applink_auth.h"
 #include "nbr_views.h"      // nbrHardwareName()
 #include "applink_conn.h"
+#include "applink_mdns.h"
 #include "applink_ws.h"
 #include "configuration_global.h"   // SOURCE_VERSION, MAX_MSG_LEN_PHONE
 #include "meshcom_settings.h"
@@ -400,10 +401,25 @@ static void acceptClients()
     }
 }
 
+// #1398: the last applied mDNS plan; applinkLoop() refreshes when the current plan differs.
+static bool s_mdnsPlanValid = false;                    // s_mdnsPlan was applied successfully
+static AlMdnsPlan s_mdnsPlan = {false, AL_MDNS_DOWN};
+static uint32_t s_mdnsRetryAt = 0;                      // after a failed apply: next try (APPLINK_MDNS_RETRY_MS)
+
+static AlMdnsPlan currentMdnsPlan()
+{
+    return alMdnsPlan(bAPPLINK, s_pw[0] != 0, networkUp(), s_listen_fd >= 0);
+}
+
 void applinkLoop()
 {
     slotsInit();
     alLockoutTick(&s_lock, millis());   // A2: every pass, also while off or offline, so no entry outlives 2^32 ms
+    {   // advertise in every state with a network; only the plan is computed here, no AppLink memory
+        AlMdnsPlan cur = currentMdnsPlan();
+        if (alMdnsShouldRefresh(s_mdnsPlanValid, s_mdnsPlan, cur, millis(), s_mdnsRetryAt))
+            applinkMdnsRefresh();
+    }
     bool want = wanted();
     bool up = want && networkUp();
     if (!up)
@@ -521,22 +537,41 @@ void applinkClose(uint16_t code, const char *reason)
     applinkCloseEx(code, reason, 0, NULL, NULL);
 }
 
-// _meshcom._tcp on APPLINK_PORT while the server listens. Idempotent; the web server's MDNS.begin()/end()
-// drop every service, so web_functions.cpp calls this after both.
+// #1398: a failed mDNS apply is retried from applinkLoop() after APPLINK_MDNS_RETRY_MS.
+static void mdnsApplyFailed(const char *what)
+{
+    alLog(what);
+    s_mdnsPlanValid = false;
+    s_mdnsRetryAt = millis() + APPLINK_MDNS_RETRY_MS;
+}
+
+// _meshcom._tcp on APPLINK_PORT whenever the node has a network, TXT "al" = App Link state (#1398). Idempotent;
+// the web server's MDNS.begin()/end() drop every service, so web_functions.cpp calls this after both.
 void applinkMdnsRefresh()
 {
-    bool want = wanted() && networkUp() && s_listen_fd >= 0;
+    AlMdnsPlan plan = currentMdnsPlan();
+    char av[8];
+    snprintf(av, sizeof(av), "%s", alMdnsStateText(plan.al));
+    // Service already registered: only (re)write "al" in place, so browsers never see the service go away and
+    // come back (bench 2026-12-10: --passwd and --applink off caused Rmv/Add with an unchanged "al"). If the web
+    // server's MDNS.begin()/end() dropped the service, the update fails and the full path below re-registers it.
+    if (s_mdnsPlanValid && s_mdnsPlan.advertise && plan.advertise &&
+        mdns_service_txt_item_set("_meshcom", "_tcp", "al", av) == ESP_OK)
+    {
+        s_mdnsPlan = plan;
+        return;
+    }
     // Drop a registered service first (idempotent: never a duplicate). ESP_ERR_INVALID_STATE = mDNS is
     // not running (mdns_service_exists() would dereference a NULL server in that state).
     esp_err_t e = mdns_service_remove("_meshcom", "_tcp");
     bool up = e != ESP_ERR_INVALID_STATE;
-    if (want)
+    if (plan.advertise)
     {
         if (!up)
         {
             if (!MDNS.begin(meshcom_settings.node_call))
             {
-                alLog("mDNS start failed");
+                mdnsApplyFailed("mDNS start failed");
                 return;
             }
             s_mdnsOwned = true;
@@ -546,17 +581,22 @@ void applinkMdnsRefresh()
         snprintf(fw, sizeof(fw), "%s%s", SOURCE_VERSION, SOURCE_VERSION_SUB);
         alHwLabel(nbrHardwareName(BOARD_HARDWARE), BOARD_HARDWARE, hw, sizeof(hw));
         char svc[] = "meshcom", proto[] = "tcp";
-        char kc[] = "call", kf[] = "fw", kh[] = "hw";
+        char kc[] = "call", kf[] = "fw", kh[] = "hw", ka[] = "al";
         if (!MDNS.addService(svc, proto, APPLINK_PORT))
         {
-            alLog("mDNS addService failed");
+            mdnsApplyFailed("mDNS addService failed");
             return;
         }
         MDNS.addServiceTxt(svc, proto, kc, meshcom_settings.node_call);
         MDNS.addServiceTxt(svc, proto, kf, fw);
         MDNS.addServiceTxt(svc, proto, kh, hw);
+        MDNS.addServiceTxt(svc, proto, ka, av);
+        s_mdnsPlan = plan;
+        s_mdnsPlanValid = true;
         return;
     }
+    s_mdnsPlan = plan;
+    s_mdnsPlanValid = true;
     if (s_mdnsOwned)
     {
         if (!bweb_server_running)

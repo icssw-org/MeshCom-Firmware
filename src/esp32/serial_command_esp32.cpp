@@ -44,7 +44,7 @@ void checkSerialCommand(void)
         }
         if(dropped > 0)
         {
-            printfdeb("\n...%d serial byte(s) received during LoRa TX dropped\n", dropped);
+            printfdeb("\n...command dropped while LoRa was transmitting (%d byte(s)), please send it again\n", dropped);
             memset(strText, 0x00, sizeof(strText));
             iTxtPos = 0;
         }
