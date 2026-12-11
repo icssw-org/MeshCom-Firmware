@@ -47,9 +47,12 @@ struct WsVar {
     WsKind kind;
 };
 
-// One helper per row macro: a row whose variable has another type fails to compile.
+// One helper per row macro: a row whose variable has another type fails to compile
+// (WSP_ONOFF takes bool or int 0/1 via the wsOnOffVar overloads).
 constexpr WsVar wsBoolVar(const bool *v)   { return WsVar{v, WS_K_BOOL}; }
 constexpr WsVar wsIntVar(const int *v)     { return WsVar{v, WS_K_INT}; }
+constexpr WsVar wsOnOffVar(const bool *v)  { return WsVar{v, WS_K_BOOL}; }   // WSP_ONOFF: bool-backed ...
+constexpr WsVar wsOnOffVar(const int *v)   { return WsVar{v, WS_K_INT}; }    // ... or int-backed 0/1 (TEMP-SWAP-01)
 constexpr WsVar wsFloatVar(const float *v) { return WsVar{v, WS_K_FLOAT}; }
 template<size_t N> constexpr WsVar wsCharsVar(const char (*v)[N]) { return WsVar{v, WS_K_CHARS}; }
 
@@ -78,7 +81,7 @@ static const char *wsStr(const WsVar &v){
 }
 
 #define WSP_ROW(n, c, t, d, s, var) { n, c, t, d, s, var }
-#define WSP_ONOFF(n, c, v)        WSP_ROW(n, c, WS_T_ONOFF, 0, true,  wsBoolVar(&(v)))
+#define WSP_ONOFF(n, c, v)        WSP_ROW(n, c, WS_T_ONOFF, 0, true,  wsOnOffVar(&(v)))
 #define WSP_INT(n, c, v)          WSP_ROW(n, c, WS_T_INT,   0, true,  wsIntVar(&(v)))
 #define WSP_FLOAT(n, c, d, v)     WSP_ROW(n, c, WS_T_FLOAT, d, true,  wsFloatVar(&(v)))
 #define WSP_STR(n, c, v)          WSP_ROW(n, c, WS_T_STR,   0, true,  wsCharsVar(&(v)))
@@ -96,6 +99,7 @@ static constexpr WsParam wsParams[] = {
     WSP_ONOFF_RO("onewire", bONEWIRE),
     #endif
     WSP_INT_RO("dht", meshcom_settings.node_dht_type), // SENS-05(c): 11 or 22, set with --dht
+    WSP_ONOFF ("tempswap", "tempswap", meshcom_settings.node_temp_swap),   // TEMP-SWAP-01: int-backed 0/1 (wsOnOffVar)
     #ifndef BOARD_T_DECK_PRO
     WSP_INT   ("buttongpio", "button gpio", meshcom_settings.node_button_pin),
     #else

@@ -417,6 +417,10 @@ void sanitize_loaded_settings(void)
 	if(sanitize_dht_type(meshcom_settings.node_dht_type, sanitize_log))
 		fixed++;
 
+	// TEMP-SWAP-01: same 0/1 normalisation as ESP32
+	if(sanitize_temp_swap(meshcom_settings.node_temp_swap, sanitize_log))
+		fixed++;
+
 	// #1353: node_wifi_power is dBm 2..20; the old default 60 (0.25 dBm units) becomes 15
 	if(sanitize_wifi_power(meshcom_settings.node_wifi_power, sanitize_log))
 		fixed++;
