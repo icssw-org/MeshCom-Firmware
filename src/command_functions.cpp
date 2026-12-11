@@ -6581,6 +6581,14 @@ void commandAction(char *umsg_text, bool ble)
             fwNetSetHeapGateOverride((uint32_t)_hg);
             Serial.printf("[AU];heapgate;set;%lu\n", _hg);
         }
+        // bench only (AU-31): --update drynomem arms a RAM-only one-shot: the next stage's dry run is skipped and fails
+        // with nomem, so the deferral to a verify boot runs as for a real memory failure.
+        else
+        if(casecmp(_owner_c, (char*)"drynomem") == 0)
+        {
+            fwNetArmDryNomem();
+            Serial.printf("[AU];drynomem;armed\n");
+        }
         // bench only: --update bleguardcycle <n> runs n forced BLE stack deinit/reinit cycles (guard set and cleared),
         // one per second, from the update tick; prints [AU];bleguard;cycle;<i>;heap;<free>;blk;<largest>;resume;<0|1>
         // plus int/min/ablk/abytes/tasks/tmr_armed counters per cycle, and a baseline line with i=0 at the start.

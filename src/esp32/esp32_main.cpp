@@ -60,6 +60,7 @@ SPIClass ethSPI(FSPI);
 #include "esp_system.h"
 #include "esp_task_wdt.h"
 #include <esp_sleep.h>
+#include <esp_efuse.h>      // AU-31: esp_efuse_get_pkg_ver() in the boot chip line
 
 #if not defined(BOARD_T_DECK_PRO)
 //====== Timer for periodical events u.a.
@@ -1649,6 +1650,12 @@ void esp32setup()
             Serial.printf("[BOOT] WAKE_CAUSE=%d %s\n", (int)wc, wakeCauseName(wc));
         }
     }
+    // AU-31: PSRAM and chip identity, one short line each (under 64 bytes), every ESP32 env, not behind INSTRUMENT.
+    // Lengths with the "\n": psram line 37 bytes at most; chip line 62 (ESP32-PICO-V3-02) or 54 (ESP32-S3), since the
+    // revision is 8-bit, the package version 3-bit and the flash size at most 16 MB.
+    Serial.printf("[BOOT];psram;found;%u;size;%u\n", psramFound() ? 1u : 0u, (unsigned)ESP.getPsramSize());
+    Serial.printf("[BOOT];chip;%s;rev;%u;pkg;%u;flash;%u\n", ESP.getChipModel(), (unsigned)ESP.getChipRevision(),
+                  (unsigned)esp_efuse_get_pkg_ver(), (unsigned)ESP.getFlashChipSize());
     // F3: where was the loop task when the previous boot ended? Unconditional
     // (raw Serial, not behind --debug), printed once, record cleared by the read.
     {

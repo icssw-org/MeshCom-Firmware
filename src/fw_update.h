@@ -1180,13 +1180,16 @@ inline bool fwJobEarlyRestartDue(bool bleDown, bool restarted, bool psram, bool 
     return bleDown && !restarted && !psram && !haveBuf32;
 }
 
-// OTA-LOWHEAP-01 / AU-30: the dry-run inflate needs 32 KB + 11.4 KB at once, which a classic ESP32 without PSRAM
-// (T-Beam) never has after WiFi start. When that is the only failure and the staged bytes are proven against the
-// release digest (shaVerified: a DOWNLOAD, not the bench STAGELAN), the image is staged with a verify mark and the
-// dry run runs on a verify boot before WiFi and BLE. Every other dry-run failure still refuses.
-inline bool fwDryDeferOk(bool classicNoPsram, bool dryErrIsNomem, bool shaVerified)
+// OTA-LOWHEAP-01 / AU-30 / AU-31: the dry-run inflate needs 32 KB + 11.4 KB at once, which an ESP32 without PSRAM
+// (classic T-Beam, or an ESP32-S3 variant without PSRAM) never has after WiFi start. When that is the only failure
+// and the staged bytes are proven against the release digest (shaVerified: a DOWNLOAD, not the bench STAGELAN), the
+// image is staged with a verify mark and the dry run runs on a verify boot before WiFi and BLE. Every other dry-run
+// failure still refuses. classicTarget no longer decides (AU-31: the S3 without PSRAM refused with nomem under the
+// old classic-only rule); it stays in the signature so the call site names the target.
+inline bool fwDryDeferOk(bool classicTarget, bool psram, bool dryErrIsNomem, bool shaVerified)
 {
-    return classicNoPsram && dryErrIsNomem && shaVerified;
+    (void)classicTarget;
+    return !psram && dryErrIsNomem && shaVerified;
 }
 
 // AU-30: an apply of the record recTag goes through the verify boot when the verify mark names exactly that tag.

@@ -227,7 +227,17 @@ void fwNetHeapNow(uint32_t *ifree, uint32_t *iblk);
 // `--update checknow` needs no function here: the automatic check path is the FwTimer in
 // esp32_main.cpp (fwTick), so the console hook sets that timer's nextCheckMs to "now".
 void fwNetSetHeapGateOverride(uint32_t bytes);
+// AU-31 bench: `--update drynomem` arms a RAM-only one-shot; the next stageFinish skips the real dry run and takes the
+// "nomem" path (deferral decision). INSTRUMENT builds only: no symbol and no string in a release image.
+void fwNetArmDryNomem(void);
 bool fwNetForgetLast(void);
+
+// AU marker line: formatted into a 192 B stack buffer, written with one Serial.printf("%s") (mirrored to the net
+// console). Used by au_heapmap.cpp (AU-31).
+void auLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+// Free bytes the AU buffer holds for the gate (0 = none, or lent as the dictionary). For au_heapmap.cpp (AU-31).
+uint32_t fwNetBuf32Held(void);
 
 // A valid FWS2 record exists in NVS. Cached (read once, refreshed by DOWNLOAD),
 // cheap enough for every loop pass.
