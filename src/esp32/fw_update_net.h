@@ -269,6 +269,13 @@ bool fwNetStagedPending(void);
 // [AU];ble;pause;skip;<why>. Called from the job task, never from the loop task.
 bool esp32BlePause(void);
 
+// AU-33: esp32BlePause() with a phone linked. Disconnects it cleanly (advertiseOnDisconnect off, advertising off, terminate
+// the link, wait up to waitMs until onDisconnect has run) and only then stops the stack; NimBLEDevice::deinit is never
+// reached with a link up. True if the stack was stopped (the caller must call esp32BleResume()); false if nothing was done
+// (no BLE, already down) or the link did not go away in time (advertising restored, phone still linked). Prints
+// [AU];ble;drop;phone;ok;ms;<n> or [AU];ble;drop;phone;timeout. Job task / task context, never the BLE host task.
+bool esp32BleDropAndPause(uint32_t waitMs);
+
 // Re-initialises BLE exactly as at boot (stack, server, service, characteristics, callbacks,
 // advertising). True if BLE is up afterwards (also if it was never paused). Prints
 // [AU];ble;resume;ok|fail. Safe to call again after a failure.

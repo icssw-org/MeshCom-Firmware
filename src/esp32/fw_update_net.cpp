@@ -70,6 +70,7 @@ struct TlsOwnerTag
 };
 #endif
 #include "../net_console.h"  // Serial -> MSerial: the AU log lines reach the net console too
+#include "../instrument_heapmark.h" // AU-33: [HMARK] task mark for the job task (INSTRUMENT only)
 #include "../safeboot/fw_apply.h"  // fwInflateStream (shared with Safeboot)
 #include "../safeboot/safeboot_id.h" // sbIdParse: the board marker in the inflated head
 #include "../safeboot/safeboot_ver.h" // SafebootVerScan, AU_SAFEBOOT_MIN
@@ -202,7 +203,6 @@ void fwNetLastInstalledTag(char *out, size_t n)
 // The phone flags esp32BlePause() tests (file scope: inside the anonymous namespace an extern
 // would declare a different, internal entity).
 extern volatile bool deviceConnected; // esp32_main.cpp
-extern int isPhoneReady;              // loop_functions.cpp
 
 // AU-31: exported (declared in fw_update_net.h) for au_heapmap.cpp.
 // ---------------------------------------------------------------------------
@@ -1946,12 +1946,14 @@ void fwNetTask(void *)
     }
 #else
     // AU-31 fix C / AU-32: no forced pause, guard or restart here (AU_BLE_PAUSE is classic-only), but every ESP32-S3
-    // pauses the plain NimBLE stack like the classic ESP32 does: esp32BlePause() declines while a phone is linked.
+    // pauses the plain NimBLE stack like the classic ESP32 does; a linked phone is dropped first (AU-33, esp32BleDropAndPause()).
     if (tlsJob && fwJobPlainBlePause(FWNET_CLASSIC_TARGET, psramFound()))
     {
         uint32_t bleF0 = 0, bleB0 = 0;
         auBleHeapNow(&bleF0, &bleB0);
-        blePaused = esp32BlePause();
+        // AU-33: a linked phone is dropped first (no re-advertising, terminate, wait for the disconnect), then the plain
+        // pause. A link that does not go away in time leaves the stack up (phoneHeld -> lowheap_phone as before).
+        blePaused = esp32BleDropAndPause(3000);
         if (blePaused)
             auBleHeapLog(bleF0, bleB0);
         phoneHeld = !blePaused && fwNetPhoneHeld();
@@ -2263,8 +2265,10 @@ bool startJob(FwNetJob job, uint8_t channel)
     if (!ok)
         return false;
 
-    if (xTaskCreatePinnedToCore(fwNetTask, "fwnet", FWNET_TASK_STACK, nullptr, 1, nullptr,
-                                FWNET_CORE) != pdPASS)
+    const bool taskOk = xTaskCreatePinnedToCore(fwNetTask, "fwnet", FWNET_TASK_STACK, nullptr, 1, nullptr,
+                                                FWNET_CORE) == pdPASS;
+    instrument_heapmark_task("fwnet", FWNET_TASK_STACK, taskOk);
+    if (!taskOk)
     {
         portENTER_CRITICAL(&s_mux);
         s_st = prev;
@@ -2353,7 +2357,9 @@ bool fwNetForgetLast(void)
 }
 #endif
 
-bool fwNetPhoneHeld(void) { return deviceConnected || isPhoneReady != 0; }
+// A phone holds BLE = a BLE central is linked. Not isPhoneReady: an AppLink LAN session sets that without any BLE link
+// (phone_commands.cpp, PL_NET), and neither the BLE pause nor the guard has anything to drop for it.
+bool fwNetPhoneHeld(void) { return deviceConnected; }
 
 // OTA-LOWHEAP-01 / AU-30: a CHECK under the guard kept its idle AU buffer for a chained DOWNLOAD (buf32Detach); the
 // guard ended without one adopting it. Same idle test as buf32Detach/buf32Acquire under the mux, so an owned, lent or

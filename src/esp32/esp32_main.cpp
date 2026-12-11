@@ -24,6 +24,7 @@
 #include "ntp_async.h"      // NTP-01: isPending() haelt das GPS-Gate fuer --ntpsync offen
 #include "configuration_global.h"
 #include "instrument.h"     // TEMPORARY -- measurement scaffolding, see src/instrument.h
+#include "instrument_heapmark.h"   // AU-33: [HMARK] boot heap marks (INSTRUMENT only)
 #if INSTRUMENT_ENABLED
 extern volatile uint32_t g_csma04_cad_t0;   // CSMA-04 fork-only, lora_functions.cpp
 extern volatile uint32_t g_csma04_free_t;
@@ -557,6 +558,7 @@ static SemaphoreHandle_t s_bleLife = NULL;         // created in esp32setup(); N
 static volatile bool s_bleHeaderDirty = false;     // TD-34: BLE switched by console/other task, loop refreshes the T-Deck icon
 static volatile bool s_bleDown = false;            // BLE stack stopped by esp32BlePause() (or a failed resume)
 static volatile bool s_bleResumeFailed = false;    // the last esp32BleResume() failed; the loop retries
+static uint8_t s_bleRetries = 0;   // loop retry budget for a pending resume; reset by a deferred "on" (AU-33)
 static volatile bool s_bleGuard = false;           // BLE guard (spec 7): set/cleared by the loop task only; esp32BleResume() refuses while set
 static char s_bleManuf[60] = {0};                  // manufacturer data string, built once at boot
 
@@ -569,6 +571,14 @@ static inline bool bleAdvWanted(void)
 #else
     return true;
 #endif
+}
+
+// AU-33: "a phone holds the BLE stack" = a BLE central is linked. NOT isPhoneReady: an AppLink LAN session sets that too
+// (phone_commands.cpp, PL_NET) with no BLE link, and stopping the stack does not touch that session. pServer must be non-NULL
+// or s_bleLife held (the stack cannot go away); deviceConnected alone is enough when pServer is gone.
+static inline bool bleLinkUp(void)
+{
+    return deviceConnected || (pServer != NULL && pServer->getConnectedCount() > 0);
 }
 
 // Loop-task side. True: the BLE objects may be used now, the caller MUST bleLifeUnlock().
@@ -723,31 +733,19 @@ static bool bleStackStart(bool startAdv)
     printfdeb("[BLE ]...Waiting a client connection to notify...\n");
     return true;
 }
-#endif   // !DISABLE_BLE
 
-bool esp32BlePause(void)
+// Shared stop of the plain pause, the AU-33 drop and the TD-30 user-off. s_bleLife MUST be held by the caller (kept
+// held on return). Advertising off first: no new central can connect. The link is re-checked afterwards (a phone may
+// have connected since the caller looked): NimBLEDevice::deinit is NEVER reached with a link up (it panicked the S3,
+// see esp32BleForcePause). False = a phone is linked, nothing stopped (advertising restored per bleAdvWanted()).
+// True = the stack is down (also when deinit failed: the library kept the server, the resume reuses it).
+static bool bleStopStack(void)
 {
-#if defined(DISABLE_BLE)
-    return false;
-#else
-    if(s_bleLife == NULL || s_bleDown || pServer == NULL)
-        return false;   // no guard, already down, or BLE never came up: nothing to pause
-    if(deviceConnected || isPhoneReady != 0)
-    {
-        Serial.print("[AU];ble;pause;skip;phone\n");
-        return false;
-    }
-
-    xSemaphoreTake(s_bleLife, portMAX_DELAY);
-
-    // Advertising off first: no new central can connect. Re-check afterwards, a phone may
-    // have connected between the check above and the stop.
     NimBLEDevice::stopAdvertising();
-    if(deviceConnected || isPhoneReady != 0 || pServer->getConnectedCount() > 0)
+    if(bleLinkUp())
     {
         if(bleAdvWanted())   // TD-30
             NimBLEDevice::getAdvertising()->start();
-        xSemaphoreGive(s_bleLife);
         Serial.print("[AU];ble;pause;skip;phone\n");
         return false;
     }
@@ -764,15 +762,101 @@ bool esp32BlePause(void)
     const bool stopped = NimBLEDevice::deinit(true);
     deviceConnected = false;
     g_ble_conn_handle = 0xFFFF;
-    phoneRingsDetach();   // 5 KB back for the job; frames for the phone are dropped until the resume.
-                          // Inside s_bleLife, so a concurrent resume cannot bring BLE back without rings.
-    xSemaphoreGive(s_bleLife);
-
+    // 5 KB back for the job; frames for the phone are dropped until the resume. Inside s_bleLife, so a concurrent resume
+    // cannot bring BLE back without rings. Not while an AppLink LAN session owns the phone link: it drains the same rings
+    // (classic ESP32, PHONE_RINGS_DYNAMIC), its frames must keep flowing; phoneRingsAttach() skips attached rings.
+    if(!phoneLinkOwnedBy(&g_phoneLink, PL_NET))
+        phoneRingsDetach();
     if(!stopped)
         Serial.print("[AU];ble;pause;deinit;fail\n");   // stack still up, the library kept the server (NB-04): the resume reuses it (bleStackStart())
     Serial.printf("[AU];ble;pause;heap;%u;blk;%u\n", (unsigned)esp_get_free_heap_size(),
                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     return true;
+}
+#endif   // !DISABLE_BLE
+
+bool esp32BlePause(void)
+{
+#if defined(DISABLE_BLE)
+    return false;
+#else
+    if(s_bleLife == NULL || s_bleDown || pServer == NULL)
+        return false;   // no guard, already down, or BLE never came up: nothing to pause
+    if(bleLinkUp())
+    {
+        Serial.print("[AU];ble;pause;skip;phone\n");
+        return false;
+    }
+
+    xSemaphoreTake(s_bleLife, portMAX_DELAY);
+    const bool stopped = bleStopStack();
+    xSemaphoreGive(s_bleLife);
+    return stopped;
+#endif
+}
+
+#if !defined(DISABLE_BLE)
+// AU-33 / TD-30: drop a linked phone cleanly, then stop the stack like esp32BlePause(). Order (the S3 panics when the
+// stack is deinitialised with a link up): no re-advertising, advertising off, terminate the link, wait until onDisconnect
+// has run (bounded by waitMs, polling), only then the shared stop (which re-checks the link before the deinit). The lock
+// is held across the wait so the loop backstop cannot restart advertising in between. Timeout: nothing is deinitialised,
+// advertising is restored per bleAdvWanted() and false returns (the caller carries on with the phone linked).
+// True if the stack was stopped (esp32BleResume() brings it back). Task context only (it sleeps up to waitMs).
+// lockTicks bounds the s_bleLife take (portMAX_DELAY for the AU job task; the setter on the watchdog-subscribed loop task
+// passes a short bound and a short waitMs). The wait loop feeds the task watchdog: harmless on an unsubscribed task
+// (esp_task_wdt_reset() just returns ESP_ERR_NOT_FOUND), and every blocking segment here stays far below the 5 s timeout.
+static bool bleDropAndPause(uint32_t waitMs, TickType_t lockTicks)
+{
+    if(s_bleLife == NULL || s_bleDown || pServer == NULL)
+        return false;
+
+    if(xSemaphoreTake(s_bleLife, lockTicks) != pdTRUE)
+        return false;   // a job or a resume holds the lock; the caller carries on (the loop backstop finishes a user-off)
+    esp_task_wdt_reset();
+    if(s_bleDown || pServer == NULL)
+    {
+        xSemaphoreGive(s_bleLife);
+        return false;
+    }
+    if(bleLinkUp())
+    {
+        const uint32_t t0 = millis();
+        pServer->advertiseOnDisconnect(false);
+        NimBLEDevice::stopAdvertising();
+        std::vector<uint16_t> peers = pServer->getPeerDevices();
+        for(size_t i = 0; i < peers.size(); i++)
+            pServer->disconnect(peers[i]);
+        while(bleLinkUp())
+        {
+            esp_task_wdt_reset();
+            if((uint32_t)(millis() - t0) >= waitMs)
+            {
+                pServer->advertiseOnDisconnect(bleAdvWanted());
+                if(bleAdvWanted())
+                    NimBLEDevice::getAdvertising()->start();
+                xSemaphoreGive(s_bleLife);
+                Serial.print("[AU];ble;drop;phone;timeout\n");
+                return false;
+            }
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+        Serial.printf("[AU];ble;drop;phone;ok;ms;%u\n", (unsigned)(millis() - t0));
+        vTaskDelay(pdMS_TO_TICKS(200)); // let the host task finish the link teardown before the deinit
+        esp_task_wdt_reset();
+    }
+    const bool stopped = bleStopStack();
+    xSemaphoreGive(s_bleLife);
+    return stopped;
+}
+#endif   // !DISABLE_BLE
+
+bool esp32BleDropAndPause(uint32_t waitMs)
+{
+#if defined(DISABLE_BLE)
+    (void)waitMs;
+    return false;
+#else
+    return bleDropAndPause(waitMs, portMAX_DELAY);
 #endif
 }
 
@@ -832,6 +916,14 @@ bool esp32BleResume(void)
 #else
     if(s_bleLife == NULL || !s_bleDown)
         return true;   // never paused (or already back)
+    if(!bleAdvWanted())
+    {
+        // TD-30: the user switched BLE off (header icon, "--ble off", or boot with it off): an AU job's resume keeps
+        // the stack down; esp32SetBleEnabled(true) is what brings it back.
+        s_bleResumeFailed = false;   // a pending resume (deferred "on", failed retry) is void: the user wants it off
+        Serial.print("[BLE ];resume;skip;user_off\n");
+        return true;
+    }
     if(s_bleGuard)
     {
         Serial.print("[AU];ble;resume;refused;guard\n");   // only the guard release brings BLE back
@@ -877,41 +969,78 @@ bool esp32BleResume(void)
 
 
 
-// TD-30: BLE on/off at runtime, no reboot. NEVER deinit here (a forced deinit with a link up crashed the S3, see
-// esp32BleForcePause; the AU-31/AU-32 plain job pause deinits on an S3 only while no phone is linked): off =
-// no advertising + no advertise-on-disconnect + every linked central dropped; on = advertise again.
-// The caller has already stored node_bleon. While an AU job has the stack paused only the flag counts
-// (esp32BleResume() honours it).
+// TD-30: BLE on/off at runtime, no reboot. off = drop a linked phone (advertiseOnDisconnect off, terminate, bounded
+// wait) and stop the whole stack like the AU plain pause (deinit only with no link, never with one); the stack stays down
+// while node_bleon is false (esp32BleResume() skips). on = esp32BleResume(), or advertise again when the stack never
+// went down. The caller has already stored node_bleon.
+// WATCHDOG: this runs on the loop task (T-Deck icon, "--ble off"), subscribed to the 5 s task watchdog (panic). So the
+// off path never blocks long: the lock take is bounded (500 ms), the disconnect wait is short (1500 ms, the AU job path
+// may use 3000 ms on its unsubscribed task) and the wait loop feeds the watchdog. If the drop does not finish (link
+// stays, lock busy) nothing is deinitialised here: advertising stays off and the loop backstop (esp32loop, "TD-30
+// backstop") drops the central and, once the link is gone, stops the stack itself.
+// While an AU job runs "on" is only recorded as a pending resume (the loop retry path brings the stack up after the
+// job). LVGL is never touched here (TD-34).
 void esp32SetBleEnabled(bool on)
 {
     // TD-34: the header icon follows node_bleon; the loop repaints it (LVGL is not touched from the caller's task)
     s_bleHeaderDirty = true;
 #if !defined(DISABLE_BLE)
-    if(s_bleLife == NULL || s_bleDown || pServer == NULL)
+    if(s_bleLife == NULL)
         return;
-    if(xSemaphoreTake(s_bleLife, pdMS_TO_TICKS(500)) != pdTRUE)
-        return;   // the loop backstop stops advertising and, every 5 s, drops a still-linked central
-    if(s_bleDown || pServer == NULL)
-    {
-        xSemaphoreGive(s_bleLife);
-        return;
-    }
-    pServer->advertiseOnDisconnect(on);
     if(on)
     {
-        NimBLEAdvertising *pAdv = NimBLEDevice::getAdvertising();
-        if(pAdv != NULL && !pAdv->isAdvertising())
-            pAdv->start();
+        if(s_bleDown)
+        {
+            FwNetStatus fst;
+            fwNetGetStatus(fst);
+            if(fst.state == FWS_BUSY)
+            {
+                // The job's resume (if it paused BLE itself) sees node_bleon; if it did not pause (the user switched
+                // off before the job), nothing resumes at its end: leave the pending flag for the loop retry.
+                s_bleResumeFailed = true;
+                s_bleRetries = 0;   // a fresh budget for this "on" (on/off toggles during a job used the old one up)
+                return;
+            }
+            esp32BleResume();
+            Serial.print("[BLE ];enabled;1\n");
+            return;
+        }
+        if(xSemaphoreTake(s_bleLife, pdMS_TO_TICKS(500)) != pdTRUE)
+        {
+            Serial.print("[BLE ];enabled;1;lock;busy\n");   // a job holds the stack; its resume honours node_bleon
+            return;
+        }
+        if(!s_bleDown && pServer != NULL)
+        {
+            pServer->advertiseOnDisconnect(true);
+            NimBLEAdvertising *pAdv = NimBLEDevice::getAdvertising();
+            if(pAdv != NULL && !pAdv->isAdvertising())
+                pAdv->start();
+        }
+        xSemaphoreGive(s_bleLife);
+        Serial.print("[BLE ];enabled;1\n");
+        return;
     }
-    else
+    if(s_bleDown || pServer == NULL)
     {
-        NimBLEDevice::stopAdvertising();
-        std::vector<uint16_t> peers = pServer->getPeerDevices();
-        for(size_t i = 0; i < peers.size(); i++)
-            pServer->disconnect(peers[i]);
+        Serial.print("[BLE ];enabled;0;stack;down\n");
+        return;
     }
-    xSemaphoreGive(s_bleLife);
-    Serial.printf("[BLE ];enabled;%d\n", on ? 1 : 0);
+    if(!bleDropAndPause(1500, pdMS_TO_TICKS(500)))
+    {
+        // No deinit happened. Advertising stays off (node_bleon is false); the loop backstop finishes the job.
+        if(xSemaphoreTake(s_bleLife, pdMS_TO_TICKS(500)) == pdTRUE)
+        {
+            if(!s_bleDown && pServer != NULL)
+            {
+                pServer->advertiseOnDisconnect(false);
+                NimBLEDevice::stopAdvertising();
+            }
+            xSemaphoreGive(s_bleLife);
+        }
+    }
+    // an AU job may have paused BLE meanwhile: the log tells what is true now
+    Serial.print(s_bleDown ? "[BLE ];enabled;0;stack;down\n" : "[BLE ];enabled;0;stack;up;adv_off\n");
 #else
     (void)on;
 #endif
@@ -1687,6 +1816,7 @@ void esp32setup()
             lFreeHeap, ESP.getMinFreeHeap(), ESP.getMaxAllocHeap());
         printfdeb("[PSRM];%s;%lu\n", getTimeString().c_str(), lFreePsram);
     }
+    instrument_heapmark("boot:init");   // AU-33: comparison anchor, also with the display log on
     
     check_efuse();
 
@@ -1727,6 +1857,7 @@ void esp32setup()
 
     if(bClear)
         init_flash();
+    instrument_heapmark("boot:settings");
 
     // NOTIFY-01: beeper output right after the settings load (init_flash() has repaired a forbidden pin by now), long
     // before radio, PMU and display init: an active-low buzzer on a floating pin would sound for the whole setup.
@@ -1753,6 +1884,7 @@ void esp32setup()
     // RM-05 (#1189): remote-management state (high-water mark from its own NVS key), after the
     // settings load so node_call/node_passwd are final.
     rmInit();
+    instrument_heapmark("boot:rm");
 
     // "-0" und "-01" sind nicht die kanonische Schreibweise der SSID. Was aus
     // dem Flash kommt, wird deshalb einmal beim Start geradegezogen -- das
@@ -1907,6 +2039,7 @@ void esp32setup()
     if(meshcom_settings.node_button_pin > 0)
         iButtonPin = meshcom_settings.node_button_pin;
 
+    instrument_heapmark("boot:audio-pre");
     #if defined(ENABLE_AUDIO)
         init_audio();
     #endif
@@ -1914,6 +2047,7 @@ void esp32setup()
     // Initialize T-Deck GUI
     #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
         initTDeck();
+        instrument_heapmark("boot:tdeck");
         if(bGPSON)
             addMessage("GPS enabled");
         else
@@ -1930,6 +2064,7 @@ void esp32setup()
     // initTDeck_pro(), die die SD-Karte einhaengen; auf allen anderen Boards ein
     // No-Op (src/topo_ui.h).
     topoUiBoot();
+    instrument_heapmark("boot:topo");
 
     #if defined(BOARD_T5_EPAPER)
         idf_setup();
@@ -2011,6 +2146,7 @@ void esp32setup()
     #elif not defined (BOARD_T_DECK_PRO)
 	init_batt();
     #endif
+    instrument_heapmark("boot:batt");
 
     #ifdef VEXT_CTRL
         pinMode(VEXT_CTRL, OUTPUT);
@@ -2262,6 +2398,7 @@ void esp32setup()
     #elif defined(HAS_TFT)
         initTFT();
         heapMarkTft();
+        instrument_heapmark("boot:tft");
     #else
         initDisplay();
     #endif
@@ -2766,8 +2903,20 @@ void esp32setup()
     #else
     const bool bleAdvNow = true;
     #endif
-    bleStackStart(bleAdvNow);   // the same function the AU-10 resume uses
+    instrument_heapmark("boot:ble-pre");
+    if(!bleAdvWanted())
+    {
+        // TD-30: the user had BLE off at the last shutdown: no NimBLE stack at all (its heap stays free). The state is the
+        // one esp32BlePause() leaves (lock exists, stack down, no rings), so esp32SetBleEnabled(true) -> esp32BleResume()
+        // brings it up later.
+        s_bleDown = true;
+        phoneRingsDetach();
+        Serial.print("[BLE ];boot;skip;user_off\n");
+    }
+    else
+        bleStackStart(bleAdvNow);   // the same function the AU-10 resume uses
     heapMarkBle();
+    instrument_heapmark("boot:ble");
     #else
     printfdeb("[BLE ]...disabled (DISABLE_BLE)\n");
     #endif
@@ -2784,6 +2933,7 @@ void esp32setup()
     if (!meshcom_settings.node_mute) {
         startAudio();
     }
+    instrument_heapmark("boot:audio-start");
     #endif
 
     printlndeb("==============");
@@ -2819,6 +2969,7 @@ void esp32setup()
         addMessage("WiFi deactivated");
         #endif
     }
+    instrument_heapmark("boot:wifi");
     //
     ///////////////////////////////////////////////////////
 
@@ -3714,6 +3865,7 @@ void esp32loop()
             s_bootReadyLogged = true;
             // Serial.printf, nicht printfdeb: das wuerde die Semikolons ausserhalb
             // von --debug csv entfernen und der Harness faende die Marke nicht.
+            instrument_heapmark("boot:ready");
             Serial.printf("[BOOT];ready;ms;%lu;ip;%d\n", (unsigned long)millis(),
                           (hasIPaddress || meshcom_settings.node_hasIPaddress) ? 1 : 0);
             #if defined(BENCH_BLE_ADV_LATE) && !defined(DISABLE_BLE)
@@ -4991,7 +5143,6 @@ void esp32loop()
             // blocks the loop for the NimBLE bring-up, about a second). Not while the job runs:
             // it retries itself three times.
             static uint32_t s_bleRetryMs = 0;
-            static uint8_t s_bleRetries = 0;
             if(s_bleDown && s_bleResumeFailed && !s_bleGuard && s_bleRetries < 5 &&
                (uint32_t)(millis() - s_bleRetryMs) >= 30000UL)
             {
@@ -5021,6 +5172,13 @@ void esp32loop()
                     // TD-30 backstop: the user switched BLE off, nothing may advertise (or stay linked)
                     if(pAdv->isAdvertising())
                         pAdv->stop();
+                    // TD-30 backstop: user off, stack still up (the setter's drop timed out, or a late link has dropped
+                    // since): no BLE link now, so stop the stack like the setter would have. Not under an AU job or the
+                    // BLE guard (they own the stack state); bleStopStack() re-checks the link before the deinit.
+                    FwNetStatus _ost;
+                    fwNetGetStatus(_ost);
+                    if(_ost.state != FWS_BUSY && !s_bleGuard && bleStopStack())
+                        Serial.print("[BLE ];backstop;stop;user_off\n");
                 }
                 else if(pAdv != NULL && !pAdv->isAdvertising())
                 {

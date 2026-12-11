@@ -69,6 +69,7 @@ extern TFT_eSPI tft;
 #include <esp32/esp32_audio.h>
 #endif
 #include <esp32/esp32_main.h>   // TD-30: esp32SetBleEnabled / esp32SetWifiEnabled
+#include "instrument_heapmark.h"   // AU-33 heap marks, INSTRUMENT only (no-op otherwise)
 
 int         iKeyBoardType=1;
 
@@ -959,6 +960,7 @@ void setDisplayLayout(lv_obj_t *parent)
         lv_obj_set_scroll_dir(tab_content, LV_DIR_NONE);
     }
 
+    instrument_heapmark("ui:tabview-pre");
     lv_obj_t *t2 = lv_tabview_add_tab(tv, LV_SYMBOL_ENVELOPE);
     lv_obj_t *t5 = lv_tabview_add_tab(tv, LV_SYMBOL_KEYBOARD);
     lv_obj_t *t3 = lv_tabview_add_tab(tv, "\uF052");
@@ -967,6 +969,7 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_t *t4 = lv_tabview_add_tab(tv, LV_SYMBOL_LIST);
     lv_obj_t *t8 = lv_tabview_add_tab(tv, "\uF0C9");
     lv_obj_t *t1 = lv_tabview_add_tab(tv, LV_SYMBOL_SETTINGS);
+    instrument_heapmark("ui:tabs-added");
 
     lv_obj_add_style(t2, &tdeck_style_chat_bg, LV_PART_MAIN);   // t2 is the page around msg_list and the group bar
     lv_obj_set_scroll_dir(t2, LV_DIR_VER);
@@ -1852,6 +1855,7 @@ void setDisplayLayout(lv_obj_t *parent)
 
     ////////////////////////////////////////////////////////////////////////////
     // TEXT OUTPUT
+    instrument_heapmark("ui:settings-done");
     msg_list = lv_obj_create(t2);
     lv_obj_add_style(msg_list, &cell_style, LV_PART_MAIN|LV_STATE_DEFAULT);
     lv_obj_add_style(msg_list, &cell_style1, LV_PART_MAIN|LV_STATE_DEFAULT);
@@ -1869,6 +1873,7 @@ void setDisplayLayout(lv_obj_t *parent)
     msg_list_show_hint("No messages yet");
 
     init_msg_tab_bar(t2);
+    instrument_heapmark("ui:msg-tab");
 
     ////////////////////////////////////////////////////////////////////////////
     // POSITION
@@ -1894,6 +1899,7 @@ void setDisplayLayout(lv_obj_t *parent)
 
     ////////////////////////////////////////////////////////////////////////////
     // MAP
+    instrument_heapmark("ui:pos-done");
     map_ta = lv_img_create(t7);
 
     map_no_data_label = lv_label_create(t7);
@@ -1965,10 +1971,12 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_set_style_text_align(btnlabelsendpos, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_center(btnlabelsendpos);
 
+    instrument_heapmark("ui:map-done");
     tdeckGpsSkyCreate(t6, track_ta);   // GPS-SKY: sky plot over the text view + SKY/TEXT toggle
 
     ////////////////////////////////////////////////////////////////////////////
     // TEXT MHEARD (Quelle seit Welle 4: nbr_views, siehe tdeck_refresh_mh_view())
+    instrument_heapmark("ui:track-done");
     mh_ta = lv_table_create(t4);
     lv_obj_add_style(mh_ta, &cell_style, LV_PART_MAIN|LV_STATE_DEFAULT);
     lv_obj_add_style(mh_ta, &cell_style1, LV_PART_ITEMS|LV_STATE_DEFAULT);
@@ -2105,6 +2113,7 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_t * btnlabelc = lv_label_create(btnc);
     lv_label_set_text(btnlabelc, LV_SYMBOL_TRASH);
     lv_obj_center(btnlabelc);
+    instrument_heapmark("ui:layout-end");
 }
 
 /**
@@ -2467,6 +2476,7 @@ void tdeck_map_recenter()
  */
 void refresh_map(int iMap)
 {
+    instrument_heapmark("ui:map-open-pre");
     if(bDEBUG)
         Serial.printf("[ MAP ]...set to %i - %s\n", iMap, getMap(iMap).c_str());
 
@@ -2488,6 +2498,7 @@ void refresh_map(int iMap)
             }
         }
     }
+    instrument_heapmark("ui:map-open-post");
 }
 
 /**
@@ -3159,6 +3170,7 @@ static void msg_tabs_remove_index(size_t k)
         msg_tab_entries[k].button = NULL;
     }
     msg_tab_entries.erase(msg_tab_entries.begin() + k);
+    instrument_heapmark("ui:msgtab-del");
     msg_active_tab_index = msg_tab_index_after_erase(msg_active_tab_index, k, msg_tab_entries.size());
     msg_tabs_refresh_checked();
     msg_tabs_update_hint();
@@ -3271,6 +3283,7 @@ static MsgTabEntry *msg_tabs_get_or_create_entry(const String &group, int *index
     lv_obj_center(label);
 
     msg_tab_entries.push_back(new_entry);
+    instrument_heapmark("ui:msgtab-new");
     if(index_out != NULL)
         *index_out = static_cast<int>(msg_tab_entries.size() - 1);
 
