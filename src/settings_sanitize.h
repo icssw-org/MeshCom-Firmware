@@ -76,6 +76,8 @@ bool sanitize_backlight_level(int &v, int def, const char *field, sanitize_log_f
 bool dht_type_valid(int v);
 /* Resets anything else (a wiped or corrupt value reads 0) to 11. Returns true if corrected. */
 bool sanitize_dht_type(int &v, sanitize_log_fn log);
+/* TEMP-SWAP-01: node_temp_swap (--tempswap) is 0 or 1; anything else (ESP32 NVS does not clamp) becomes 0. */
+bool sanitize_temp_swap(int &v, sanitize_log_fn log);
 /* #1353: node_wifi_power (--wifitxpower) is stored in dBm, 2..20. Old images stored 60 in
  * 0.25 dBm units; (int8_t)60*4 overflowed to -16 and ESP-IDF rejected it (valid range [8, 84]). */
 #define WIFI_TXPOWER_DBM_MIN 2

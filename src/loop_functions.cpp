@@ -61,6 +61,7 @@
 #include "udp_hold.h"   // udpHoldLoraHoldable(): own text of a gateway without IP
 #include "charset_filter.h"
 #include "pos_text_budget.h"
+#include "pos_temp_slots.h"   // TEMP-SWAP-01
 #include "msgid_counter.h"
 #include <counters_store.h>
 #include "setlog_lines.h"
@@ -5684,6 +5685,14 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
 {
     double lat=abs(plat);
     double lon=abs(plon);
+
+    // TEMP-SWAP-01: temp -> /T=, temp2 -> /O=; node_temp_swap vertauscht beide Tags
+    {
+        float t_slot, o_slot;
+        posTempSlots(meshcom_settings.node_temp_swap != 0, temp, temp2, &t_slot, &o_slot);
+        temp = t_slot;
+        temp2 = o_slot;
+    }
 
 
     if(lat >= 0.0 && lat <= 2.0 && lon >= 0.0 && lon <= 2.0)

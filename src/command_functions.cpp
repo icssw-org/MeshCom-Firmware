@@ -1966,6 +1966,7 @@ void commandAction(char *umsg_text, bool ble)
             printdeb("--aprswx on/off         APRS-IS weather over Wi-Fi (--aprswx = status)\n--aprswxint 10          minutes between reports (5..1440)\n--aprswxcall X          WX call-SSID, required, not the node call (- = clear)\n--aprsis server H|port P|pass N   APRS-IS server/port/passcode\n--sendaprswx            send one report now\n");
             #endif
             printdeb("--gpiocontrol on/off    free GPIO control master (ESP32)\n--gpio list            free GPIOs and levels\n--gpio 13 on/off/in/release  drive, read, free a pin\n");
+            printdeb("--tempswap on/off       main sensor as outdoor /O=\n");
             #if defined(LPS33)
             printdeb("--lps33 on/off          LPS33\n");
             #endif
@@ -3405,6 +3406,23 @@ void commandAction(char *umsg_text, bool ble)
         return;
     }
     #endif
+    else
+    if(commandCheck(msg_text+2, (char*)"tempswap on") == 0 || commandCheck(msg_text+2, (char*)"tempswap off") == 0)
+    {
+        // TEMP-SWAP-01: main sensor temperature as outdoor /O=, DS18B20 as indoor /T= (every board)
+        meshcom_settings.node_temp_swap = (commandCheck(msg_text+2, (char*)"tempswap on") == 0) ? 1 : 0;
+
+        if(ble)
+        {
+            bSensSetting = true;
+        }
+
+        printfdeb("\ntempswap: %s\n", meshcom_settings.node_temp_swap ? "on" : "off");
+
+        bReturn = true;
+
+        save_settings();
+    }
 #ifdef OneWire_GPIO
     else
     if(commandCheck(msg_text+2, (char*)"onewire on") == 0)
@@ -8812,6 +8830,8 @@ void commandAction(char *umsg_text, bool ble)
             #ifdef NTC_PIN
                 printfdeb("...NTC-TEMP: %.1f °C  ...FAN: %s\n", meshcom_settings.node_ntctemp, meshcom_settings.node_fanon ? "on" : "off");
             #endif
+
+            printfdeb("...TSWAP: %s\n", meshcom_settings.node_temp_swap ? "on" : "off");
 
             printfdeb("...TEMP: %.1f °C off %.3f\n...TOUT: %.1f °C off %.3f\n...HUM: %.1f %%rH\n...QFE: %.1f hPa\n...QNH: %.1f hPa\n...ALT asl: %i m\n...GAS: %.1f kΩ\n...eCO2: %.0f ppm\n", 
             meshcom_settings.node_temp, meshcom_settings.node_tempi_off, meshcom_settings.node_temp2, meshcom_settings.node_tempo_off, meshcom_settings.node_hum, meshcom_settings.node_press, meshcom_settings.node_press_asl, meshcom_settings.node_press_alt, meshcom_settings.node_gas_res, meshcom_settings.node_co2);

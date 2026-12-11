@@ -1649,6 +1649,7 @@ void sub_page_wx()
     #endif
     web_client.printf("<tr><td>LPS33</td><td>%s (RAK)</td></tr>\n", (bLPS33 ? "on" : "off"));
     web_client.printf("<tr><td>1-Wire</td><td>%s (GPIO %i, DHT%i)</td></tr>\n", (bONEWIRE ? "on" : "off"), meshcom_settings.node_owgpio, meshcom_settings.node_dht_type); // SENS-05(c): DHT11 or DHT22 (--dht)
+    web_client.printf("<tr><td>Temperature swap</td><td>%s</td></tr>\n", (meshcom_settings.node_temp_swap ? "on" : "off")); // TEMP-SWAP-01
     // the air format carries one I2C and one 1-Wire temperature; the offsets are --tempoff in / out
     web_client.printf("<tr><td>Temperature (I2C)</td><td>%.1f &deg;C</td></tr>\n", meshcom_settings.node_temp);
     web_client.printf("<tr><td>Tout (1-Wire)</td><td>%.1f &deg;C</td></tr>\n", meshcom_settings.node_temp2);
@@ -3384,6 +3385,8 @@ void sub_page_setup()
     _create_setup_switch_element("onewire", "1-Wire", "enable 1-Wire capability", bONEWIRE); // create Switch-Element inclucing Label and Description
     #endif
 
+    _create_setup_switch_element("tempswap", "Temperature swap", "main sensor sent as outdoor (/O=), second sensor (1-Wire/SHT21) as indoor (/T=)", meshcom_settings.node_temp_swap != 0); // TEMP-SWAP-01
+
     web_client.println("</div>");
     web_client.println("<div class=\"grid grid3\">");
 
@@ -3871,6 +3874,7 @@ void sub_page_info()
     web_client.printf("</td></tr>\n");
 
     web_client.printf("<tr><td>Sensors</td><td>");
+    web_client.printf("Temperature swap: %s<br>", (meshcom_settings.node_temp_swap ? "on" : "off")); // TEMP-SWAP-01
     #ifdef OneWire_GPIO
     web_client.printf("1-Wire: %s<br>", (bONEWIRE ? "on" : "off"));
     #endif
