@@ -2051,7 +2051,9 @@ void commandAction(char *umsg_text, bool ble)
             printdeb("--redrawlog on/off/refr/obj, --uistat, --tab list/<n>, --drawer on/off, --playtone start/msg/<file>, --tft on/off/state, --screencrc\n--spitrace on/off, --touch tap <x> <y> [ms] / down <x> <y> / up\n");
             #endif
             printdeb("--ntpsync  request an immediate NTP refresh now\n--battprobe [n]  raw battery divider ADC capture, n cycles 1-10 (~7.5 s each)\n\n");
+            #if defined(ESP32)   // the marks exist only on ESP32 (src/instrument_heapmark.h)
             printdeb("--heapmarks  replay the [HMARK] internal-heap marks of the boot steps and tasks, then a fresh mark (AU-33)\n");
+            #endif
             printdeb("--udphold [status|outage on|off]  server outage hold ring, outage = behave as if the server were dead\n");
             #if MC_HAS_U8G2
             printdeb("--oledtext [-10] [-t<s>] <text>  show UTF-8 test text on the OLED (fold + fonts as messages; -10 = 10x20; held 60 s or -t<s>), no TX\n");

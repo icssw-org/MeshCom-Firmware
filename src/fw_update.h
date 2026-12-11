@@ -1168,7 +1168,7 @@ inline bool fwShedAllowed(bool blePaused, bool guarded, bool phoneHeld)
 // T-Deck's internal heap fell below the PSRAM-TLS gate (FWNET_MIN_IFREE_PSRAM 24000): a 12.07 T-Deck refused every
 // CHECK right after boot with ifree 19.8 / 22.6 KB. The NimBLE host heap (~45 KB freed on a T-Beam Supreme, AU-31) is
 // the only large internal block an update can borrow. The forced pause with a phone linked stays classic-only
-// (AU_BLE_PAUSE: on the S3 it panics in the NimBLE host task). Parameters kept for the call sites and the web hint.
+// (AU_BLE_PAUSE: on the S3 it panics in the NimBLE host task). Parameters kept for the call site.
 inline bool fwJobPlainBlePause(bool classicTarget, bool psram)
 {
     (void)classicTarget;
