@@ -227,7 +227,17 @@ void fwNetHeapNow(uint32_t *ifree, uint32_t *iblk);
 // `--update checknow` needs no function here: the automatic check path is the FwTimer in
 // esp32_main.cpp (fwTick), so the console hook sets that timer's nextCheckMs to "now".
 void fwNetSetHeapGateOverride(uint32_t bytes);
+// AU-31 bench: `--update drynomem` arms a RAM-only one-shot; the next stageFinish skips the real dry run and takes the
+// "nomem" path (deferral decision). INSTRUMENT builds only: no symbol and no string in a release image.
+void fwNetArmDryNomem(void);
 bool fwNetForgetLast(void);
+
+// AU marker line: formatted into a 192 B stack buffer, written with one Serial.printf("%s") (mirrored to the net
+// console). Used by au_heapmap.cpp (AU-31).
+void auLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+// Free bytes the AU buffer holds for the gate (0 = none, or lent as the dictionary). For au_heapmap.cpp (AU-31).
+uint32_t fwNetBuf32Held(void);
 
 // A valid FWS2 record exists in NVS. Cached (read once, refreshed by DOWNLOAD),
 // cheap enough for every loop pass.
@@ -238,8 +248,10 @@ bool fwNetStagedPending(void);
 // (controller, HCI buffers, host pools) holds heap that the TLS handshake needs: W0 measured
 // 58 KB free before TLS and a 5.4 KB minimum, and the P-384 chain verification then fails
 // with -9984. AU_BLE_PAUSE=1 (default on the classic ESP32 only; -DAU_BLE_PAUSE=0/1 overrides)
-// makes the job task stop the BLE stack when no phone is connected, run, and bring BLE back
-// up exactly as at boot before the job reports DONE. The two functions are defined in
+// compiles the whole machinery: the job task stops the BLE stack when no phone is connected, runs, and brings BLE back
+// up exactly as at boot before the job reports DONE, plus the forced pause, the BLE guard, the restarted run and the
+// early/end-of-job restart (all classic-only). AU-31: the PLAIN pause (no phone linked, resume at job end) also runs
+// on every ESP32-S3, with or without PSRAM (AU-32), through fwJobPlainBlePause(). The two functions are defined in
 // esp32_main.cpp, which owns the BLE objects.
 // ---------------------------------------------------------------------------
 #ifndef AU_BLE_PAUSE
@@ -256,6 +268,13 @@ bool fwNetStagedPending(void);
 // or BLE is already down. Prints [AU];ble;pause;heap;<free>;blk;<largest> or
 // [AU];ble;pause;skip;<why>. Called from the job task, never from the loop task.
 bool esp32BlePause(void);
+
+// AU-33: esp32BlePause() with a phone linked. Disconnects it cleanly (advertiseOnDisconnect off, advertising off, terminate
+// the link, wait up to waitMs until onDisconnect has run) and only then stops the stack; NimBLEDevice::deinit is never
+// reached with a link up. True if the stack was stopped (the caller must call esp32BleResume()); false if nothing was done
+// (no BLE, already down) or the link did not go away in time (advertising restored, phone still linked). Prints
+// [AU];ble;drop;phone;ok;ms;<n> or [AU];ble;drop;phone;timeout. Job task / task context, never the BLE host task.
+bool esp32BleDropAndPause(uint32_t waitMs);
 
 // Re-initialises BLE exactly as at boot (stack, server, service, characteristics, callbacks,
 // advertising). True if BLE is up afterwards (also if it was never paused). Prints

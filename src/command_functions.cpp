@@ -37,6 +37,7 @@
 #include "instrument_probe.h" // TEMPORARY -- OTA-LOWHEAP-01 function heap probes
 #include "instrument_heaptrace.h" // TEMPORARY -- OTA-LOWHEAP-01 serial allocation trace (--heaptrace mark)
 #endif
+#include "instrument_heapmark.h" // AU-33 --heapmarks (boot heap marks); inline no-ops off ESP32/INSTRUMENT
 #include "batt_functions.h"
 #include "batt_info.h"       // --info battery line: factor vs multiplier
 #include "nbr_matrix.h"
@@ -2050,6 +2051,9 @@ void commandAction(char *umsg_text, bool ble)
             printdeb("--redrawlog on/off/refr/obj, --uistat, --tab list/<n>, --drawer on/off, --playtone start/msg/<file>, --tft on/off/state, --screencrc\n--spitrace on/off, --touch tap <x> <y> [ms] / down <x> <y> / up\n");
             #endif
             printdeb("--ntpsync  request an immediate NTP refresh now\n--battprobe [n]  raw battery divider ADC capture, n cycles 1-10 (~7.5 s each)\n\n");
+            #if defined(ESP32)   // the marks exist only on ESP32 (src/instrument_heapmark.h)
+            printdeb("--heapmarks  replay the [HMARK] internal-heap marks of the boot steps and tasks, then a fresh mark (AU-33)\n");
+            #endif
             printdeb("--udphold [status|outage on|off]  server outage hold ring, outage = behave as if the server were dead\n");
             #if MC_HAS_U8G2
             printdeb("--oledtext [-10] [-t<s>] <text>  show UTF-8 test text on the OLED (fold + fonts as messages; -10 = 10x20; held 60 s or -t<s>), no TX\n");
@@ -6581,6 +6585,14 @@ void commandAction(char *umsg_text, bool ble)
             fwNetSetHeapGateOverride((uint32_t)_hg);
             Serial.printf("[AU];heapgate;set;%lu\n", _hg);
         }
+        // bench only (AU-31): --update drynomem arms a RAM-only one-shot: the next stage's dry run is skipped and fails
+        // with nomem, so the deferral to a verify boot runs as for a real memory failure.
+        else
+        if(casecmp(_owner_c, (char*)"drynomem") == 0)
+        {
+            fwNetArmDryNomem();
+            Serial.printf("[AU];drynomem;armed\n");
+        }
         // bench only: --update bleguardcycle <n> runs n forced BLE stack deinit/reinit cycles (guard set and cleared),
         // one per second, from the update tick; prints [AU];bleguard;cycle;<i>;heap;<free>;blk;<largest>;resume;<0|1>
         // plus int/min/ablk/abytes/tasks/tmr_armed counters per cycle, and a baseline line with i=0 at the start.
@@ -7468,6 +7480,14 @@ void commandAction(char *umsg_text, bool ble)
     }
     else
     #endif
+    // --heapmarks: replay every [HMARK] boot/task heap mark kept since boot, then a fresh "now" mark. Before "heap".
+    if(commandCheck(msg_text+2, (char*)"heapmarks") == 0)
+    {
+        instrument_heapmark_dump();
+        instrument_heapmark("now");
+        return;
+    }
+    else
     // --heaplog <s>: [INSTR-HEAP] every s seconds (0 = off). Before "heap" on purpose.
     if(commandCheck(msg_text+2, (char*)"heaplog ") == 0)
     {
