@@ -251,7 +251,7 @@ bool fwNetStagedPending(void);
 // compiles the whole machinery: the job task stops the BLE stack when no phone is connected, runs, and brings BLE back
 // up exactly as at boot before the job reports DONE, plus the forced pause, the BLE guard, the restarted run and the
 // early/end-of-job restart (all classic-only). AU-31: the PLAIN pause (no phone linked, resume at job end) also runs
-// on an ESP32-S3 without PSRAM, decided at runtime by fwJobPlainBlePause(); an S3 with PSRAM never pauses. The two functions are defined in
+// on every ESP32-S3, with or without PSRAM (AU-32), through fwJobPlainBlePause(). The two functions are defined in
 // esp32_main.cpp, which owns the BLE objects.
 // ---------------------------------------------------------------------------
 #ifndef AU_BLE_PAUSE

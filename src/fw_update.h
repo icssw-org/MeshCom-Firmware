@@ -1163,12 +1163,17 @@ inline bool fwShedAllowed(bool blePaused, bool guarded, bool phoneHeld)
     return blePaused || guarded || !phoneHeld;
 }
 
-// AU-31 fix C: does the auto-update job pause a plain (no phone linked) NimBLE stack around CHECK/DOWNLOAD? The classic
-// ESP32 always does (AU_BLE_PAUSE, AU-10); an ESP32-S3 (or other target) only without PSRAM, where the TLS handshake has
-// no PSRAM to move to. An S3 with PSRAM (T-Deck etc.) keeps BLE up. Runtime value: psram = psramFound().
+// AU-31 fix C / AU-32: does the auto-update job pause a plain (no phone linked) NimBLE stack around CHECK/DOWNLOAD?
+// Every target does. AU-31 left an ESP32-S3 with PSRAM out (mbedTLS moves its record buffers to PSRAM there), but the
+// T-Deck's internal heap fell below the PSRAM-TLS gate (FWNET_MIN_IFREE_PSRAM 24000): a 12.07 T-Deck refused every
+// CHECK right after boot with ifree 19.8 / 22.6 KB. The NimBLE host heap (~45 KB freed on a T-Beam Supreme, AU-31) is
+// the only large internal block an update can borrow. The forced pause with a phone linked stays classic-only
+// (AU_BLE_PAUSE: on the S3 it panics in the NimBLE host task). Parameters kept for the call sites and the web hint.
 inline bool fwJobPlainBlePause(bool classicTarget, bool psram)
 {
-    return classicTarget || !psram;
+    (void)classicTarget;
+    (void)psram;
+    return true;
 }
 
 // The gate refused with enough free heap, because the job's own stack splits the big block: one more run on a new stack,

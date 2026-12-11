@@ -1945,7 +1945,7 @@ void fwNetTask(void *)
             auLog("[AU];shed;ble\n");
     }
 #else
-    // AU-31 fix C: no forced pause, guard or restart here (AU_BLE_PAUSE is classic-only), but an ESP32-S3 without PSRAM
+    // AU-31 fix C / AU-32: no forced pause, guard or restart here (AU_BLE_PAUSE is classic-only), but every ESP32-S3
     // pauses the plain NimBLE stack like the classic ESP32 does: esp32BlePause() declines while a phone is linked.
     if (tlsJob && fwJobPlainBlePause(FWNET_CLASSIC_TARGET, psramFound()))
     {
