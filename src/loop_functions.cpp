@@ -3024,6 +3024,9 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
         {
             DisplayOffWait = millis() + (meshcom_settings.node_pingtime * 1000);
             bDisplayIsOff=false;
+            #if defined(BOARD_HELTEC_T114)
+            displayWake();   // DisplayPong draws nothing on the T114: wake the panel here, before the dim phase lights it
+            #endif
         }
 
         return;
@@ -4520,6 +4523,9 @@ PingResult sendPing(char msg_call[10])
     {
         DisplayOffWait = millis() + (meshcom_settings.node_pingtime * 1000);
         bDisplayIsOff=false;
+        #if defined(BOARD_HELTEC_T114)
+        displayWake();   // DisplayPong draws nothing on the T114: wake the panel here, before the dim phase lights it
+        #endif
     }
 
     meshcom_settings.node_pingduration = millis();
@@ -4538,6 +4544,9 @@ void PongFail(String msg_call)
     {
         DisplayOffWait = millis() + (meshcom_settings.node_pingtime * 1000);
         bDisplayIsOff=false;
+        #if defined(BOARD_HELTEC_T114)
+        displayWake();   // DisplayPong draws nothing on the T114: wake the panel here, before the dim phase lights it
+        #endif
     }
 }
 
