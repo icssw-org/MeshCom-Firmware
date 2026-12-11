@@ -59,9 +59,9 @@
 #include "watchdog_feed.h"  // meshcom_wdt_feed(): neighbour matrix rows run in the WDT-guarded loop task
 #include "board_led.h"         // LED-08: ledFitted() for the setup controls and info rows
 #include "pin_board.h"         // GPIO-01: pin policy with the board context (GET /pinassign)
+#include "command_functions.h"   // commandAction() for setparam tdecktheme, applinkOnRefusal() for the setparam "why"
 #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
 #include "t-deck/tdeck_palette.h" // TD-THEME-01 W3: tdeck_theme_parse/name (header only)
-#include "command_functions.h"   // commandAction() for setparam tdecktheme
 #include "t-deck/tdeck_helpers.h" // WEB-TD-01: brightnessMode/ActiveLevel/SetActiveLevel for the display controls
 #include "daylight.h"            // WEB-TD-01: brightness_mode_* (BlMode names and segments)
 #include <t-deck/lv_obj_functions.h> // WEB-TD-01: tdeck_refresh_SET_view() after setparam tdblbright
@@ -3234,7 +3234,7 @@ void sub_page_setup()
     // RA-HTML-BEGIN
     web_client.println("<div class=\"cardlayout collapsablecard\">");
     web_client.println("<label class=\"cardlabel\">Remote Admin</label>");
-    web_client.println("<span>Open this for the password and remote management.</span>\n");
+    web_client.println("<span>Open this for the node password (remote management and App Link).</span>\n");
     web_client.println("<button class=\"cardtoggle\" onclick=\"togglecard(this);\"><i></i></button>\n");
     web_client.println("<div class=\"grid grid3\">");
     web_client.println("<label for=\"ra_on\">Remote management</label><span></span>"
@@ -3246,7 +3246,7 @@ void sub_page_setup()
                        "<button id=\"ra_set\" onclick=\"raSet()\">Set</button>");
     web_client.println("<span id=\"ra_st\" class=\"font-small\" style=\"grid-column:1/3\"></span><button id=\"ra_clr\" onclick=\"raClr()\">Clear</button>"
                        "<p id=\"ra_msg\" class=\"font-small\" style=\"grid-column:1/-1\"></p>"
-                       "<p class=\"font-small\" style=\"grid-column:1/-1\">This password also protects the net console (port 2323) and the KISS port, not only remote management.</p>");
+                       "<p class=\"font-small\" style=\"grid-column:1/-1\">This one node password is also the App Link password (app over LAN, port 8002) and protects the net console (port 2323) and the KISS port.</p>");
     web_client.println("</div></div>");
     // RA-HTML-END
 
@@ -3300,7 +3300,7 @@ void sub_page_setup()
     #endif
     _create_setup_switch_element("extudp", "ext UDP", "enable ext. UDP", bEXTUDP); // create Switch-Element inclucing Label and Description
     #if defined(HAS_APPLINK)
-    _create_setup_switch_element("applink", "AppLink", "app over LAN (port 8002, needs --passwd; RAK: not together with ext UDP)", bAPPLINK);
+    _create_setup_switch_element("applink", "AppLink", "app over LAN (port 8002, needs the node password from Remote Admin; RAK: not together with ext UDP)", bAPPLINK);
     #endif
     #if !defined(BOARD_RAK4630) && !defined(DISABLE_NET_CONSOLE)
     _create_setup_switch_element("netconsole", "net console", "enable net console (port 2323, HMAC auth)", bNETCONSOLE); // create Switch-Element inclucing Label and Description
@@ -3369,17 +3369,21 @@ void sub_page_setup()
     _create_setup_textinput_element("windcal", "Anemometer km/h per Hz", String(meshcom_settings.node_wind_cal, 2), "2.4", "windcal", 6, false, false);
     #endif
     // NOTIFY-01 beeper (ESP32 boards with the beeper; the T-Deck uses --mute, no other web board has one)
+    // grid3 = label + input + button: the beeper text inputs here, its switches in the grid2 block below
     #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
-    _create_setup_switch_element("beep", "Beeper", "tone for a new message, callsign in Morse for a DM", meshcom_settings.node_beep);
-    _create_setup_switch_element("beepalarm", "Beeper alarm", "repeat the DM pattern until a click or the time-out", meshcom_settings.node_beep_alarm != 0);
     _create_setup_textinput_element("beeptime", "Beeper alarm time (s)", String(meshcom_settings.node_beep_time), "60", "beeptime", 4, false, false);
     _create_setup_textinput_element("beepemgrp", "Beeper emergency group", String(meshcom_settings.node_beep_emgrp), "0", "beepemgrp", 6, false, false);
     _create_setup_textinput_element("beeppinf", "Beeper GPIO", String(meshcom_settings.node_beep_pin), "0", "beeppin", 2, false, false);
     _create_setup_textinput_element("beepledf", "Beeper LED GPIO", String(meshcom_settings.node_beep_led), "0", "beepled", 2, false, false);
-    _create_setup_switch_element("beeppol", "Beeper active low", "buzzer module triggered by a low level", meshcom_settings.node_beep_pol != 0);
     #endif
 
     web_client.println("</div><div class=\"grid grid2\">");
+
+    #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
+    _create_setup_switch_element("beep", "Beeper", "tone for a new message, callsign in Morse for a DM", meshcom_settings.node_beep);
+    _create_setup_switch_element("beepalarm", "Beeper alarm", "repeat the DM pattern until a click or the time-out", meshcom_settings.node_beep_alarm != 0);
+    _create_setup_switch_element("beeppol", "Beeper active low", "buzzer module triggered by a low level", meshcom_settings.node_beep_pol != 0);
+    #endif
 
     #ifdef OneWire_GPIO
     _create_setup_switch_element("onewire", "1-Wire", "enable 1-Wire capability", bONEWIRE); // create Switch-Element inclucing Label and Description
@@ -4807,6 +4811,13 @@ void setparam(const WebReq &wr, const String &full_header)
     else
 #endif
     webSetup_setParam(&setupData);
+    // a refused "AppLink on" says why (password missing, RAK with ext UDP) instead of "Value could not be set."
+    if (setupData.returnCode == WS_RETURNCODE_FAIL && setupData.paramName == "applink" && param_value == "on")
+    {
+        const char *why = applinkOnRefusal();
+        if (why != NULL)
+            setupData.why = why;
+    }
 
     //Serial.printf("pName: %s\n", setupData.paramName);
     //Serial.printf("pValue: %s\n", setupData.paramValue);
@@ -4825,6 +4836,8 @@ void setparam(const WebReq &wr, const String &full_header)
     JsonDocument doc;
     doc["returncode"] = setupData.returnCode;
     doc[setupData.paramName] = setupData.returnValue;
+    if (setupData.why.length() > 0)
+        doc["why"] = setupData.why;
     serializeJson(doc, web_client);
     web_client.println();
     // WEB-WIPE-COPIES-01: the decoded value (a setpwd password) and its copies must not stay in freed heap

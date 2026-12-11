@@ -270,6 +270,26 @@ static bool applinkPasswordSet(void)
     return false;
 }
 
+#endif
+
+// "--applink on" refusal reason, NULL when it would go through. One text for the console and the web switch
+// (setparam "why"), so the web page can say why instead of "Value could not be set."
+const char *applinkOnRefusal(void)
+{
+#if !defined(HAS_APPLINK)
+    return "AppLink not available on this board";
+#else
+    if(!applinkPasswordSet())
+        return "AppLink needs a password: set it first (Remote Admin, Password, or --passwd)";
+#if defined(NRF52_SERIES)
+    if(bEXTUDP)
+        return "RAK: --extudp off first (4 Ethernet sockets)";
+#endif
+    return NULL;
+#endif
+}
+
+#if defined(HAS_APPLINK)
 // --applink [on|off] from the phone: the resulting state as one JSON register frame.
 static void sendApplinkJson(void)
 {
@@ -3865,28 +3885,14 @@ void commandAction(char *umsg_text, bool ble)
     // Boards without AppLink (T114, T-Echo: no WiFi, no Ethernet) answer "not available" (operator 2026-11-21).
     if(commandCheck(msg_text+2, (char*)"applink on") == 0)
     {
+        const char *_alWhy = applinkOnRefusal();
         #if !defined(HAS_APPLINK)
-        printfdeb("...AppLink not available on this board\n");
+        printfdeb("...%s\n", _alWhy);
         #else
-        bool _pwEmpty = true;
-        for(size_t _i = 0; _i < sizeof(meshcom_settings.node_passwd) && meshcom_settings.node_passwd[_i] != 0x00; _i++)
+        if(_alWhy != NULL)
         {
-            if(meshcom_settings.node_passwd[_i] != ' ')
-            {
-                _pwEmpty = false;
-                break;
-            }
+            printfdeb("...%s\n", _alWhy);
         }
-        if(_pwEmpty)
-        {
-            printfdeb("...AppLink needs a password: set --passwd first\n");
-        }
-        #if defined(NRF52_SERIES)
-        else if(bEXTUDP)
-        {
-            printfdeb("...RAK: --extudp off first (4 Ethernet sockets)\n");
-        }
-        #endif
         else
         {
             bAPPLINK = true;
