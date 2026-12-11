@@ -780,8 +780,8 @@ bool esp32BlePause(void)
 // after the disconnect, advertising off, deinit(true) with the link up (NimBLE terminates the link while
 // stopping), then the session flags are cleared by hand (the terminate may time out and skip onDisconnect).
 // Job task only. True if the stack was stopped; esp32BleResume() brings it back after the guard release.
-// Auto-update uses it on classic ESP32 only (AU_BLE_PAUSE): on the ESP32-S3 the forced deinit/reinit panics in the
-// NimBLE host task (bench). INSTRUMENT builds also compile it on other targets for the bleguardcycle bench (AU-20).
+// Auto-update uses it on classic ESP32 only (AU_BLE_PAUSE): on the ESP32-S3 the forced deinit/reinit with a link up panics in the
+// NimBLE host task (bench). AU-31: the plain pause (esp32BlePause, no phone linked) does run on an S3 without PSRAM. INSTRUMENT builds also compile it on other targets for the bleguardcycle bench (AU-20).
 #if AU_BLE_PAUSE || INSTRUMENT_ENABLED
 bool esp32BleForcePause(void)
 {
@@ -877,7 +877,8 @@ bool esp32BleResume(void)
 
 
 
-// TD-30: BLE on/off at runtime, no reboot. NEVER deinit (crashes the S3, see esp32BleForcePause): off =
+// TD-30: BLE on/off at runtime, no reboot. NEVER deinit here (a forced deinit with a link up crashed the S3, see
+// esp32BleForcePause; the AU-31 plain job pause deinits on an S3 without PSRAM only while no phone is linked): off =
 // no advertising + no advertise-on-disconnect + every linked central dropped; on = advertise again.
 // The caller has already stored node_bleon. While an AU job has the stack paused only the flag counts
 // (esp32BleResume() honours it).
@@ -3589,7 +3590,8 @@ static void auTick(void)
     {
         // D16: the phone stayed connected 30 min past the due time: run this period's check under the BLE guard
         // (the job force-pauses BLE, the guard is released when the check is done). No automatic download (D14).
-        // Without AU_BLE_PAUSE (ESP32-S3 etc.) there is no guard: the plain check below runs, as before W4.
+        // Without AU_BLE_PAUSE (ESP32-S3 etc.) there is no guard (no forced pause, AU-31 keeps that classic-only): the plain
+        // check below runs; the job itself pauses an idle BLE stack on an S3 without PSRAM (fwJobPlainBlePause).
         #if AU_BLE_PAUSE
         if(act == FW_CHECK_GUARDED)
         {

@@ -1163,6 +1163,14 @@ inline bool fwShedAllowed(bool blePaused, bool guarded, bool phoneHeld)
     return blePaused || guarded || !phoneHeld;
 }
 
+// AU-31 fix C: does the auto-update job pause a plain (no phone linked) NimBLE stack around CHECK/DOWNLOAD? The classic
+// ESP32 always does (AU_BLE_PAUSE, AU-10); an ESP32-S3 (or other target) only without PSRAM, where the TLS handshake has
+// no PSRAM to move to. An S3 with PSRAM (T-Deck etc.) keeps BLE up. Runtime value: psram = psramFound().
+inline bool fwJobPlainBlePause(bool classicTarget, bool psram)
+{
+    return classicTarget || !psram;
+}
+
 // The gate refused with enough free heap, because the job's own stack splits the big block: one more run on a new stack,
 // allocated with BLE already down. Only once per job.
 inline bool fwJobRestartDue(bool bleDown, bool restarted, bool fragmented, bool lowheap)

@@ -248,8 +248,10 @@ bool fwNetStagedPending(void);
 // (controller, HCI buffers, host pools) holds heap that the TLS handshake needs: W0 measured
 // 58 KB free before TLS and a 5.4 KB minimum, and the P-384 chain verification then fails
 // with -9984. AU_BLE_PAUSE=1 (default on the classic ESP32 only; -DAU_BLE_PAUSE=0/1 overrides)
-// makes the job task stop the BLE stack when no phone is connected, run, and bring BLE back
-// up exactly as at boot before the job reports DONE. The two functions are defined in
+// compiles the whole machinery: the job task stops the BLE stack when no phone is connected, runs, and brings BLE back
+// up exactly as at boot before the job reports DONE, plus the forced pause, the BLE guard, the restarted run and the
+// early/end-of-job restart (all classic-only). AU-31: the PLAIN pause (no phone linked, resume at job end) also runs
+// on an ESP32-S3 without PSRAM, decided at runtime by fwJobPlainBlePause(); an S3 with PSRAM never pauses. The two functions are defined in
 // esp32_main.cpp, which owns the BLE objects.
 // ---------------------------------------------------------------------------
 #ifndef AU_BLE_PAUSE

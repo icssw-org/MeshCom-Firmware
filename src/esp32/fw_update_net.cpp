@@ -183,7 +183,8 @@ void fwNetLastInstalledTag(char *out, size_t n)
 // au13_tbeam92_20261017-075802/{run1,run2,download,download3}.log): stk;5692-5800 free of 12288,
 // i.e. about 6.5 KB peak use. Earlier 9.5 KB free values came from jobs refused at the gate that
 // never ran TLS and must not size the stack. Classic ESP32 (pause gate tight on internal RAM):
-// 10240 gives 2 KB back and leaves about 3.6 KB margin. ESP32-S3 and other targets are not
+// 10240 gives 2 KB back and leaves about 3.6 KB margin (AU_BLE_PAUSE, classic-only; the S3 no-PSRAM plain
+// pause of AU-31 does not change the stack). ESP32-S3 and other targets are not
 // measured and keep 12288. Re-measure stk on a job that passes the gate after any change here
 // or in the TLS path; keep stk above about 3 KB.
 #if AU_BLE_PAUSE
@@ -316,6 +317,21 @@ inline void heapMark(const char *) {}
 inline void auHeapLine(const char *, const char *, bool) {}
 inline void auHeapSample(uint32_t) {}
 #endif
+
+// AU-31: what the BLE pause freed. Internal free / largest block before (f0, b0) and after the esp32BlePause() that
+// just ran, one line under 64 B (Print::printf mallocs from there on). Both targets, production too.
+static void auBleHeapNow(uint32_t *f, uint32_t *b)
+{
+    *f = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    *b = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
+static void auBleHeapLog(uint32_t f0, uint32_t b0)
+{
+    uint32_t f1 = 0, b1 = 0;
+    auBleHeapNow(&f1, &b1);
+    auLog("[AU];hm;ble;f;%u;%u;b;%u;%u\n", (unsigned)f0, (unsigned)f1, (unsigned)b0, (unsigned)b1);
+}
 
 // AU-13: the prebuilt arduino-esp32 2.0.14 mbedTLS is built with CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC
 // (caps 0x804), so a handshake needs about 56 KB of INTERNAL RAM. With PSRAM present mbedTLS gets
@@ -1917,9 +1933,27 @@ void fwNetTask(void *)
     {
         // AU-D18: free the NimBLE stack's heap for the TLS handshake. Only CHECK and DOWNLOAD talk
         // TLS; esp32BlePause() declines (false) while a phone is connected or ready.
+        uint32_t bleF0 = 0, bleB0 = 0;
+        auBleHeapNow(&bleF0, &bleB0);
         blePaused = esp32BlePause();
+        if (blePaused)
+            auBleHeapLog(bleF0, bleB0);
         // The pause was skipped for a phone (sampled right after the call; both are the flags
         // esp32BlePause() tests): a lowheap below is then transient, not the node's own shortfall.
+        phoneHeld = !blePaused && fwNetPhoneHeld();
+        if (blePaused)
+            auLog("[AU];shed;ble\n");
+    }
+#else
+    // AU-31 fix C: no forced pause, guard or restart here (AU_BLE_PAUSE is classic-only), but an ESP32-S3 without PSRAM
+    // pauses the plain NimBLE stack like the classic ESP32 does: esp32BlePause() declines while a phone is linked.
+    if (tlsJob && fwJobPlainBlePause(FWNET_CLASSIC_TARGET, psramFound()))
+    {
+        uint32_t bleF0 = 0, bleB0 = 0;
+        auBleHeapNow(&bleF0, &bleB0);
+        blePaused = esp32BlePause();
+        if (blePaused)
+            auBleHeapLog(bleF0, bleB0);
         phoneHeld = !blePaused && fwNetPhoneHeld();
         if (blePaused)
             auLog("[AU];shed;ble\n");

@@ -3792,8 +3792,10 @@ void sub_page_info()
 #if defined(ESP32)
     { // AU web GUI: the fixed lines come from here, the message and the action button are filled by the page JS from GET /austatus
         const char *auChan = meshcom_settings.node_updchan ? "dev" : "prod";
-        web_client.printf("<tr id=\"au_tr\"><td>Auto update</td><td id=\"au_row\" data-blepause=\"%d\">mode %s, channel %s<br>env %s, running %s",
-            AU_BLE_PAUSE, meshcom_settings.node_autoupd == 2 ? "auto (notify only)" : "notify", auChan,
+        web_client.printf("<tr id=\"au_tr\"><td>Auto update</td><td id=\"au_row\" data-blepause=\"%d\" data-bleguard=\"%d\">mode %s, channel %s<br>env %s, running %s",
+            fwJobPlainBlePause(AU_BLE_PAUSE != 0, psramFound()) ? 1 : 0, // AU-31: plain job pause on this board (hint)
+            AU_BLE_PAUSE ? 1 : 0, // AU-31: forced pause (BLE guard) exists: classic ESP32 only
+            meshcom_settings.node_autoupd == 2 ? "auto (notify only)" : "notify", auChan,
             MC_ENV_NAME[0] ? MC_ENV_NAME : "(unknown)", MC_BUILD_TAG[0] ? MC_BUILD_TAG : "local");
         web_client.print("<div id=\"au_msg\"></div><div id=\"au_sched\"></div><div id=\"au_err\"></div><div id=\"au_hint\"></div><button type=\"button\" id=\"au_btn\" disabled>Check now</button></td></tr>\n");
     }
