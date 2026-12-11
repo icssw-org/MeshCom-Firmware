@@ -28,6 +28,7 @@
 #include "t114_pos_list.h"
 #include "t114_dm_list.h"
 #include "t114_wx_page.h"
+#include "display_sleep.h"
 #endif
 
 #if defined(BOARD_T_ECHO)
@@ -67,7 +68,7 @@ void singleClick()
   if(bDisplayIsOff)
   {
       bDisplayIsOff=false;
-      digitalWrite(PIN_TFT_LEDA_CTL, LOW);   // TFT ON
+      displayWake();
 
       if(bDisplayTrack)
       {
@@ -419,7 +420,7 @@ void tripleClick()
   bDisplayIsOff=false;
 
   #if defined(BOARD_HELTEC_T114)
-  digitalWrite(PIN_TFT_LEDA_CTL, LOW);   // TFT ON: sendDisplayHead() below can return early and leave the panel dark
+  displayWake();
   t114GpsPageClose();                    // the track page replaces the GPS page
   t114PosPageClose();
   t114DmPageClose();
@@ -504,7 +505,7 @@ void PressLong()
         Serial.println("[BOARD_HELTEC_T114]... GO to deepsleep");
         // Visible feedback: otherwise the display just goes dark and a long press by
         // accident looks like a crash. The sleep sequence switches the TFT off afterwards.
-        digitalWrite(PIN_TFT_LEDA_CTL, LOW);   // TFT ON (it may have been off)
+        displayWake();
         displayTFT("DEEP SLEEP", "Press button to wake");
         delay(1500);
         commandAction((char*)"--deepsleep", isPhoneReady, false);

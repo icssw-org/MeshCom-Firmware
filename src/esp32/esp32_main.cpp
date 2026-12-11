@@ -155,6 +155,7 @@ Arduino_GFX *gfx = new Arduino_ST7796(
 // MeshCom Common (ers32/nrf52) Funktions
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
+#include "display_sleep.h"  // displaySleep() / displayWake()
 #include "loop_scheduler.h" // D1-10: shared loop scheduler (see there)
 #if defined(ENABLE_MSGSTORE)
 #include "msgstore_api.h"
@@ -5516,8 +5517,8 @@ void esp32loop()
             {
                 bDisplayIsOff=true;
 
-                #if defined(BOARD_HELTEC_T114) || defined(BOARD_T_CONNECT_PRO)
-                digitalWrite(PIN_TFT_LEDA_CTL, HIGH);   // TFT OFF
+                #if defined(BOARD_T_CONNECT_PRO)
+                displaySleep();   // TFT OFF (backlight via SCREEN_BL, see display_sleep.cpp)
                 #endif
 
                 sendDisplay1306(true, true, 0, 0, (char*)"#C");
