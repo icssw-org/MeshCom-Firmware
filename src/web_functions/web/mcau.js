@@ -35,13 +35,14 @@ else if(L=='B'){lab='Checking now ...';dis=1;}
 else if(L=='D'){g=1;m='Firmware '+s.avail+' available';lab='Downloading now ... '+s.pct+' %';dis=1;}
 else if(L=='d'){g=1;lab='Verifying download ...';dis=1;}
 else if(L=='E'){g=1;m='Firmware '+s.staged+(s.vpend?' downloaded, checked at install':' downloaded and verified');lab='Install now';act='apply';red=1;}
-else if(L=='G'){m='! A connected phone uses the memory the update needs';lab='Pause Bluetooth and check';act='ble';}
+else if(L=='G'){m='! A connected phone uses the memory the update needs';var gr=auEl('au_row');if(gr&&gr.getAttribute('data-bleguard')=='0')m+=' -- disconnect it, then check again';else{lab='Pause Bluetooth and check';act='ble';}}
 else if(L=='g'){m='The phone has disconnected -- check again';}
 else if(L=='H'){m='! Not enough free memory for the update. Reboot the node and try again.';}
 else if(L=='C'){g=1;m='Firmware '+s.avail+' available';lab='Download';act='install';}
 else{m=s.newer&&!s.inst?'Firmware '+s.avail+' exists, but has no image for this board':(s.avail?'up to date':'available none');}
 if((L=='A'||L=='C'||L=='E')&&(auLoc||(s.err&&!auLowHeap(s.err))))e=auLoc||auErrText(s.job,s.err)+' ['+s.err+']';
-var r=auEl('au_row');if(s.phone&&(L=='A'||L=='C')&&!e&&r&&r.getAttribute('data-blepause')=='1')h='(i) A connected phone may block the update on this board';
+// Hint only on a classic ESP32 (data-bleguard=1): an unguarded job there (manual web check, scheduled check) still skips the pause with a phone linked; only the "Pause Bluetooth" retry and the due-check use the guard. An S3 (data-bleguard=0) drops the phone itself (AU-33): no hint.
+var r=auEl('au_row');if(s.phone&&(L=='A'||L=='C')&&!e&&r&&r.getAttribute('data-bleguard')=='1')h='(i) A connected phone may block the update on this board';
 // BLE guard (section 7): the phone link is dropped for the job; the row says so until the guard is released
 if(s.guard&&L!='S'&&L!='E'){m='Bluetooth paused for the update';e='';h='';dis=1;act='none';if(L!='B'&&L!='D'&&L!='d')lab='Checking now ...';}
 auDraw(g,m,e,h,lab,act,dis,red);

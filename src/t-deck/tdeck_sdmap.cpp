@@ -6,6 +6,7 @@
 #include "tdeck_debug.h"             // TM-07: tdeck_dbg_spitrace_note_sd()
 #include "lv_obj_functions_extern.h" // fuer map_no_data_label
 #include "tile_cache.h"
+#include "instrument_heapmark.h"   // AU-33 heap marks, INSTRUMENT only (no-op otherwise)
 
 // lodepng-Funktionen direkt deklarieren statt lodepng.h einzubinden
 extern "C" {
@@ -140,6 +141,7 @@ void sdmap_init()
     sdmap_cache.invalidate_all();
     if (!sdmap_cacheOn)
     {
+        instrument_heapmark("sdmap:cache-pre");
         int got = 0;
         for (; got < SDMAP_CACHE_SLOTS; got++)
         {
@@ -159,6 +161,7 @@ void sdmap_init()
             }
             Serial.println("[ SDMAP ]...ps_malloc fuer Kachel-Cache fehlgeschlagen, laufe ohne Cache");
         }
+        instrument_heapmark("sdmap:cache-post");
     }
 
     File entry = root.openNextFile();
@@ -331,6 +334,7 @@ static unsigned char * sdmap_load_tile_rgba(int zoom, int tx, int ty, unsigned *
 bool sdmap_refresh(lv_obj_t * img, double lat, double lon, const char * why)
 {
     uint32_t t0 = millis();
+    instrument_heapmark("sdmap:compose-pre");
     sdmap_tReadMs = 0; sdmap_tDecodeMs = 0; sdmap_bytesRead = 0;
     sdmap_lastLat = lat;
     sdmap_lastLon = lon;
@@ -408,6 +412,7 @@ bool sdmap_refresh(lv_obj_t * img, double lat, double lon, const char * why)
         if (sdmap_buf != nullptr)
             free(sdmap_buf);
         sdmap_buf = (uint8_t *)ps_malloc(nativeSize);
+        instrument_heapmark("sdmap:buf-alloc");
         sdmap_bufLen = (sdmap_buf != nullptr) ? nativeSize : 0;
         if (sdmap_buf == nullptr)
         {
@@ -478,6 +483,7 @@ bool sdmap_refresh(lv_obj_t * img, double lat, double lon, const char * why)
         if (nMissing == nTiles) lv_obj_clear_flag(map_no_data_label, LV_OBJ_FLAG_HIDDEN);
         else                    lv_obj_add_flag(map_no_data_label, LV_OBJ_FLAG_HIDDEN);
     }
+    instrument_heapmark("sdmap:compose-post");
     Serial.printf("[ SDMAP ]...Karte zusammengesetzt: zoom %d, Kacheln %d (fehlend %d), %dx%d px, %lu ms (read %lu ms / %lu KB, decode %lu ms, cache %lu/%lu) from=%s\n",
                   sdmap_zoom, nTiles, nMissing, vw, vh, (unsigned long)(millis() - t0),
                   (unsigned long)sdmap_tReadMs, (unsigned long)(sdmap_bytesRead / 1024), (unsigned long)sdmap_tDecodeMs,

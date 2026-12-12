@@ -54,6 +54,7 @@
 #include "../hmac_sha256.h"
 #include "../rtc_offset.h"   // rtcOffsetSec(): fixed node_utcoff for the schedule
 #include "../instrument.h" // INSTRUMENT_ENABLED: the bench-only STAGELAN job
+#include "au_heapmap.h"    // AU-31: light heap map per AU step
 
 // INSTRUMENT builds: tag every allocation of the AU task inside a TLS session as owner "TLS" (--heapowners).
 #if INSTRUMENT_ENABLED
@@ -69,6 +70,7 @@ struct TlsOwnerTag
 };
 #endif
 #include "../net_console.h"  // Serial -> MSerial: the AU log lines reach the net console too
+#include "../instrument_heapmark.h" // AU-33: [HMARK] task mark for the job task (INSTRUMENT only)
 #include "../safeboot/fw_apply.h"  // fwInflateStream (shared with Safeboot)
 #include "../safeboot/safeboot_id.h" // sbIdParse: the board marker in the inflated head
 #include "../safeboot/safeboot_ver.h" // SafebootVerScan, AU_SAFEBOOT_MIN
@@ -88,6 +90,8 @@ void fwNetGetStatus(FwNetStatus &out) { memset(&out, 0, sizeof(out)); }
 bool fwNetSessionActive(void) { return false; }
 void fwNetForgetAvail(void) {}
 bool fwNetPhoneHeld(void) { return false; }
+uint32_t fwNetBuf32Held(void) { return 0; }
+void auLog(const char *, ...) {}
 void fwNetHeapNow(uint32_t *ifree, uint32_t *iblk)
 {
     if (ifree != nullptr)
@@ -97,6 +101,7 @@ void fwNetHeapNow(uint32_t *ifree, uint32_t *iblk)
 }
 #if INSTRUMENT_ENABLED
 void fwNetSetHeapGateOverride(uint32_t) {}
+void fwNetArmDryNomem(void) {}
 #endif
 #if INSTRUMENT_ENABLED || defined(MC_AU_TEST)
 bool fwNetForgetLast(void) { return false; }
@@ -179,7 +184,8 @@ void fwNetLastInstalledTag(char *out, size_t n)
 // au13_tbeam92_20261017-075802/{run1,run2,download,download3}.log): stk;5692-5800 free of 12288,
 // i.e. about 6.5 KB peak use. Earlier 9.5 KB free values came from jobs refused at the gate that
 // never ran TLS and must not size the stack. Classic ESP32 (pause gate tight on internal RAM):
-// 10240 gives 2 KB back and leaves about 3.6 KB margin. ESP32-S3 and other targets are not
+// 10240 gives 2 KB back and leaves about 3.6 KB margin (AU_BLE_PAUSE, classic-only; the S3 no-PSRAM plain
+// pause of AU-31 does not change the stack). ESP32-S3 and other targets are not
 // measured and keep 12288. Re-measure stk on a job that passes the gate after any change here
 // or in the TLS path; keep stk above about 3 KB.
 #if AU_BLE_PAUSE
@@ -197,7 +203,27 @@ void fwNetLastInstalledTag(char *out, size_t n)
 // The phone flags esp32BlePause() tests (file scope: inside the anonymous namespace an extern
 // would declare a different, internal entity).
 extern volatile bool deviceConnected; // esp32_main.cpp
-extern int isPhoneReady;              // loop_functions.cpp
+
+// AU-31: exported (declared in fw_update_net.h) for au_heapmap.cpp.
+// ---------------------------------------------------------------------------
+// markers: formatted into a stack buffer, written in one call (Print::printf
+// mallocs above 64 B, which starves NimBLE on the classic ESP32)
+// ---------------------------------------------------------------------------
+
+void auLog(const char *fmt, ...)
+{
+    char b[192];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    if (n < 0)
+        return;
+    if ((size_t)n >= sizeof(b))
+        n = (int)sizeof(b) - 1;
+    b[n] = '\0';
+    Serial.printf("%s", b); // printf, not write(): only printf is mirrored to the net console
+}
 
 namespace
 {
@@ -228,6 +254,7 @@ char s_err[48]; // dynamic error text of the running job (one job at a time)
 
 #if INSTRUMENT_ENABLED
 uint32_t s_gateOver = 0; // bench: `--update heapgate <bytes>`, RAM only, 0 = off (fwNetSetHeapGateOverride)
+volatile bool s_dryNomem = false; // bench: `--update drynomem`, RAM only one-shot (fwNetArmDryNomem)
 #endif
 
 #if INSTRUMENT_ENABLED
@@ -240,27 +267,6 @@ struct LanArg
 };
 LanArg s_lan;
 #endif
-
-// ---------------------------------------------------------------------------
-// markers: formatted into a stack buffer, written in one call (Print::printf
-// mallocs above 64 B, which starves NimBLE on the classic ESP32)
-// ---------------------------------------------------------------------------
-
-void auLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-void auLog(const char *fmt, ...)
-{
-    char b[192];
-    va_list ap;
-    va_start(ap, fmt);
-    int n = vsnprintf(b, sizeof(b), fmt, ap);
-    va_end(ap);
-    if (n < 0)
-        return;
-    if ((size_t)n >= sizeof(b))
-        n = (int)sizeof(b) - 1;
-    b[n] = '\0';
-    Serial.printf("%s", b); // printf, not write(): only printf is mirrored to the net console
-}
 
 #if INSTRUMENT_ENABLED
 void heapMark(const char *when)
@@ -311,6 +317,21 @@ inline void heapMark(const char *) {}
 inline void auHeapLine(const char *, const char *, bool) {}
 inline void auHeapSample(uint32_t) {}
 #endif
+
+// AU-31: what the BLE pause freed. Internal free / largest block before (f0, b0) and after the esp32BlePause() that
+// just ran, one line under 64 B (Print::printf mallocs from there on). Both targets, production too.
+static void auBleHeapNow(uint32_t *f, uint32_t *b)
+{
+    *f = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    *b = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
+static void auBleHeapLog(uint32_t f0, uint32_t b0)
+{
+    uint32_t f1 = 0, b1 = 0;
+    auBleHeapNow(&f1, &b1);
+    auLog("[AU];hm;ble;f;%u;%u;b;%u;%u\n", (unsigned)f0, (unsigned)f1, (unsigned)b0, (unsigned)b1);
+}
 
 // AU-13: the prebuilt arduino-esp32 2.0.14 mbedTLS is built with CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC
 // (caps 0x804), so a handshake needs about 56 KB of INTERNAL RAM. With PSRAM present mbedTLS gets
@@ -859,6 +880,8 @@ const char *httpGet(HTTPClient &http, McTlsClient &c, const String &url, bool wa
     if (wantJson)
         http.addHeader("Accept", "application/vnd.github+json");
     const int code = http.GET();
+    if (code == HTTP_CODE_OK)
+        auHeapMap(wantJson ? "api200" : "get200"); // AU-31: release JSON vs image asset
     if (code != HTTP_CODE_OK)
         return httpFail(code, c);
     out.chunked = http.header("Transfer-Encoding").equalsIgnoreCase("chunked");
@@ -1392,6 +1415,7 @@ struct DryMem
 // Dict (32 KB) and state (~11 KB) are two allocations, so no single 44 KB block is needed. With
 // PSRAM they go there (the internal heap is tight after the download); on an ESP32 rev0/1 the
 // ROM tinfl is not covered by the PSRAM cache workaround, a spurious failure only refuses.
+// On any ESP32 without PSRAM (classic or S3) a nomem is deferred to a verify boot by stageFinish (AU-31).
 const char *stageDryRun(const Stage &sg, uint8_t *in, uint32_t ilen)
 {
     const uint32_t caps[2] = {MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT};
@@ -1429,7 +1453,7 @@ const char *stageDryRun(const Stage &sg, uint8_t *in, uint32_t ilen)
             dict = (uint8_t *)heap_caps_malloc(TINFL_LZ_DICT_SIZE, caps[i]);
     }
     const char *why = nullptr;
-    // AU-30: no refuse() line here: on a classic ESP32 stageFinish may defer the dry run to a verify boot
+    // AU-30: no refuse() line here: on an ESP32 without PSRAM stageFinish may defer the dry run to a verify boot
     // (fwDryDeferOk) instead of refusing; it logs the outcome.
     if (m == nullptr || dict == nullptr)
     {
@@ -1645,11 +1669,22 @@ const char *stageFinish(Stage &sg, const char *err, const char *tag, uint32_t il
     bool vfyPending = false;
     if (err == nullptr)
     {
-        err = stageDryRun(sg, sg.blk, ilen);
+        auHeapMap("dry0");
+#if INSTRUMENT_ENABLED
+        if (s_dryNomem) // bench: `--update drynomem`, one-shot; never reaches the verify-boot dry run
+        {
+            s_dryNomem = false;
+            auLog("[AU];inject;drynomem\n");
+            err = "nomem";
+        }
+        else
+#endif
+            err = stageDryRun(sg, sg.blk, ilen);
         const bool nomem = err != nullptr && strcmp(err, "nomem") == 0;
-        // AU-30: on a classic ESP32 the dry run's 44 KB never exist after WiFi start (T-Beam). The bytes are proven
-        // (digest, CRC, length): stage them with the verify mark; the apply runs the dry run on a verify boot.
-        if (fwDryDeferOk(AU_BLE_PAUSE && !psramFound(), nomem, expectSha != nullptr))
+        // AU-30/AU-31: on an ESP32 without PSRAM (classic T-Beam, S3 without PSRAM) the dry run's 44 KB never exist
+        // after WiFi start. The bytes are proven (digest, CRC, length): stage them with the verify mark; the apply
+        // runs the dry run on a verify boot.
+        if (fwDryDeferOk(FWNET_CLASSIC_TARGET, psramFound(), nomem, expectSha != nullptr))
         {
             auLog("[AU];dry;defer;nomem\n");
             err = nullptr;
@@ -1783,7 +1818,10 @@ const char *runDownload()
         http.end();
     }
     if (err == nullptr && sg.dl.written == zlen)
+    {
         auLog("[AU];dl;bytes;%u;ms;%u\n", (unsigned)sg.dl.written, (unsigned)(millis() - t0));
+        auHeapMap("dlend");
+    }
     return stageFinish(sg, err, tag, ilen, av.sha);
 }
 
@@ -1808,6 +1846,8 @@ const char *runStageLan()
     if (!http.begin(client, String(u.host), u.port, String(u.path)))
         return "begin";
     const int code = http.GET();
+    if (code == HTTP_CODE_OK)
+        auHeapMap("get200");
     if (code != HTTP_CODE_OK)
     {
         if (code > 0)
@@ -1844,7 +1884,10 @@ const char *runStageLan()
     err = pumpBody(client, pump, false, clen, zlen, FWNET_DL_DEADLINE_MS);
     http.end();
     if (err == nullptr && sg.dl.written == zlen)
+    {
         auLog("[AU];dl;bytes;%u;ms;%u\n", (unsigned)sg.dl.written, (unsigned)(millis() - t0));
+        auHeapMap("dlend");
+    }
     return stageFinish(sg, err, a.tag, a.ilen, nullptr);
 }
 #endif
@@ -1863,6 +1906,7 @@ void fwNetTask(void *)
 #endif
     auHeapLine("start", "", false);
     heapMark("start");
+    auHeapMap(s_argJob == FWJ_CHECK ? "chk0" : "inst0");
     allocFailArm();
     const bool tlsJob = (s_argJob == FWJ_CHECK || s_argJob == FWJ_DOWNLOAD);
     if (tlsJob)
@@ -1889,9 +1933,29 @@ void fwNetTask(void *)
     {
         // AU-D18: free the NimBLE stack's heap for the TLS handshake. Only CHECK and DOWNLOAD talk
         // TLS; esp32BlePause() declines (false) while a phone is connected or ready.
+        uint32_t bleF0 = 0, bleB0 = 0;
+        auBleHeapNow(&bleF0, &bleB0);
         blePaused = esp32BlePause();
+        if (blePaused)
+            auBleHeapLog(bleF0, bleB0);
         // The pause was skipped for a phone (sampled right after the call; both are the flags
         // esp32BlePause() tests): a lowheap below is then transient, not the node's own shortfall.
+        phoneHeld = !blePaused && fwNetPhoneHeld();
+        if (blePaused)
+            auLog("[AU];shed;ble\n");
+    }
+#else
+    // AU-31 fix C / AU-32: no forced pause, guard or restart here (AU_BLE_PAUSE is classic-only), but every ESP32-S3
+    // pauses the plain NimBLE stack like the classic ESP32 does; a linked phone is dropped first (AU-33, esp32BleDropAndPause()).
+    if (tlsJob && fwJobPlainBlePause(FWNET_CLASSIC_TARGET, psramFound()))
+    {
+        uint32_t bleF0 = 0, bleB0 = 0;
+        auBleHeapNow(&bleF0, &bleB0);
+        // AU-33: a linked phone is dropped first (no re-advertising, terminate, wait for the disconnect), then the plain
+        // pause. A link that does not go away in time leaves the stack up (phoneHeld -> lowheap_phone as before).
+        blePaused = esp32BleDropAndPause(3000);
+        if (blePaused)
+            auBleHeapLog(bleF0, bleB0);
         phoneHeld = !blePaused && fwNetPhoneHeld();
         if (blePaused)
             auLog("[AU];shed;ble\n");
@@ -2156,6 +2220,11 @@ void ensureStagedLoaded()
 // public API
 // ---------------------------------------------------------------------------
 
+uint32_t fwNetBuf32Held(void)
+{
+    return buf32Held();
+}
+
 namespace
 {
 // Shared start: marks the job running, records its arguments (inside the critical section,
@@ -2196,8 +2265,10 @@ bool startJob(FwNetJob job, uint8_t channel)
     if (!ok)
         return false;
 
-    if (xTaskCreatePinnedToCore(fwNetTask, "fwnet", FWNET_TASK_STACK, nullptr, 1, nullptr,
-                                FWNET_CORE) != pdPASS)
+    const bool taskOk = xTaskCreatePinnedToCore(fwNetTask, "fwnet", FWNET_TASK_STACK, nullptr, 1, nullptr,
+                                                FWNET_CORE) == pdPASS;
+    instrument_heapmark_task("fwnet", FWNET_TASK_STACK, taskOk);
+    if (!taskOk)
     {
         portENTER_CRITICAL(&s_mux);
         s_st = prev;
@@ -2264,6 +2335,11 @@ void fwNetSetHeapGateOverride(uint32_t bytes)
 {
     s_gateOver = bytes; // plain word store, read by the job task; bench use only
 }
+
+void fwNetArmDryNomem(void)
+{
+    s_dryNomem = true; // consumed by the next stageFinish dry run
+}
 #endif
 
 // AU-30: also in MC_AU_TEST bench builds (tools/mc_build_defines.py), so repeated downloads can be run on a normal
@@ -2281,7 +2357,9 @@ bool fwNetForgetLast(void)
 }
 #endif
 
-bool fwNetPhoneHeld(void) { return deviceConnected || isPhoneReady != 0; }
+// A phone holds BLE = a BLE central is linked. Not isPhoneReady: an AppLink LAN session sets that without any BLE link
+// (phone_commands.cpp, PL_NET), and neither the BLE pause nor the guard has anything to drop for it.
+bool fwNetPhoneHeld(void) { return deviceConnected; }
 
 // OTA-LOWHEAP-01 / AU-30: a CHECK under the guard kept its idle AU buffer for a chained DOWNLOAD (buf32Detach); the
 // guard ended without one adopting it. Same idle test as buf32Detach/buf32Acquire under the mux, so an owned, lent or

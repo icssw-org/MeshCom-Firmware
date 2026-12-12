@@ -1163,6 +1163,19 @@ inline bool fwShedAllowed(bool blePaused, bool guarded, bool phoneHeld)
     return blePaused || guarded || !phoneHeld;
 }
 
+// AU-31 fix C / AU-32: does the auto-update job pause a plain (no phone linked) NimBLE stack around CHECK/DOWNLOAD?
+// Every target does. AU-31 left an ESP32-S3 with PSRAM out (mbedTLS moves its record buffers to PSRAM there), but the
+// T-Deck's internal heap fell below the PSRAM-TLS gate (FWNET_MIN_IFREE_PSRAM 24000): a 12.07 T-Deck refused every
+// CHECK right after boot with ifree 19.8 / 22.6 KB. The NimBLE host heap (~45 KB freed on a T-Beam Supreme, AU-31) is
+// the only large internal block an update can borrow. The forced pause with a phone linked stays classic-only
+// (AU_BLE_PAUSE: on the S3 it panics in the NimBLE host task). Parameters kept for the call site.
+inline bool fwJobPlainBlePause(bool classicTarget, bool psram)
+{
+    (void)classicTarget;
+    (void)psram;
+    return true;
+}
+
 // The gate refused with enough free heap, because the job's own stack splits the big block: one more run on a new stack,
 // allocated with BLE already down. Only once per job.
 inline bool fwJobRestartDue(bool bleDown, bool restarted, bool fragmented, bool lowheap)
@@ -1180,13 +1193,16 @@ inline bool fwJobEarlyRestartDue(bool bleDown, bool restarted, bool psram, bool 
     return bleDown && !restarted && !psram && !haveBuf32;
 }
 
-// OTA-LOWHEAP-01 / AU-30: the dry-run inflate needs 32 KB + 11.4 KB at once, which a classic ESP32 without PSRAM
-// (T-Beam) never has after WiFi start. When that is the only failure and the staged bytes are proven against the
-// release digest (shaVerified: a DOWNLOAD, not the bench STAGELAN), the image is staged with a verify mark and the
-// dry run runs on a verify boot before WiFi and BLE. Every other dry-run failure still refuses.
-inline bool fwDryDeferOk(bool classicNoPsram, bool dryErrIsNomem, bool shaVerified)
+// OTA-LOWHEAP-01 / AU-30 / AU-31: the dry-run inflate needs 32 KB + 11.4 KB at once, which an ESP32 without PSRAM
+// (classic T-Beam, or an ESP32-S3 variant without PSRAM) never has after WiFi start. When that is the only failure
+// and the staged bytes are proven against the release digest (shaVerified: a DOWNLOAD, not the bench STAGELAN), the
+// image is staged with a verify mark and the dry run runs on a verify boot before WiFi and BLE. Every other dry-run
+// failure still refuses. classicTarget no longer decides (AU-31: the S3 without PSRAM refused with nomem under the
+// old classic-only rule); it stays in the signature so the call site names the target.
+inline bool fwDryDeferOk(bool classicTarget, bool psram, bool dryErrIsNomem, bool shaVerified)
 {
-    return classicNoPsram && dryErrIsNomem && shaVerified;
+    (void)classicTarget;
+    return !psram && dryErrIsNomem && shaVerified;
 }
 
 // AU-30: an apply of the record recTag goes through the verify boot when the verify mark names exactly that tag.

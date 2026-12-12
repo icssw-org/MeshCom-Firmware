@@ -22,6 +22,7 @@
 #include <loop_functions_extern.h>
 
 #include "printfdeb_functions.h"
+#include "instrument_heapmark.h"   // AU-33, INSTRUMENT only (no-op otherwise)
 
 Audio audio;
 
@@ -52,6 +53,7 @@ struct audio_request
 };
 
 #define AUDIO_QUEUE_DEPTH   4
+#define AUDIO_I2S_IDLE_MS   3000    // AU-33: queue idle this long -> uninstall the I2S driver
 #define AUDIO_TASK_PRIO     3       // ueber loopTask (1), unter jedem IDF-Systemtask
 #define AUDIO_TASK_STACK    (16 * 1024)
 #define AUDIO_BUS_WAIT_MS   200     // Wartezeit auf den SPI-Bus pro Zugriff
@@ -88,6 +90,7 @@ void audio_eof_mp3(const char *info)
 void init_audio()
 {
     printlndeb("[AUDIO]..initializing");
+    instrument_heapmark("audio:init-begin");
 
     // Remove manual I2S driver installation as the Audio library handles this internally.
     // Double initialization causes "register I2S object to platform failed" errors.
@@ -95,10 +98,11 @@ void init_audio()
     audio.setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT);
     audio.setVolume(12); // Set a default volume
 
-    if (meshcom_settings.node_mute) {
-        if (bDEBUG) printlndeb("[AUDIO]..initially muted, disabling hardware");
-        i2s_driver_uninstall(i2s_num);
-    }
+    // AU-33: the driver (~37 KB internal DMA RAM) stays out for everybody; the audio task
+    // installs it for the first sound and drops it again after AUDIO_I2S_IDLE_MS.
+    if (bDEBUG) printlndeb("[AUDIO]..I2S driver released until the first sound");
+    i2s_driver_uninstall(i2s_num);
+    instrument_heapmark("audio:i2s-uninst-mute");
 
     audioQueue = xQueueCreate(AUDIO_QUEUE_DEPTH, sizeof(struct audio_request));
     if (audioQueue == NULL)
@@ -113,6 +117,8 @@ void init_audio()
         xHandle = NULL;
         printlndeb("[AUDIO];err;task");
     }
+    instrument_heapmark_task("audio", AUDIO_TASK_STACK, xHandle != NULL);
+    instrument_heapmark("audio:init-end");
 }
 
 // EXPERIMENT: 0 = normal, 1 = skip the SD lookup (act as if the file is missing), 2 = skip the tone.
@@ -454,7 +460,7 @@ void play_cw_start()
 /**
  * (re)install the I2S driver -- audio task only
  */
-static void audio_i2s_install()
+static bool audio_i2s_install()
 {
     // Re-install I2S driver with default settings (same as Audio lib default)
     i2s_config_t i2s_config = {
@@ -475,11 +481,18 @@ static void audio_i2s_install()
         .fixed_mclk = I2S_PIN_NO_CHANGE
     };
 
-    i2s_driver_install(i2s_num, &i2s_config, 0, NULL);
+    const esp_err_t err = i2s_driver_install(i2s_num, &i2s_config, 0, NULL);
+    instrument_heapmark(err == ESP_OK ? "audio:i2s-install" : "audio:i2s-install-fail");
+    if (err != ESP_OK)
+    {
+        printfdeb("[AUDIO];i2s;install;fail;%d\n", (int)err);   // e.g. no internal DMA RAM during an update
+        return false;
+    }
 
     // Re-apply pinout to Audio lib
     audio.setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT);
     audio.setVolume(12);
+    return true;
 }
 
 /**
@@ -523,7 +536,9 @@ static bool audio_task_play_file(const char *filename, int volume)
     if (SD.exists(strAudioWithType.c_str()))
     {
         audio.setVolume(volume);
+        instrument_heapmark("audio:play-pre");
         started = audio.connecttoFS(SD, strAudioWithType.c_str());
+        instrument_heapmark("audio:play-start");
         if (!started)
             printfdeb("[AUDIO];err;connect;%s\n", strAudioWithType.c_str());
     }
@@ -551,7 +566,9 @@ static bool audio_task_play_file(const char *filename, int volume)
         // vTaskDelay(10) is too long and causes buffer underruns/stuttering
         vTaskDelay(1);
     }
+    instrument_heapmark("audio:play-end");
     audio.stopSong();
+    instrument_heapmark("audio:play-stop");
     return true;
 }
 
@@ -567,10 +584,22 @@ static void play_function(void *parameter)
     }
 
     struct audio_request req;
+    bool s_i2sInstalled = false;            // the audio task owns the driver
     for (;;)
     {
-        if (xQueueReceive(audioQueue, &req, portMAX_DELAY) != pdTRUE)
+        // installed: wake up after the idle time to give the DMA buffers back; a song never
+        // gets here (audio_task_play_file loops audio.loop() until it ends)
+        if (xQueueReceive(audioQueue, &req,
+                          s_i2sInstalled ? pdMS_TO_TICKS(AUDIO_I2S_IDLE_MS) : pdMS_TO_TICKS(1000)) != pdTRUE)
+        {
+            if (s_i2sInstalled && !audio.isRunning())
+            {
+                i2s_driver_uninstall(i2s_num);
+                s_i2sInstalled = false;
+                instrument_heapmark("audio:i2s-idle-uninst");
+            }
             continue;
+        }
 
         if (req.kind == AUDIO_REQ_MUTE)
         {
@@ -578,12 +607,14 @@ static void play_function(void *parameter)
             {
                 if (audio.isRunning())
                     audio.stopSong();
-                i2s_driver_uninstall(i2s_num);
+                if (s_i2sInstalled)
+                {
+                    i2s_driver_uninstall(i2s_num);
+                    s_i2sInstalled = false;
+                }
+                instrument_heapmark("audio:i2s-uninst");
             }
-            else
-            {
-                audio_i2s_install();
-            }
+            // unmute: nothing to do, the next sound installs the driver (AU-33)
             continue;
         }
 
@@ -591,8 +622,12 @@ static void play_function(void *parameter)
         bool muted = meshcom_settings.node_mute;
         if (muted && !req.flag)
             continue;
-        if (muted)
-            audio_i2s_install();            // Testkommando: Hardware kurz einschalten
+        if (!s_i2sInstalled)
+        {
+            s_i2sInstalled = audio_i2s_install();   // lazy (AU-33); also the Testkommando while muted
+            if (!s_i2sInstalled)
+                continue;                            // no driver: skip this sound, the next one tries again
+        }
 
         switch (req.kind)
         {
@@ -627,7 +662,11 @@ static void play_function(void *parameter)
         }
 
         if (muted)
+        {
             i2s_driver_uninstall(i2s_num);  // Testkommando: Zustand wiederherstellen
+            s_i2sInstalled = false;
+            instrument_heapmark("audio:i2s-uninst-test");
+        }
     }
 }
 

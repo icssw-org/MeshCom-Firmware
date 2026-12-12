@@ -14,6 +14,7 @@
 #include "tdeck_extern.h"
 #include "tdeck_helpers.h"
 #include "instrument.h"     // TEMPORARY -- measurement scaffolding, see src/instrument.h
+#include "instrument_heapmark.h"   // AU-33 heap marks, INSTRUMENT only (no-op otherwise)
 #include <esp32/esp32_flash.h>
 #include <time_functions.h>
 
@@ -137,11 +138,13 @@ void initTDeck()
     setCpuFrequencyMhz(160);
 
     Serial.println("[INIT]...initTDeck");
+    instrument_heapmark("td:init-begin");
 
     // TD-23: settings are loaded; the first wake (first boot message ->
     // tft_on()) restores pre_sleep_brightness_level, so set it to the saved
     // level of the active day/night period before anything wakes the panel.
     brightnessApplySaved();
+    instrument_heapmark("td:brightness");
 
     // Issue 962 deepsleep (esp32_sleep.cpp): --deepsleep holds TDECK_POWERON
     // and TDECK_TFT_BACKLIGHT low with gpio_hold_en()/gpio_deep_sleep_hold_en()
@@ -159,6 +162,7 @@ void initTDeck()
     //! The board peripheral power control pin needs to be set to HIGH when using the peripheral
     pinMode(TDECK_POWERON, OUTPUT);
     digitalWrite(TDECK_POWERON, HIGH);
+    instrument_heapmark("td:poweron");
 
     //! Set CS on all SPI buses to high level during initialization
     pinMode(LORA_CS, OUTPUT);
@@ -172,6 +176,7 @@ void initTDeck()
     //SPI.end();
     pinMode(TDECK_SPI_MISO, INPUT_PULLUP);
     SPI.begin(TDECK_SPI_SCK, TDECK_SPI_MISO, TDECK_SPI_MOSI);
+    instrument_heapmark("td:spi");
 
     //! trackball
     pinMode(TDECK_BOOT_PIN, INPUT_PULLUP);
@@ -190,6 +195,7 @@ void initTDeck()
     buttonConfig->setEventHandler(handleTrackballPressEvent);
     buttonConfig->setFeature(ButtonConfig::kFeatureClick);
     buttonConfig->setFeature(ButtonConfig::kFeatureLongPress);
+    instrument_heapmark("td:trackball");
 
     //! Add mutex to allow multitasking access
     // Mutex, kein binaeres Semaphor: der Audio-Task (Prio 3) haelt den Bus
@@ -198,6 +204,7 @@ void initTDeck()
     // Flush verhungern laesst.
     xSemaphore = xSemaphoreCreateMutex();
     assert(xSemaphore);
+    instrument_heapmark("td:mutex");
 
     //! TFT
     #if TFT_BL !=  TDECK_BL_PIN
@@ -206,11 +213,13 @@ void initTDeck()
     tft.begin();
     tft.setRotation(1);
     tft.fillScreen(TFT_BLACK);
+    instrument_heapmark("td:tft");
     // tft.begin() returns void -- the library gives no failure signal to check.
     Serial.println("[INIT]...TFT: OK");
 
     //! Touch
     Wire.begin(I2C_SDA, I2C_SCL);
+    instrument_heapmark("td:wire");
     //scanDevices(&Wire);
     touch.setPins(-1, TDECK_TOUCH_INT);
 
@@ -236,9 +245,11 @@ void initTDeck()
         touch.setSwapXY(true);
         touch.setMirrorXY(false, true);
     }
+    instrument_heapmark("td:touch");
 
     //! Keyboard
     kbDected = checkKb();
+    instrument_heapmark("td:keyboard");
 
     // TD-10 (K2): an ESP32 reset (WDT, OTA) mid-hold leaves a powered C3 in
     // raw mode, where 1-byte key reads return column bitmasks as characters.
@@ -248,9 +259,12 @@ void initTDeck()
 
     //! Screen initialisation
     setupLvgl();
+    instrument_heapmark("td:lvgl");
     setDisplayLayout(lv_scr_act());
+    instrument_heapmark("td:layout-ui");
 
     init_map();
+    instrument_heapmark("td:init-map");
 
     Serial.print("[INIT]...MeshCom ");
     Serial.print(SOURCE_VERSION);
@@ -259,7 +273,9 @@ void initTDeck()
     Serial.print("[INIT]...Touch: ");
     Serial.println(bTouchDected == true ? "OK" : "ERROR");
 
+    instrument_heapmark("td:sd-pre");
     bSDDected = setupSD();
+    instrument_heapmark("td:sd-done");
     Serial.print("[INIT]...SDCard: ");
     Serial.println(bSDDected == true ? "OK" : "ERROR");
 
@@ -270,6 +286,7 @@ void initTDeck()
         // entfallen) ist topoUiBoot() (src/topo_ui.cpp) gewichen -- die ruft
         // W4c einmal fuer alle Boards nach dem jeweiligen SD-Init auf.
         loadTimePersistence();
+        instrument_heapmark("td:time-persist");
     }
 
     Serial.print("[INIT]...Keyboard: ");
@@ -277,6 +294,7 @@ void initTDeck()
 
     // SET Map
     set_map(meshcom_settings.node_map);
+    instrument_heapmark("td:set-map");
 
     pinMode(TDECK_BOOT_PIN, INPUT);
 
@@ -287,6 +305,7 @@ void initTDeck()
     }
 
     tdeck_refresh_SET_view();
+    instrument_heapmark("td:set-view");
 
     lv_table_set_cell_value(position_ta, 0, 0, (char*)"Call");
     lv_table_set_cell_value(position_ta, 0, 1, (char*)"Time");
@@ -295,6 +314,7 @@ void initTDeck()
     posrow = 1;
 
     loadPosPersistence();
+    instrument_heapmark("td:pos-persist");
 
     lv_tabview_set_act(tv, 0, LV_ANIM_OFF);
 
@@ -305,6 +325,7 @@ void initTDeck()
     snprintf(buf, 40, "(build: %s / %s)", __DATE__, __TIME__);
     addMessage(buf);
 
+    instrument_heapmark("td:init-end");
     Serial.printf("[BOOT];init;sd;%d;touch;%d;touch_tries;%d;kb;%d;psram_buf;%d;t_ms;%lu\n",
                   bSDDected ? 1 : 0,
                   bTouchDected ? 1 : 0, touch_tries,
@@ -348,7 +369,9 @@ bool setupSD()
             Serial.printf("[INIT]...SD Card Size: %u MB\n", cardSize);
             Serial.printf("[INIT]...Total space: %u MB\n",  cardTotal);
             //Serial.printf("Used space: %lu MB\n",   cardUsed);
+            instrument_heapmark("td:sdmap-init-pre");
             sdmap_init();
+            instrument_heapmark("td:sdmap-init");
 
             for (int i = 0; i < SDMAP_SET_COUNT; i++)
             {
@@ -479,7 +502,9 @@ void setupLvgl()
     Serial.println( LVGL_Arduino );
     Serial.println( "[INIT]...using LVGL_Arduino_Display_LIB" );
 
+    instrument_heapmark("td:lvgl-buf");
     lv_init();
+    instrument_heapmark("td:lv_init");
 
     lv_group_set_default(lv_group_create());
 
@@ -506,6 +531,7 @@ void setupLvgl()
     disp_drv.monitor_cb = tdeck_dbg_monitor_cb;
     disp_drv.render_start_cb = tdeck_dbg_render_start_cb;
     lv_disp_t *theme_disp = lv_disp_drv_register( &disp_drv );
+    instrument_heapmark("td:lv-disp");
     tdeck_theme_init(theme_disp); // TD-THEME-01: before any widget exists
 
     /*Initialize the  input device driver*/
@@ -538,6 +564,7 @@ void setupLvgl()
     lv_obj_add_flag(trackball_cursor_obj, LV_OBJ_FLAG_HIDDEN);
     trackball_cursor_visible_until_ms = 0;
     lv_indev_set_cursor(mouse_indev, trackball_cursor_obj);
+    instrument_heapmark("td:lv-indev");
 
     if (kbDected)
     {
