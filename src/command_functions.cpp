@@ -285,6 +285,25 @@ static void sendApplinkJson(void)
 }
 #endif
 
+// The AppLink state as the web Info shows it. A cleared password keeps the "on" setting (contract state nopw,
+// it resumes once a password is set), so "on" alone read as running.
+const char *applinkStateLabel(void)
+{
+#if !defined(HAS_APPLINK)
+    return "off";
+#else
+    if(!bAPPLINK)
+        return "off";
+    if(!applinkPasswordSet())
+        return "on, stopped: no password";
+#if defined(NRF52_SERIES)
+    if(bEXTUDP)
+        return "on, stopped: ext UDP on";
+#endif
+    return "on";
+#endif
+}
+
 // Both the case-insensitive compare and the matching rule now live in
 // src/command_match.h so that native_command_match can test them; this file
 // is not compiled by any native env. See that header for the rule and why it

@@ -673,7 +673,7 @@ size_t applinkStatus(char *out, size_t out_size)
     if (!bAPPLINK)
         n = snprintf(out, out_size, "AppLink off");
     else if (s_pw[0] == 0)
-        n = snprintf(out, out_size, "AppLink off (no password)");
+        n = snprintf(out, out_size, "AppLink on, stopped: no password");
     else if (!networkUp() || s_listen_fd < 0)
         n = snprintf(out, out_size, s_mem || !networkUp() ? "AppLink on, waiting for network" : "AppLink on, no memory");
     else if (applinkSessionUp())

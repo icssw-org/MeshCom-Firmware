@@ -543,9 +543,9 @@ size_t applinkStatus(char *out, size_t out_size)
     if (!bAPPLINK)
         n = snprintf(out, out_size, "AppLink off");
     else if (bEXTUDP)
-        n = snprintf(out, out_size, "AppLink off (ext-UDP on)");
+        n = snprintf(out, out_size, "AppLink on, stopped: ext UDP on");
     else if (s_pw[0] == 0)
-        n = snprintf(out, out_size, "AppLink off (no password)");
+        n = snprintf(out, out_size, "AppLink on, stopped: no password");
     else if (!neth.hasIPaddress)
         n = snprintf(out, out_size, "AppLink on, waiting for Ethernet");
     else if (s_mem && alConnAuthed(&s_mem->conn))
