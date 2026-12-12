@@ -10,6 +10,16 @@
 
 #define APPLINK_OUT_BUF 512
 
+// Login outcome, reported to io.onAuthEvent (diagnostics only; the engine always fires, the glue decides to print)
+enum AlAuthEvent
+{
+    AL_EV_LOGIN_OK,          // arg 0
+    AL_EV_LOGIN_FAIL,        // wrong password, arg 0
+    AL_EV_LOCKED_NOW,        // this failure started a lock; arg 1 = all addresses (global), 0 = this address
+    AL_EV_REFUSED_LOCKED,    // login refused while locked; arg = ms left of the lock
+    AL_EV_REFUSED_DISABLED   // login refused, no password set; arg 0
+};
+
 struct AlConnIo
 {
     int (*write)(void *ctx, const uint8_t *buf, size_t len);  // bytes accepted (0 = would block), -1 = connection dead
@@ -26,6 +36,8 @@ struct AlConnIo
     // optional flow hold (NULL = never): checked after each binary dispatch; true = stop feeding, alConnRx returns
     // the bytes consumed so far and the glue offers the rest again later
     bool (*rxHold)(void *ctx);
+    // optional login diagnostics (NULL = none). Appended last.
+    void (*onAuthEvent)(void *ctx, AlAuthEvent ev, uint32_t arg);
 };
 
 struct AlConnInfo

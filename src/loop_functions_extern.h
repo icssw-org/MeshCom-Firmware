@@ -261,6 +261,7 @@ extern uint8_t RcvBuffer[UDP_TX_BUF_SIZE * 2];
 
 extern uint8_t own_msg_id[MAX_RING][5];
 extern bool bAckInfo;
+extern bool bAPPLINKDEBUG;   // --applinkdebug on: AppLink login/session log lines on serial, runtime only
 
 // TELEMTRY global variables
 extern int iNextTelemetry;

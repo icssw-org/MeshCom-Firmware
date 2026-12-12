@@ -27,6 +27,7 @@
 #include <w5100.h>
 #include "eth_mss.h"   // shared with webApplyEthMss (#1183)
 #include <nrf_eth.h>
+#include "applink_log.h"   // --applinkdebug lines
 #include <nrf_soc.h>   // sd_rand_application_*
 #include <nrf_sdm.h>   // sd_softdevice_is_enabled
 #include <nrf52_radio.h>   // startRadioReceive
@@ -368,17 +369,49 @@ static void alIoOnFrame(void *, uint8_t *frame, size_t len)
     readPhoneCommand(buf, len, PL_NET);
 }
 
+static void alPeerStr(char *out, size_t n)
+{
+    snprintf(out, n, "%u.%u.%u.%u", s_peer[0], s_peer[1], s_peer[2], s_peer[3]);
+}
+
+// --applinkdebug: Serial.printf directly, every event
+static AlRefuseLog s_refuse;
+
+static void alIoOnAuthEvent(void *, AlAuthEvent ev, uint32_t arg)
+{
+    if (!bAPPLINKDEBUG)
+        return;
+    char ip[16], l[120];
+    alPeerStr(ip, sizeof(ip));
+    size_t n = 0;
+    switch (ev)
+    {
+    case AL_EV_LOGIN_OK:         n = alLogLoginOk(l, sizeof(l), ip); break;
+    case AL_EV_LOGIN_FAIL:       n = alLogLoginFail(l, sizeof(l), ip); break;
+    case AL_EV_LOCKED_NOW:       n = alLogLockout(l, sizeof(l), ip, arg != 0); break;
+    case AL_EV_REFUSED_LOCKED:   n = alLogRefusedLocked(l, sizeof(l), &s_refuse, ip, arg, millis()); break;
+    case AL_EV_REFUSED_DISABLED: n = alLogRefusedDisabled(l, sizeof(l), ip); break;
+    }
+    if (n)
+        Serial.printf("%s\n", l);
+}
+
 static void alIoOnAuthed(void *)
 {
     s_upSince = millis();
-    Serial.printf("[APPLINK] session up %u.%u.%u.%u\n", s_peer[0], s_peer[1], s_peer[2], s_peer[3]);
 }
 
 static void alIoOnClosed(void *, bool wasAuthed)
 {
     if (!wasAuthed)
         return;   // login never completed: no phone session to end
-    Serial.printf("[APPLINK] session closed\n");
+    if (bAPPLINKDEBUG && s_mem)
+    {
+        char ip[16], l[120];
+        alPeerStr(ip, sizeof(ip));
+        alLogClosed(l, sizeof(l), ip, s_mem->conn.st.last_close);
+        Serial.printf("%s\n", l);
+    }
     phoneSessionEnded(PL_NET);
 }
 
@@ -415,6 +448,7 @@ static void applinkBindIo(AlConnIo *io)
     io->onFrame = alIoOnFrame;
     io->onAuthed = alIoOnAuthed;
     io->onClosed = alIoOnClosed;
+    io->onAuthEvent = alIoOnAuthEvent;
     io->history = alIoHistory;
     io->histBounds = alIoHistBounds;
     io->rxHold = alIoRxHold;
@@ -450,6 +484,13 @@ void applinkCloseEx(uint16_t code, const char *reason, uint16_t back_s, const ch
         return;
     if (alConnActive(&s_mem->conn))
     {
+        if (alConnAuthed(&s_mem->conn) && bAPPLINKDEBUG && by && strcmp(by, "ble") == 0)   // the one place a BLE takeover is logged
+        {
+            char ip[16], l[120];
+            alPeerStr(ip, sizeof(ip));
+            alLogTakeover(l, sizeof(l), ip, NULL);
+            Serial.printf("%s\n", l);
+        }
         SpiGuard g;
         alConnCloseEx(&s_mem->conn, code, reason, back_s, by, by_ip);
     }
