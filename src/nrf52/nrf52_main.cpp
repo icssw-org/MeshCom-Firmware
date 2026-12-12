@@ -53,6 +53,7 @@
 bool bDEEP_SLEEP = false;
 
 #ifdef HAS_TFT_114
+#include "display_sleep.h"
 #include <Adafruit_GFX.h>    // Core graphics library
 #include <Adafruit_ST7789.h> // Hardware-specific library for ST7789
 
@@ -633,8 +634,8 @@ void nrf52setup()
 #if defined(HAS_TFT_114)
     pinMode(PIN_TFT_VDD_CTL, OUTPUT);
     pinMode(PIN_TFT_LEDA_CTL, OUTPUT);
-    digitalWrite(PIN_TFT_VDD_CTL, TFT_LEDA_ENABLE);  // TFT VDD
-    digitalWrite(PIN_TFT_LEDA_CTL, TFT_VDD_ENABLE); // TFT LEDA
+    digitalWrite(PIN_TFT_VDD_CTL, TFT_VDD_ENABLE);  // TFT VDD
+    digitalWrite(PIN_TFT_LEDA_CTL, TFT_LEDA_ENABLE); // TFT LEDA
 
     digitalWrite(LORA_NRSET, HIGH);   // LORA
 
@@ -2683,7 +2684,7 @@ void nrf52loop()
 
                 #if defined(BOARD_HELTEC_T114)
                 t114BacklightRelease(false);            // end of the dimmed phase, then off
-                digitalWrite(PIN_TFT_LEDA_CTL, HIGH);   // TFT OFF
+                displaySleep();
                 #endif
 
                 sendDisplay1306(true, true, 0, 0, (char*)"#C");
