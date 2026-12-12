@@ -9,6 +9,7 @@
 void commandAction(char *msg_text, bool ble);
 const char *applinkOnRefusal(void);   // "--applink on" refusal text, NULL = it goes through (console and web "why")
 void nodePasswdApply(const char *pw);   // the one place that changes node_passwd ("none"/empty clears), see command_functions.cpp
+const char *applinkStateLabel(void);  // "off", "on", "on, stopped: no password" (web Info)
 void commandAction(char *msg_text, int iphone, bool rxFromPhone);
 
 // DRY-01: the one own-position setter (serial, BLE, RM). Lat/lon are range-checked; false = rejected,

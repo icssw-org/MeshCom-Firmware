@@ -13,6 +13,7 @@
 #include <prod_lock.h>       // prodLockNormalise(): an imported file may hold values the setters now refuse
 #include <instrument.h>      // INSTRUMENT_ENABLED
 #include <loop_functions.h>  // save_settings()
+#include <settings_sanitize.h> // sanitize_wifi_power(): an imported quarter-dBm value becomes dBm
 
 /**
  * ###########################################################################################################################
@@ -175,6 +176,11 @@ void sub_config_upload(long content_length)
         if(locked > 0)
             Serial.printf("[CONFIG];import;normalised;%d\n", locked);
     }
+
+    // WIFI-TXP-02: the import takes node_wifip 0..100 so a backup from before #1355 (quarter dBm, 60) still
+    // restores; map it to 2..20 dBm here, so S2.TXPOW never reports an out-of-rule value before the reboot.
+    if(sanitize_wifi_power(meshcom_settings.node_wifi_power, nullptr))
+        Serial.printf("[CONFIG];import;wifi_power;%d\n", meshcom_settings.node_wifi_power);
 
     save_settings();
 

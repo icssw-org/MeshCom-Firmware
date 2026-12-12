@@ -26,6 +26,7 @@
 #include "nbr_views.h"      // nbrHardwareName()
 #include "applink_conn.h"
 #include "applink_mdns.h"
+#include "applink_log.h"   // --applinkdebug lines
 #include "applink_ws.h"
 #include "configuration_global.h"   // SOURCE_VERSION, MAX_MSG_LEN_PHONE
 #include "meshcom_settings.h"
@@ -117,6 +118,28 @@ static bool ioRxHold(void *ctx)
     return hasMsgFromPhone;
 }
 
+// --applinkdebug: Serial.printf directly (alLog is throttled to one line per 2 s and would drop events)
+static AlRefuseLog s_refuse;
+
+static void ioOnAuthEvent(void *ctx, AlAuthEvent ev, uint32_t arg)
+{
+    int i = (int)(intptr_t)ctx;
+    if (!bAPPLINKDEBUG || i < 0 || i >= AL_SLOTS)
+        return;
+    char l[120];
+    size_t n = 0;
+    switch (ev)
+    {
+    case AL_EV_LOGIN_OK:         n = alLogLoginOk(l, sizeof(l), s_ip[i]); break;
+    case AL_EV_LOGIN_FAIL:       n = alLogLoginFail(l, sizeof(l), s_ip[i]); break;
+    case AL_EV_LOCKED_NOW:       n = alLogLockout(l, sizeof(l), s_ip[i], arg != 0); break;
+    case AL_EV_REFUSED_LOCKED:   n = alLogRefusedLocked(l, sizeof(l), &s_refuse, s_ip[i], arg, millis()); break;
+    case AL_EV_REFUSED_DISABLED: n = alLogRefusedDisabled(l, sizeof(l), s_ip[i]); break;
+    }
+    if (n)
+        Serial.printf("%s\n", l);
+}
+
 static void ioOnAuthed(void *ctx)
 {
     int i = (int)(intptr_t)ctx;
@@ -127,7 +150,15 @@ static void ioOnAuthed(void *ctx)
     // client receives no frames before its own hello re-claims PL_NET.
     int old = s_sessionIdx;
     if (old >= 0 && old != i && s_fd[old] >= 0)
+    {
+        if (bAPPLINKDEBUG)
+        {
+            char l[120];
+            alLogTakeover(l, sizeof(l), s_ip[old], s_ip[i]);
+            Serial.printf("%s\n", l);
+        }
         alConnCloseEx(&s_mem->conn[old], 4409, "takeover", 0, "lan", s_ip[i]);
+    }
     s_sessionIdx = i;
     s_authedAt[i] = millis();
 }
@@ -135,9 +166,14 @@ static void ioOnAuthed(void *ctx)
 static void ioOnClosed(void *ctx, bool wasAuthed)
 {
     int i = (int)(intptr_t)ctx;
-    (void)wasAuthed;
     if (i < 0 || i >= AL_SLOTS)
         return;
+    if (wasAuthed && bAPPLINKDEBUG && s_mem)
+    {
+        char l[120];
+        alLogClosed(l, sizeof(l), s_ip[i], s_mem->conn[i].st.last_close);
+        Serial.printf("%s\n", l);
+    }
     s_fd[i] = -1;
     if (s_sessionIdx == i)
     {
@@ -174,6 +210,7 @@ static void makeIo(int i, AlConnIo *io)
     io->onFrame = ioOnFrame;
     io->onAuthed = ioOnAuthed;
     io->onClosed = ioOnClosed;
+    io->onAuthEvent = ioOnAuthEvent;
     io->history = alIoHistory;
     io->histBounds = alIoHistBounds;
     io->rxHold = ioRxHold;
@@ -523,6 +560,12 @@ void applinkCloseEx(uint16_t code, const char *reason, uint16_t back_s, const ch
     if (s_mem && s_sessionIdx >= 0 && s_fd[s_sessionIdx] >= 0)
     {
         bool authed = alConnAuthed(&s_mem->conn[s_sessionIdx]);
+        if (authed && bAPPLINKDEBUG && by && strcmp(by, "ble") == 0)   // the one place a BLE takeover is logged
+        {
+            char l[120];
+            alLogTakeover(l, sizeof(l), s_ip[s_sessionIdx], NULL);
+            Serial.printf("%s\n", l);
+        }
         alConnCloseEx(&s_mem->conn[s_sessionIdx], code, reason, back_s, by, by_ip);
         // ioClose is a plain close(): lwIP sends the queued bye and close frame from its own task. Callers
         // restart or deep-sleep right afterwards (rebootAuto, --deepsleep), which would kill them in the TX
@@ -630,7 +673,7 @@ size_t applinkStatus(char *out, size_t out_size)
     if (!bAPPLINK)
         n = snprintf(out, out_size, "AppLink off");
     else if (s_pw[0] == 0)
-        n = snprintf(out, out_size, "AppLink off (no password)");
+        n = snprintf(out, out_size, "AppLink on, stopped: no password");
     else if (!networkUp() || s_listen_fd < 0)
         n = snprintf(out, out_size, s_mem || !networkUp() ? "AppLink on, waiting for network" : "AppLink on, no memory");
     else if (applinkSessionUp())

@@ -257,17 +257,25 @@ static bool alPasswordEmpty(const char *p)
     return true;
 }
 
+static inline void alAuthEv(AlConn *c, AlAuthEvent ev, uint32_t arg)
+{
+    if (c->io.onAuthEvent)
+        c->io.onAuthEvent(c->io.ctx, ev, arg);
+}
+
 static void alHandleAuth(AlConn *c, const uint8_t mac[32], const AlConnInfo *info, AlLockout *lock, uint32_t now)
 {
     char t[96];  // longest: ok with caps and boot
     if (lock && alLockoutActive(lock, c->peer_ip, now))
     {
+        alAuthEv(c, AL_EV_REFUSED_LOCKED, alLockoutRemainingMs(lock, c->peer_ip, now));
         alQueueText(c, t, alAuthErrJson("locked", t, sizeof(t)));
         alConnClose(c, 4429, NULL);
         return;
     }
     if (!info || alPasswordEmpty(info->password))
     {
+        alAuthEv(c, AL_EV_REFUSED_DISABLED, 0);
         alQueueText(c, t, alAuthErrJson("disabled", t, sizeof(t)));
         alConnClose(c, 4403, NULL);
         return;
@@ -276,6 +284,7 @@ static void alHandleAuth(AlConn *c, const uint8_t mac[32], const AlConnInfo *inf
     {
         if (lock)
             alLockoutSuccess(lock, c->peer_ip);
+        alAuthEv(c, AL_EV_LOGIN_OK, 0);
         alQueueText(c, t, alAuthOkJson(APPLINK_MAX_OUT, info->boot_id, alHasHistory(c), t, sizeof(t)));
         c->state = ALC_AUTHED;
         c->hb_ms = c->last_rx = now;
@@ -287,8 +296,15 @@ static void alHandleAuth(AlConn *c, const uint8_t mac[32], const AlConnInfo *inf
         }
         return;
     }
+    alAuthEv(c, AL_EV_LOGIN_FAIL, 0);
     if (lock)
+    {
         alLockoutFail(lock, c->peer_ip, now);
+        // alLockoutActive pruned the lists: a full global list now means every address is locked, which
+        // wins over this address's own lock when one failure started both
+        if (alLockoutActive(lock, c->peer_ip, now))
+            alAuthEv(c, AL_EV_LOCKED_NOW, lock->g_n >= APPLINK_LOCK_GLOBAL_FAILS ? 1 : 0);
+    }
     c->st.auth_fail++;
     alQueueText(c, t, alAuthErrJson("auth", t, sizeof(t)));
     alConnClose(c, 4401, NULL);

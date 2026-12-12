@@ -66,6 +66,7 @@
 #include "daylight.h"            // WEB-TD-01: brightness_mode_* (BlMode names and segments)
 #include <t-deck/lv_obj_functions.h> // WEB-TD-01: tdeck_refresh_SET_view() after setparam tdblbright
 #endif
+#include "command_functions.h"   // commandAction() for setparam tdecktheme, applinkStateLabel() for the Info page
 #include "charge_led_mode.h"   // LED-02: chargeLedModeName() for the info row
 #if defined(XPOWERS_CHIP_AXP192) || defined(XPOWERS_CHIP_AXP2101)
 #include "esp32/esp32_pmu.h"    // LED-02: effective charge-LED mode (RM override)
@@ -3857,7 +3858,7 @@ void sub_page_info()
     #endif
     web_client.printf("ext UDP: %s<br>", (bEXTUDP ? "on" : "off"));
     #if defined(HAS_APPLINK)
-    web_client.printf("AppLink: %s<br>", (bAPPLINK ? "on" : "off"));
+    web_client.printf("AppLink: %s<br>", applinkStateLabel());   // "on, stopped: no password" when the password was cleared
     #endif
     #if !defined(BOARD_RAK4630) && !defined(DISABLE_NET_CONSOLE)
     web_client.printf("net console: %s<br>", (bNETCONSOLE ? "on" : "off"));
