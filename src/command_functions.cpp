@@ -179,6 +179,7 @@ extern TinyGPSPlus gps;
 #ifdef ESP32
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
+#include <esp_task_wdt.h>
 #endif
 
 // T114-DARK-01: --theme on the T114 reuses the T-Deck parser (pure header) and redraws the GPS page
@@ -378,12 +379,6 @@ bool auRebootToSafeboot(void)
         Serial.printf("[ERR];safeboot;bootloader_dio;renew with the web flasher\n");
         return false;
     }
-    if((bWEBSERVER || bGATEWAY) && meshcom_settings.node_hasIPaddress)
-        startDisplay((char*)"OTA using WiFi", meshcom_settings.node_ip, meshcom_settings.node_gw);
-    else
-        startDisplay((char*)"OTA starting as AP", (char*)"192.168.4.1", (char*)"255.255.255.0");
-
-    delay(2000);
     const esp_partition_t* partition = esp_partition_find_first(esp_partition_type_t::ESP_PARTITION_TYPE_APP, esp_partition_subtype_t::ESP_PARTITION_SUBTYPE_APP_FACTORY, "safeboot");
     if (!partition)
         return false;
@@ -392,6 +387,17 @@ bool auRebootToSafeboot(void)
     // would reboot into the app again and, with a staged record, hand over again at every boot.
     if (esp_ota_set_boot_partition(partition) != ESP_OK)
         return false;
+    // The display comes after the boot switch and nothing blocks. On e-paper boards startDisplay() runs a full plus
+    // a fast panel refresh (several seconds, busy wait with yield() only); the old order (display, a blocking 2 s
+    // wait, then the switch) let the 5 s loop watchdog abort the node before the switch, so it came back in the
+    // app. Now even a watchdog reset lands in Safeboot. The e-paper keeps the text without power.
+    esp_task_wdt_reset();
+    if((bWEBSERVER || bGATEWAY) && meshcom_settings.node_hasIPaddress)
+        startDisplay((char*)"OTA using WiFi", meshcom_settings.node_ip, meshcom_settings.node_gw);
+    else
+        startDisplay((char*)"OTA starting as AP", (char*)"192.168.4.1", (char*)"255.255.255.0");
+    esp_task_wdt_reset();
+
     applinkCloseEx(1001, "ota", 0, NULL, NULL);   // AppLink: bye, the reboot into safeboot is certain now (waits for the bye to leave)
     loopCrumbClear();   // INS-05: deliberate reboot into safeboot
     esp_restart();
