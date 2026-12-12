@@ -1,4 +1,5 @@
 //2025-09-16 23:036
+#include <stdarg.h>   // CMD-REFUSE-01: cmdRefuse()
 #include "command_functions.h"
 #include "posinfo_next.h"   // POSINFO-NEXT-01: clamped NEXT countdown
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
@@ -283,6 +284,25 @@ static void sendApplinkJson(void)
     sendBleJsonRegister(aldoc);
 }
 #endif
+
+// The AppLink state as the web Info shows it. A cleared password keeps the "on" setting (contract state nopw,
+// it resumes once a password is set), so "on" alone read as running.
+const char *applinkStateLabel(void)
+{
+#if !defined(HAS_APPLINK)
+    return "off";
+#else
+    if(!bAPPLINK)
+        return "off";
+    if(!applinkPasswordSet())
+        return "on, stopped: no password";
+#if defined(NRF52_SERIES)
+    if(bEXTUDP)
+        return "on, stopped: ext UDP on";
+#endif
+    return "on";
+#endif
+}
 
 // Both the case-insensitive compare and the matching rule now live in
 // src/command_match.h so that native_command_match can test them; this file
@@ -722,6 +742,8 @@ static const ToggleRow COMMAND_TOGGLES[] =
     { "--gateway off",        &bGATEWAY,             &meshcom_settings.node_sset,     0xFFFFEFFF,   0x00000000,   tg_post_gateway,               TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN },
     { "--ackinfo on",         &bAckInfo,             nullptr,                         0xFFFFFFFF,   0x00000000,   nullptr,                       TG_DIRTY_NONE,   TG_FLAG_TRUE | TG_BLE_ECHO },
     { "--ackinfo off",        &bAckInfo,             nullptr,                         0xFFFFFFFF,   0x00000000,   nullptr,                       TG_DIRTY_NONE,   TG_BLE_ECHO },
+    { "--applinkdebug on",    &bAPPLINKDEBUG,        nullptr,                         0xFFFFFFFF,   0x00000000,   nullptr,                       TG_DIRTY_NONE,   TG_FLAG_TRUE | TG_BLE_ECHO },
+    { "--applinkdebug off",   &bAPPLINKDEBUG,        nullptr,                         0xFFFFFFFF,   0x00000000,   nullptr,                       TG_DIRTY_NONE,   TG_BLE_ECHO },
     { "--webserver off",      &bWEBSERVER,           &meshcom_settings.node_sset2,    0xFFFFFFBF,   0x00000000,   nullptr,                       TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN },
     { "--mesh on",            &bMESH,                &meshcom_settings.node_sset2,    0xFFFFFFDF,   0x00000000,   nullptr,                       TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN | TG_FLAG_TRUE },
     { "--mesh off",           &bMESH,                &meshcom_settings.node_sset2,    0xFFFFFFFF,   0x0020,       nullptr,                       TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN },
@@ -1048,6 +1070,37 @@ void commandAction(char *msg_text, int iphone, bool rxFromPhone)
     bRxFromPhone = false;
 }
 
+// CMD-REFUSE-01: true while commandAction() runs a command that came over the phone link (BLE or App Link).
+// printfdeb() reaches serial and the net console only, so without this a phone never learns why a value was refused.
+static bool s_cmdFromPhone = false;
+
+// Phone half of a refusal: the text as a "response" frame; trailing newline dropped in place (no second buffer
+// on the deep commandAction stack).
+static void cmdRefusePhone(char *text)
+{
+    if(!s_cmdFromPhone)
+        return;
+
+    size_t n = strlen(text);
+    while(n > 0 && (text[n - 1] == '\n' || text[n - 1] == '\r'))
+        text[--n] = '\0';
+    addBLECommandBack(text);
+}
+
+// CMD-REFUSE-01: a refused argument (out of range, not a number) is told on serial/console AND to the phone.
+static void cmdRefuse(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void cmdRefuse(const char *fmt, ...)
+{
+    char buf[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+
+    printfdeb("%s", buf);
+    cmdRefusePhone(buf);
+}
+
 /**
  * D2-07: one wording for "that argument was not a number", used by every setter.
  *
@@ -1058,7 +1111,7 @@ void commandAction(char *msg_text, int iphone, bool rxFromPhone)
  */
 static void cmdArgNotNumber(const char *label, const char *arg)
 {
-    printfdeb("%s: <%s> is not a number\n", label, arg);
+    cmdRefuse("%s: <%s> is not a number\n", label, arg);
 }
 
 // DRY-01: the one own-position setter behind --setlat/--setlon/--setalt, the BLE phone frames and the
@@ -1202,6 +1255,15 @@ static void cmdSetHamnetOnly(int mode, bool ble, const char *msg_text)
 
 void commandAction(char *umsg_text, bool ble)
 {
+    // CMD-REFUSE-01: refusals of this command go back to the phone when it came from there; restored on return
+    // (a nested call from a button or RM must not clear the flag of the command around it).
+    struct CmdPhoneScope
+    {
+        bool prev;
+        explicit CmdPhoneScope(bool b) : prev(s_cmdFromPhone) { s_cmdFromPhone = b; }
+        ~CmdPhoneScope() { s_cmdFromPhone = prev; }
+    } cmdPhoneScope(ble);
+
     // -info
     // -set-owner
 
@@ -2028,7 +2090,7 @@ void commandAction(char *umsg_text, bool ble)
             #endif
             delay(100);
 
-            printdeb("\n== Debug ==\n--debug on/off          debug output\n--debug csv/man         output format\n--debug en/de           output language\n--bledebug on/off       BLE debug\n--loradebug on/off      LoRa debug\n--txcapture on/off      TX capture\n--nbrdebug on/off       neighbour debug\n--viadebug on/off       via debug\n--wxdebug on/off        weather debug\n--gpsdebug on/off       GPS debug (also 2/0)\n--gpsfilter on/off      GPS position filter (not saved)\n--ackinfo on/off        show who ACKed (not saved)\n--setinfo on/off        LoRa info lines on serial\n--setcont on/off        verbose serial output\n--setretx on/off        retransmit info on serial\n--setlog on/off/<call>  log one callsign\n");
+            printdeb("\n== Debug ==\n--debug on/off          debug output\n--debug csv/man         output format\n--debug en/de           output language\n--bledebug on/off       BLE debug\n--loradebug on/off      LoRa debug\n--txcapture on/off      TX capture\n--nbrdebug on/off       neighbour debug\n--viadebug on/off       via debug\n--wxdebug on/off        weather debug\n--gpsdebug on/off       GPS debug (also 2/0)\n--gpsfilter on/off      GPS position filter (not saved)\n--ackinfo on/off        show who ACKed (not saved)\n--applinkdebug on/off   AppLink login/session log (not saved)\n--setinfo on/off        LoRa info lines on serial\n--setcont on/off        verbose serial output\n--setretx on/off        retransmit info on serial\n--setlog on/off/<call>  log one callsign\n");
             #if defined(ENABLE_SOFTSER)
             printdeb("--softser on/off        soft serial\n--softser send          soft serial send\n--softser app/app0      soft serial app\n--softser baud 9600     soft serial baud\n--softser rxpin 99      soft serial RX pin\n--softser txpin 99      soft serial TX pin\n--softser fixpegel 9.9  fixed level\n--softser fixpegel2 9.9 fixed level 2\n--softser fixtemp 9.9   fixed temperature\n--softserdebug on/off   soft serial debug\n--softserread on/off    show soft serial RX\n");
             #endif
@@ -3161,7 +3223,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(setres == CMD_SET_RANGE)
         {
-            printfdeb("windpin %i out of range (0..48), ignored\n", iVar);
+            cmdRefuse("windpin %i out of range (0..48), ignored\n", iVar);
             return;
         }
 
@@ -3205,7 +3267,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(setres == CMD_SET_RANGE)
         {
-            printfdeb("windcal %.2f out of range (0.1..100 km/h per Hz), ignored\n", fVar);
+            cmdRefuse("windcal %.2f out of range (0.1..100 km/h per Hz), ignored\n", fVar);
             return;
         }
 
@@ -3247,7 +3309,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(setres == CMD_SET_RANGE)
         {
-            printfdeb("aprswxint %i out of range (5..1440 min), ignored\n", iVar);
+            cmdRefuse("aprswxint %i out of range (5..1440 min), ignored\n", iVar);
             return;
         }
 
@@ -3330,7 +3392,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(setres == CMD_SET_RANGE)
         {
-            printfdeb("aprsis port %i out of range (1..65535), ignored\n", iVar);
+            cmdRefuse("aprsis port %i out of range (1..65535), ignored\n", iVar);
             return;
         }
 
@@ -3461,7 +3523,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(setres == CMD_SET_RANGE)
         {
-            printfdeb("onewire gpio %i out of range (0..99), ignored\n", iVar);
+            cmdRefuse("onewire gpio %i out of range (0..99), ignored\n", iVar);
             return;
         }
 
@@ -3511,7 +3573,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(setres == CMD_SET_RANGE || !dht_type_valid(idht))
         {
-            printfdeb("dht type must be 11 or 22, ignored\n");
+            cmdRefuse("dht type must be 11 or 22, ignored\n");
             return;
         }
 
@@ -4685,7 +4747,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(setres == CMD_SET_RANGE)
         {
-            printfdeb("tempoff in %.1f out of range (-50..50 °C), ignored\n", fVar);
+            cmdRefuse("tempoff in %.1f out of range (-50..50 °C), ignored\n", fVar);
             return;
         }
 
@@ -4707,7 +4769,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(setres == CMD_SET_RANGE)
         {
-            printfdeb("tempoff out %.1f out of range (-50..50 °C), ignored\n", fVar);
+            cmdRefuse("tempoff out %.1f out of range (-50..50 °C), ignored\n", fVar);
             return;
         }
 
@@ -5062,7 +5124,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(setres == CMD_SET_RANGE)
         {
-            printfdeb("beep pin %i out of range (0..48), ignored\n", iVar);
+            cmdRefuse("beep pin %i out of range (0..48), ignored\n", iVar);
             return;
         }
 
@@ -5089,7 +5151,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(setres == CMD_SET_RANGE)
         {
-            printfdeb("beep led %i out of range (0..48), ignored\n", iVar);
+            cmdRefuse("beep led %i out of range (0..48), ignored\n", iVar);
             return;
         }
 
@@ -5157,7 +5219,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(setres == CMD_SET_RANGE)
         {
-            printfdeb("beep time %i out of range (10..3600 s), ignored\n", iVar);
+            cmdRefuse("beep time %i out of range (10..3600 s), ignored\n", iVar);
             return;
         }
 
@@ -5176,7 +5238,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(setres == CMD_SET_RANGE)
         {
-            printfdeb("beep emgrp %i out of range (0..99999), ignored\n", iVar);
+            cmdRefuse("beep emgrp %i out of range (0..99999), ignored\n", iVar);
             return;
         }
 
@@ -5309,7 +5371,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(res == CMD_SET_RANGE)
         {
-            printfdeb("mtu %i not between 1280 and 1500, ignored\n", iVar);
+            cmdRefuse("mtu %i not between 1280 and 1500, ignored\n", iVar);
 
             if(ble)
             {
@@ -5960,7 +6022,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(iVar < 2 || iVar > 20)
         {
-            printfdeb("wifitxpower %i not between 2dBm and max 20 dBm\n", iVar);
+            cmdRefuse("wifitxpower %i not between 2dBm and max 20 dBm\n", iVar);
         }
         else
         {
@@ -5990,7 +6052,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(!maxHopTextValid(iVar))
         {
-            printfdeb("maxhop %i not between %i and %i\n", iVar, MAXHOP_TEXT_MIN, MAXHOP_TEXT_MAX);
+            cmdRefuse("maxhop %i not between %i and %i\n", iVar, MAXHOP_TEXT_MIN, MAXHOP_TEXT_MAX);
         }
         else
         {
@@ -6137,6 +6199,11 @@ void commandAction(char *umsg_text, bool ble)
         if(iVar < 1 || iVar > MSGSTORE_HOLD_MAX_H)
         {
             Serial.printf("[ERR];storetime;%d not between 1 and %d\n", iVar, MSGSTORE_HOLD_MAX_H);
+            {
+                char why[64];
+                snprintf(why, sizeof(why), "storetime %d not between 1 and %d", iVar, MSGSTORE_HOLD_MAX_H);
+                cmdRefusePhone(why);   // CMD-REFUSE-01
+            }
 
             return;
         }
@@ -6165,6 +6232,11 @@ void commandAction(char *umsg_text, bool ble)
         if(iVar < 1 || iVar > MSGSTORE_SLOTS_MAX)
         {
             Serial.printf("[ERR];storeslots;%d not between 1 and %d\n", iVar, MSGSTORE_SLOTS_MAX);
+            {
+                char why[64];
+                snprintf(why, sizeof(why), "storeslots %d not between 1 and %d", iVar, MSGSTORE_SLOTS_MAX);
+                cmdRefusePhone(why);   // CMD-REFUSE-01
+            }
 
             return;
         }
@@ -6785,7 +6857,7 @@ void commandAction(char *umsg_text, bool ble)
 
         if(iVar < TX_POWER_MIN || iVar > TX_POWER_MAX)
         {
-            printfdeb("txpower %i dBm not between %i and max %i dBm\n", iVar, TX_POWER_MIN, TX_POWER_MAX);
+            cmdRefuse("txpower %i dBm not between %i and max %i dBm\n", iVar, TX_POWER_MIN, TX_POWER_MAX);
         }
         else
         {

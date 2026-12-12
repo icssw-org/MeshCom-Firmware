@@ -383,7 +383,12 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 
 			{
 
-				if(bBLEDEBUG)
+				if(src == PL_NET)
+				{
+					if(bAPPLINKDEBUG)
+						Serial.println("[APPLINK] hello from phone");
+				}
+				else if(bBLEDEBUG)
 					Serial.println("BLE Hello Msg from phone");
 
 				// App-layer PIN authentication.

@@ -923,6 +923,7 @@ std::atomic<uint8_t> stat_ring_max{0};
 PhoneLinkState g_phoneLink = { PL_NONE, 0 };   // phone-link owner (BLE or AppLink); changed in the loop task only
 bool bAPPLINK = false;     // --applink on, restored at boot (applinkSettingOn, node_sset2)
 int isPhoneReady = 0;      // flag we receive from phone when itis ready to receive data
+bool bAPPLINKDEBUG = false;   // --applinkdebug on: AppLink login/session log, never in flash
 bool bAckInfo = false;     // --ackinfo on: volatile session flag, reset on BLE disconnect, never in flash
 
 // APP Time OK
