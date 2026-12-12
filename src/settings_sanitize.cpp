@@ -154,6 +154,16 @@ bool sanitize_dht_type(int &v, sanitize_log_fn log)
     return true;
 }
 
+bool sanitize_temp_swap(int &v, sanitize_log_fn log)
+{
+    if (v == 0 || v == 1)
+        return false;
+
+    report_int(log, "node_tswap", v, 0);
+    v = 0;
+    return true;
+}
+
 bool sanitize_wifi_power(int &v, sanitize_log_fn log)
 {
     if (v >= WIFI_TXPOWER_DBM_MIN && v <= WIFI_TXPOWER_DBM_MAX)

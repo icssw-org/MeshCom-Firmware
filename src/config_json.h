@@ -342,6 +342,7 @@ struct CfgField
     X("node_gwsrv",    CFG_STR,  node_gwsrv,            CFG_NORANGE,        CFG_NOESC)        \
     X("node_tmpiof",   CFG_FLT,  node_tempi_off,        -50.0, 50.0,        CFG_NOESC)        \
     X("node_tmpoof",   CFG_FLT,  node_tempo_off,        -50.0, 50.0,        CFG_NOESC)        \
+    X("node_tswap",    CFG_INT,  node_temp_swap,        0.0, 1.0,           CFG_NOESC)        \
     X("node_shunt",    CFG_FLT,  node_shunt,            0.0, 10.0,          CFG_NOESC)        \
     X("node_imax",     CFG_FLT,  node_imax,             0.0, 1000.0,        CFG_NOESC)        \
     X("node_isamp",    CFG_INT,  node_isamp,            0.0, 15.0,          CFG_NOESC)        \
