@@ -189,6 +189,8 @@
     M(bool, node_posparmk, false)                                                                        \
     /* POS-CFG-01 wave 3: UV index tag /S= in the position frame (--uvtag), exported; default off until upstream and the reflector know the tag */ \
     M(bool, node_uvtag, false)                                                                           \
+    /* POSFRAME-BUILDER: selected position-frame values, one letter each in send order; "" = legacy frame, "-" = builder with no optional values */ \
+    A(char, node_posvals, [16], {0})                                                                     \
     /* RELAY-ORDER-01: relay hold grows with own receiver noise (--relaynoise), exported */              \
     M(bool, node_relaynoise, true)                                                                       \
     /* WEB-UI-02 D2: own position rounded to this step (--posprec; enum PosPrecision in pos_precision.h, 0 = exact), exported */ \
