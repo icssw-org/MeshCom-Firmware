@@ -754,7 +754,8 @@ function awxNorm(l){return String(l||'').split(',').map(function(x){return x.tri
 function awxShow(j,sent){var l=awxQ('awxline'),m=awxQ('awx_missing'),la=j.last,f=typeof j.fields=='string'?j.fields:'';if(!awxK&&f){if(!awxDirty)awxSet(f);awxK=1;awxR();}
 if(j.line){l.textContent=String(j.line);awxQ('awxtext').textContent=String(j.text||'');}else{l.textContent=String(j.text||'No report possible.');awxQ('awxtext').textContent='';}
 awxQ('awxlast').textContent=la&&la.t?'Last attempt: '+la.t+' '+(la.result||''):'Last attempt: none';
-if(m){m.textContent=j.missing?'Not sent: '+j.missing:'';m.hidden=!j.missing;}
+// reports off: a missing setting is no warning (turning the switch on refuses with the reason)
+if(m){var ms=j.on&&j.missing;m.textContent=ms?'Not sent: '+j.missing:'';m.hidden=!ms;}
 if(sent!==undefined)awxSay(awxNorm(f)==sent?'Saved.':'Sent; the node has not confirmed the new list yet.');}
 function awxPrev(sent){if(!awxQ('awxcard'))return;fetch('/aprswxpreview').then(function(r){return r.json();}).then(function(j){if(!j||typeof j!='object')throw 0;if(awxQ('awxcard'))awxShow(j,sent);}).catch(function(){if(!awxQ('awxcard'))return;awxNone();if(sent!==undefined)awxSay('Sent; preview not available.');});}
 function awxPrevSoon(){setTimeout(function(){awxPrev();},1500);}
