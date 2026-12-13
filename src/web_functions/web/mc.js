@@ -654,16 +654,20 @@ return {cm:ce?posbCm(c.value):(+d.atxt||0),nm:ne?posbNm(n.value):(+d.name||0),ce
 // cm / nm = comment and name bytes (name with its '#'), tel = a telemetry row is set, sw = temperatures swapped. Counts the way posBudgetCheck() does:
 // text + /B /A /N at their longest + the groups tag + every selected value at its longest; over > 0 = the node refuses. A classic frame with telemetry on
 // holds its values back now (held), but the builder frame sent after the save carries them, so they count.
-function posbModel(d,S,cf,cm,nm,tel,sw){var bud=+d.budget||100,txt=cm+nm,grc=+d.grc||0,now=txt+grc,max=txt+grc,rows=[],first=-1,i,k,c,nw,mx,ov;
+// POS-VKEY-01: the first selected U/I/G/C value (vbus, vcurrent, gasres, co2) also adds the 4 B key /V=n (after the groups tag) that sets the telemetry layout on APRS-IS;
+// max counts it once by selection (as posBudgetCheck), now and key only from values with a reading (as posBuilderAssemble). key: U or I -> /V=5, else C -> /V=2, else G -> /V=3, else ''.
+function posbModel(d,S,cf,cm,nm,tel,sw){var bud=+d.budget||100,txt=cm+nm,grc=+d.grc||0,now=txt+grc,max=txt+grc,rows=[],first=-1,kd=0,ks=[],i,k,c,nw,mx,ov;
 [['b',6],['a',9],['n',4]].forEach(function(x){now+=(d[x[0]]||'').length;max+=x[1];});
 for(i=0;i<S.length;i++){k=S[i];c=cf(k);if(!c){rows.push({k:k,i:i,unk:1});continue;}
-nw=posbTag(k,c.now||'',sw);mx=posbTag(k,c.max||'',sw);now+=nw.length;max+=mx.length;ov=max>bud;if(ov&&first<0)first=i;
+nw=posbTag(k,c.now||'',sw);mx=posbTag(k,c.max||'',sw);now+=nw.length;max+=mx.length;if(/^(vbus|vcurrent|gasres|co2)$/.test(k)){if(!kd){kd=1;max+=4;}if(nw)ks.push(k);}ov=max>bud;if(ov&&first<0)first=i;
 rows.push({k:k,i:i,nw:nw,mx:mx,over:ov,held:d.inuse!='1'&&tel?1:0,c:c});}
-return {bud:bud,txt:txt,grc:grc,now:now,max:max,over:max-bud,first:first,rows:rows};}
+now+=ks.length?4:0;
+return {bud:bud,txt:txt,grc:grc,now:now,max:max,over:max-bud,first:first,rows:rows,key:posbKey(ks)};}
+function posbKey(S){function h(k){return S.indexOf(k)>=0;}return h('vbus')||h('vcurrent')?'/V=5':h('co2')?'/V=2':h('gasres')?'/V=3':'';}
 // the frame the beacon would carry after the save: position head, comment, #name, /B /A /N, the values that have a reading, groups
 function posbFrame(d,m,c,n,tx){var f=d.pos||'',cv=c?c.value.trim():'',nv=n?n.value.trim():'',i;if(!f)return '';
 if(cv&&cv!='none')f+=tx.ce?posbCut(cv,25):cv;if(nv&&nv!='none')f+='#'+nv;
-f+=(d.b||'')+(d.a||'')+(d.n||'');for(i=0;i<m.rows.length;i++)if(!m.rows[i].unk)f+=m.rows[i].nw;return f+(d.r||'');}
+f+=(d.b||'')+(d.a||'')+(d.n||'');for(i=0;i<m.rows.length;i++)if(!m.rows[i].unk)f+=m.rows[i].nw;return f+(d.r||'')+(m.key||'');}
 function posbPrev(d,m,tx){var pre=telQ('pfpre'),cap=telQ('pfcap'),by=telQ('pfbytes'),show,f,len;if(!pre)return;
 if(!posPv)posPv={pre:pre.textContent,cap:cap?cap.textContent:'',by:by?by.textContent:''};
 show=(posDirty||tx.ce||tx.ne)&&d.pos;
@@ -694,6 +698,7 @@ if(k=='temp'||k=='onewire'){var isT=r.nw?r.nw.charAt(1)=='T':((k=='temp')==!posS
 src=r.held?'not sent now: telemetry is on (sent once you save this frame)':telE(x.src||'')+(x.off?' (no reading now)':'');
 rows+=row(k,t,src+(posbIn(k)?'<br><span class="pfalso">also in telemetry</span>':'')+(posL.indexOf(k)>=0?'<br><span class="pfovt">left out of the last frame</span>':'')+(r.over?'<br><span class="pfovt">over budget</span>':''),posbBytes(r.nw,r.mx),b,r.over?'pfover':(r.held?'pfoff':''));}
 h+=rows;h+=row('groups',d.r?telE(d.r):(m.grc?'/R=... (not shown without a position)':'&ndash;'),'Groups card on page Messages',m.grc+' B',MAND);
+if(m.key)h+=row('APRS-IS key',telE(m.key),'sets the telemetry layout on APRS-IS','4 B',MAND);
 over=m.over;posOver=over;
 h+='<div class="telrow pfsum'+(over>0?' pfbad':'')+'"><b></b><span class="pfk">Total</span><span class="pfair">text '+m.txt+' B + tags '+(m.now-m.txt)+' B now, up to '+(m.max-m.txt)+' B</span><span class="pfsrc">'+(over>0?'over budget by '+over+' B':(m.bud-m.max)+' B left')+'</span><span class="pfb">'+m.max+'/'+m.bud+'</span><span class="pfm'+(over>0?' pfmbad':'')+'">'+(over>0?'too long':'fits')+'</span></div>';
 telQ('posrows').innerHTML=h;

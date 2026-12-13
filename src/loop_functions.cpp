@@ -5848,6 +5848,8 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     if(lat_c != 'N' && lat_c != 'S')
         lat_c = 'N';
 
+    char cversion[5]={0};
+
     char catxt[50]={0};
     char cname[50]={0};
     char cbatt[15]={0};
@@ -5906,6 +5908,7 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     else
     if(posTags == POS_TAGS_INA226)
     {
+        snprintf(cversion, sizeof(cversion), "%s", "/V=5");
         posTagBaseAlt(calt, sizeof(calt), alt, bFuss); // ALT_UNSET: no tag; 0 and negative are real
         // /B= immer senden wenn Batterie-Hardware vorhanden ist, auch bei 0 Prozent
         // (leerer Tag wuerde sonst "kein Akku bestueckt" bedeuten statt "leer")
@@ -5964,12 +5967,16 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
 
         if(gasres > 0 && bBME680ON)
         {
+            snprintf(cversion, sizeof(cversion), "%s", "/V=3");
+
             snprintf(cgasres, sizeof(cgasres), "/G=%.1f", gasres);
             posTagClearNan(cgasres);
         }
 
         if(co2 > 0 && bMCU811ON)
         {
+            snprintf(cversion, sizeof(cversion),  "%s", "/V=2");
+
             snprintf(cco2, sizeof(cco2), "/C=%.0f", co2);
             posTagClearNan(cco2);
         }
@@ -6041,7 +6048,7 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     {
     // POS-NAN-01: a tag is appended only when it fits whole, else skipped (order kept); never cut mid-value.
         const char *const posTagList[] = {cbatt, calt, cncnt, cpress, chum, ctemp, ctemp2, cqfe, cqnh, cgasres, cco2,
-                                          cgrc, cinaU, cinaI, cdigital, ctele,
+                                          cgrc, cversion, cinaU, cinaI, cdigital, ctele,
                                           cuv};   // cuv last: /S= is the first to give way when the budget is short
         posTagsAssemble(strconcat, 100, posTagList, (int)(sizeof(posTagList) / sizeof(posTagList[0])));   // 99 bytes + NUL, as always
     }

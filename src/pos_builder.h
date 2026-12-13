@@ -2,9 +2,11 @@
 // Pure C/C++, no Arduino, no globals; host-tested by test/test_pos_builder. PositionToAPRS() (loop_functions.cpp)
 // gathers the readings and the ready-made mandatory tags, this header orders them and applies the byte budget.
 //
-// Order: batt, alt, ncnt (mandatory), then the selected values in their selection order, then grc, then tele.
+// Order: batt, alt, ncnt (mandatory), then the selected values in their selection order, then grc, then the /V= key
+// (derived from the kept values), then tele.
 // When comment + name + tags exceed POS_TEXT_BUDGET (strict '>', as posTextFit), selected values are dropped from the
-// LAST selected backwards until the frame fits. Mandatory tags, grc and tele are never dropped here.
+// LAST selected backwards until the frame fits. Mandatory tags, grc, tele and the key are never dropped on their own; the key (POS_VKEY_LEN)
+// counts in the total and leaves only when the value needing it (U or I -> /V=5, else C -> /V=2, else G -> /V=3) was dropped.
 #ifndef _POS_BUILDER_H_
 #define _POS_BUILDER_H_
 
@@ -73,15 +75,33 @@ static inline int posBuilderAssemble(char *out, size_t cap, const PosBuilderIn &
     const char *batt = posBuilderStr(in.batt), *alt = posBuilderStr(in.alt), *ncnt = posBuilderStr(in.ncnt);
     const char *grc = posBuilderStr(in.grc), *tele = posBuilderStr(in.tele);
 
-    size_t total = in.textLen + strlen(batt) + strlen(alt) + strlen(ncnt) + strlen(grc) + strlen(tele);
-    for(size_t i = 0; i < n; i++)
-        total += len[i];
-
-    for(size_t i = n; i > 0 && total > POS_TEXT_BUDGET; i--)
+    // version key from the values that stay: U or I -> 5, else C -> 2, else G -> 3, else none
+    auto vkey = [&]() -> const char *
     {
+        bool u = false, c = false, g = false;
+        for(size_t i = 0; i < n; i++)
+        {
+            if(!keep[i])
+                continue;
+            u = u || let[i] == 'U' || let[i] == 'I';
+            c = c || let[i] == 'C';
+            g = g || let[i] == 'G';
+        }
+        return u ? "/V=5" : c ? "/V=2" : g ? "/V=3" : "";
+    };
+    auto total = [&]() -> size_t
+    {
+        size_t t = in.textLen + strlen(batt) + strlen(alt) + strlen(ncnt) + strlen(grc) + strlen(tele) +
+                   (vkey()[0] ? POS_VKEY_LEN : 0);
+        for(size_t i = 0; i < n; i++)
+            if(keep[i])
+                t += len[i];
+        return t;
+    };
+
+    for(size_t i = n; i > 0 && total() > POS_TEXT_BUDGET; i--)
         keep[i - 1] = false;
-        total -= len[i - 1];
-    }
+    const char *vk = vkey();
 
     size_t o = 0;
     bool full = false;
@@ -114,6 +134,7 @@ static inline int posBuilderAssemble(char *out, size_t cap, const PosBuilderIn &
         }
     }
     add(grc);
+    add(vk);
     add(tele);
     return (int)o;
 }

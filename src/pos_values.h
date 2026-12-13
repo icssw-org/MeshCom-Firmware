@@ -26,6 +26,7 @@
 #define POS_MAND_A_LONGEST 9    // "/A=-01640" or 6-digit feet
 #define POS_MAND_N_LONGEST 4    // "/N99"
 #define POS_TELE_Y_LEN     4    // "/Y=1"
+#define POS_VKEY_LEN       4    // "/V=5", "/V=2" or "/V=3": version key derived from the kept U/I, C or G value
 #define POS_MAND_LONGEST   (POS_MAND_B_LONGEST + POS_MAND_A_LONGEST + POS_MAND_N_LONGEST)
 // The /N count is capped to NBR_NCNT_AIR_MAX on air; POS_MAND_N_LONGEST assumes two digits (checked by
 // test/test_pos_values, which can include nbr_matrix.h; this header stays free of it).
@@ -388,7 +389,7 @@ struct PosBudget
 
 // atxtLen: comment bytes after wire sanitising; nameLen: with the leading '#' (0 = no name); grcLen: the whole
 // "/R=...;" tag; teleOn reserves POS_TELE_Y_LEN; nowLens[i]: current tag length of the i-th selected letter (NULL =
-// longest). nowLens is indexed by the valid selected letters only (an unknown letter is skipped and takes no slot).
+// longest). The version key (POS_VKEY_LEN) is counted once, at the first selected U, I, G or C. nowLens is indexed by the valid selected letters only (an unknown letter is skipped and takes no slot).
 static inline PosBudget posBudgetCheck(const char *letters, size_t atxtLen, size_t nameLen, size_t grcLen, bool teleOn,
                                        const int *nowLens)
 {
@@ -401,11 +402,18 @@ static inline PosBudget posBudgetCheck(const char *letters, size_t atxtLen, size
     b.firstOverIdx = (base > b.budget) ? -2 : -1;
 
     int idx = 0;
+    bool vkey = false;
     for(const char *p = (letters != NULL) ? letters : ""; *p; p++)
     {
         const PosValueDef *d = posValueByLetter(*p);
         if(d == NULL)
             continue;
+        if(!vkey && (*p == 'U' || *p == 'I' || *p == 'G' || *p == 'C'))
+        {
+            vkey = true;
+            cum += POS_VKEY_LEN;
+            baseNow += POS_VKEY_LEN;
+        }
         cum += d->longest;
         baseNow += (nowLens != NULL) ? nowLens[idx] : (int)d->longest;
         if(b.firstOverIdx == -1 && cum > b.budget)
