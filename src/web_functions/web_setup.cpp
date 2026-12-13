@@ -25,6 +25,10 @@ This file contains all web-based setup functions
 #include "web_int_clamp.h" // POS-CFG-01 w5: webIntMatches (postime/ptime: a value the setter clamped is OK)
 #include "gpio_control.h" // GPIO-01 Part B: gpioCtlCommand (ESP32 only)
 #include <string>
+#if defined(ESP32)
+#include "aprs_is_client.h" // WEBUI-EXT-APRSWX B.7: aprsWxRefuseNow() for the "aprswx on" why
+#include "aprs_wx_fields.h" // aprswxfields setter
+#endif
 
 
 /**
@@ -325,6 +329,20 @@ void webSetup_setParam(setupStruct *setupData){
     if(bDEBUG)
         Serial.println("Processing Param: "+setupData->paramName+" with value: "+(setupData->paramName.equals("aprsispass") ? String("***") : setupData->paramValue));
 
+    #if defined(ESP32)
+    // WEBUI-EXT-APRSWX B.7: "aprswx on" is refused with the reason (no WX call, passcode, Wi-Fi, no value chosen);
+    // the page shows "Value could not be set: <why>". Off goes through the table.
+    if(setupData->paramName.equals("aprswx") && setupData->paramValue.compareTo("on") == 0) {
+        const char *awWhy = aprsWxRefuseNow();
+        if(awWhy != NULL) {
+            setupData->why = awWhy;
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+            setupData->returnValue = bAPRSWX ? "on" : "off";
+            return;
+        }
+    }
+    #endif
+
     // uniform parameters (table above); a row without setter on this board falls through to UNKNOWN
     const WsParam *wsRow = wsFindParam(setupData->paramName);
     if(wsRow && wsRow->settable) {
@@ -348,6 +366,25 @@ void webSetup_setParam(setupStruct *setupData){
         const bool bOk = bClear ? (meshcom_settings.node_aprswxcall[0] == 0x00) : (strcasecmp(meshcom_settings.node_aprswxcall, wxc.c_str()) == 0);
         setupData->returnValue = String(meshcom_settings.node_aprswxcall);
         setupData->returnCode = bOk ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
+        return;
+    }
+    // WEBUI-EXT-APRSWX B.5: field list of the report; returnValue = the stored list, why = the refusal text
+    if(setupData->paramName.equals("aprswxfields")) {
+        uint8_t fm = 0;
+        char canon[APRSWX_FIELDS_BUF];
+        const char *fwhy = NULL;
+        String fl = setupData->paramValue;
+        fl.trim();
+        if(aprsWxFieldsParse(fl.c_str(), &fm, canon, sizeof(canon), &fwhy)) {
+            snprintf(message_text, sizeof(message_text), "--aprswxfields %s", canon);
+            commandAction(message_text, bPhoneReady);
+            setupData->returnCode = (strcmp(meshcom_settings.node_aprswxfld, canon) == 0) ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
+        } else {
+            setupData->why = fwhy != NULL ? fwhy : "refused";
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+        }
+        aprsWxFieldsToString(aprsWxFieldsMaskOrDefault(meshcom_settings.node_aprswxfld), canon, sizeof(canon));
+        setupData->returnValue = String(canon);
         return;
     }
     if(setupData->paramName.equals("aprsispass")) {

@@ -709,15 +709,12 @@ static void tg_post_wind_on()
 static void tg_post_wind_off() { windEnd(); }
 #endif
 #if defined(ESP32)
-// Review findings 3/4: say at "--aprswx on" what would make every cycle fail, instead of logging
-// fail:login or skip:noip every interval.
+// Review findings 3/4 became WEBUI-EXT-APRSWX B.7: "--aprswx on" is refused up front (aprsWxRefuseNow()) when the passcode,
+// the Wi-Fi name or the WX call is missing, so this hook only re-arms the timer. A node that already had aprswx on
+// and lacks something gets the warning once per boot from aprsWxLoop().
 static void tg_post_aprswx_on()
 {
     aprsWxRearm();
-    if(meshcom_settings.node_aprsispass[0] == 0x00)
-        printfdeb("[APRS-IS] warning: no passcode set (--aprsis pass N): login as -1, the server drops every report\n");
-    if(!wifiAprsWxWantsStart(true, bWIFIAP, meshcom_settings.node_ssid))
-        printfdeb("[APRS-IS] warning: no Wi-Fi SSID or AP mode: Wi-Fi is not started for aprswx (--setssid, --wifiap off)\n");
 }
 static void tg_post_aprswx_off() { aprsIsAbort(); }
 #endif
@@ -1406,10 +1403,10 @@ void commandAction(char *umsg_text, bool ble)
     // MCFW-WX1 (review finding 2, option B): the WX call must be set and differ from the node call. Refuse before the row saves.
     if(commandMatches(msg_text+2, "aprswx on"))
     {
-        char wxc[16];
-        if(!aprsIsWxCall(wxc, sizeof(wxc), meshcom_settings.node_aprswxcall, meshcom_settings.node_call))
+        const char *awWhy = aprsWxRefuseNow();
+        if(awWhy != NULL)
         {
-            printfdeb("\n--aprswx refused: set a separate WX call first (--aprswxcall CALL-SSID, not the node call)\n");
+            printfdeb("\n--aprswx refused: %s\n", awWhy);
             return;
         }
     }
@@ -2079,7 +2076,7 @@ void commandAction(char *umsg_text, bool ble)
             #endif
             printdeb("--windpin 99            anemometer GPIO (ESP32)\n--windcal 2.4           km/h per Hz (ESP32)\n");
             #if defined(ESP32)
-            printdeb("--aprswx on/off         APRS-IS weather over Wi-Fi (--aprswx = status)\n--aprswxint 10          minutes between reports (5..1440)\n--aprswxcall X          WX call-SSID, required, not the node call (- = clear)\n--aprsis server H|port P|pass N   APRS-IS server/port/passcode\n--sendaprswx            send one report now\n");
+            printdeb("--aprswx on/off         APRS-IS weather over Wi-Fi (--aprswx = status)\n--aprswxint 10          minutes between reports (5..1440)\n--aprswxcall X          WX call-SSID, required, not the node call (- = clear)\n--aprswxfields LIST     report values: wind,gust,t:main|t:second,hum,b:qnh|b:station (no argument = show)\n--aprsis server H|port P|pass N   APRS-IS server/port/passcode\n--sendaprswx            send one report now\n");
             #endif
             printdeb("--gpiocontrol on/off    free GPIO control master (ESP32)\n--gpio list            free GPIOs and levels\n--gpio 13 on/off/in/release  drive, read, free a pin\n");
             printdeb("--tempswap on/off       main sensor as outdoor /O=\n");
@@ -3358,6 +3355,43 @@ void commandAction(char *umsg_text, bool ble)
         return;
     }
     else
+    if(commandCheck(msg_text+2, (char*)"aprswxfields") == 0)
+    {
+        // WEBUI-EXT-APRSWX B.5: which values go into the report; no argument shows the state
+        const char *arg = msg_text+14;
+        while(*arg == ' ') arg++;
+        if(arg[0] == 0x00)
+        {
+            char cur[APRSWX_FIELDS_BUF];
+            aprsWxFieldsToString(aprsWxFieldsMaskOrDefault(meshcom_settings.node_aprswxfld), cur, sizeof(cur));
+            printfdeb("\naprswxfields:%s\n", cur);
+            return;
+        }
+        size_t n = strlen(arg);
+        while(n > 0 && arg[n-1] == ' ') n--;
+        char list[64];
+        if(n >= sizeof(list))
+        {
+            cmdRefuse("aprswxfields refused: %s\n", APRSWX_WHY_LONG);
+            return;
+        }
+        memcpy(list, arg, n);
+        list[n] = 0x00;
+
+        uint8_t fmask = 0;
+        char canon[APRSWX_FIELDS_BUF];
+        const char *fwhy = NULL;
+        if(!aprsWxFieldsParse(list, &fmask, canon, sizeof(canon), &fwhy))
+        {
+            cmdRefuse("aprswxfields refused: %s\n", fwhy);
+            return;
+        }
+        snprintf(meshcom_settings.node_aprswxfld, sizeof(meshcom_settings.node_aprswxfld), "%s", canon);
+        printfdeb("\naprswxfields:%s\n", canon);
+        bReturn = true;
+        save_settings();
+    }
+    else
     if(commandCheck(msg_text+2, (char*)"aprswxint ") == 0)
     {
         int newInt = meshcom_settings.node_aprswxint;
@@ -3487,6 +3521,12 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"sendaprswx") == 0)
     {
+        const char *awWhy = aprsWxRefuseNow();
+        if(awWhy != NULL)
+        {
+            printfdeb("--sendaprswx refused: %s\n", awWhy);
+            return;
+        }
         if(aprsWxSendNow())
             printfdeb("aprswx: sending\n");
         return;
@@ -3497,7 +3537,7 @@ void commandAction(char *umsg_text, bool ble)
     if(commandMatches(msg_text+2, "aprswx on") || commandMatches(msg_text+2, "aprswx off") || commandMatches(msg_text+2, "aprswx")
        || commandMatches(msg_text+2, "sendaprswx") || commandMatches(msg_text+2, "aprsis server ")
        || commandMatches(msg_text+2, "aprsis port ") || commandMatches(msg_text+2, "aprsis pass ")
-       || commandMatches(msg_text+2, "aprswxint ") || commandMatches(msg_text+2, "aprswxcall "))
+       || commandMatches(msg_text+2, "aprswxint ") || commandMatches(msg_text+2, "aprswxcall ") || commandMatches(msg_text+2, "aprswxfields"))
     {
         printfdeb("aprswx not supported on this board\n");
         return;

@@ -257,6 +257,8 @@
         A(char, node_aprsisserver, [40], "euro.aprs2.net")                                           \
         M(int, node_aprsisport, 14580)                                                               \
         A(char, node_aprsispass, [16], {0})                                                          \
+        /* WEBUI-EXT-APRSWX B.5: field list of the APRS-IS weather report (src/aprs_wx_fields.h); exported (CFG_FIELD_LIST_PLATFORM), NVS key node_aprswxfld */ \
+        A(char, node_aprswxfld, [41], "wind,gust,t:main,hum,b:qnh")                                  \
         /* GPIO-01 Part B: master switch of --gpio (0 = off, default); levels are never persisted */ \
         M(int, node_gpioctl, 0)                                                                      \
         /* TBEAM1W-UVLO-01: --lowbattsleep 0/1, low-battery deep sleep (src/batt_uvlo.h). NVS key node_lbsleep; */ \

@@ -418,7 +418,7 @@ inline bool originMatchesHost(Span origin, Span host)
 // True when `path` names a route that changes node state: /setparam, /callfunction,
 // /?sendmessage, /?nodepassword, /rmsend, /rmpasswd, and ANY request when `isPost` (POST
 // /rmnodes, POST /config, ...). The server routes by indexOf(), so a token anywhere in the
-// string counts. Read-only: /, /?page=..., /config.json, /rmstatus, GET /rmnodes, /rmheard,
+// string counts. Read-only: /, /?page=..., /config.json, /rmstatus, /aprswxpreview, GET /rmnodes, /rmheard,
 // /getparam, /?getmessages and static assets.
 inline bool webGuardIsStateChanging(const char *path, bool isPost = false)
 {
@@ -440,6 +440,8 @@ inline bool webGuardCorsAllowed(const char *path, bool isPost = false)
             return false;
 #if defined(ESP32) || defined(NATIVE_BUILD) // AU status exists on ESP32 only (keeps the string out of the RAK image)
         if (webguard_detail::contains(path, n, "/austatus")) // node-local, never readable cross-origin
+            return false;
+        if (webguard_detail::contains(path, n, "/aprswxpreview")) // position and sensor values, node-local
             return false;
 #endif
     }

@@ -396,7 +396,9 @@ struct CfgField
         X("node_spend",   CFG_FLT, node_specend,           400.0, 960.0,    CFG_NOESC)        \
         X("node_spstep",  CFG_FLT, node_specstep,          0.01, 2.0,       CFG_NOESC)        \
         X("node_spsamp",  CFG_INT, node_specsamples,       500.0, 2048.0,   CFG_NOESC)        \
-        X("node_bfakt",   CFG_FLT, node_analog_batt_faktor, CFG_NORANGE,    CFG_NOESC)
+        X("node_bfakt",   CFG_FLT, node_analog_batt_faktor, CFG_NORANGE,    CFG_NOESC)        \
+        /* WEBUI-EXT-APRSWX B.5: APRS-IS weather field list; an unusable imported value falls back to the default at use */ \
+        X("node_aprswxfld", CFG_STR, node_aprswxfld,       CFG_NORANGE,    CFG_NOESC)
 #else
     #define CFG_FIELD_LIST_PLATFORM(X)
 #endif

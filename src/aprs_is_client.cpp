@@ -27,6 +27,10 @@
 #endif
 #include "pos_precision.h"   // WEB-UI-02 D2
 #include "pos_temp_slots.h"   // posTempReading (concept B.8)
+#include "aprs_wx_fields.h"   // WEBUI-EXT-APRSWX B.5
+#include "aprs_wx_refuse.h"   // WEBUI-EXT-APRSWX B.7
+#include "wifi_start_gate.h"  // wifiAprsWxWantsStart()
+#include "clock_valid.h"      // mcClockYearValid() for the "last attempt" time
 
 // Whole cycle (DNS + connect + banner + login + send) must finish within this.
 #define APRSIS_TOTAL_TIMEOUT_MS 15000UL
@@ -89,9 +93,28 @@ static void aprsIsReset(void)
     s_state = AIS_IDLE;
 }
 
+// WEBUI-EXT-APRSWX B.6: last attempt (local time HH:MM as the node shows it, plus the result), for /aprswxpreview
+static char s_last_t[8] = {0};
+static char s_last_result[40] = {0};
+
+static void aprsWxNoteLast(const char *what, const char *detail)
+{
+    if(!bNTPDateTimeValid && !bRTCON && !posinfo_fix)
+        s_last_t[0] = 0x00;
+    else if(!mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)))
+        s_last_t[0] = 0x00;
+    else
+        snprintf(s_last_t, sizeof(s_last_t), "%02i:%02i", meshcom_settings.node_date_hour, meshcom_settings.node_date_minute);
+    if(detail != NULL && detail[0] != 0x00)
+        snprintf(s_last_result, sizeof(s_last_result), "%s: %s", what, detail);
+    else
+        snprintf(s_last_result, sizeof(s_last_result), "%s", what);
+}
+
 static void aprsIsFail(const char *why)
 {
     printfdeb("[APRS-IS] fail:%s\n", why);
+    aprsWxNoteLast("failed", why);
     aprsIsReset();
 }
 
@@ -261,6 +284,7 @@ static void aprsIsStep(void)
                 return;
             }
             printfdeb("[APRS-IS] ok\n");
+            aprsWxNoteLast("sent", NULL);
             aprsIsReset();       // closes the socket after the single send
             break;
 
@@ -273,6 +297,88 @@ static void aprsIsStep(void)
 // Reasons a cycle could not start.
 enum AprsStart { APS_STARTED = 0, APS_NOIP, APS_NODATA, APS_BUSY, APS_NOCALL };
 
+// The inputs of the report as the node holds them now. consume = true takes (and resets) the wind window of
+// the send; false only looks at it (preview), so the preview never costs the next report its wind values.
+static void aprsWxGather(AprsWxInputs *in, bool consume)
+{
+    in->lat = posPrecisionRound(meshcom_settings.node_lat, meshcom_settings.node_pospre);
+    in->lat_c = meshcom_settings.node_lat_c;
+    in->lon = posPrecisionRound(meshcom_settings.node_lon, meshcom_settings.node_pospre);
+    in->lon_c = meshcom_settings.node_lon_c;
+    in->mask = aprsWxFieldsMaskOrDefault(meshcom_settings.node_aprswxfld);
+
+    // Concept B.8: 0.0 C is a reading once a driver stored it (node_temp_ok / node_temp2_ok); boot value, failed read -> NAN
+    in->temp_main = posTempReading(node_temp_ok, meshcom_settings.node_temp);
+    in->temp_second = posTempReading(node_temp2_ok, meshcom_settings.node_temp2);
+    in->hum = meshcom_settings.node_hum;
+    in->qnh = meshcom_settings.node_press_asl;
+    in->press_station = meshcom_settings.node_press;
+
+    // POS-CFG-01 wave 4: wind from the reed anemometer (own window), "..." without a wind sensor
+    in->mph_avg = -1;
+    in->mph_gust = -1;
+    #if defined(ENABLE_WIND)
+    if(bWINDON && windActive())
+    {
+        float avg_kmh = 0.0f, gust_kmh = 0.0f;
+        bool have;
+        if(consume)
+            have = wxAprsWindTake(&wx_aprs_wind, &avg_kmh, &gust_kmh);
+        else
+        {
+            float g = 0.0f;
+            have = wxMeanGet(&wx_aprs_wind.mean, &avg_kmh);
+            gust_kmh = wxGustGet(&wx_aprs_wind.gust, &g) ? g : -1.0f;
+        }
+        if(have)
+        {
+            in->mph_avg = aprsWxKmhToMph(avg_kmh);
+            in->mph_gust = aprsWxKmhToMph(gust_kmh);
+        }
+    }
+    #endif
+}
+
+// ONE builder of the upload line "CALL>APRS,TCPIP*:!<body>" for the send and for the preview.
+// Order as before: the WX call first (taken only after that check, so a missing WX call, retried every 30 s,
+// does not discard the wind window), then the report.
+static AprsStart aprsWxBuildLine(char *line, size_t line_n, char *call, size_t call_n, bool consume, AprsWxBuild *why)
+{
+    line[0] = 0x00;
+    *why = AWX_OK;
+
+    // Review finding 2 (option B): the WX call must be set, valid and differ from the node call
+    // (the MeshCom server already forwards the node position under the node call).
+    if(!aprsIsWxCall(call, call_n, meshcom_settings.node_aprswxcall, meshcom_settings.node_call))
+        return APS_NOCALL;
+
+    AprsWxInputs in;
+    aprsWxGather(&in, consume);
+
+    char body[100];
+    *why = aprsWxBuildBody(body, sizeof(body), in);
+    if(*why != AWX_OK)
+        return APS_NODATA;
+
+    if(!aprsIsFormatWxLine(line, line_n, call, body))
+        return APS_NODATA;
+    return APS_STARTED;
+}
+
+static const char *aprsSkipText(AprsStart r, AprsWxBuild why)
+{
+    switch(r)
+    {
+        case APS_NOIP:   return "no IP";
+        case APS_NODATA: return why == AWX_NOPOS ? "no position" : "no weather value";
+        case APS_BUSY:   return "busy";
+        case APS_NOCALL: return "no WX call";
+        default:         return "";
+    }
+}
+
+static AprsWxBuild s_skip_why = AWX_OK;
+
 static AprsStart aprsIsStartCycle(void)
 {
     if(s_state != AIS_IDLE)
@@ -280,43 +386,12 @@ static AprsStart aprsIsStartCycle(void)
     if(!meshcom_settings.node_hasIPaddress)
         return APS_NOIP;
 
-    float qnh = meshcom_settings.node_press_asl > 0.0f ? meshcom_settings.node_press_asl : meshcom_settings.node_press;
-
-    // Review finding 2 (option B): the WX call must be set, valid and differ from the node call
-    // (the MeshCom server already forwards the node position under the node call).
     char call[16];
-    if(!aprsIsWxCall(call, sizeof(call), meshcom_settings.node_aprswxcall, meshcom_settings.node_call))
-        return APS_NOCALL;
-
-    // POS-CFG-01 wave 4: wind from the reed anemometer (own window), "..." without a wind sensor;
-    // taken only after the call check, so a missing WX call (retried every 30 s) does not discard the window
-    int mph_avg = -1, mph_gust = -1;
-    #if defined(ENABLE_WIND)
-    if(bWINDON && windActive())
-    {
-        float avg_kmh = 0.0f, gust_kmh = 0.0f;
-        if(wxAprsWindTake(&wx_aprs_wind, &avg_kmh, &gust_kmh))
-        {
-            mph_avg = aprsWxKmhToMph(avg_kmh);
-            mph_gust = aprsWxKmhToMph(gust_kmh);
-        }
-    }
-    #endif
-
-    // Concept B.8: 0.0 C is a reading once a driver stored it (node_temp_ok); boot value, failed read -> NAN -> "t..."
-    const float temp_c = posTempReading(node_temp_ok, meshcom_settings.node_temp);
-
-    char body[100];
-    if(!aprsWxFormatBodyWind(body, sizeof(body),
-                         posPrecisionRound(meshcom_settings.node_lat, meshcom_settings.node_pospre), meshcom_settings.node_lat_c,
-                         posPrecisionRound(meshcom_settings.node_lon, meshcom_settings.node_pospre), meshcom_settings.node_lon_c,
-                         temp_c, meshcom_settings.node_hum, qnh, mph_avg, mph_gust))
-        return APS_NODATA;
-
-
     char line[180];
-    if(!aprsIsFormatWxLine(line, sizeof(line), call, body))
-        return APS_NODATA;
+    s_skip_why = AWX_OK;
+    AprsStart built = aprsWxBuildLine(line, sizeof(line), call, sizeof(call), true, &s_skip_why);
+    if(built != APS_STARTED)
+        return built;
     snprintf(s_line, sizeof(s_line), "%s\r\n", line);
 
     char ver[16];
@@ -393,14 +468,63 @@ bool aprsWxSendNow(void)
     if(r != APS_STARTED)
     {
         printfdeb("[APRS-IS] skip:%s\n", aprsStartReason(r));
+        aprsWxNoteLast("skipped", aprsSkipText(r, s_skip_why));
         return false;
     }
     s_timer_last = millis();
     return true;
 }
 
+// WEBUI-EXT-APRSWX B.7: first missing setting, NULL = go ahead. Used by --aprswx on, the web switch,
+// --sendaprswx and the loop warning, so every path says the same thing.
+const char *aprsWxRefuseNow(void)
+{
+    char wxc[16];
+    AprsWxRefuseIn in;
+    in.wxcall_ok = aprsIsWxCall(wxc, sizeof(wxc), meshcom_settings.node_aprswxcall, meshcom_settings.node_call);
+    in.passcode_set = meshcom_settings.node_aprsispass[0] != 0x00;
+    in.wifi_ok = wifiAprsWxWantsStart(true, bWIFIAP, meshcom_settings.node_ssid);
+    in.fields_mask = aprsWxFieldsMaskOrDefault(meshcom_settings.node_aprswxfld);
+    return aprsWxRefuseWhy(in);
+}
+
+// WEBUI-EXT-APRSWX B.6: what GET /aprswxpreview shows. Never the passcode, never the login line.
+void aprsWxPreview(AprsWxPreview *p)
+{
+    p->on = bAPRSWX;
+    p->line[0] = 0x00;
+    p->text[0] = 0x00;
+
+    uint8_t mask = aprsWxFieldsMaskOrDefault(meshcom_settings.node_aprswxfld);
+    aprsWxFieldsToString(mask, p->fields, sizeof(p->fields));
+
+    AprsWxInputs in;
+    aprsWxGather(&in, false);
+    aprsWxPlainText(p->text, sizeof(p->text), in);
+
+    char call[16];
+    AprsWxBuild why;
+    if(aprsWxBuildLine(p->line, sizeof(p->line), call, sizeof(call), false, &why) != APS_STARTED)
+        p->line[0] = 0x00;
+
+    const char *m = aprsWxRefuseNow();
+    snprintf(p->missing, sizeof(p->missing), "%s", m != NULL ? m : "");
+    snprintf(p->last_t, sizeof(p->last_t), "%s", s_last_t);
+    snprintf(p->last_result, sizeof(p->last_result), "%s", s_last_result);
+}
+
 void aprsWxLoop(void)
 {
+    // "Bestand" (B.7): a node that has aprswx on and lacks a setting stays on; say so once per boot
+    static bool s_warned = false;
+    if(!s_warned)
+    {
+        s_warned = true;
+        const char *w = aprsWxRefuseNow();
+        if(w != NULL)
+            printfdeb("[APRS-IS] warning: %s\n", w);
+    }
+
     aprsIsStep();
 
     const uint32_t now = millis();
@@ -431,6 +555,7 @@ void aprsWxLoop(void)
     else
     {
         s_timer_last = now - interval_ms + APRSIS_RETRY_MS;   // retry soon
+        aprsWxNoteLast("skipped", aprsSkipText(r, s_skip_why));
         if(r != s_last_skip)                                   // log each reason once
         {
             printfdeb("[APRS-IS] skip:%s\n", aprsStartReason(r));
@@ -442,6 +567,8 @@ void aprsWxLoop(void)
 #else /* !ESP32: nRF52 has no APRS-IS uplink */
 
 void aprsWxLoop(void) {}
+const char *aprsWxRefuseNow(void) { return NULL; }
+void aprsWxPreview(AprsWxPreview *p) { memset(p, 0, sizeof(*p)); }
 bool aprsWxSendNow(void) { return false; }
 void aprsWxRearm(void) {}
 void aprsIsAbort(void) {}

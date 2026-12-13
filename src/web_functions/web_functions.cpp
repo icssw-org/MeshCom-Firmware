@@ -10,6 +10,7 @@
 bool web_cors_ok = true;
 #if defined(ESP32)
 static void sub_au_status(); // GET /austatus (defined next to call_function)
+static void sub_aprswx_preview(); // GET /aprswxpreview (WEBUI-EXT-APRSWX B.6)
 #endif
 
 
@@ -53,6 +54,9 @@ WebHeadAcc *web_head_acc_get(void)
 // WEB-AUTH-01: login nonces and session tokens draw from mcRandomFill (hw_random.h, WebAuthRng signature)
 #include "hw_random.h"
 #include "clock_valid.h"
+#if defined(ESP32)
+#include "aprs_is_client.h"   // WEBUI-EXT-APRSWX B.6: aprsWxPreview()
+#endif
 #include "tbeam1w_pa_cap.h"  // TBEAM1W-PWR-02: effective TX power text (T-Beam 1W)
 
 // WEB-AUTH-01: client address for the serial log lines (IPAddress::toString() does not exist on nRF52)
@@ -901,6 +905,10 @@ void work_webpage(void)
                         case WR_AU_STATUS: // AU web GUI: read-only update state for the Info page row, no CORS (node-local)
                                 web_cors_ok = false;
                                 sub_au_status();
+                                break;
+                        case WR_APRSWX_PREVIEW: // WEBUI-EXT-APRSWX B.6: the APRS-IS weather line as it would be sent, no CORS (node-local)
+                                web_cors_ok = false;
+                                sub_aprswx_preview();
                                 break;
 #endif
                         case WR_CALLFUNCTION: // user requested to invoke a function
@@ -2965,6 +2973,30 @@ static void sub_au_status()
         web_client.println(body);
     else
         web_client.println("{\"ok\":false}");
+}
+
+/**
+ * GET /aprswxpreview -- the APRS-IS weather report as it would go out (WEBUI-EXT-APRSWX B.6). Read-only, behind the web login.
+ * {"on":bool,"fields":"wind,gust,t:main,hum,b:qnh","line":"<upload line or empty>","text":"<plain text>",
+ *  "missing":"<first refusal reason or empty>","last":{"t":"HH:MM or empty","result":"sent|skipped: ...|failed: ..."}}
+ * The line is built by the same function as the send (aprsWxBuildLine), never the passcode, never the login line.
+ * ArduinoJson escapes every string (JSN-01).
+ */
+static void sub_aprswx_preview()
+{
+    AprsWxPreview pv;
+    aprsWxPreview(&pv);
+    JsonDocument doc;
+    doc["on"] = pv.on;
+    doc["fields"] = pv.fields;
+    doc["line"] = pv.line;
+    doc["text"] = pv.text;
+    doc["missing"] = pv.missing;
+    doc["last"]["t"] = pv.last_t;
+    doc["last"]["result"] = pv.last_result;
+    send_http_header(200, RESPONSE_TYPE_JSON);
+    serializeJson(doc, web_client);
+    web_client.println();
 }
 #endif
 
