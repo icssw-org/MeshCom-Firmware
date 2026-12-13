@@ -1081,6 +1081,12 @@ void nrf52setup()
         #endif
     }
 
+    #if defined(BOARD_HELTEC_T114)
+    // GPS off at boot: nothing else touches the L76K, so it would run unmanaged. Put it into standby.
+    if(!bGPSON)
+        WZ_GPS_Deactivate();
+    #endif
+
     posinfo_fix = false;
     posinfo_satcount = 0;
     fposinfo_hdop = 0.0;

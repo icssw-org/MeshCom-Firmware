@@ -835,6 +835,19 @@ void WZ_GPS_Deactivate() {
         pinMode(GPS_TX_PIN, INPUT);
         pinMode(HV4_GPS_RST_PIN, INPUT);
     #endif
+
+    #if defined(USE_HELTEC_T114)
+        // Heltec T114: put the L76K into standby through its WAKEUP pin, as Meshtastic does. VEXT stays on.
+        // Quectel L76K Hardware Design V1.0: standby 3.3.3; module alone about 20 uA instead of about
+        // 29 mA tracking (table 2). Datasheet URL and pin define: variants/heltec_t114/configuration.h.
+        // Serial1.end() only on an open port: on a closed one it hangs, because Uart::end() of the Adafruit
+        // nRF52 core waits for events that a disabled UART never sends (see nrf52_sleep.cpp). A later
+        // WZ_GPS_Reset() releases the pin and WZ_GPS_Init() opens the port again.
+        if (Serial1) Serial1.end();
+        pinMode(PIN_GPS_STANDBY, OUTPUT);
+        digitalWrite(PIN_GPS_STANDBY, LOW);
+        Serial.printf("[GPS ]...L76K standby\n");
+    #endif
 }
 
 void WZ_GPS_Reset() {
@@ -876,6 +889,11 @@ void WZ_GPS_Reset() {
         pinMode(PIN_VEXT_CTL, OUTPUT);
         digitalWrite(PIN_VEXT_CTL, VEXT_ENABLE);
         delay(10);
+
+        #if defined(USE_HELTEC_T114)
+        // wake the L76K from standby (WZ_GPS_Deactivate()): release the pin, the module pulls it up
+        pinMode(PIN_GPS_STANDBY, INPUT);
+        #endif
 
         pinMode(RST_GPS, OUTPUT);
         digitalWrite(RST_GPS, LOW);

@@ -2828,8 +2828,9 @@ void commandAction(char *umsg_text, bool ble)
         
         init_loop_function();
 
-        #if not defined(BOARD_RAK4630) && not defined(BOARD_HELTEC_T114) && not defined(BOARD_T_ECHO)
-        WZ_GPS_Deactivate();    // GPS Enable off
+        // The T114 build also defines BOARD_RAK4630 (nrf52_base), so the T114 needs its own term here.
+        #if defined(BOARD_HELTEC_T114) || (!defined(BOARD_RAK4630) && !defined(BOARD_T_ECHO))
+        WZ_GPS_Deactivate();    // GPS Enable off (T114: L76K standby)
         #endif
         
         meshcom_settings.node_sset &= ~0x0040;

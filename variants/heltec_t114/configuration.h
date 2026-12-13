@@ -57,6 +57,12 @@ definitions for RAK4631
 #define PIN_VEXT_CTL      21
 #define VEXT_ENABLE       1
 
+// L76K standby: P1.02, net WAKE_UP in the T114 schematic, to the module's WAKEUP pin.
+// LOW = standby, released (INPUT) = run, the module pulls it up itself (Quectel L76K Hardware
+// Design V1.0, 3.3.3 and 4.2.2). Never drive it HIGH while VEXT is off (table 8).
+// https://files.waveshare.com/upload/d/db/Quectel_L76K_Hardware_Design_V1.0.pdf
+#define PIN_GPS_STANDBY   34
+
 // Piezo beeper (optional): header GPIO45 -> 330 ohm -> piezo -> GPIO47, see docs/t114-beeper.md
 #define PIN_BEEPER        45
 // Second lead of the piezo (instead of GND): driven in antiphase, so the piezo sees +/-3.3 V = twice the swing
