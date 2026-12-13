@@ -101,11 +101,21 @@ void sub_page_wx()
         web_client.printf("<tr><td>Humidity</td><td>%.1f%% rH</td></tr>\n", meshcom_settings.node_hum);
     if (wxPress)
     {
-        web_client.printf("<tr><td>QFE</td><td>%.1f hPa</td></tr>\n", meshcom_settings.node_press);
-        if (meshcom_settings.node_press_asl > 0.0f)
-            web_client.printf("<tr><td>QNH</td><td>%.1f hPa</td></tr>\n", meshcom_settings.node_press_asl);
+        // Bench 2026-12-13: right after boot there is no pressure reading yet (first WX read ~50 s); say so instead
+        // of "0.0 hPa" and "altitude unknown" while the altitude is known.
+        if (meshcom_settings.node_press <= 0.0f)
+        {
+            web_client.print("<tr><td>QFE</td><td>waiting for the first reading</td></tr>\n");
+            web_client.print("<tr><td>QNH</td><td>waiting for the first reading</td></tr>\n");
+        }
         else
-            web_client.print("<tr><td>QNH</td><td>not set (altitude unknown)</td></tr>\n");
+        {
+            web_client.printf("<tr><td>QFE</td><td>%.1f hPa</td></tr>\n", meshcom_settings.node_press);
+            if (meshcom_settings.node_press_asl > 0.0f)
+                web_client.printf("<tr><td>QNH</td><td>%.1f hPa</td></tr>\n", meshcom_settings.node_press_asl);
+            else
+                web_client.print("<tr><td>QNH</td><td>not set (altitude unknown)</td></tr>\n");
+        }
         // GPS nodes: the node altitude; nodes without GPS: the barometric altitude when a base exists, else the stored altitude
         int altAsl = bGPSON ? nodeAltNow() : ((baroBaseKnown() && meshcom_settings.node_press_alt != 0) ? meshcom_settings.node_press_alt : nodeAltNow());
         if (altKnown(altAsl))
