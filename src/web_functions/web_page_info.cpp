@@ -258,10 +258,10 @@ void sub_page_info()
     web_client.printf("MTU: %i (MSS %i)<br>", (int)meshcom_settings.node_ethmtu, (int)meshcom_settings.node_ethmtu - 40);
     infoOnOff("External UDP", bEXTUDP, meshcom_settings.node_extern);   // switch and peer IP in one line
     #if defined(HAS_APPLINK)
-    web_client.printf("AppLink: %s<br>", applinkStateLabel());   // APPLINK-STATE-01
+    web_client.printf("App Link: %s<br>", applinkStateLabel());   // APPLINK-STATE-01
     #endif
     #if !defined(BOARD_RAK4630) && !defined(DISABLE_NET_CONSOLE)
-    infoOnOff("net console", bNETCONSOLE);
+    infoOnOff("Net Console", bNETCONSOLE);
     #endif
     web_client.print("</td></tr>\n");
 

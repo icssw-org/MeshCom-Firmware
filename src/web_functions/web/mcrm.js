@@ -255,7 +255,7 @@ function rmCell(tr,t){var d=document.createElement('td');d.textContent=String(t)
 function rmRenderLog(){var j=rmStat,b,i,r,tr;if(!j)return;
 b=rmEl('rm_log');b.textContent='';for(i=0;i<j.log.length;i++){r=j.log[i];tr=document.createElement('tr');rmCell(tr,rmAgo(r.ago));rmCell(tr,r.src);rmCell(tr,r.ctr);rmCell(tr,r.cmd);rmCell(tr,r.res);b.appendChild(tr);}
 rmTxt('rm_cnt','Executed '+j.ok+', rejected '+j.rej+', counter high-water '+j.hwm+'.');}
-function rmRenderOff(){var j=rmStat,f=!!j&&!j.on,e=rmEl('rm_off');e.style.display=f?'':'none';e.textContent=f?'Remote management is off on this node. Switch it on under Settings, Remote Admin.':'';}
+function rmRenderOff(){var j=rmStat,f=!!j&&!j.on,e=rmEl('rm_off');e.style.display=f?'':'none';e.textContent=f?'Remote management is off on this node. Switch it on under Settings, External Interfaces.':'';}
 function rmRender(){if(!rmShown||!rmEl('rm_page'))return;var k=rmKn(),dis=!rmValidCall(rmSel.call)||rmLocked();
 rmRenderNode();rmRenderTiles(k,dis);rmRenderLock();rmRenderMsgs();rmRenderCards();rmRenderLog();rmRenderOff();
 }

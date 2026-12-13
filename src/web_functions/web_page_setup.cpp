@@ -537,58 +537,70 @@ void sub_page_setup()
     }
 #endif
 
-    // 6. Remote Admin: node password and remote management of this node. Filled by raSt().
-    // The block below stays literal markup (the RA test renders it): it ends before the card's closing tags, RM strict follows.
+    // 6. External Interfaces (A.3 of the WebUI concept): the node password and the interfaces it protects. Filled by raSt().
+    // The two blocks below stay literal markup (the RA test renders them): the first ends before the interface switches
+    // (App Link, Net Console, KISS/TCP are board dependent C++ calls), the second is the RM1 switch; the card's closing tags follow.
+    // A set password is shown as the grey placeholder ***** (never the password); mc.js pwPh() keeps it in sync.
+    const bool nodePwSet = meshcom_settings.node_passwd[0] != 0x00 && meshcom_settings.node_passwd[0] != ' ';   // same test as the --kiss auth on refusal (command_functions.cpp)
+    const char *raPh1 = nodePwSet ? "*****" : "New password";
+    const char *raPh2 = nodePwSet ? "*****" : "Repeat";
     // RA-HTML-BEGIN
     web_client.println("<div class=\"cardlayout collapsablecard\">");
-    web_client.println("<label class=\"cardlabel\">Remote Admin</label>");
-    web_client.println("<span>Open this for the node password (remote management and App Link).</span>\n");
-    web_client.println("<button class=\"cardtoggle\" aria-label=\"Open/close Remote Admin\" aria-expanded=\"false\" onclick=\"togglecard(this);\"><i></i></button>\n");
+    web_client.println("<label class=\"cardlabel\">External Interfaces</label>");
+    web_client.println("<span>Open this for the node password and the interfaces it protects.</span>\n");
+    web_client.println("<button class=\"cardtoggle\" aria-label=\"Open/close External Interfaces\" aria-expanded=\"false\" onclick=\"togglecard(this);\"><i></i></button>\n");
     web_client.println("<div class=\"grid grid3\">");
-    web_client.println("<label for=\"ra_on\">Enable remote management</label><span></span>"
-                       "<input type=\"checkbox\" role=\"switch\" id=\"ra_on\" disabled onchange=\"raOn()\">"
-                       "<span id=\"ra_hint\" class=\"hint\"></span>"
-                       "<style>#ra_hint:empty,#ra_msg:empty{display:none}</style>");
-    web_client.println("<label for=\"ra_pw\">New password:</label>"
-                       "<input type=\"password\" id=\"ra_pw\" maxlength=\"14\" size=\"10\" autocomplete=\"new-password\" placeholder=\"New password\"><span></span>"
+    web_client.println("<style>#ra_hint:empty,#ra_msg:empty,#wp_msg:empty{display:none}</style>"
+                       "<p class=\"hint\">This sets the password used to access App Link (LAN port 8002), Net Console (LAN port 2323), "
+                       "KISS (LAN port 8001, with KISS Auth on) and RM1 LoRa remote management.</p>");
+    web_client.printf("<label for=\"ra_pw\">New password:</label>"
+                       "<input type=\"password\" id=\"ra_pw\" maxlength=\"14\" size=\"10\" autocomplete=\"new-password\" placeholder=\"%s\"><button id=\"ra_clr\" onclick=\"raClr()\">Clear</button>"
                        "<label for=\"ra_pw2\">Repeat:</label>"
-                       "<input type=\"password\" id=\"ra_pw2\" maxlength=\"14\" size=\"10\" autocomplete=\"new-password\" placeholder=\"Repeat\">"
-                       "<button id=\"ra_set\" onclick=\"raSet()\">Set</button>");
-    web_client.println("<span id=\"ra_st\" class=\"font-small\" style=\"grid-column:1/3\"></span><button id=\"ra_clr\" onclick=\"raClr()\">Clear</button>"
-                       "<p id=\"ra_msg\" class=\"hint\"></p>"
-                       "<p class=\"hint\">This one node password is also the App Link password (app over LAN, port 8002) and protects the net console (port 2323) and the KISS port.</p>");
+                       "<input type=\"password\" id=\"ra_pw2\" maxlength=\"14\" size=\"10\" autocomplete=\"new-password\" placeholder=\"%s\">"
+                       "<button id=\"ra_set\" onclick=\"raSet()\"><i class=\"btncheckmark\" role=\"img\" aria-label=\"Set the node password\"></i></button>\n", raPh1, raPh2);
+    web_client.println("<p id=\"ra_msg\" class=\"hint\" role=\"status\" aria-live=\"polite\"></p>");
     // RA-HTML-END
     setupGrid("grid2");
-    // BF-01: remote-management brute-force protection (--rmstrictsecurity). Console and web only, never over RM.
-    _create_setup_switch_element("rmstrict", "RM strict security", "brute-force protection: lockout and rate limits for remote management", meshcom_settings.node_rmstrict == 1);
+    #if defined(HAS_APPLINK)
+    _create_setup_switch_element("applink", "App Link", "app over LAN, port 8002; RAK: not together with ext UDP", bAPPLINK);
+    #endif
+    #if !defined(BOARD_RAK4630) && !defined(DISABLE_NET_CONSOLE)
+    _create_setup_switch_element("netconsole", "Net Console", "port 2323, HMAC auth", bNETCONSOLE);
+    #endif
+    #if defined(ESP32) && !defined(DISABLE_KISS_TCP)
+    _create_setup_switch_element("kiss", "KISS/TCP", "port 8001; TX, RxMeta and Auth in the KISS card", bKISS);
+    #endif
+    // RA-RM-HTML-BEGIN
+    web_client.println("<label for=\"ra_on\">RM1 LoRa remote management</label>"
+                       "<input type=\"checkbox\" role=\"switch\" id=\"ra_on\" disabled onchange=\"raOn()\">"
+                       "<span id=\"ra_hint\" class=\"hint\"></span>");
+    // RA-RM-HTML-END
+    // RM strict security (--rmstrictsecurity): no switch in the web UI (A8, operator 2026-12-13). The web setter rmstrict stays for config import and scripts.
     setupCardClose();
 
-    // 7. Web login password card (WEB-PWD-01): the login of this web page, not the RM/KISS password of the card above.
+    // 7. Web login password card (WEB-PWD-01): the login of this web page, not the node password of the card above.
+    const bool webPwSet = strlen(meshcom_settings.node_webpwd) > 0;   // only set / not set, never the password
+    const char *wpPh1 = webPwSet ? "*****" : "New web password";
+    const char *wpPh2 = webPwSet ? "*****" : "Repeat";
     // WP-HTML-BEGIN
     web_client.println("<div class=\"cardlayout collapsablecard\">");
     web_client.println("<label class=\"cardlabel\">Web login password</label>");
     web_client.println("<span>Open this for the password that protects this web page.</span>\n");
     web_client.println("<button class=\"cardtoggle\" aria-label=\"Open/close Web login password\" aria-expanded=\"false\" onclick=\"togglecard(this);\"><i></i></button>\n");
     web_client.println("<div class=\"grid grid3\">");
-    web_client.println("<p class=\"hint\">This is the login of this web page. It is not the Remote Admin password (RM, net console, KISS) above.</p>"
-                       "<style>#wp_msg:empty{display:none}</style>");
-    web_client.println("<label for=\"wp_pw\">New password:</label>"
-                       "<input type=\"password\" id=\"wp_pw\" maxlength=\"19\" size=\"10\" autocomplete=\"new-password\" placeholder=\"New web password\"><span></span>"
+    web_client.println("<p class=\"hint\">This is the login of this web page. It is not the node password of External Interfaces above.</p>");
+    web_client.printf("<label for=\"wp_pw\">New password:</label>"
+                       "<input type=\"password\" id=\"wp_pw\" maxlength=\"19\" size=\"10\" autocomplete=\"new-password\" placeholder=\"%s\"><button id=\"wp_clr\" onclick=\"wpClr()\">Clear</button>"
                        "<label for=\"wp_pw2\">Repeat:</label>"
-                       "<input type=\"password\" id=\"wp_pw2\" maxlength=\"19\" size=\"10\" autocomplete=\"new-password\" placeholder=\"Repeat\">"
-                       "<button id=\"wp_set\" onclick=\"wpSet()\">Set</button>");
-    web_client.print("<span id=\"wp_st\" class=\"font-small\" style=\"grid-column:1/3\">");
-#define WP_ST_SET "web login password: set"
-#define WP_ST_NOT "web login password: not set"
-    web_client.print(strlen(meshcom_settings.node_webpwd) > 0 ? WP_ST_SET : WP_ST_NOT);   // only set / not set, never the password
-    web_client.println("</span><button id=\"wp_clr\" onclick=\"wpClr()\">Clear</button>"
-                       "<p id=\"wp_msg\" class=\"hint\"></p>"
+                       "<input type=\"password\" id=\"wp_pw2\" maxlength=\"19\" size=\"10\" autocomplete=\"new-password\" placeholder=\"%s\">"
+                       "<button id=\"wp_set\" onclick=\"wpSet()\"><i class=\"btncheckmark\" role=\"img\" aria-label=\"Set the web login password\"></i></button>\n", wpPh1, wpPh2);
+    web_client.println("<p id=\"wp_msg\" class=\"hint\" role=\"status\" aria-live=\"polite\"></p>"
                        "<p class=\"hint\">1 to 19 plain characters. After setting or changing it you are logged out and log in again.</p>");
     web_client.println("</div></div>");
     // WP-HTML-END
 
     // 8. IP network
-    setupCardOpen("IP network", "Open this for WiFi, addresses, MTU, ext UDP and AppLink.", false, "grid3");
+    setupCardOpen("IP network", "Open this for WiFi, addresses, MTU and ext UDP.", false, "grid3");
     #ifndef BOARD_RAK4630
     _create_setup_textinput_element("wifissid", "SSID", String(meshcom_settings.node_ssid), "wifi-name", "setssid", 50, false, true);
     _create_setup_textinput_element("wifipassword", "WiFi Password", String(meshcom_settings.node_pwd), "", "setpwd", 50, true, true);
@@ -619,25 +631,18 @@ void sub_page_setup()
     _create_setup_switch_element("netmode", "Ethernet Mode", "switch between WiFi and Ethernet", meshcom_settings.node_netmode == 1);
     #endif
     _create_setup_switch_element("extudp", "Enable external UDP", "", bEXTUDP);
-    #if defined(HAS_APPLINK)
-    _create_setup_switch_element("applink", "AppLink", "app over LAN (port 8002, needs the node password from Remote Admin; RAK: not together with ext UDP)", bAPPLINK);
-    #endif
-    #if !defined(BOARD_RAK4630) && !defined(DISABLE_NET_CONSOLE)
-    _create_setup_switch_element("netconsole", "net console", "enable net console (port 2323, HMAC auth)", bNETCONSOLE);
-    #endif
     setupCardClose();
 
     // 9. KISS (ESP32 only): TX, RxMeta and Auth are greyed while KISS/TCP is off; Auth also needs the node password
     // (hint kissauth_pw, toggled by mc.js from /rmstatus).
     #if defined(ESP32) && !defined(DISABLE_KISS_TCP)
     setupCardOpen("KISS", "Open this for the KISS/TCP interface (port 8001).", false, "grid2");
-    _create_setup_switch_element("kiss", "KISS/TCP", "enable KISS interface (port 8001)", bKISS);
+    web_client.println("<p class=\"hint\">KISS/TCP is switched on in External Interfaces.</p>");   // the switch itself (id kiss) lives in External Interfaces
     _create_setup_switch_element("kisstx", "KISS TX", "allow transmit from KISS clients", bKISSTX, nullptr, false, !bKISS);
     _create_setup_switch_element("kissmeta", "KISS RxMeta", "send RSSI/SNR frames (KISS port 1)", bKISSMETA, nullptr, false, !bKISS);
-    // same test as the --kiss auth on refusal (command_functions.cpp): a node password with a non-blank first character
-    const bool pwSet = meshcom_settings.node_passwd[0] != 0x00 && meshcom_settings.node_passwd[0] != ' ';
-    _create_setup_switch_element("kissauth", "KISS Auth", "require HMAC auth on port 8001 (node password from Remote Admin)", bKISSAUTH, nullptr, false, !bKISS || !pwSet);
-    web_client.printf("<span id=\"kissauth_pw\" class=\"hint\"%s>set the node password in Remote Admin first</span>\n", pwSet ? " hidden" : "");   // visible whenever no password is set, KISS on or off
+    const bool pwSet = nodePwSet;   // computed with the External Interfaces card above
+    _create_setup_switch_element("kissauth", "KISS Auth", "require HMAC auth on port 8001 (node password from External Interfaces)", bKISSAUTH, nullptr, false, !bKISS || !pwSet);
+    web_client.printf("<span id=\"kissauth_pw\" class=\"hint\"%s>set the node password in External Interfaces first</span>\n", pwSet ? " hidden" : "");   // visible whenever no password is set, KISS on or off
     setupCardClose();
     #endif
 

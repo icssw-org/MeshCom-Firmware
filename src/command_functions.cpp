@@ -285,7 +285,7 @@ const char *applinkOnRefusal(void)
     return "AppLink not available on this board";
 #else
     if(!applinkPasswordSet())
-        return "AppLink needs a password: set it first (Remote Admin, Password, or --passwd)";
+        return "AppLink needs a password: set it first (Settings, External Interfaces, or --passwd)";
 #if defined(NRF52_SERIES)
     if(bEXTUDP)
         return "RAK: --extudp off first (4 Ethernet sockets)";

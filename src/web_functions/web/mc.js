@@ -141,27 +141,30 @@ function mcCardExp(c){var t=c.querySelector('.cardtoggle');if(t)t.setAttribute('
 function togglecard(element){var c=element.parentElement;c.classList.toggle("cardopen");mcCardExp(c);var o=mcCardsGet(),k=mcCardKey(c);if(c.classList.contains('cardopen'))o[k]=1;else delete o[k];try{localStorage.setItem('mcCards',JSON.stringify(o));}catch(e){}}
 function mcCardsApply(){if(typeof posFrameInit=='function')posFrameInit();var o=mcCardsGet(),cs=document.querySelectorAll('#content_layer .collapsablecard');for(var i=0;i<cs.length;i++){if(o[mcCardKey(cs[i])])cs[i].classList.add('cardopen');mcCardExp(cs[i]);}}
 // CARDS-JS-END
-// Password cards of the Settings page, one parametric set for both: prefix 'ra' (node password, /rmpasswd) and 'wp' (web login password, /rmwebpwd).
+// Password cards of the Settings page (External Interfaces and Web login password), one parametric set for both: prefix 'ra' (node password, /rmpasswd) and 'wp' (web login password, /rmwebpwd).
 // Ids <p>_pw, <p>_pw2 (repeat), <p>_clr, <p>_msg. Password only in the POST body, never in a URL. Clear needs a second tap within 4 s.
 // PW-JS-BEGIN
-var pwA={ra:0,wp:0},pwT={ra:0,wp:0};
+var pwA={ra:0,wp:0},pwT={ra:0,wp:0},pwPhT={ra:['New password','Repeat'],wp:['New web password','Repeat']};
+// a set password shows as the grey placeholder ***** in both fields (the fields stay empty, ***** can never be saved); none set: the field names
+function pwPh(p,s){var a=rmEl(p+'_pw'),b=rmEl(p+'_pw2');if(a)a.placeholder=s?'*****':pwPhT[p][0];if(b)b.placeholder=s?'*****':pwPhT[p][1];}
 function pwM(p,t,b){var e=rmEl(p+'_msg');if(e){e.textContent=t;e.style.color=b?'var(--mcred)':'';}}
 function pwX(p,e,t){pwM(p,e===0?'Log in again to change these settings.':t,1);}
 function pwDis(p,m){clearTimeout(pwT[p]);pwA[p]=0;var b=rmEl(p+'_clr');if(b)b.textContent='Clear';if(m)pwM(p,'');}
 function pwP(p,u,b,t,k){rmPost(u,b).then(rmJson).then(function(j){var o=!!(j&&j.ok);if(o)pwM(p,t);else pwM(p,rmErrText(j),1);k(o);}).catch(function(e){pwX(p,e,'The node did not answer. Try again.');});}
 function pwSet(p,u,pr,t,k){var i=rmEl(p+'_pw'),r=rmEl(p+'_pw2'),v=i.value,e=pr(v);pwDis(p);
+if(!v&&(!r||!r.value)){pwM(p,'Nothing to set.');return;}
 if(!e&&r&&v!=r.value)e='The two entries do not match.';
 if(e){pwM(p,e,1);return;}i.value='';if(r)r.value='';pwP(p,u,'act=set&pw='+rmEnc(v),t,k);}
 function pwClr(p,u,q,t,k){if(!pwA[p]){pwA[p]=1;rmEl(p+'_clr').textContent='Really? tap again';pwM(p,q);pwT[p]=setTimeout(function(){pwDis(p,1);},4000);return;}
 pwDis(p);pwP(p,u,'act=clear',t,k);}
 // PW-JS-END
-// Remote Admin card of the Settings page (sub_page_setup()): scripts of sub-pages never run, so the logic lives here;
+// External Interfaces card of the Settings page (sub_page_setup()): scripts of sub-pages never run, so the logic lives here;
 // loadPage() calls raSt() after the setup fragment is in.
 // RA-JS-BEGIN
 var raPw=null;
-function raSt(){fetch('/rmstatus').then(rmJson).then(function(j){var o=rmEl('ra_on');if(!o)return;o.checked=!!j.on;o.disabled=!j.pw&&!j.on;raPw=!!j.pw;kissSync();
+function raSt(){fetch('/rmstatus').then(rmJson).then(function(j){var o=rmEl('ra_on');if(!o)return;o.checked=!!j.on;o.disabled=!j.pw&&!j.on;raPw=!!j.pw;pwPh('ra',raPw);kissSync();
 rmEl('ra_hint').textContent=j.pw?'':'Set a password first, then switch remote management on.';
-rmEl('ra_st').textContent='node password (remote management, App Link): '+(j.pw?'set':'not set')+(j.lock?', a sender is blocked for '+(j.lockS||1)+' s after wrong attempts':'');})
+var lm=rmEl('ra_msg'),lk=lm&&/^A sender is blocked/.test(lm.textContent);if(j.lock&&(!lm||!lm.textContent||lk))pwM('ra','A sender is blocked for '+(j.lockS||1)+' s after wrong attempts.',1);else if(!j.lock&&lk)pwM('ra','');})
 .catch(function(e){pwX('ra',e,'Could not read the state of this node. Reload the page.');});}
 function raSet(){pwSet('ra','/rmpasswd',rmPwProblem,'Password set.',raSt);}
 function raClr(){pwClr('ra','/rmpasswd','Clear the password? Remote management will be switched off.','Password cleared. Remote management is off.',raSt);}
@@ -232,10 +235,10 @@ function tdFont(v){tdPut('tdchatfont',v,function(){tdMark2('tdfont',['s','m','l'
 function tdDisp(v){tdPut('tdbldisp',v,function(j){tdMark2('tddisp',['auto','light','dark'],v);var s=document.getElementById('tdbright'),o=document.getElementById('tdbright_val');if(s&&j&&j.tdbldisp!==undefined){var l=parseInt(String(j.tdbldisp).split(':')[1],10);if(l>0){s.value=l;if(o)o.textContent=l;}}});}
 function tdBright(v){var o=document.getElementById('tdbright_val');if(o)o.textContent=v;tdPut('tdblbright',v,function(){});}
 // TD2-JS-END
-// Web login password card (WEB-PWD-01): the login of this web GUI, NOT the RM/KISS password. Body only, never a URL.
+// Web login password card (WEB-PWD-01): the login of this web GUI, NOT the node password of External Interfaces. Body only, never a URL.
 // WP-JS-BEGIN
 function wpProblem(p){return !p.length?'Enter a password.':p.length>19?'The web password can be at most 19 characters.':/[^\x20-\x7e]/.test(p)?'Use only plain letters, digits and symbols (no umlauts or special characters).':(p.charAt(0)==' '||p.charAt(p.length-1)==' ')?'The password must not start or end with a space.':p=='none'?'The word none is reserved. Choose another one.':'';}
-function wpDone(ok){return function(o){if(o){rmEl('wp_st').textContent='web login password: '+ok;if(ok=='set')setTimeout(function(){location.reload();},1500);}};}
+function wpDone(ok){return function(o){if(o){pwPh('wp',ok=='set');if(ok=='set')setTimeout(function(){location.reload();},1500);}};}
 function wpSet(){pwSet('wp','/rmwebpwd',wpProblem,'Web password set. You are logged out, log in again.',wpDone('set'));}
 function wpClr(){pwClr('wp','/rmwebpwd','Clear the web password? Everyone on the network can then open this page.','Web password cleared. This page is now open without a login.',wpDone('not set'));}
 // WP-JS-END
