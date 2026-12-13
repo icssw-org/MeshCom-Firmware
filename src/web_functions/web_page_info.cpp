@@ -124,8 +124,11 @@ void sub_page_info()
         const BattChargeInfo bci = global_batt_charge;
         char bcsText[40];
         bcsText[0] = '\0';
-        if (bci.state != BCS_UNKNOWN) battChargeFormat(bcsText, sizeof(bcsText), bci);
-        if (global_batt == 0.0) {
+        // A charger that reports "no battery" (AXP2101 on the T-Beam) means USB power, even when the ADC reads the
+        // 5 V rail (operator 2026-12-12: "5.205V (100%), no battery" instead of "USB (no battery)" as on the Heltec).
+        const bool usbOnly = (global_batt == 0.0) || (bci.state == BCS_NO_BATT);
+        if (bci.state != BCS_UNKNOWN && bci.state != BCS_NO_BATT) battChargeFormat(bcsText, sizeof(bcsText), bci);
+        if (usbOnly) {
             web_client.print("<tr><td>Battery</td><td>USB (no battery)");
         } else {
             web_client.printf("<tr><td>Battery</td><td>%.3fV (%d%%)", global_batt / 1000.0, global_proz);

@@ -369,11 +369,16 @@ void loopAction_battCheck(void)
                 // Fresh seed when a cell is plugged in later.
                 battEmaInit(&s_pmuEma, BATT_EMA_TAU_MS_DEFAULT);
 
-                global_batt = (float)PMU->getVbusVoltage();
-                global_proz=100.0;
+                // No cell: report "not measurable" like every other board without one (0 mV, 0 %, probe NONE):
+                // no /B= tag on air, "USB" on display and web. Before, the 5 V USB rail went out as battery
+                // voltage with 100 % (T-Beam DK5EN-92, 2026-12-12).
+                global_batt = 0;
+                global_proz = 0;
+                battProbeState = BATT_PROBE_NONE;
             }
             else
             {
+                battProbeState = BATT_PROBE_ACTIVE_HIGH;   // a cell plugged in later: /B= is sent again
                 global_batt = battEmaUpdate(&s_pmuEma, pmu_mv, now);
                 global_proz = (int)battPercent(global_batt, meshcom_settings.node_maxv * 1000.0f);
 
