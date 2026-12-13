@@ -1488,8 +1488,11 @@ bool baroBaseLatchAllowed()
     // und meldet QFE als QNH -- vor dem Patch hat dort der gespeicherte
     // node_alt gelatcht. Der erste getPressASL()-Aufruf faellt ausserdem auf
     // t~60 s, also vor TTFF. Die Konvergenzflanke latcht spaeter nach.
-    if(bGPSON && gpsDetected && !bDisplayTrack && WZ_GPS_HasFix())
-        return WZ_GPS_AltConverged();
+    // Der Schaetzer s_alt wird nur bei sats > 5 && hdop < 6 gespeist; bei
+    // schwachem Fix (WZ_GPS_HasFix() ohne diese Guete) bleibt er ungeseedet und
+    // konvergiert nie. Dann darf nicht zurueckgehalten werden (QNH == QFE).
+    return baroLatchAllowed(bGPSON && gpsDetected && WZ_GPS_HasFix(),
+                            bDisplayTrack, s_alt.init, altFilterConverged(&s_alt));
     #endif
 
     return true;

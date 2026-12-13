@@ -1448,6 +1448,7 @@ void sub_page_position()
     // web_client.printf("<tr><td></td><td></td></tr>\n", );
     // web_client.printf("<tr><td></td><td></td></tr>\n", );
     web_client.println("</table></div>");
+    webPositionCard();   // WEB-UI-02: position settings next to the values
     web_client.println(); // The HTTP response ends with another blank line
 }
 

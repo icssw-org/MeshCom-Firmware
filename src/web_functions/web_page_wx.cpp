@@ -73,23 +73,45 @@ void sub_page_wx()
     }
     if (nrows == 0)
         web_client.println("<tr><td>Sensors</td><td>none enabled</td></tr>");
-    if (nrows > 0)  // WEB-UI-02: without an enabled sensor the value rows would only show 0.0
-    {
+    // WEB-UI-02 (operator 2026-12-12): a value row shows only when a sensor that delivers it is switched on
+    bool wxSht = false, wxAht = false, wxB390 = false;
+    #if defined(ENABLE_SHT21)
+    wxSht = bSHT21ON;
+    #endif
+    #if defined(ENABLE_AHT20)
+    wxAht = bAHT20ON;
+    #endif
+    #if defined(ENABLE_BMP390)
+    wxB390 = bBMP3ON;
+    #endif
+    const bool wxPress = bBMPON || bBMEON || bBME680ON || wxB390 || bLPS33;
+    const bool wxTemp  = wxPress || wxSht || wxAht;
+    const bool wxHum   = bBMEON || bBME680ON || wxSht || wxAht;
+    if (wxTemp || bONEWIRE)
         web_client.printf("<tr><td>Temperature swap</td><td>%s</td></tr>\n", (meshcom_settings.node_temp_swap ? "on" : "off")); // TEMP-SWAP-01
-        // the air format carries one I2C and one 1-Wire temperature; the offsets are --tempoff in / out
+    // the air format carries one I2C and one 1-Wire temperature; the offsets are --tempoff in / out
+    if (wxTemp)
         web_client.printf("<tr><td>Temperature (I2C)</td><td>%.1f &deg;C</td></tr>\n", meshcom_settings.node_temp);
+    if (bONEWIRE)
         web_client.printf("<tr><td>Tout (1-Wire)</td><td>%.1f &deg;C</td></tr>\n", meshcom_settings.node_temp2);
+    if (wxHum)
         web_client.printf("<tr><td>Humidity</td><td>%.1f%% rH</td></tr>\n", meshcom_settings.node_hum);
+    if (wxPress)
+    {
         web_client.printf("<tr><td>QFE</td><td>%.1f hPa</td></tr>\n", meshcom_settings.node_press);
         web_client.printf("<tr><td>QNH</td><td>%.1f hPa</td></tr>\n", meshcom_settings.node_press_asl);
         web_client.printf("<tr><td>Altitude asl</td><td>%i m</td></tr>\n", meshcom_settings.node_press_alt);
-        web_client.printf("<tr><td>Gas</td><td>%.1f kOhm</td></tr>\n", meshcom_settings.node_gas_res);
-        web_client.printf("<tr><td>eCO2</td><td>%.1f ppm</td></tr>\n", meshcom_settings.node_co2);
     }
+    if (bBME680ON)
+        web_client.printf("<tr><td>Gas</td><td>%.1f kOhm</td></tr>\n", meshcom_settings.node_gas_res);
+    if (bMCU811ON)
+        web_client.printf("<tr><td>eCO2</td><td>%.1f ppm</td></tr>\n", meshcom_settings.node_co2);
     #if defined(NTC_PIN) && defined(FAN_CTRL) // BOARD_TBEAM_1W
     web_client.printf("<tr><td>NTC / FAN %s</td><td>%.1f &deg;C</td></tr>\n", digitalRead(FAN_CTRL) ? "on" : "off", meshcom_settings.node_ntctemp);
     #endif
-    web_client.println("</table></div>");
+    web_client.println("</table>");
+    webTempCard();   // WEB-UI-02: swap and offsets next to the temperatures
+    web_client.println("</div>");
     web_client.println(); // The HTTP response ends with another blank line
 }
 

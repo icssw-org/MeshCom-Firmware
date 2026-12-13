@@ -57,6 +57,14 @@ bool altFilterUpdate(struct AltFilter *f, float meas, uint32_t dt_ms);
 /* init && P < ALT_KF_P_CONV */
 bool altFilterConverged(const struct AltFilter *f);
 
+/*
+ * May the barometer latch its QNH reference (node_alt) now? Held back only while
+ * a GPS fix is active, the node is not tracking, and the altitude filter is
+ * seeded but not yet converged. An unseeded filter must not block: it is fed
+ * only at sats > 5 && hdop < 6, so on a weak fix it never seeds.
+ */
+bool baroLatchAllowed(bool gpsActive, bool trackOn, bool filterSeeded, bool filterConverged);
+
 /* Calendar values the NMEA parser can plausibly have produced. */
 bool gpsDatePlausible(int year, int month, int day);
 /* Wall-clock values the NMEA parser can plausibly have produced (s <= 60: leap second). */

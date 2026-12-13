@@ -99,6 +99,43 @@ static bool setupTelSensorBuilt(TelSensor s)
  * delivers the setup-page to be injected into the scaffold
  * Card order: concept-web-ui-cleanup-20261212.md section 3 (17 cards, "Station" open by default).
  */
+// WEB-UI-02 (operator 2026-12-12): the position settings live on the Position page, next to the values
+// they set. The page refreshes itself; mc.js autorefresh() skips while a field of the page has the focus.
+void webPositionCard()
+{
+    setupCardOpen("Position", "Open this for position-specific settings.", false, "grid3");
+    setupPosInput("latitude", "Latitude (+/-)", nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c), "setlat");
+    setupPosInput("longitude", "Longitude (+/-)", nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c), "setlon");
+    _create_setup_textinput_element("altitude", "Altitude (meter)", String(meshcom_settings.node_alt), "300", "setalt", 5, false, false);
+    web_client.println("<p class=\"hint\">Latitude and longitude show 4 decimals (about 11 m) and start empty: only a value you type is sent, the stored position is never overwritten by the shortened text.</p>");
+    { // WEB-UI-02 D2: position precision of the beacon, Track and APRS-IS (setparam posprec -> --posprec)
+        static const char *const preLbl[POSPRE_COUNT] = {"exact", "0.01'", "0.1'", "1'", "10'"};
+        web_client.println("<label for=\"posprec\">Position precision:</label>");
+        web_client.println("<select id=\"posprec\" name=\"posprec\">");
+        for (int i = 0; i < (int)POSPRE_COUNT; i++)
+            setupOption(POSPRE_NAMES[i], preLbl[i], meshcom_settings.node_pospre == i);
+        web_client.println("</select>");
+        setupSelButton("posprec", "posprec", "Position precision");
+    }
+    setupGrid("grid2");
+    #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
+    _create_setup_switch_element("gps", "GPS", "enable GPS", bGPSON);
+    #endif
+    _create_setup_switch_element("track", "Track", "enable display of SmartBeaconing", bDisplayTrack, TRACK_WARNING_TEXT, bDisplayTrack); // TRK-01: Warnhinweis neben dem Switch
+    setupCardClose();
+}
+
+// WEB-UI-02 (operator 2026-12-12): temperature swap and offsets live on the WX page, next to the temperatures.
+void webTempCard()
+{
+    setupCardOpen("Temperature", "Open this for the indoor/outdoor swap and the temperature offsets.", false, "grid2");
+    _create_setup_switch_element("tempswap", "Swap indoor/outdoor temp", "main sensor sent as outdoor (/O=), second sensor (1-Wire/SHT21) as indoor (/T=)", meshcom_settings.node_temp_swap != 0); // TEMP-SWAP-01
+    setupGrid("grid3");
+    _create_setup_textinput_element("tempoffi", "Indoor Temp Offset", String(meshcom_settings.node_tempi_off), "0.0", "tempoffsetindoor", 6, false, false);
+    _create_setup_textinput_element("tempoffa", "Outdoor Temp Offset", String(meshcom_settings.node_tempo_off), "0.0", "tempoffsetoutdoor", 6, false, false);
+    setupCardClose();
+}
+
 // WEB-UI-02 (operator 2026-12-12): the group settings live on the Messages page, next to the group tabs they
 // define. Saving reloads the page so the tabs follow at once. Uses the setup card helpers of this file.
 void webGroupsCard()
@@ -113,7 +150,7 @@ void webGroupsCard()
     web_client.println("<button aria-label=\"Save groups\" onclick=\"setvalue('setgrc', (document.getElementById('grp0').value+';'+document.getElementById('grp1').value+';'+document.getElementById('grp2').value+';'+document.getElementById('grp3').value+';'+document.getElementById('grp4').value+';'+document.getElementById('grp5').value),true)\"><i class=\"btncheckmark\"></i></button>");
     _create_setup_switch_element("nomsgall", "No MSG All", "do not show messages send to all", bNoMSGtoALL);
     // WEB-UI-02 D1: --nopmother (node_sset3 0x8000); foreign DMs reach no output path, relaying is unchanged
-    _create_setup_switch_element("nopmother", "Only own DMs", "foreign DMs reach no output: McApp / ext. UDP, KISS", (meshcom_settings.node_sset3 & 0x8000) != 0);
+    _create_setup_switch_element("nopmother", "Only own DMs", "foreign DMs reach no output: ext. UDP, KISS", (meshcom_settings.node_sset3 & 0x8000) != 0);
     setupCardClose();
 }
 
@@ -451,27 +488,7 @@ void sub_page_setup()
     setupCardClose();
     #endif
 
-    // 10. Position
-    setupCardOpen("Position", "Open this for position-specific settings.", false, "grid3");
-    setupPosInput("latitude", "Latitude (+/-)", nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c), "setlat");
-    setupPosInput("longitude", "Longitude (+/-)", nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c), "setlon");
-    _create_setup_textinput_element("altitude", "Altitude (meter)", String(meshcom_settings.node_alt), "300", "setalt", 5, false, false);
-    web_client.println("<p class=\"hint\">Latitude and longitude show 4 decimals (about 11 m) and start empty: only a value you type is sent, the stored position is never overwritten by the shortened text.</p>");
-    { // WEB-UI-02 D2: position precision of the beacon, Track and APRS-IS (setparam posprec -> --posprec)
-        static const char *const preLbl[POSPRE_COUNT] = {"exact", "0.01'", "0.1'", "1'", "10'"};
-        web_client.println("<label for=\"posprec\">Position precision:</label>");
-        web_client.println("<select id=\"posprec\" name=\"posprec\">");
-        for (int i = 0; i < (int)POSPRE_COUNT; i++)
-            setupOption(POSPRE_NAMES[i], preLbl[i], meshcom_settings.node_pospre == i);
-        web_client.println("</select>");
-        setupSelButton("posprec", "posprec", "Position precision");
-    }
-    setupGrid("grid2");
-    #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
-    _create_setup_switch_element("gps", "GPS", "enable GPS", bGPSON);
-    #endif
-    _create_setup_switch_element("track", "Track", "enable display of SmartBeaconing", bDisplayTrack, TRACK_WARNING_TEXT, bDisplayTrack); // TRK-01: Warnhinweis neben dem Switch
-    setupCardClose();
+    // 10. Position: on the Position page (webPositionCard(), operator 2026-12-12)
 
     // 11. APRS
     setupCardOpen("APRS", "Open this for APRS-specific settings.", false, "grid3");
@@ -570,10 +587,7 @@ void sub_page_setup()
     setupSelButton("dht", "dht", "DHT type");
     setupGrid("grid2");
     #endif
-    _create_setup_switch_element("tempswap", "Swap indoor/outdoor temp", "main sensor sent as outdoor (/O=), second sensor (1-Wire/SHT21) as indoor (/T=)", meshcom_settings.node_temp_swap != 0); // TEMP-SWAP-01
-    setupGrid("grid3");
-    _create_setup_textinput_element("tempoffi", "Indoor Temp Offset", String(meshcom_settings.node_tempi_off), "0.0", "tempoffsetindoor", 6, false, false);
-    _create_setup_textinput_element("tempoffa", "Outdoor Temp Offset", String(meshcom_settings.node_tempo_off), "0.0", "tempoffsetoutdoor", 6, false, false);
+    // Swap and temperature offsets: on the WX page (webTempCard(), operator 2026-12-12)
     #if defined(ANALOG_PIN)
     setupGrid("grid2");
     _create_setup_switch_element("analogcheck", "Analog", "enable analog GPIO measurement", bAnalogCheck);

@@ -5,7 +5,10 @@
 cpage="info";csender=undefined;
 setInterval(autorefresh,30000);
 // This function will be called in intervalls - can be used to auto-refresh content depending on what page is loaded
-function autorefresh() {if(cpage=='messages')updateMessages();if(cpage=='wx')loadPage('wx',csender,false);if(cpage=='position')loadPage('position',csender,false);if(cpage=='mheard')loadPage('mheard',csender,false);if(cpage=='path')loadPage('path',csender,false);if(cpage=='rxlog')loadPage('rxlog',csender,false);};
+// WEB-UI-02: the WX and Position pages carry settings cards; a reload would wipe what the user is typing.
+// mcEditing(): a field of the page has the focus, or a text field holds a value that differs from the rendered one.
+function mcEditing(){var c=document.getElementById('content_inner');if(!c)return false;var a=document.activeElement;if(a&&c.contains(a)&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))return true;var f=c.querySelectorAll('.cardlayout input[type=text],.cardlayout input:not([type])');for(var i=0;i<f.length;i++){if(f[i].value!==f[i].defaultValue)return true;}return false;}
+function autorefresh() {if(cpage=='messages')updateMessages();if(cpage=='wx'&&!mcEditing())loadPage('wx',csender,false);if(cpage=='position'&&!mcEditing())loadPage('position',csender,false);if(cpage=='mheard')loadPage('mheard',csender,false);if(cpage=='path')loadPage('path',csender,false);if(cpage=='rxlog')loadPage('rxlog',csender,false);};
 // this function is used to send a message from the browser via node to the mesh
 //
 // BP-09: the input fields used to be cleared unconditionally, right after
