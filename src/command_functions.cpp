@@ -711,7 +711,7 @@ static void tg_post_wind_on()
 static void tg_post_wind_off() { windEnd(); }
 #endif
 #if defined(ESP32)
-// Review findings 3/4 became WEBUI-EXT-APRSWX B.7: "--aprswx on" is refused up front (aprsWxRefuseNow()) when the passcode,
+// Finding 3/4 became WEBUI-EXT-APRSWX B.7: "--aprswx on" is refused up front (aprsWxRefuseNow()) when the passcode,
 // the Wi-Fi name or the WX call is missing, so this hook only re-arms the timer. A node that already had aprswx on
 // and lacks something gets the warning once per boot from aprsWxLoop().
 static void tg_post_aprswx_on()
@@ -2208,7 +2208,7 @@ void commandAction(char *umsg_text, bool ble)
             // the INSTRUMENT_ENABLED block in commandAction() and do not exist
             // in a normal board build, so --help must not advertise them there.
             #if INSTRUMENT_ENABLED
-            printdeb("\n== Bench (instrument build) ==\n--injectmsg <grp|call> <text>  queue a text as if received via LoRa\n--injectraw <hex>  feed a raw frame through the real RX path (decodeAPRS/dedup/relay)\n--loratx <n> <ms>  queue n test TX frames (max 20) at ms intervals (min 100)\n--injecttempnan on|off  feed a NaN temperature into the position frame\n");
+            printdeb("\n== Bench (instrument build) ==\n--injectmsg <grp|call> <text>  queue a text as if received via LoRa\n--injectraw <hex>  feed a raw frame through the real RX path (decodeAPRS/dedup/relay)\n--loratx <n> <ms>  queue n test TX frames (max 20) at ms intervals (min 100)\n");
             #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
             printdeb("--redrawlog on/off/refr/obj, --uistat, --tab list/<n>, --drawer on/off, --playtone start/msg/<file>, --tft on/off/state, --screencrc\n--spitrace on/off, --touch tap <x> <y> [ms] / down <x> <y> / up\n");
             #endif
@@ -8248,15 +8248,6 @@ void commandAction(char *umsg_text, bool ble)
     }
     else
 #endif
-    if(commandCheck(msg_text+2, (char*)"injecttempnan on") == 0 || commandCheck(msg_text+2, (char*)"injecttempnan off") == 0)
-    {
-        // POS-NAN-01 bench: the temperature fed into PositionToAPRS() becomes NaN (RAM only)
-        const bool on = commandCheck(msg_text+2, (char*)"injecttempnan on") == 0;
-        test_inject_tempnan_set(on);
-        Serial.printf("[INJ];tempnan;%u\n", (unsigned)on);
-        return;
-    }
-    else
     if(commandCheck(msg_text+2, (char*)"loratx ") == 0)
     {
         // TM-06(b): non-blocking TX burst -- n frames (cap 20) at ms intervals

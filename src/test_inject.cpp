@@ -420,19 +420,4 @@ void test_inject_raw_report(uint16_t len, uint16_t res)
         return;
     Serial.printf("[INJ];raw;len;%u;res;%u\n", (unsigned)len, (unsigned)res);
 }
-
-namespace {
-bool gInjectTempNan = false;
-}
-
-void test_inject_tempnan_set(bool on)
-{
-    gInjectTempNan = on;
-}
-
-float test_inject_temp(float t)
-{
-    return gInjectTempNan ? (float)NAN : t;
-}
-
 #endif // MC_INJECT_HOOKS

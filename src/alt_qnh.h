@@ -95,7 +95,7 @@ static inline int altEmaStep(int ema_prev, int stored_alt_m, int sample_m, int *
     const bool have_base = (*fixes != 0) || altKnown(stored_alt_m);   // an EMA of -1 m is a value, not "unset"
     const int base = (*fixes == 0) ? stored_alt_m : ema_prev;
     // Rounded to nearest (not truncated): truncation biased the average ~5 m low under GPS noise, right at the
-    // 5 m store threshold (advisor 2026-12-13).
+    // 5 m store threshold.
     const int num = (base * 10) + sample_m;
     const int out = have_base ? (num >= 0 ? (num + 5) / 11 : -((-num + 5) / 11)) : sample_m;
     if (*fixes < ALT_EMA_SETTLED_FIXES)

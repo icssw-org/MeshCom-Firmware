@@ -23,8 +23,8 @@ static void mbxFormatDuration(char *buf, size_t n, uint32_t ms)
 /**
  * ###########################################################################################################################
  * delivers the mailbox (store node) page to be injected into the scaffold. Stage 3,
- * docs/dm-stage3-wave-plan-20260914.md -- read-only list of what this node is holding for
- * other stations plus operator actions (deliver now / purge); the stored message TEXT is
+ * read-only list of what this node is holding for
+ * other stations plus user actions (deliver now / purge); the stored message TEXT is
  * never rendered, only its stripped length (plen). Owner-gated like every other page: the
  * password check already ran in work_webpage() before this is ever called.
  */
@@ -44,7 +44,7 @@ void sub_page_mailbox()
     enum MsgStoreMode mode = msgstoreMode();
     int used = msgstoreUsed();
 
-    // operator 2026-12-13: status chips, table and legend in one card like the rest of the page
+    // status chips, table and legend in one card like the rest of the page
     web_client.println("<div class=\"cardlayout\">");
     web_client.println("<span class=\"cardlabel\">Stored messages</span>");
     web_client.println("<div class=\"mbx-toolbar\">");
@@ -103,7 +103,7 @@ void sub_page_mailbox()
         uint32_t held_ms = (age_ms >= hold_total_ms) ? hold_total_ms : age_ms;
         mbxFormatDuration(buf_hold, sizeof(buf_hold), hold_total_ms - held_ms);
 
-        // advisor F3 (docs/review/fable-dm-stage3-verdict-20260914.md): millis-wrap
+        // millis-wrap
         // safe "time left" -- plain > misreports across the 49.7-day wrap.
         int32_t remain_signed = (int32_t)(e->next_ms - now_ms);
         uint32_t remain_ms = (remain_signed > 0) ? (uint32_t)remain_signed : 0;
@@ -196,7 +196,7 @@ void sub_page_mailbox()
     web_client.println("<p class=\"font-small\" style=\"margin:7px;\">Same numbers as the <code>MBOX</code> setlog line. Dropped by cap and dropped no slot are two counters on purpose: the first means the 20-per-hour ceiling ate a hold time, the second means the mailbox was full.</p>");
     web_client.println("</div>");
 
-    // Store node card, below the counters (operator 2026-12-13) (stage 3, docs/dm-stage3-wave-plan-20260914.md / M7). The mode select is
+    // Store node card, below the counters (stage 3, M7). The mode select is
     // hand-built like --maxhop above rather than _create_setup_switch_element, because it has
     // four states and switching away from "off" must confirm first (mcConfirm, the select shows the old mode until "Store messages")
     // and stay on cancel -- a plain on/off switch can't carry that. storecall/storetime/storeslots are

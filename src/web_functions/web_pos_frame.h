@@ -1,5 +1,5 @@
 // POS-CFG-01 w5: the tag block of the own position payload, for the locked rows of the "Position frame" card.
-// Arduino-free, host-tested by test/test_web_pos_frame (env native_web_coord).
+// Arduino-free, host-testable.
 #pragma once
 
 #include <stddef.h>

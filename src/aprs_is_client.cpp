@@ -347,7 +347,7 @@ static AprsStart aprsWxBuildLine(char *line, size_t line_n, char *call, size_t c
     line[0] = 0x00;
     *why = AWX_OK;
 
-    // Review finding 2 (option B): the WX call must be set, valid and differ from the node call
+    // Finding 2 (option B): the WX call must be set, valid and differ from the node call
     // (the MeshCom server already forwards the node position under the node call).
     if(!aprsIsWxCall(call, call_n, meshcom_settings.node_aprswxcall, meshcom_settings.node_call))
         return APS_NOCALL;

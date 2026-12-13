@@ -4,7 +4,7 @@
 /**
  * ###########################################################################################################################
  * Pins page: only the frame. The rows are made by pinsInit()/pnRender() in web/mc.js from GET /pinstatus (scripts of
- * sub-pages never run). PINS-HTML-BEGIN is read by tools/webgui_pins_test.js.
+ * sub-pages never run). PINS-HTML-BEGIN marks the block read by web test scripts.
  * Switches: board LED through setparam boardled, MCP pins through mcpout/mcpio/mcpname, the handlers of the retired
  * MCP23017 page (merged here, WEB-UI-02; the clear button pn_mcpclr is bound by id in mc.js and sends mcpclear). Everything is hidden until the first answer says what exists.
  */
@@ -45,7 +45,7 @@ void sub_page_pins()
     web_client.println("<p class=\"font-small pn-note\" id=\"pn_note\" role=\"status\"></p>");
     web_client.println("<p class=\"font-small pn-note\" id=\"pn_msg\" role=\"status\"></p>");
     web_client.println("<p class=\"font-small\">Refreshed every 5 s while this page is open. Output levels are what the node was told to set; input levels are sampled by the node every 5 s.</p>");
-    webAnalogCard();   // WEB-UI-02: analog input settings (operator 2026-12-12), inside #content_inner or the card loses its styling
+    webAnalogCard();   // WEB-UI-02: analog input settings, inside #content_inner or the card loses its styling
     web_client.println("</div>");
     // PINS-HTML-END
 }

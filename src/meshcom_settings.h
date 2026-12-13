@@ -183,7 +183,7 @@
     M(int, node_beep_alarm, 0)                                                                           \
     M(int, node_beep_time, 60)                                                                           \
     M(int, node_beep_emgrp, 0)                                                                           \
-    /* EXTUDP-STATUS-01: transmit INA226 values in the position frame (--ina226 tx), exported; default off (operator 2026-12-12, was on) */          \
+    /* EXTUDP-STATUS-01: transmit INA226 values in the position frame (--ina226 tx), exported; default off (was on) */          \
     M(bool, node_inatx, false)                                                                           \
     /* POS-PARM-01: with --parm set the position frame keeps /B= /A= /N (--posparmkeep), exported; default off */ \
     M(bool, node_posparmk, false)                                                                        \

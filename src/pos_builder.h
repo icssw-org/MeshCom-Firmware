@@ -1,5 +1,5 @@
 // pos_builder.h -- POSFRAME-BUILDER wave 2a: tag assembly of the user-selected position frame (node_posvals set).
-// Pure C/C++, no Arduino, no globals; host-tested by test/test_pos_builder. PositionToAPRS() (loop_functions.cpp)
+// Pure C/C++, no Arduino, no globals; host-testable. PositionToAPRS() (loop_functions.cpp)
 // gathers the readings and the ready-made mandatory tags, this header orders them and applies the byte budget.
 //
 // Order: batt, alt, ncnt (mandatory), then the selected values in their selection order, then grc, then the /V= key

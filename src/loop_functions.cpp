@@ -75,7 +75,6 @@
 #include "pos_builder.h"   // POSFRAME-BUILDER W2a: user-selected frame assembly
 #include "pos_tag_assemble.h"   // POS-NAN-01 / POS-PARM-01: tag block helpers
 #include "pos_uv_tag.h"   // POS-CFG-01 w3: /S= UV index tag and its validity
-#include "test_inject.h"   // POS-NAN-01 bench hook test_inject_temp()
 #include "deferred_save.h"   // QA-RX-02
 #include "prod_lock.h"   // production lock: {SET} hop range
 #include "instrument.h"   // INSTRUMENT_ENABLED
@@ -5752,7 +5751,7 @@ void posBudgetInputs(size_t *atxtLen, size_t *nameLen, size_t *grcLen, bool *tel
 size_t posValuesNow(PosValueNow *out, size_t max)
 {
     float v[16];
-    float t = posTempReading(node_temp_ok, test_inject_temp(meshcom_settings.node_temp));
+    float t = posTempReading(node_temp_ok, meshcom_settings.node_temp);
     float t2 = posTempReading(node_temp2_ok, meshcom_settings.node_temp2);
     posBuilderVals(v, meshcom_settings.node_press, meshcom_settings.node_hum, t, t2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
 
@@ -5786,7 +5785,6 @@ size_t posValuesNow(PosValueNow *out, size_t max)
 
 String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, char lat_c, double plon, char lon_c, int alt,  float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh, bool dryRun, PosTextFit *fitOut)
 {
-    temp = test_inject_temp(temp);   // POS-NAN-01 bench hook (INSTRUMENT only): forced NaN temperature
     double lat=abs(plat);
     double lon=abs(plon);
 
@@ -6835,7 +6833,7 @@ static bool telemetryBuildFrame(int ID, bool dryRun, char *msg_text, size_t msg_
     String stationCall = meshcom_settings.node_call;
 
     // ID 1 (SOFTSER app) reads its own runtime buffers (decodeTinyXML) and wipes only those after one
-    // T# frame; ID 0 reads the operator's node_parm / node_unit / node_values and never wipes them.
+    // T# frame; ID 0 reads the user's node_parm / node_unit / node_values and never wipes them.
     const char *telParm = (ID == 1) ? meshcom_settings.node_parm_1 : meshcom_settings.node_parm;
     const char *telUnit = (ID == 1) ? softserTeleUnit : meshcom_settings.node_unit;
     const char *telValues = (ID == 1) ? softserTeleValues : meshcom_settings.node_values;
@@ -6863,7 +6861,7 @@ static bool telemetryBuildFrame(int ID, bool dryRun, char *msg_text, size_t msg_
     if(strlen(telValues) == 0 || strcmp(telValues, "none") == 0)
         return false;
 
-    // TELE-WEB-01: a "T:..." in the operator's own VALUES is a leftover of the old SOFTSER path (it wrote the
+    // TELE-WEB-01: a "T:..." in the user's own VALUES is a leftover of the old SOFTSER path (it wrote the
     // app's values there and save_settings() kept them); not a keyword list, so ID 0 treats it as unset
     if(ID != 1 && memcmp(telValues, "T:", 2) == 0)
         return false;

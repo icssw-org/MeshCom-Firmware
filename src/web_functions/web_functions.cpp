@@ -1478,7 +1478,7 @@ void sub_page_position()
     web_client.println("<div id=\"content_inner\">");
     web_client.println("<table class=\"table mw-600\">");
     web_client.println("<thead><tr class=\"font-bold\"><td>Item</td><td>Value</td></tr></thead>");
-    // Latitude, Longitude, Altitude and Symbol: fields of the Position frame card below (operator 2026-12-13)
+    // Latitude, Longitude, Altitude and Symbol: fields of the Position frame card below
     web_client.printf("<tr><td>Satellites</td><td>%i - %s - HDOP %i</td></tr>\n", (int)posinfo_satcount, (posinfo_fix ? "fix" : "nofix"), (int)fposinfo_hdop);
     web_client.printf("<tr><td>Rate</td><td>%i</td></tr>\n", (int)posinfo_interval);
     web_client.printf("<tr><td>Next</td><td>%i sec</td></tr>\n", posinfoNextSeconds(millis(), (uint32_t)posinfo_timer, (uint32_t)posinfo_interval));
@@ -1486,7 +1486,7 @@ void sub_page_position()
     web_client.printf("<tr><td>Dir (current)</td><td>%i&deg;</td></tr>\n", (int)posinfo_direction);
     web_client.printf("<tr><td>Dir (last)</td><td>%i&deg;</td></tr>\n", (int)posinfo_last_direction);
     web_client.printf("<tr><td>Date</td><td>%i.%02i.%02i %02i:%02i:%02i %s</td></tr>\n", meshcom_settings.node_date_year, meshcom_settings.node_date_month, meshcom_settings.node_date_day, meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second, getTimeZone().c_str());
-    // GPS and Track: shown by the switches of the Position card below (operator 2026-12-12)
+    // GPS and Track: shown by the switches of the Position card below
     web_client.printf("<tr><td></td><td><button onclick=\"callfunction('sendpos','')\"><i class=\"btnrefresh\"></i>Send Position</button></td></tr>\n");
     // web_client.printf("<tr><td></td><td></td></tr>\n", );
     // web_client.printf("<tr><td></td><td></td></tr>\n", );
@@ -2632,7 +2632,7 @@ void sub_content_messages()
             if (msg_type_b_lora == 0x3A)
             {
                 // {CET} time beacons sit in the ring for the phone app's clock
-                // sync; they are not operator traffic and would light the tab
+                // sync; they are not user traffic and would light the tab
                 // badges on every beacon, so the web list skips them
                 if (mcIndexOfStr(aprsmsg.msg_payload, ":ack") < 1 && !mcStartsWith(aprsmsg.msg_payload, "{CET}"))
                 {
@@ -2657,7 +2657,6 @@ void sub_content_messages()
                         // 20-slot ring shared with every own frame (positions, acks, gateway forwards)
                         // and loses the status within the hour. checkOwnTx stays as the fallback for
                         // ids the table does not know (sent before boot of this image / not registered).
-                        // docs/webgui-ack-ticks-verdict-20261004.md, Finding 1.
                         int tickst = ownMsgStatusGet(aprsmsg.msg_id);
                         if (tickst < 0)
                         {

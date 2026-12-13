@@ -1,5 +1,5 @@
-// pos_uv_tag.h -- the /S= UV index tag of the position frame (POS-CFG-01 wave 3), pure, host-tested by
-// test/test_pos_tag_assemble. No globals, no Arduino.
+// pos_uv_tag.h -- the /S= UV index tag of the position frame (POS-CFG-01 wave 3), pure, host-testable.
+// No globals, no Arduino.
 //
 // A UV tag is sent only while a reading exists: wx_uv_last starts at 0.0 and a failed LTR390 read keeps the old value,
 // so the value alone says nothing. PosUvState holds the time of the last successful read (ms, 32-bit, wraps like

@@ -506,7 +506,7 @@ void flushKissQueue()
             // D1 (--nopmother): foreign DMs never reach the KISS client. Gated here
             // (after decode, queueKiss only gets the raw frame); relay/upload happen
             // before the queue and are untouched. Own = any SSID of the base call, as in the
-            // TX source check (a client sending as DK5EN-7 via node DK5EN-12 keeps its DMs).
+            // TX source check (a client sending as N0CALL-7 via node N0CALL-12 keeps its DMs).
             if (t == MSG_TYPE_TEXT && (meshcom_settings.node_sset3 & 0x8000) &&
                 gwTextIsForeignDmOwn(m.msg_destination_call,
                                      CheckGroup(m.msg_destination_call) > 0,

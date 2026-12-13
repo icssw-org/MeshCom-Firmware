@@ -88,7 +88,7 @@ static const char *webChargeLedText()
 
 // WEB-UI-02 wave 2 (C): the info page mirrors the setup values in the setup card order, one table row per card,
 // one "Label: value<br>" line per setting. The two helpers keep the ~40 on/off lines to one call each; the
-// label is the setup switch label verbatim (test/golden/info_switch_lint.py reads infoOnOff("<Label>", ...)).
+// label is the setup switch label verbatim (lint scripts read infoOnOff("<Label>", ...)).
 // detail (optional, escaped here) is printed in brackets behind the state.
 static void infoOnOff(const char *label, bool on, const char *detail = NULL)
 {
@@ -119,7 +119,7 @@ void sub_page_info()
 
     // ---- Firmware and battery ----
     web_client.printf("<tr><td>Firmware</td><td>Meshcom %-4.4s%s<br>(build: %s / %s)<br>(flash-version %i)<br>Start Date: %s</td></tr>\n", SOURCE_VERSION, SOURCE_VERSION_WEB_SUB, __DATE__, __TIME__, meshcom_settings.node_fversion, meshcom_settings.node_update);
-    // Hardware stays its own row: tools/webflash.py (and other scrapers) read "Hardware</td><td>NAME" to refuse a wrong-board OTA
+    // Hardware stays its own row: scrapers (e.g. OTA flash scripts) read "Hardware</td><td>NAME" to refuse a wrong-board OTA
     web_client.printf("<tr><td>Hardware</td><td>%s</td></tr>\n", nbrHardwareName(BOARD_HARDWARE));
     // BAT-01: global_batt==0.0 is the established "no reading" convention (grounded pin, or
     // the ADC-path no-battery detection in batt_functions.cpp) -- same check the on-device
@@ -129,7 +129,7 @@ void sub_page_info()
         char bcsText[40];
         bcsText[0] = '\0';
         // A charger that reports "no battery" (AXP2101 on the T-Beam) means USB power, even when the ADC reads the
-        // 5 V rail (operator 2026-12-12: "5.205V (100%), no battery" instead of "USB (no battery)" as on the Heltec).
+        // 5 V rail ("5.205V (100%), no battery" instead of "USB (no battery)" as on the Heltec).
         const bool usbOnly = (global_batt == 0.0) || (bci.state == BCS_NO_BATT);
         if (bci.state != BCS_UNKNOWN && bci.state != BCS_NO_BATT) battChargeFormat(bcsText, sizeof(bcsText), bci);
         if (usbOnly) {
@@ -382,7 +382,7 @@ void sub_page_info()
 
     // ---- Sensors, one line per sensor (switch and detail together) ----
     web_client.print("<tr><td>Sensors</td><td>");
-    // alphabetical, as the setup Sensors card (WEB-UI-02, operator 2026-12-12)
+    // alphabetical, as the setup Sensors card (WEB-UI-02)
     #if defined(ENABLE_AHT20)
     infoOnOff("AHT20", bAHT20ON);
     #endif

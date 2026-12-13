@@ -26,7 +26,7 @@ void sub_page_wx()
     web_client.println("<div id=\"content_inner\">");
     web_client.println("<table class=\"table mw-600\">");
     web_client.println("<thead><tr class=\"font-bold\"><td>Item</td><td>Value</td></tr></thead>");
-    // sensors, alphabetical as the setup Sensors card (WEB-UI-02, operator 2026-12-12)
+    // sensors, alphabetical as the setup Sensors card (WEB-UI-02)
     int nrows = 0;
     #if defined(ENABLE_AHT20)
     nrows += _wx_sensor_row("AHT20", bAHT20ON, aht20_found);
@@ -76,7 +76,7 @@ void sub_page_wx()
     }
     if (nrows == 0)
         web_client.println("<tr><td>Sensors</td><td>none enabled</td></tr>");
-    // WEB-UI-02 (operator 2026-12-12): a value row shows only when a sensor that delivers it is switched on
+    // WEB-UI-02: a value row shows only when a sensor that delivers it is switched on
     bool wxSht = false, wxAht = false, wxB390 = false;
     #if defined(ENABLE_SHT21)
     wxSht = bSHT21ON;
@@ -99,7 +99,7 @@ void sub_page_wx()
         web_client.printf("<tr><td>Humidity</td><td>%.1f%% rH</td></tr>\n", meshcom_settings.node_hum);
     if (wxPress)
     {
-        // Bench 2026-12-13: right after boot there is no pressure reading yet (first WX read ~50 s); say so instead
+        // Right after boot there is no pressure reading yet (first WX read ~50 s); say so instead
         // of "0.0 hPa" and "altitude unknown" while the altitude is known.
         if (meshcom_settings.node_press <= 0.0f)
         {

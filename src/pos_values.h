@@ -1,6 +1,5 @@
 // pos_values.h -- POSFRAME-BUILDER wave 1: value table, keyword list and byte budget of the user-selectable
-// position frame. Pure C/C++, no Arduino, no globals beyond static const tables; host-tested by
-// test/test_pos_values.
+// position frame. Pure C/C++, no Arduino, no globals beyond static const tables; host-testable.
 //
 // node_posvals (16 bytes) holds one storage letter per selected value in send order: "" = legacy frame,
 // "-" = builder frame with no optional values. The on-air letter equals the storage letter except temp/onewire,
@@ -29,7 +28,7 @@
 #define POS_VKEY_LEN       4    // "/V=5", "/V=2" or "/V=3": version key derived from the kept U/I, C or G value
 #define POS_MAND_LONGEST   (POS_MAND_B_LONGEST + POS_MAND_A_LONGEST + POS_MAND_N_LONGEST)
 // The /N count is capped to NBR_NCNT_AIR_MAX on air; POS_MAND_N_LONGEST assumes two digits (checked by
-// test/test_pos_values, which can include nbr_matrix.h; this header stays free of it).
+// a host test that can include nbr_matrix.h; this header stays free of it).
 #define POS_VALS_KW_MAX    80   // longest keyword list "press,hum,...,digital" including the NUL (all 12: 76 bytes)
 
 struct PosValueDef

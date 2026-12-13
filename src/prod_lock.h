@@ -148,7 +148,7 @@ struct ProdLockClamp
 
 struct ProdLockClamps
 {
-    static const int MAX = 16;   // 15 setter sites can fire (advisor wave 2); add() drops beyond
+    static const int MAX = 16;   // 15 setter sites can fire; add() drops beyond
     ProdLockClamp e[MAX];
     int count = 0;
     void add(const char *key, double o, double n)

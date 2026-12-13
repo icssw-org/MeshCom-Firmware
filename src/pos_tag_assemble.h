@@ -1,5 +1,5 @@
 // pos_tag_assemble.h -- pure helpers of the position frame's tag block (POS-NAN-01, POS-PARM-01).
-// Arduino-free, host-tested by test/test_pos_tag_assemble; PositionToAPRS() (loop_functions.cpp) calls them.
+// Arduino-free, host-testable; PositionToAPRS() (loop_functions.cpp) calls them.
 //
 //   posTagClearNan   a NaN reading drops only its own tag (empty buffer), never the whole frame
 //   posTagsAssemble  appends each tag only when it fits whole, else skips it (order kept): no tag is cut mid-value

@@ -14,9 +14,9 @@
 
 #include <configuration.h>
 #include <debugconf.h>
-#include "pin_status_json.h" // GET /pinstatus: pure JSON formatter (test/test_pin_status)
-#include "pin_assign_json.h" // GET /pinassign: pure JSON formatter (test/test_pin_status)
-#include "gpio_status_json.h" // GET /gpiostatus: pure JSON formatter (test/test_pin_status)
+#include "pin_status_json.h" // GET /pinstatus: pure JSON formatter
+#include "pin_assign_json.h" // GET /pinassign: pure JSON formatter
+#include "gpio_status_json.h" // GET /gpiostatus: pure JSON formatter
 #include "gpio_control.h"      // GPIO-01 Part B: state of the free-GPIO control (glue calls ESP32 only)
 #include "web_functions.h"
 #include "spectral_sweep.h" // B8: spectrum sweep on "Scan now", last result rendered by the page
@@ -39,7 +39,7 @@
 #include <time_functions.h>
 #include <maxhop.h>         // CS-02: drop-down values for the text hop limit
 
-// WEB-UI-02 (operator 2026-12-12): names of the two temperature sources, as the firmware fills them.
+// WEB-UI-02: names of the two temperature sources, as the firmware fills them.
 // Main sensor -> node_temp, offset node_tempi_off (BMP280/BME280/BME680/BMP390/AHT20); second sensor ->
 // node_temp2, offset node_tempo_off (DS18B20 on 1-Wire, SHT21). Default: main -> indoor /T=, second ->
 // outdoor /O=; the swap select of the position frame builder (--tempswap on, TEMP-SWAP-01) exchanges the two tags.

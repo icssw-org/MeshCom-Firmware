@@ -1,5 +1,5 @@
 // MCDLG-JS-BEGIN
-// The page's own dialogs instead of the browser's alert()/confirm() (operator 2026-12-13). Colours come from the theme tokens
+// The page's own dialogs instead of the browser's alert()/confirm(). Colours come from the theme tokens
 // (--mcbg, --mcgray, --mcbord, --mcred), so light/dark follows the page; sizes are rem/inherit, so the font size S/M/L follows.
 // warn=1: severe warning, the text is red and the action button red-bordered; otherwise the normal text colour.
 // mcDlg(title,text,btns,warn): btns = [[label,class,fn],...]; the first button is focused and is what Escape and the backdrop do.
@@ -563,7 +563,7 @@ window.addEventListener('resize',function(){if(cpage=='neighbours')nbrFit();});
 // re-renders the button after every scan, specAfterLoad() restyles it and starts the next scan.
 // The next scan starts only from the reload that follows a scan within SPEC_AUTO_RELOAD_MS; a reload that never came
 // (reboot, expired login) ends the series instead of resuming it on a later visit of the page.
-// Operator 2026-12-12: entering the page (from another page, or the first load) starts a series by itself;
+// entering the page (from another page, or the first load) starts a series by itself;
 // specLeave() arms specAuto.entry, the reloads between scans do not.
 var SPEC_AUTO_MAX=10,SPEC_AUTO_RELOAD_MS=15000,specAuto={on:false,n:0,busy:false,t:0,entry:true};
 function specBtn(){var b=document.getElementById('spec_btn');if(!b)return;b.setAttribute('aria-pressed',specAuto.on?'true':'false');b.textContent=specAuto.on?'Stop ('+specAuto.n+'/'+SPEC_AUTO_MAX+')':'Scan now';b.disabled=specAuto.busy&&!specAuto.on;}
@@ -809,7 +809,7 @@ function posToA(sf,bw,cr,pre,len){var ts=Math.pow(2,sf)/bw,de=ts>=0.016?1:0,n=8*
 function posFrameInit(pl,iv){var c=document.getElementById('pfcard'),o=document.getElementById('pfair'),d,p,f,t,i,h,k;if(!c||!o)return;d=c.dataset;p=pl!==undefined?pl:+d.plen;if(!(p>0)){o.textContent='';return;}f=p+(+d.ovh);t=posToA(+d.sf,+d.bw,+d.cr,+d.pre,f);i=iv!==undefined?iv:+d.int;k=1+Math.max(+d.hops||0,0);h=i>0?Math.round(t*3600/i*k):0;o.textContent='Frame on air '+f+' bytes (payload '+p+' + header and trailer '+(+d.ovh)+'). Airtime '+t.toFixed(2)+' s per send'+(i>0?', at least '+h+' s per hour at the set interval of '+i+' s ('+(k-1)+(k==2?' hop':' hops')+': up to '+k+' transmission'+(k==1?'':'s')+', relayed copies carry a longer path)':'')+'.';}
 // POSFRAME-JS-END
 // VIAWARN-JS-BEGIN
-// Station card: turning Via on asks first (operator 2026-12-13). The switch stays off until "Turn Via on anyway"; Cancel,
+// Station card: turning Via on asks first. The switch stays off until "Turn Via on anyway"; Cancel,
 // Escape and the backdrop leave it off and save nothing. Switching off saves at once.
 function viaWarn(sw){var back;if(!sw.checked){setvalue('via','off',false);return;}sw.checked=false;if(typeof viaSync=='function')viaSync();
 back=function(){if(typeof viaSync=='function')viaSync();if(sw.focus)sw.focus();};
@@ -817,7 +817,7 @@ mcDlg('Turn on Via?','Not recommended. Do not turn this on unless you fully unde
 [['Cancel','',back],['Turn Via on anyway','dlgdanger',function(){sw.checked=true;setvalue('via','on',false);back();}]],1);}
 // VIAWARN-JS-END
 // SYMPICK-JS-BEGIN
-// Position page: APRS symbol picker, all boards (operator 2026-12-13: about 8 KB of flash). Markup: button#symbtn[data-t table,
+// Position page: APRS symbol picker, all boards (about 8 KB of flash). Markup: button#symbtn[data-t table,
 // data-c code, data-s URL of aprs-sym-top.png]. The sprite holds only the 32 most-used symbols (SYMTOP, mcsym.js, MeshMap census),
 // 8 tiles of 24 px per row; every symbol has its name (SYMN0 / table, SYMN1 \ table and overlays, index = code - 33). An overlay
 // (table 0-9 A-Z) is the alternate tile with the overlay character on top. Tabs: Most used (tiles), Primary, Alternate, Overlay

@@ -75,7 +75,7 @@ static void setupPosInput(const char *id, const char *label, double cur, const c
     uic_button(&web_client, onclick, caption);
 }
 
-// operator 2026-12-13: like latitude and longitude, the altitude field starts empty and its placeholder shows the
+// like latitude and longitude, the altitude field starts empty and its placeholder shows the
 // altitude in use (nodeAltNow(): GPS while it has a fix, else the stored one); only a typed value is sent (--setalt)
 static void setupAltInput()
 {
@@ -149,10 +149,10 @@ static const char *posAbsentReason(bool hasFrame, bool telHeld, const char *own)
     return own;
 }
 
-// WEB-UI-02 (operator 2026-12-12): the position settings live on the Position page, next to the values
+// WEB-UI-02: the position settings live on the Position page, next to the values
 // they set. The page refreshes itself; mc.js autorefresh() skips while a field of the page has the focus.
 // POS-CFG-01 w5: card "Position frame" (concept-pos-frames section 4.1): what the frame must carry (fixed rows with their
-// bytes from the firmware's own frame), what the operator sets, and the preview with payload bytes and airtime.
+// bytes from the firmware's own frame), what the user sets, and the preview with payload bytes and airtime.
 void webPositionCard()
 {
     char dropped[40];
@@ -204,7 +204,7 @@ void webPositionCard()
             posValsToKw(meshcom_settings.node_posvals, kw, sizeof(kw));
         else
         {   // the classic frame: the values its own dry frame really sends (not those that merely have a reading), in table order;
-            // the swapped temperatures are mapped back to temp / onewire (webPosClassicLetters, host-tested)
+            // the swapped temperatures are mapped back to temp / onewire (webPosClassicLetters, host-testable)
             char cl[16];
             kw[0] = '\0';
             if (webPosClassicLetters(pf.c_str(), tagsAt, meshcom_settings.node_temp_swap != 0, cl, sizeof(cl)) > 0)
@@ -313,7 +313,7 @@ void webPositionCard()
     web_client.println("</div>");   // the grid was closed above: only the card is left
 }
 
-// WEB-UI-02 (operator 2026-12-12): the temperature offsets live on the WX page, next to the temperatures (the swap moved to the position builder, POSFRAME-BUILDER D9).
+// WEB-UI-02: the temperature offsets live on the WX page, next to the temperatures (the swap moved to the position builder, POSFRAME-BUILDER D9).
 void webTempCard()
 {
     // Offsets belong to the sensor (main: node_tempi_off, second: node_tempo_off). Which sensor goes out as /T= and which
@@ -424,7 +424,7 @@ void webAprsWxCard()
     #endif
 }
 
-// WEB-UI-02 (operator 2026-12-12): the analog input settings live on the Pins page, next to the pin assignment.
+// WEB-UI-02: the analog input settings live on the Pins page, next to the pin assignment.
 // Called from sub_page_pins() inside #content_inner. No analog pin on the board: one line instead of hiding silently.
 // The alpha value is a combined number (adc_functions.cpp): xxxx.999 = filter coefficient 0.001..0.999, hundreds =
 // output interval s, last two digits = sampling interval ms; there is no separate console command for the intervals.
@@ -476,7 +476,7 @@ void webAnalogCard()
     #endif
 }
 
-// WEB-UI-02 (operator 2026-12-12): the group settings live on the Messages page, next to the group tabs they
+// WEB-UI-02: the group settings live on the Messages page, next to the group tabs they
 // define. Saving reloads the page so the tabs follow at once. Uses the setup card helpers of this file.
 void webGroupsCard()
 {
@@ -568,7 +568,7 @@ void sub_page_setup()
     }
     setupCardClose();
 
-    // 2. Mesh and gateway (operator 2026-12-12: right after Station)
+    // 2. Mesh and gateway (right after Station)
     setupCardOpen("Mesh and gateway", "Open this for mesh forwarding and the gateway.", false, "grid2");
     _create_setup_switch_element("mesh", "Mesh", "enable mesh/forwarding of received LoRa messages", bMESH);
     _create_setup_switch_element("gateway", "Gateway", "HamNet/Internet gateway", bGATEWAY);
@@ -590,7 +590,7 @@ void sub_page_setup()
     setupGrid("grid2");
     _create_setup_switch_element("volt", "Voltage", "show batt. voltage, not percent", bDisplayVolt);
     _create_setup_switch_element("display", "Display", "keep display active permanently", !bDisplayOff);
-    // operator 2026-12-13: shown as "Keep display off" (on = --msgwake off); hand-built because the switch is inverted
+    // shown as "Keep display off" (on = --msgwake off); hand-built because the switch is inverted
     web_client.println("<label for=\"keepdark\">Keep display off <span class=\"font-small\">(an incoming message does not turn an off display on)</span></label>");
     web_client.printf("<input type=\"checkbox\" role=\"switch\" id=\"keepdark\" %s onchange=\"setvalue('msgwake',this.checked?'off':'on',false)\"/>\n", bMsgWake ? "" : "checked");   // T114-DARK-01 (#1314)
     { // LED-08: the Charge LED switch lives on the Pins page only (slimming item 2); shown here as a hint on a node that has the LED
@@ -761,7 +761,7 @@ void sub_page_setup()
                        "<input type=\"checkbox\" role=\"switch\" id=\"ra_on\" disabled onchange=\"raOn()\">"
                        "<span id=\"ra_hint\" class=\"hint\"></span>");
     // RA-RM-HTML-END
-    // RM strict security (--rmstrictsecurity): no switch in the web UI (A8, operator 2026-12-13). The web setter rmstrict stays for config import and scripts.
+    // RM strict security (--rmstrictsecurity): no switch in the web UI (A8). The web setter rmstrict stays for config import and scripts.
     setupCardClose();
 
     // 7. Web login password card (WEB-PWD-01): the login of this web page, not the node password of the card above.
@@ -797,12 +797,12 @@ void sub_page_setup()
     _create_setup_textinput_element("owndns", "DNS", String(meshcom_settings.node_dns), "192.168.2.1", "setowndns", 50, false, true);
     _create_setup_textinput_element("ownntp", "NTP", String(meshcom_settings.node_ownntp), "192.168.2.1", "setownntp", 50, false, true);
     _create_setup_textinput_element("extudpip", "ext. UDP IP", String(meshcom_settings.node_extern), "192.168.100.100", "extudpip", 50, false, false);
-    // WEB-UI-02: MTU sits in the IP network card (operator 2026-12-12). NMTU-01 / #1190: applies on change through setparam mtu (--mtu, read-back node_ethmtu).
+    // WEB-UI-02: MTU sits in the IP network card. NMTU-01 / #1190: applies on change through setparam mtu (--mtu, read-back node_ethmtu).
     // A stored value outside the three presets (console --mtu 1350) gets its own selected "custom" option so the page never lies.
     {
         const int mtu_cur = meshcom_settings.node_ethmtu;
         const bool mtu_preset = (mtu_cur == 1280 || mtu_cur == 1400 || mtu_cur == 1500);
-        web_client.println("<label for=\"mtu\">MTU:</label>");   // same grid as the addresses above (operator 2026-12-12)
+        web_client.println("<label for=\"mtu\">MTU:</label>");   // same grid as the addresses above
         web_client.println("<select id=\"mtu\" name=\"mtu\" onchange=\"setvalue('mtu',this.value,true);\">");
         setupOption("1280", "1280 (HAMNET / VPN, default)", mtu_cur == 1280);
         setupOption("1400", "1400", mtu_cur == 1400);
@@ -810,7 +810,7 @@ void sub_page_setup()
         if (!mtu_preset)
             web_client.printf("\t<option value=\"%i\" selected>custom (%i)</option>\n", mtu_cur, mtu_cur);
         web_client.println("</select>");
-        web_client.println("<span></span>");   // MSS readout removed (operator 2026-12-12)
+        web_client.println("<span></span>");   // MSS readout removed
     }
     setupGrid("grid2");
     #if defined(HAS_ETHERNET)
@@ -832,15 +832,15 @@ void sub_page_setup()
     setupCardClose();
     #endif
 
-    // 10. Position: on the Position page (webPositionCard(), operator 2026-12-12)
+    // 10. Position: on the Position page (webPositionCard())
 
     // 11. APRS: name, comment and symbol are in the Position frame card (webPositionCard(), POS-CFG-01 w5)
 
-    // 11b. APRS-IS weather and 12. Telemetry: on the WX page (webAprsWxCard(), webTelemetryCard(), operator 2026-12-13)
+    // 11b. APRS-IS weather and 12. Telemetry: on the WX page (webAprsWxCard(), webTelemetryCard())
 
     // 13. Sensors: switches and sensor settings only; every GPIO number is on the Pins page.
     setupCardOpen("Sensors", "Open this for sensors and their calibration.", false, "grid2");
-    // WEB-UI-02 (operator 2026-12-12): sensors in alphabetical order (same order on the info and WX pages)
+    // WEB-UI-02: sensors in alphabetical order (same order on the info and WX pages)
     #if defined(ENABLE_AHT20)
     _create_setup_switch_element("aht20", "AHT20", "enable AHT20 sensor", bAHT20ON);
     #endif
@@ -888,12 +888,12 @@ void sub_page_setup()
     setupSelButton("dht", "dht", "DHT type");
     setupGrid("grid2");
     #endif
-    // Swap and temperature offsets: on the WX page (webTempCard(), operator 2026-12-12)
-    // Analog input: on the Pins page (webAnalogCard(), operator 2026-12-12)
+    // Swap and temperature offsets: on the WX page (webTempCard())
+    // Analog input: on the Pins page (webAnalogCard())
     setupPinsHint("Sensor GPIOs and the analog input");
     setupCardClose();
 
-    // 14. Groups / messaging: on the Messages page (webGroupsCard(), operator 2026-12-12)
+    // 14. Groups / messaging: on the Messages page (webGroupsCard())
 
     // 15. Alarm / Beeper (NOTIFY-01: ESP32 boards with the beeper; the T-Deck uses --mute, no other web board has one)
     #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
@@ -912,7 +912,7 @@ void sub_page_setup()
     // 16. Userbutton: the switch only; the pin is on the Pins page
     setupCardOpen("Userbutton", "Open this for the user button.", false, "grid2");
     _create_setup_switch_element("button", "Userbutton", "use the board's button (PRG/USER) or a button on the Userbutton GPIO", bButtonCheck);
-    // WEB-UI-02 (operator 2026-12-12): say what the button does. Mirrors src/onebutton_functions.cpp
+    // WEB-UI-02: say what the button does. Mirrors src/onebutton_functions.cpp
     // (singleClick, doubleClick, tripleClick, PressLong); the long press depends on the board.
     #if defined(WP_DISP) || defined(BOARD_TRACKER) || defined(BOARD_HELTEC_V2) || defined(BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4) || defined(BOARD_HELTEC_T114) || defined(BOARD_TLORA_OLV216)
     const char *btnLong = "deep sleep (press again to wake)";

@@ -380,7 +380,7 @@ void loopAction_battCheck(void)
 
                 // No cell: report "not measurable" like every other board without one (0 mV, 0 %, probe NONE):
                 // no /B= tag on air, "USB" on display and web. Before, the 5 V USB rail went out as battery
-                // voltage with 100 % (T-Beam DK5EN-92, 2026-12-12).
+                // voltage with 100 % (T-Beam, 2026-12-12).
                 global_batt = 0;
                 global_proz = 0;
                 battProbeState = BATT_PROBE_NONE;

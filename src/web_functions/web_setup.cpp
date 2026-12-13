@@ -161,7 +161,7 @@ static constexpr WsParam wsParams[] = {
     WSP_FLOAT ("aslope", "analog slope", -1, meshcom_settings.node_analog_slope),
     WSP_FLOAT ("aoffset", "analog offset", -1, meshcom_settings.node_analog_offset),
     WSP_ONOFF ("analogcheck", "analog check", bAnalogCheck),
-    // WEB-UI-02 (operator 2026-12-12): the rest of the analog settings, on the Pins page (webAnalogCard). atten 0..3 and
+    // WEB-UI-02: the rest of the analog settings, on the Pins page (webAnalogCard). atten 0..3 and
     // alpha are checked by the console; the sampling / output interval is part of alpha (ms = alpha % 100, s = alpha / 100).
     WSP_FLOAT ("aatten", "analog atten", 0, meshcom_settings.node_analog_atten),
     WSP_FLOAT ("aalpha", "analog alpha", 3, meshcom_settings.node_analog_alpha),
@@ -423,7 +423,7 @@ void webSetup_setParam(setupStruct *setupData){
 
     // POSFRAME-BUILDER w3a: posframe = "KEYWORDS|TSWAP|POSTIME", one combined setter (all or nothing), like "telemetry".
     // KEYWORDS: comma list, "none" (mandatory parts only) or "off" (classic frame). webPosFrameApply() (web_pos_frame.h,
-    // host-tested) checks all three fields and the byte budget with the same posBudgetCheck/posBudgetReason as the console,
+    // host-testable) checks all three fields and the byte budget with the same posBudgetCheck/posBudgetReason as the console,
     // from the node's own comment / name / groups lengths; the settings are stored only when it says yes. The single
     // setters posparmk, uvtag, inatx, postime, tempswap stay for other clients.
     if(setupData->paramName.equals("posframe")) {

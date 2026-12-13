@@ -42,11 +42,11 @@ each file with gzip and writes the cache tag (`?v=`) from a hash of the stripped
 ## APRS symbol sprites
 
 `aprs-sym-top.png` holds the 32 symbol images used most on the MeshCom map: 192x96 px, 8 tiles of 24 px per row, in
-the order of `tools/aprs-symbols/top-symbols.txt`. `mcsym.js` carries the same 32 pairs (`SYMTOP`) and the name of every
+the order of the symbol list in `tools/aprs-symbols/`. `mcsym.js` carries the same 32 pairs (`SYMTOP`) and the name of every
 symbol of both tables (`SYMN0`, `SYMN1`, index = character code - 33); `gen_web_assets.py` appends it to `mc.js`. A
 symbol outside the 32 shows as its code and name. Both files and `../web_sym_top.h` are generated: edit the inputs in
 `tools/aprs-symbols/` and run `uv run --with pillow --with zopfli python3 tools/build_sym_assets.py`. Flash cost on every
-board is about 8 KB; `tools/tests/test_sym_assets.py` caps it at 10 KB.
+board is about 8 KB.
 
 - Choice of the 32: MeshMap census 2026-12-13 (2,065 nodes, 2,029 with a symbol); they cover 98.0 % of the nodes.
 - Images: aprs-symbols by Heikki Hannikainen OH7LZB and contributors, <https://github.com/hessu/aprs-symbols>, treated

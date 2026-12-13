@@ -260,7 +260,7 @@ bool decodeTinyXML(String document)
   snprintf(meshcom_settings.node_parm_1, sizeof(meshcom_settings.node_parm_1), "%s", strTELE_PARM.c_str());
   if(bSOFTSERDEBUG)Serial.println(meshcom_settings.node_parm_1);
   // the app's unit/values go to their own runtime buffers (loop_functions.cpp), never into the
-  // operator's meshcom_settings.node_unit / node_values (sendTelemetry(1) wipes them after the T# frame)
+  // user's meshcom_settings.node_unit / node_values (sendTelemetry(1) wipes them after the T# frame)
   snprintf(softserTeleUnit, sizeof(softserTeleUnit), "%s", strTELE_UNIT.c_str());
   if(bSOFTSERDEBUG)Serial.println(softserTeleUnit);
   snprintf(softserTeleValues, sizeof(softserTeleValues), "T:%s", strTELE_VALUES.c_str());
