@@ -144,6 +144,7 @@ static constexpr WsParam wsParams[] = {
     WSP_STR   ("unit", "unit", meshcom_settings.node_unit),
     WSP_STR   ("values", "values", meshcom_settings.node_values),
     WSP_INT   ("ptime", "ptime", meshcom_settings.node_parm_time),
+    WSP_ONOFF ("posparmk", "posparmkeep", meshcom_settings.node_posparmk),   // POS-PARM-01: --parm set keeps /B= /A= /N
     #if defined(ANALOG_PIN)
     WSP_INT   ("angpio", "analog gpio", meshcom_settings.node_analog_pin),
     WSP_FLOAT ("afactor", "analog factor", -1, meshcom_settings.node_analog_faktor),

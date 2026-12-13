@@ -72,6 +72,8 @@
 #endif
 #include "mcp17_bits.h"
 #include "pos_tag_nan.h"
+#include "pos_tag_assemble.h"   // POS-NAN-01 / POS-PARM-01: tag block helpers
+#include "test_inject.h"   // POS-NAN-01 bench hook test_inject_temp()
 #include "deferred_save.h"   // QA-RX-02
 #include "prod_lock.h"   // production lock: {SET} hop range
 #include "instrument.h"   // INSTRUMENT_ENABLED
@@ -5622,6 +5624,7 @@ unsigned int sendInjectedPosition(const char *srcCall, const char *posData)
 
 String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, char lat_c, double plon, char lon_c, int alt,  float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh, bool dryRun, PosTextFit *fitOut)
 {
+    temp = test_inject_temp(temp);   // POS-NAN-01 bench hook (INSTRUMENT only): forced NaN temperature
     double lat=abs(plat);
     double lon=abs(plon);
 
@@ -5732,10 +5735,18 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     // EXTUDP-STATUS-01 S5/D1: tag family via posTagSet(); INA226 on with "transmit INA226" off
     // keeps the INA226 local and sends the weather tags
     const PosTagSet posTags = posTagSet(strlen(meshcom_settings.node_parm) != 0 && strcmp(meshcom_settings.node_parm, "none") != 0,
-                                        bINA226ON, meshcom_settings.node_inatx);
+                                        bINA226ON, meshcom_settings.node_inatx, meshcom_settings.node_posparmk);
     if(posTags == POS_TAGS_NONE)
     {
         // keine automatischen Werte
+    }
+    else
+    if(posTags == POS_TAGS_BASE)
+    {
+        // POS-PARM-01 (node_posparmk): --parm set, still /B= /A= /N; no weather, no INA226 tags
+        posTagBaseBatt(cbatt, sizeof(cbatt), battHardwarePresent(), global_proz);
+        posTagBaseAlt(calt, sizeof(calt), (alt > 0 && bFuss) ? conv_fuss(alt) : alt, bFuss);
+        posTagBaseNcnt(cncnt, sizeof(cncnt), nbrNcntAir(nbrMatrix, uptimeMin16()), NBR_NCNT_AIR_MAX);
     }
     else
     if(posTags == POS_TAGS_INA226)
@@ -5757,6 +5768,8 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
         }
         snprintf(cinaU, sizeof(cinaU), "/U=%.2f", meshcom_settings.node_vbus);
         snprintf(cinaI, sizeof(cinaI), "/I=%.1f", meshcom_settings.node_vcurrent);
+        posTagClearNan(cinaU);
+        posTagClearNan(cinaI);
 
         //////////
         // TEST
@@ -5784,43 +5797,37 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
         if(press > 0)
         {
             snprintf(cpress, sizeof(cpress), "/P=%.1f", press);
-            if(posTagIsNan(cpress))
-                return "";
+            posTagClearNan(cpress);
         }
 
         if(hum > 0)
         {
             snprintf(chum, sizeof(chum), "/H=%.1f", hum);
-            if(posTagIsNan(chum))
-                return "";
+            posTagClearNan(chum);
         }
 
         if(temp != 0)
         {
             snprintf(ctemp, sizeof(ctemp), "/T=%.1f", temp);
-            if(posTagIsNan(ctemp))
-                return "";
+            posTagClearNan(ctemp);
         }
 
         if(temp2 != 0)
         {
             snprintf(ctemp2, sizeof(ctemp2), "/O=%.1f", temp2);
-            if(posTagIsNan(ctemp2))
-                return "";
+            posTagClearNan(ctemp2);
         }
 
         if(qfe > 0)
         {
             snprintf(cqfe, sizeof(cqfe), "/F=%i", qfe);
-            if(posTagIsNan(cqfe))
-                return "";
+            posTagClearNan(cqfe);
         }
 
         if(qnh > 0 && !bMCU811ON && !bBME680ON)
         {
             snprintf(cqnh, sizeof(cqnh), "/Q=%.1f", qnh);
-            if(posTagIsNan(cqnh))
-                return "";
+            posTagClearNan(cqnh);
         }
 
         if(gasres > 0 && bBME680ON)
@@ -5828,8 +5835,7 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
             snprintf(cversion, sizeof(cversion), "%s", "/V=3");
 
             snprintf(cgasres, sizeof(cgasres), "/G=%.1f", gasres);
-            if(posTagIsNan(cgasres))
-                return "";
+            posTagClearNan(cgasres);
         }
 
         if(co2 > 0 && bMCU811ON)
@@ -5837,8 +5843,7 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
             snprintf(cversion, sizeof(cversion),  "%s", "/V=2");
 
             snprintf(cco2, sizeof(cco2), "/C=%.0f", co2);
-            if(posTagIsNan(cco2))
-                return "";
+            posTagClearNan(cco2);
         }
 
         // MeshCom 5 (docs/meshcom5-campaign.md Welle 4, Konzept 4.8): /N geht
@@ -5891,29 +5896,12 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     //strcat(strconcat, cname);
 
     char strconcat[100]={0};
-    // C02: strncat(dst, src, sizeof(dst)-1) bounds the source, not the remaining room;
-    // the worst-case tag set (~111 B) overran strconcat[100]. Bound by the room left.
-    snprintf(strconcat, sizeof(strconcat), "%s", cbatt);
-    strncat(strconcat, calt, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cncnt, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cpress, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, chum, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, ctemp, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, ctemp2, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cqfe, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cqnh, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cgasres, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cco2, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cgrc, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, csfpegel, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, csfpegel2, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, csftemp, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, csfbatt, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cversion, sizeof(strconcat) - strlen(strconcat) - 1);    
-    strncat(strconcat, cinaU, sizeof(strconcat) - strlen(strconcat) - 1);   
-    strncat(strconcat, cinaI, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cdigital, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, ctele, sizeof(strconcat) - strlen(strconcat) - 1);
+    // POS-NAN-01: a tag is appended only when it fits whole, else skipped (order kept); never cut mid-value.
+    {
+        const char *const posTagList[] = {cbatt, calt, cncnt, cpress, chum, ctemp, ctemp2, cqfe, cqnh, cgasres, cco2,
+                                          cgrc, csfpegel, csfpegel2, csftemp, csfbatt, cversion, cinaU, cinaI, cdigital, ctele};
+        posTagsAssemble(strconcat, sizeof(strconcat), posTagList, (int)(sizeof(posTagList) / sizeof(posTagList[0])));
+    }
 
     // Tags + Kommentar + Name sind auf POS_TEXT_BUDGET Bytes begrenzt: zuerst entfaellt
     // der Kommentar, dann der Name (pos_text_budget.h). APRS-TXT-03: nicht mehr still,

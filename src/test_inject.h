@@ -116,6 +116,11 @@ void test_inject_service();
 // original byte length and decodeAPRS()'s return value.
 void test_inject_raw_report(uint16_t len, uint16_t res);
 
+// POS-NAN-01 bench: --injecttempnan on|off. While on, test_inject_temp() returns NaN instead of the
+// reading, so PositionToAPRS() sees a NaN temperature (RAM only, cleared by a reboot).
+void test_inject_tempnan_set(bool on);
+float test_inject_temp(float t);
+
 #else
 
 // MC_INJECT_HOOKS=0: compiled out. Callers may call this unconditionally --
@@ -141,6 +146,13 @@ inline void test_inject_service()
 }
 inline void test_inject_raw_report(uint16_t, uint16_t)
 {
+}
+inline void test_inject_tempnan_set(bool)
+{
+}
+inline float test_inject_temp(float t)
+{
+    return t;
 }
 
 #endif // MC_INJECT_HOOKS

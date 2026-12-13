@@ -2100,7 +2100,7 @@ void commandAction(char *umsg_text, bool ble)
             printdeb("--setio a0-b7 in/out    MCP IO pin mode\n--setio clear           clear MCP IO config\n--setout a0-b7 on/off   MCP output\n");
             delay(100);
 
-            printdeb("\n== Telemetry ==\n--parm tm1,..,tm5       value names (unused: blank)\n--unit tm1,..,tm5       units (unused: blank)\n--format 1,1,1,1,1      decimals (unused: 0)\n--eqns 0,1,0,...        equations, 15 values\n--values press,hum,temp,onewire,co2  value sources\n--ptime 5..120          telemetry interval min\n");
+            printdeb("\n== Telemetry ==\n--parm tm1,..,tm5       value names (unused: blank)\n--unit tm1,..,tm5       units (unused: blank)\n--format 1,1,1,1,1      decimals (unused: 0)\n--eqns 0,1,0,...        equations, 15 values\n--values press,hum,temp,onewire,co2  value sources\n--ptime 5..120          telemetry interval min\n--posparmkeep on/off   with --parm set: position frame keeps battery, altitude, neighbours\n");
             delay(100);
 
             printdeb("\n== Display ==\n--display on/off        display\n--nomsgall on/off       hide '*' messages\n--contrast 1-255        OLED contrast\n--msgwake on/off        message wakes an off display\n");
@@ -2159,7 +2159,7 @@ void commandAction(char *umsg_text, bool ble)
             // the INSTRUMENT_ENABLED block in commandAction() and do not exist
             // in a normal board build, so --help must not advertise them there.
             #if INSTRUMENT_ENABLED
-            printdeb("\n== Bench (instrument build) ==\n--injectmsg <grp|call> <text>  queue a text as if received via LoRa\n--injectraw <hex>  feed a raw frame through the real RX path (decodeAPRS/dedup/relay)\n--loratx <n> <ms>  queue n test TX frames (max 20) at ms intervals (min 100)\n");
+            printdeb("\n== Bench (instrument build) ==\n--injectmsg <grp|call> <text>  queue a text as if received via LoRa\n--injectraw <hex>  feed a raw frame through the real RX path (decodeAPRS/dedup/relay)\n--loratx <n> <ms>  queue n test TX frames (max 20) at ms intervals (min 100)\n--injecttempnan on|off  feed a NaN temperature into the position frame\n");
             #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
             printdeb("--redrawlog on/off/refr/obj, --uistat, --tab list/<n>, --drawer on/off, --playtone start/msg/<file>, --tft on/off/state, --screencrc\n--spitrace on/off, --touch tap <x> <y> [ms] / down <x> <y> / up\n");
             #endif
@@ -5107,6 +5107,27 @@ void commandAction(char *umsg_text, bool ble)
         return;
     }
     else
+    // POS-PARM-01: --posparmkeep on|off = with --parm set the position frame keeps /B= /A= /N (node_posparmk).
+    if(commandCheck(msg_text+2, (char*)"posparmkeep on") == 0)
+    {
+        meshcom_settings.node_posparmk = true;
+        save_settings();
+        printdeb("--posparmkeep on\n");
+        if(ble)
+            bSensSetting = true;
+        return;
+    }
+    else
+    if(commandCheck(msg_text+2, (char*)"posparmkeep off") == 0)
+    {
+        meshcom_settings.node_posparmk = false;
+        save_settings();
+        printdeb("--posparmkeep off\n");
+        if(ble)
+            bSensSetting = true;
+        return;
+    }
+    else
     #if defined(ENABLE_INA226)
     // EXTUDP-STATUS-01 (decision 17 D2): --ina226 tx on|off = the INA226 values go into the position frame (node_inatx).
     // A plain bool setting, not a bit of the toggle table's flag words, so it is a rung of its own.
@@ -8024,6 +8045,15 @@ void commandAction(char *umsg_text, bool ble)
     }
     else
 #endif
+    if(commandCheck(msg_text+2, (char*)"injecttempnan on") == 0 || commandCheck(msg_text+2, (char*)"injecttempnan off") == 0)
+    {
+        // POS-NAN-01 bench: the temperature fed into PositionToAPRS() becomes NaN (RAM only)
+        const bool on = commandCheck(msg_text+2, (char*)"injecttempnan on") == 0;
+        test_inject_tempnan_set(on);
+        Serial.printf("[INJ];tempnan;%u\n", (unsigned)on);
+        return;
+    }
+    else
     if(commandCheck(msg_text+2, (char*)"loratx ") == 0)
     {
         // TM-06(b): non-blocking TX burst -- n frames (cap 20) at ms intervals
@@ -8898,6 +8928,7 @@ void commandAction(char *umsg_text, bool ble)
             printfdeb("\n\nMeshCom %-4.4s%-1.1s\n", SOURCE_VERSION, SOURCE_VERSION_SUB);
 
             printfdeb("PARM:   %s\nUNIT:   %s\nFORMAT: %s\nEQNS:   %s\nVALUES: %s\nPTIME:  %i\n\n", meshcom_settings.node_parm, meshcom_settings.node_unit, meshcom_settings.node_format, meshcom_settings.node_eqns, meshcom_settings.node_values, meshcom_settings.node_parm_time);
+            printfdeb("POSPARMKEEP: %s\n\n", meshcom_settings.node_posparmk ? "on" : "off");   // --posparmkeep
         }
 
         return;

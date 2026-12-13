@@ -185,6 +185,8 @@
     M(int, node_beep_emgrp, 0)                                                                           \
     /* EXTUDP-STATUS-01: transmit INA226 values in the position frame (--ina226 tx), exported; default off (operator 2026-12-12, was on) */          \
     M(bool, node_inatx, false)                                                                           \
+    /* POS-PARM-01: with --parm set the position frame keeps /B= /A= /N (--posparmkeep), exported; default off */ \
+    M(bool, node_posparmk, false)                                                                        \
     /* RELAY-ORDER-01: relay hold grows with own receiver noise (--relaynoise), exported */              \
     M(bool, node_relaynoise, true)                                                                       \
     /* WEB-UI-02 D2: own position rounded to this step (--posprec; enum PosPrecision in pos_precision.h, 0 = exact), exported */ \
