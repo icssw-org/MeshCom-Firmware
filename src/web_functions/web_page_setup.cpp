@@ -128,11 +128,32 @@ void webPositionCard()
 // WEB-UI-02 (operator 2026-12-12): temperature swap and offsets live on the WX page, next to the temperatures.
 void webTempCard()
 {
-    setupCardOpen("Temperature", "Open this for the indoor/outdoor swap and the temperature offsets.", false, "grid2");
-    _create_setup_switch_element("tempswap", "Swap indoor/outdoor temp", "main sensor sent as outdoor (/O=), second sensor (1-Wire/SHT21) as indoor (/T=)", meshcom_settings.node_temp_swap != 0); // TEMP-SWAP-01
-    setupGrid("grid3");
-    _create_setup_textinput_element("tempoffi", "Indoor Temp Offset", String(meshcom_settings.node_tempi_off), "0.0", "tempoffsetindoor", 6, false, false);
-    _create_setup_textinput_element("tempoffa", "Outdoor Temp Offset", String(meshcom_settings.node_tempo_off), "0.0", "tempoffsetoutdoor", 6, false, false);
+    // Offsets belong to the sensor (main: node_tempi_off, second: node_tempo_off); the select only decides which
+    // sensor goes out as indoor (/T=) and which as outdoor (/O=). Param tempswap (on = main sensor is outdoor).
+    const String mainName = webTempMainName();
+    const String secondName = webTempSecondName();
+    const String mainShow = mainName.length() ? mainName : String("BMP280/BME280/BME680/BMP390/AHT20, none on");
+    const String secondShow = secondName.length() ? secondName : String("DS18B20/SHT21, none on");
+    setupCardOpen("Temperature", "Open this to choose which sensor is sent as indoor and which as outdoor, and for the offsets.", false, "grid3");
+    web_client.printf("<label for=\"tempswap\">Main sensor (%s) is sent as:</label>\n", htmlEscape(mainShow).c_str());
+    web_client.println("<select id=\"tempswap\" name=\"tempswap\">");
+    setupOption("off", "indoor (/T=)", meshcom_settings.node_temp_swap == 0);
+    setupOption("on", "outdoor (/O=)", meshcom_settings.node_temp_swap != 0);
+    web_client.println("</select>");
+    {
+        char caption[120];
+        _setup_check_caption(caption, sizeof(caption), "Main sensor role");
+        uic_button(&web_client, (char *)"setvalue('tempswap', document.getElementById('tempswap').value,true)", caption);
+    }
+    web_client.printf("<p class=\"hint\">The second sensor (%s) is sent as the other one: %s.</p>\n", htmlEscape(secondShow).c_str(),
+                      meshcom_settings.node_temp_swap ? "indoor (/T=)" : "outdoor (/O=)");
+    {
+        char lbl[96];
+        snprintf(lbl, sizeof(lbl), "Offset main sensor (%s), &deg;C", mainName.length() ? mainName.c_str() : "main");
+        _create_setup_textinput_element("tempoffi", lbl, String(meshcom_settings.node_tempi_off), "0.0", "tempoffsetindoor", 6, false, false);
+        snprintf(lbl, sizeof(lbl), "Offset second sensor (%s), &deg;C", secondName.length() ? secondName.c_str() : "second");
+        _create_setup_textinput_element("tempoffa", lbl, String(meshcom_settings.node_tempo_off), "0.0", "tempoffsetoutdoor", 6, false, false);
+    }
     setupCardClose();
 }
 

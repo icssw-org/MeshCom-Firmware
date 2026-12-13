@@ -2840,8 +2840,10 @@ void nrf52loop()
                     if(!bmp3_found)
                     {
                         meshcom_settings.node_press = getPress();
-                        meshcom_settings.node_press_alt = getPressALT();
+                        // WEB-UI-02: QNH first. getPressASL() latches the base altitude that getPressALT() needs;
+                        // the old order showed "Altitude asl 0 m" for one more WX tick after the latch.
                         meshcom_settings.node_press_asl = getPressASL(meshcom_settings.node_alt);
+                        meshcom_settings.node_press_alt = getPressALT();
                     }
 
                     bmx_start = 0;

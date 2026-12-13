@@ -1447,8 +1447,9 @@ void sub_page_position()
     web_client.printf("<tr><td></td><td><button onclick=\"callfunction('sendpos','')\"><i class=\"btnrefresh\"></i>Send Position</button></td></tr>\n");
     // web_client.printf("<tr><td></td><td></td></tr>\n", );
     // web_client.printf("<tr><td></td><td></td></tr>\n", );
-    web_client.println("</table></div>");
-    webPositionCard();   // WEB-UI-02: position settings next to the values
+    web_client.println("</table>");
+    webPositionCard();   // WEB-UI-02: position settings next to the values, inside #content_inner (styling, mc.js mcEditing)
+    web_client.println("</div>");
     web_client.println(); // The HTTP response ends with another blank line
 }
 

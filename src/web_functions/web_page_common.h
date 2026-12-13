@@ -38,6 +38,34 @@
 #include <rtc_functions.h>
 #include <time_functions.h>
 #include <maxhop.h>         // CS-02: drop-down values for the text hop limit
+
+// WEB-UI-02 (operator 2026-12-12): names of the two temperature sources, as the firmware fills them.
+// Main sensor -> node_temp, offset node_tempi_off (BMP280/BME280/BME680/BMP390/AHT20); second sensor ->
+// node_temp2, offset node_tempo_off (DS18B20 on 1-Wire, SHT21). Default: main -> indoor /T=, second ->
+// outdoor /O=; --tempswap on exchanges the two tags (loop_functions.cpp posTempSlots, TEMP-SWAP-01).
+static inline String webTempMainName()
+{
+    String n;
+    if (bBMPON) n += n.length() ? "/BMP280" : "BMP280";
+    if (bBMEON) n += n.length() ? "/BME280" : "BME280";
+    if (bBME680ON) n += n.length() ? "/BME680" : "BME680";
+    #if defined(ENABLE_BMP390)
+    if (bBMP3ON) n += n.length() ? "/BMP390" : "BMP390";
+    #endif
+    #if defined(ENABLE_AHT20)
+    if (bAHT20ON) n += n.length() ? "/AHT20" : "AHT20";
+    #endif
+    return n;   // empty: no main sensor switched on
+}
+static inline String webTempSecondName()
+{
+    String n;
+    if (bONEWIRE) n += "DS18B20";
+    #if defined(ENABLE_SHT21)
+    if (bSHT21ON) n += n.length() ? "/SHT21" : "SHT21";
+    #endif
+    return n;   // empty: no second sensor switched on
+}
 #include <config_json.h>   // CS-03: config download/upload as one JSON object
 #include <loop_breadcrumb.h> // INS-05: loopCrumbClear() before a deliberate reboot
 #include <ArduinoJson.h>    // JSN-01: call_function()/setparam()/getparam() JSON escaping
