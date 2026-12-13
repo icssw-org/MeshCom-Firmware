@@ -579,9 +579,8 @@ void sub_page_setup()
     _create_setup_textinput_element("aprsisserver", "Server", String(meshcom_settings.node_aprsisserver), "euro.aprs2.net", "aprsisserver", 39, false, false);
     _create_setup_textinput_element("aprsisport", "Port", String(meshcom_settings.node_aprsisport), "14580", "aprsisport", 5, false, false);
     _create_setup_textinput_element("aprsispass", "Passcode", "", meshcom_settings.node_aprsispass[0] ? "set" : "not set", "aprsispass", 15, true, false);
-    setupGrid("grid2");
-    web_client.println("<label for=\"aprswx_send\">Weather report:</label>");
-    web_client.println("<button type=\"button\" id=\"aprswx_send\" onclick=\"callfunction('sendaprswx','')\">Send weather report now</button>");
+    web_client.println("<label for=\"aprswx_send\">Weather report:</label>");   // field column of the grid3 above, not the check column
+    web_client.println("<button type=\"button\" id=\"aprswx_send\" onclick=\"callfunction('sendaprswx','')\">Send weather report now</button><span></span>");
     web_client.println("<p class=\"hint\">Needs a WX call that differs from the node call. The passcode is never shown, only whether it is set.</p>");
     setupCardClose();
     #endif
