@@ -7,6 +7,7 @@
 #include "auto_reboot.h"   // #1395: announce-once auto-reboot plan
 #include "num_parse.h"     // LIVE-HAZ-01 W7: mcDtValid
 #include "netmode_label.h" // RAK-NETMODE-01: --info NETWORK label
+#include "telemetry_parm.h" // TELE-WEB-01: --parm/--unit/--values validation
 #include "capture_functions.h"
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
@@ -8718,31 +8719,32 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"parm ") == 0)
     {
-        // max. 50 char
-        msg_text[57]=0x00;
+        // TELE-WEB-01: validate the raw argument before anything is cut; a refusal keeps the old value
+        const char *why = NULL;
+
+        if(!telLabelListOk(msg_text+7, &why))
+        {
+            cmdRefuse("parm: %s\n", why);
+            return;
+        }
 
         snprintf(meshcom_settings.node_parm, sizeof(meshcom_settings.node_parm), "%s", msg_text+7);
 
-        String strCheck = meshcom_settings.node_parm;
-
-        if(count_char(strCheck, ',') > 4)
-        {
-            printfdeb("PARM wrong format");
-
-            snprintf(meshcom_settings.node_parm, sizeof(meshcom_settings.node_parm), "%s", "none");
-        }
-        else
-        {
-            save_settings();
-        }
+        save_settings();
 
         bReturn = true;
     }
     else
     if(commandCheck(msg_text+2, (char*)"unit ") == 0)
     {
-        // max. 50 char
-        msg_text[57]=0x00;
+        // TELE-WEB-01: validate the raw argument before anything is cut; a refusal keeps the old value
+        const char *why = NULL;
+
+        if(!telLabelListOk(msg_text+7, &why))
+        {
+            cmdRefuse("unit: %s\n", why);
+            return;
+        }
 
         snprintf(meshcom_settings.node_unit, sizeof(meshcom_settings.node_unit), "%s", msg_text+7);
 
@@ -8777,8 +8779,19 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"values ") == 0)
     {
-        // max. 50 char
-        msg_text[59]=0x00;
+        // TELE-WEB-01: validate the raw argument before anything is cut; a refusal keeps the old value
+#if defined(ENABLE_LTR390) || defined(ENABLE_WIND)
+        const bool bWxBuilt = true;
+#else
+        const bool bWxBuilt = false;
+#endif
+        const char *why = NULL;
+
+        if(!telValuesListOk(msg_text+9, bWxBuilt, &why))
+        {
+            cmdRefuse("values: %s\n", why);
+            return;
+        }
 
         snprintf(meshcom_settings.node_values, sizeof(meshcom_settings.node_values), "%s", msg_text+9);
 

@@ -552,6 +552,10 @@ int softserFunktion=0;
 String strSOFTSERAPP_ID = "";    // ID der Messstelle
 String strSOFTSERAPP_NAME = "";  // Name der Messstelle
 
+// SOFTSER app telemetry (decodeTinyXML -> sendTelemetry(1)); runtime buffers, not in meshcom_settings
+char softserTeleUnit[50] = {0};
+char softserTeleValues[50] = {0};
+
 // TELEMTRY global variables
 int iNextTelemetry=0;
 String strTelemetry="";
@@ -6634,6 +6638,12 @@ void sendTelemetry(int ID)
 {
     String stationCall = meshcom_settings.node_call;
 
+    // ID 1 (SOFTSER app) reads its own runtime buffers (decodeTinyXML) and wipes only those after one
+    // T# frame; ID 0 reads the operator's node_parm / node_unit / node_values and never wipes them.
+    const char *telParm = (ID == 1) ? meshcom_settings.node_parm_1 : meshcom_settings.node_parm;
+    const char *telUnit = (ID == 1) ? softserTeleUnit : meshcom_settings.node_unit;
+    const char *telValues = (ID == 1) ? softserTeleValues : meshcom_settings.node_values;
+
     if(ID == 1)
     {
         if(strlen(meshcom_settings.node_parm_1) == 0 || strcmp(meshcom_settings.node_parm_1, "none") == 0)
@@ -6651,10 +6661,15 @@ void sendTelemetry(int ID)
             return;
     }
 
-    if(strlen(meshcom_settings.node_unit) == 0 || strcmp(meshcom_settings.node_unit, "none") == 0)
+    if(strlen(telUnit) == 0 || strcmp(telUnit, "none") == 0)
         return;
 
-    if(strlen(meshcom_settings.node_values) == 0 || strcmp(meshcom_settings.node_values, "none") == 0)
+    if(strlen(telValues) == 0 || strcmp(telValues, "none") == 0)
+        return;
+
+    // TELE-WEB-01: a "T:..." in the operator's own VALUES is a leftover of the old SOFTSER path (it wrote the
+    // app's values there and save_settings() kept them); not a keyword list, so ID 0 treats it as unset
+    if(ID != 1 && memcmp(telValues, "T:", 2) == 0)
         return;
 
     uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
@@ -6679,20 +6694,17 @@ void sendTelemetry(int ID)
 
     if(iNextTelemetry == 0)
     {
-        if(ID == 1)
-            snprintf(msg_text, sizeof(msg_text), "%-9.9s:PARM.%s", stationCall.c_str(), meshcom_settings.node_parm_1);
-        else
-            snprintf(msg_text, sizeof(msg_text), "%-9.9s:PARM.%s", stationCall.c_str(), meshcom_settings.node_parm);
+        snprintf(msg_text, sizeof(msg_text), "%-9.9s:PARM.%s", stationCall.c_str(), telParm);
 
         iNextTelemetry=1;
     }
     else
     if(iNextTelemetry == 1)
     {
-        if(strlen(meshcom_settings.node_unit) == 0 || strcmp(meshcom_settings.node_unit, "none") == 0)
+        if(strlen(telUnit) == 0 || strcmp(telUnit, "none") == 0)
             return;
 
-        snprintf(msg_text, sizeof(msg_text), "%-9.9s:UNIT.%s", stationCall.c_str(), meshcom_settings.node_unit);
+        snprintf(msg_text, sizeof(msg_text), "%-9.9s:UNIT.%s", stationCall.c_str(), telUnit);
 
         iNextTelemetry=2;
     }
@@ -6742,9 +6754,9 @@ void sendTelemetry(int ID)
         String strValue="";
         int ivcount=0;
 
-        if(memcmp(meshcom_settings.node_values, "T:", 2) == 0)
+        if(ID == 1 && memcmp(softserTeleValues, "T:", 2) == 0)
         {
-            strValue = meshcom_settings.node_values;
+            strValue = softserTeleValues;
 
             String strRealValues = strValue.substring(2);
 
@@ -6771,17 +6783,17 @@ void sendTelemetry(int ID)
             strTelemetry.concat(meshcom_settings.node_parm_id);
 
             memset(meshcom_settings.node_parm_1, 0x00, sizeof(meshcom_settings.node_parm_1));
-            memset(meshcom_settings.node_unit, 0x00, sizeof(meshcom_settings.node_unit));
-            memset(meshcom_settings.node_values, 0x00, sizeof(meshcom_settings.node_values));
+            memset(softserTeleUnit, 0x00, sizeof(softserTeleUnit));
+            memset(softserTeleValues, 0x00, sizeof(softserTeleValues));
             memset(meshcom_settings.node_parm_t, 0x00, sizeof(meshcom_settings.node_parm_t));
             memset(meshcom_settings.node_parm_id, 0x00, sizeof(meshcom_settings.node_parm_id));
 
         }
         else
         {
-            for(int ival=0;ival<=(int)strlen(meshcom_settings.node_values); ival++)
+            for(int ival=0;ival<=(int)strlen(telValues); ival++)
             {
-                if(meshcom_settings.node_values[ival] == ',' || meshcom_settings.node_values[ival] == 0x00)
+                if(telValues[ival] == ',' || telValues[ival] == 0x00)
                 {
                     // max. 5 values
                     ivcount++;
@@ -6871,7 +6883,7 @@ void sendTelemetry(int ID)
                 }
                 else
                 {
-                    snprintf(cv, sizeof(cv), "%c", meshcom_settings.node_values[ival]);
+                    snprintf(cv, sizeof(cv), "%c", telValues[ival]);
 
                     strValue.concat(cv);
                 }

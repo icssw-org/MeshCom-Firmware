@@ -573,6 +573,11 @@ extern int softserFunktion;
 extern String strSOFTSERAPP_ID;    // ID der Messstelle
 extern String strSOFTSERAPP_NAME;  // Name der Messstelle
 
+// SOFTSER app telemetry (UNIT list, "T:"+values): runtime only, NOT part of meshcom_settings, so the
+// operator's own --unit/--values survive (sendTelemetry ID 1 wipes these after one T# frame)
+extern char softserTeleUnit[50];
+extern char softserTeleValues[50];
+
 extern String strSOFTSERAPP_PEGEL;
 extern String strSOFTSERAPP_PEGEL2;
 extern String strSOFTSERAPP_TEMP;

@@ -259,10 +259,12 @@ bool decodeTinyXML(String document)
   // fill Telemetry
   snprintf(meshcom_settings.node_parm_1, sizeof(meshcom_settings.node_parm_1), "%s", strTELE_PARM.c_str());
   if(bSOFTSERDEBUG)Serial.println(meshcom_settings.node_parm_1);
-  snprintf(meshcom_settings.node_unit, sizeof(meshcom_settings.node_unit), "%s", strTELE_UNIT.c_str());
-  if(bSOFTSERDEBUG)Serial.println(meshcom_settings.node_unit);
-  snprintf(meshcom_settings.node_values, sizeof(meshcom_settings.node_values), "T:%s", strTELE_VALUES.c_str());
-  if(bSOFTSERDEBUG)Serial.println(meshcom_settings.node_values);
+  // the app's unit/values go to their own runtime buffers (loop_functions.cpp), never into the
+  // operator's meshcom_settings.node_unit / node_values (sendTelemetry(1) wipes them after the T# frame)
+  snprintf(softserTeleUnit, sizeof(softserTeleUnit), "%s", strTELE_UNIT.c_str());
+  if(bSOFTSERDEBUG)Serial.println(softserTeleUnit);
+  snprintf(softserTeleValues, sizeof(softserTeleValues), "T:%s", strTELE_VALUES.c_str());
+  if(bSOFTSERDEBUG)Serial.println(softserTeleValues);
   snprintf(meshcom_settings.node_parm_t, sizeof(meshcom_settings.node_parm_t), "%s", strTELE_DATETIME.c_str());
   if(bSOFTSERDEBUG)Serial.println(meshcom_settings.node_parm_t);
   snprintf(meshcom_settings.node_parm_id, sizeof(meshcom_settings.node_parm_id), "%s", strTELE_CH_ID.c_str());

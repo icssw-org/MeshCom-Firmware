@@ -130,6 +130,11 @@ static constexpr WsParam wsParams[] = {
     WSP_ONOFF ("track", "track", bDisplayTrack),
     WSP_STR   ("setname", "setname", meshcom_settings.node_name),
     WSP_STR   ("atxt", "atxt", meshcom_settings.node_atxt),
+    // TELE-WEB-01: APRS telemetry lists (validated in the console setters; "none" clears) and interval
+    WSP_STR   ("parm", "parm", meshcom_settings.node_parm),
+    WSP_STR   ("unit", "unit", meshcom_settings.node_unit),
+    WSP_STR   ("values", "values", meshcom_settings.node_values),
+    WSP_INT   ("ptime", "ptime", meshcom_settings.node_parm_time),
     #if defined(ANALOG_PIN)
     WSP_INT   ("angpio", "analog gpio", meshcom_settings.node_analog_pin),
     WSP_FLOAT ("afactor", "analog factor", -1, meshcom_settings.node_analog_faktor),

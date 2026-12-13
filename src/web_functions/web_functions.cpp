@@ -8,6 +8,7 @@
 #include "msg_body.h"      // CHARS-01: strip only the trailing {NNN ACK marker
 #include "posinfo_next.h"   // POSINFO-NEXT-01: clamped NEXT countdown
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
+#include "telemetry_parm.h"   // TELE-WEB-01: TEL_LIST_MAX_ITEMS, TEL_VALUE_KEYWORDS
 #include "node_position.h"   // nodeSignedLat/Lon: own position as signed degrees (#1279)
 #include <Arduino.h>
 
@@ -3463,6 +3464,77 @@ void sub_page_setup()
     _create_setup_textinput_element("tempoffi", "Indoor Temp Offset", String(meshcom_settings.node_tempi_off), "0.0", "tempoffsetindoor", 6, false, false);                // create Textinput-Element including Label and Button
     _create_setup_textinput_element("tempoffa", "Outdoor Temp Offset", String(meshcom_settings.node_tempo_off), "0.0", "tempoffsetoutdoor", 6, false, false); // create Textinput-Element including Label and Button
     web_client.println("</div>");
+
+    // TELE-WEB-01: APRS telemetry lists. Validation lives in the console setters (telemetry_parm.h).
+    {
+        web_client.println("<label class=\"cardlabel\">Telemetry (APRS PARM / UNIT)</label>");
+        web_client.println("<div class=\"grid grid3\">");
+
+        char tonclick[160];
+        char tcaption[40];
+        snprintf(tcaption, sizeof(tcaption), "<i class=\"btncheckmark\"></i>");
+
+        // PARM / UNIT: an empty field is sent as "none" (clears the list)
+        web_client.printf("<label for=\"telparm\">PARM :</label>\n");
+        web_client.printf("<input type=\"text\" name=\"telparm\" id=\"telparm\" value=\"%s\" maxlength=\"49\" size=\"10\" placeholder=\"Temp,Hum,Press\">\n", htmlEscape(String(meshcom_settings.node_parm)).c_str());
+        snprintf(tonclick, sizeof(tonclick), "setvalue('parm', document.getElementById('telparm').value||'none', false)");
+        uic_button(&web_client, tonclick, tcaption);
+
+        web_client.printf("<label for=\"telunit\">UNIT :</label>\n");
+        web_client.printf("<input type=\"text\" name=\"telunit\" id=\"telunit\" value=\"%s\" maxlength=\"49\" size=\"10\" placeholder=\"degC,%%,hPa\">\n", htmlEscape(String(meshcom_settings.node_unit)).c_str());
+        snprintf(tonclick, sizeof(tonclick), "setvalue('unit', document.getElementById('telunit').value||'none', false)");
+        uic_button(&web_client, tonclick, tcaption);
+
+        // VALUES: five selects, joined to a comma list by the button ("none" if all are empty)
+        #if defined(ENABLE_LTR390) || defined(ENABLE_WIND)
+        const size_t telKeyCount = telValueKeywordCount(true);
+        #else
+        const size_t telKeyCount = telValueKeywordCount(false);
+        #endif
+
+        char telSel[TEL_LIST_MAX_ITEMS][TEL_LIST_MAX_BYTES + 1];
+        for(int i = 0; i < TEL_LIST_MAX_ITEMS; i++)
+            telValuesSlot(meshcom_settings.node_values, i, telSel[i], sizeof(telSel[i]));
+
+        web_client.println("<label for=\"telv1\">VALUES :</label>");
+        web_client.println("<div style=\"grid-column:2/-1\">");
+        for(int i = 0; i < TEL_LIST_MAX_ITEMS; i++)
+        {
+            web_client.printf("<select id=\"telv%i\" name=\"telv%i\">", i + 1, i + 1);
+            web_client.printf("<option value=\"\"%s>-</option>", telSel[i][0] ? "" : " selected");
+            bool telOffered = (telSel[i][0] == 0);
+            for(size_t k2 = 0; k2 < telKeyCount; k2++)
+            {
+                const bool telIsSel = strcmp(telSel[i], TEL_VALUE_KEYWORDS[k2]) == 0;
+                if(telIsSel) telOffered = true;
+                web_client.printf("<option value=\"%s\"%s>%s</option>", TEL_VALUE_KEYWORDS[k2], telIsSel ? " selected" : "", TEL_VALUE_KEYWORDS[k2]);
+            }
+            // a stored keyword this build does not offer (imported config, wx keyword on a non-wx build)
+            // stays visible instead of silently showing "-"
+            if(!telOffered)
+            {
+                const String telX = htmlEscape(String(telSel[i]));
+                web_client.printf("<option value=\"%s\" selected>%s (unsupported)</option>", telX.c_str(), telX.c_str());
+            }
+            web_client.println("</select>");
+        }
+        web_client.println("</div>");
+
+        web_client.println("<span></span>");
+        if(memcmp(meshcom_settings.node_values, "T:", 2) == 0)
+            web_client.println("<span class=\"font-small\">Stored VALUES is a leftover of the SOFTSER app and is not sent; set the five slots and press the button.</span>");
+        else
+            web_client.println("<span class=\"font-small\">Set the five value slots, then press the button.</span>");
+        char vonclick[320];
+        snprintf(vonclick, sizeof(vonclick),
+                 "var v=[];for(var i=1;i<=5;i++)v.push(document.getElementById('telv'+i).value);while(v.length&&!v[v.length-1])v.pop();setvalue('values', v.length?v.join(','):'none', false)");
+        uic_button(&web_client, vonclick, tcaption);
+
+        _create_setup_textinput_element("telptime", "Telemetry interval (min, 5-120)", String(meshcom_settings.node_parm_time), "15", "ptime", 3, false, false);
+
+        web_client.println("</div>");
+        web_client.println("<div class=\"font-small\">PARM and UNIT: up to 13 entries (5 values + 8 bits), VALUES: 5 slots, a gap stays an empty slot; max 49 bytes each. With PARM set, the position beacon carries no weather tags, which frees room for the APRS name and comment; the values then go out as telemetry frames every interval, but only when PARM, UNIT and VALUES are all set. Enter none to clear.</div>");
+    }
 
     web_client.println("</div>");
 
