@@ -1,3 +1,22 @@
+// MCDLG-JS-BEGIN
+// The page's own dialogs instead of the browser's alert()/confirm() (operator 2026-12-13). Colours come from the theme tokens
+// (--mcbg, --mcgray, --mcbord, --mcred), so light/dark follows the page; sizes are rem/inherit, so the font size S/M/L follows.
+// warn=1: severe warning, the text is red and the action button red-bordered; otherwise the normal text colour.
+// mcDlg(title,text,btns,warn): btns = [[label,class,fn],...]; the first button is focused and is what Escape and the backdrop do.
+// mcAlert(title,text,then,warn): one OK button. mcConfirm(title,text,okLabel,onYes,warn,onNo): Cancel (focused) and okLabel.
+var mcDlgN=0;
+function mcDlg(title,text,btns,warn){var n=++mcDlgN,w=document.createElement('div'),d=document.createElement('div'),h=document.createElement('h2'),p=document.createElement('p'),r=document.createElement('div'),bs=[],i,close,back=document.activeElement;
+close=function(f){w.remove();if(back&&back.focus&&document.body.contains(back))back.focus();if(f)f();};
+w.className='symback';d.className='symdlg mcdlg'+(warn?' dlgwarn':'');d.setAttribute('role',warn?'alertdialog':'dialog');d.setAttribute('aria-modal','true');d.setAttribute('tabindex','-1');d.setAttribute('aria-labelledby','mcdlgttl'+n);d.setAttribute('aria-describedby','mcdlgtxt'+n);
+h.setAttribute('id','mcdlgttl'+n);h.textContent=title;d.appendChild(h);p.setAttribute('id','mcdlgtxt'+n);p.className='dlgtxt';p.textContent=text;d.appendChild(p);r.className='dlgbtns';
+for(i=0;i<btns.length;i++)(function(b){var e=document.createElement('button');e.setAttribute('type','button');if(b[1])e.className=b[1];e.textContent=b[0];e.addEventListener('click',function(){close(b[2]);});r.appendChild(e);bs.push(e);})(btns[i]);
+d.appendChild(r);
+d.addEventListener('keydown',function(e){var j;if(e.key=='Escape'){e.preventDefault();close(btns[0][2]);}else if(e.key=='Tab'){e.preventDefault();j=bs.indexOf(document.activeElement);bs[(j+(e.shiftKey?bs.length-1:1))%bs.length].focus();}});
+w.addEventListener('click',function(e){if(e.target==w)close(btns[0][2]);});
+w.appendChild(d);document.body.appendChild(w);bs[0].focus();}
+function mcAlert(title,text,then,warn){mcDlg(title,text,[['OK','',then]],warn);}
+function mcConfirm(title,text,okLabel,onYes,warn,onNo){mcDlg(title,text,[['Cancel','',onNo],[okLabel,warn?'dlgdanger':'dlgok',onYes]],warn);}
+// MCDLG-JS-END
 // RM GUI: every request of the page carries `X-MC: 1`. Since WEB-GUARD-OFF-01 (2026-12-02) the node no
 // longer checks it (no Host, Origin or X-MC rule); the header stays harmless and costs nothing.
 (function(){var f=window.fetch;if(f){window.fetch=function(u,o){o=o||{};var h=new Headers(o.headers||{});h.set('X-MC','1');o.headers=h;return f.call(window,u,o);};}var s=window.XMLHttpRequest&&XMLHttpRequest.prototype.send;if(s){XMLHttpRequest.prototype.send=function(b){try{this.setRequestHeader('X-MC','1');}catch(e){}return s.call(this,b);};}})();
@@ -99,7 +118,7 @@ function mcRenderHistory(){var panel=document.getElementById('messages_panel');i
 // this function sends a parameter:value request to the backend
 // TRK-01: bei Erfolg (returncode==0, die Seite wird hier NICHT neu geladen) den Warnhinweis
 // "<id>_warn" live ein-/ausblenden -- generisch ueber param, damit kuenftige Switches denselben Mechanismus erben
-function setvalue(param,value,refresh,done) {fetch("/setparam/?"+param+"="+encodeURIComponent(value)).then(function(response){return response.json();}).then(function(jsonResponse){if(typeof done=="function")done(jsonResponse);if(jsonResponse['returncode']==1)alert(jsonResponse['why']?"Value could not be set: "+jsonResponse['why']:"Value could not be set.");if(jsonResponse['returncode']==2)alert("Parameter unknown to node.");if(jsonResponse['returncode']==0){var w=document.getElementById(param+"_warn");if(w)w.style.display=(value=="on")?"":"none";var f=document.getElementById(param);if(f&&f.tagName=="INPUT"&&f.type!="checkbox"){if(f.type=="password"){f.value="";if(typeof jsonResponse.returnValue=="string")f.placeholder=jsonResponse.returnValue;}else f.defaultValue=f.value;}}if(jsonResponse['returncode']>0){loadPage(cpage,csender,false)}if(refresh)loadPage(cpage,csender,false);});}
+function setvalue(param,value,refresh,done) {fetch("/setparam/?"+param+"="+encodeURIComponent(value)).then(function(response){return response.json();}).then(function(jsonResponse){if(typeof done=="function")done(jsonResponse);var svReload=function(){loadPage(cpage,csender,false);};if(jsonResponse['returncode']==1)mcAlert("Not saved",jsonResponse['why']?"Value could not be set: "+jsonResponse['why']:"Value could not be set.",svReload);if(jsonResponse['returncode']==2)mcAlert("Not saved","Parameter unknown to node.",svReload);if(jsonResponse['returncode']==0){var w=document.getElementById(param+"_warn");if(w)w.style.display=(value=="on")?"":"none";var f=document.getElementById(param);if(f&&f.tagName=="INPUT"&&f.type!="checkbox"){if(f.type=="password"){f.value="";if(typeof jsonResponse.returnValue=="string")f.placeholder=jsonResponse.returnValue;}else f.defaultValue=f.value;}}if(jsonResponse['returncode']>2){loadPage(cpage,csender,false)}if(refresh)loadPage(cpage,csender,false);});}
 // this function invokes a function call to the backend passing the function name and an optional parameter (e.g. sendpos)
 function callfunction(functionname,functionparameter){fetch("/callfunction/?"+functionname+"="+functionparameter).then(function(response){return response.json();}).then(function (jsonResponse) {/*Nothing todo yet.*/})}
 // OTA-BTN-01: "Reboot into OTA Updater" follows the node into Safeboot (status line #ota_st, no alert).
@@ -131,7 +150,8 @@ if((a.r.ok&&a.t.indexOf('cpage=')>=0)||a.r.status==401){otaS.end=1;otaStop();ota
 },function(){});}
 // CS-03: config restore. Lives here and not in the setup page, because the
 // sub-pages are injected with innerHTML -- a <script> inside them never runs.
-function uploadconfig(){var e=document.getElementById("cfgfile");if(!e||e.files.length==0){alert("choose a config file first");return;}if(!confirm("Restore this configuration and reboot the node?"))return;var r=new FileReader();r.onload=function(){fetch("/config",{method:"POST",headers:{"Content-Type":"application/json"},body:r.result}).then(function(x){return x.text().then(function(t){var m=t.replace(/<[^>]*>/g," ").trim();if(x.ok){alert("config imported: "+m);}else{alert("import failed: "+m);}});}).catch(function(err){alert("upload failed: "+err);});};r.readAsText(e.files[0]);}
+function uploadconfig(){var e=document.getElementById("cfgfile");if(!e||e.files.length==0){mcAlert("Restore","Choose a config file first.");return;}mcConfirm("Restore configuration?","Restore this configuration and reboot the node? Every current setting is replaced.","Restore and reboot",function(){uploadcfgGo(e);},1);}
+function uploadcfgGo(e){var r=new FileReader();r.onload=function(){fetch("/config",{method:"POST",headers:{"Content-Type":"application/json"},body:r.result}).then(function(x){return x.text().then(function(t){var m=t.replace(/<[^>]*>/g," ").trim();if(x.ok){mcAlert("Restore","Config imported: "+m);}else{mcAlert("Restore failed","Import failed: "+m);}});}).catch(function(err){mcAlert("Restore failed","Upload failed: "+err);});};r.readAsText(e.files[0]);}
 // CARDS-JS-BEGIN
 // WEB-CARD-01: collapsible cards open / close; the open ones are kept per browser in localStorage ('mcCards',
 // key "<page>:<card title>") and reopened by mcCardsApply(), which loadPage() calls after every fragment load
@@ -183,7 +203,7 @@ var h=rmEl('kissauth_pw');if(h&&raPw!==null)h.hidden=raPw;}
 function viaSync(){var v=rmEl('via'),c=rmEl('viacall');if(v&&c){c.classList.toggle('dim',!v.checked);c.setAttribute('aria-disabled',v.checked?'false':'true');}}
 document.addEventListener('change',function(ev){var t=ev.target;if(!t||!t.id)return;
 var c=rmEl('viacall');
-if(t.id=='via'&&t.checked&&c&&!c.value.trim()){ev.stopImmediatePropagation();t.checked=false;viaSync();mcDlg('Via call sign missing','Enter a via call sign first, then switch Via on.',[['OK','',function(){c.focus();}]]);return;}
+if(t.id=='via'&&t.checked&&c&&!c.value.trim()){ev.stopImmediatePropagation();t.checked=false;viaSync();mcAlert('Via call sign missing','Enter a via call sign first, then switch Via on.',function(){c.focus();});return;}
 if(t.id=='via')viaSync();if(t.id=='kiss')kissSync();},true);
 // KISS-JS-END
 // T-Deck display theme buttons of the Settings page (TD-THEME-01 W3): one /setparam/?tdecktheme=auto|dark|light, no reload (tdPut/tdMark2 below).
@@ -230,7 +250,7 @@ mcLookApply();
 // T-Deck theme / font size / display mode / brightness of the Settings page (WEB-TD-01): /setparam/?tdecktheme=auto|dark|light, tdchatfont=s|m|l, tdbldisp=auto|light|dark, tdblbright=1..16.
 // TD2-JS-BEGIN
 function tdMark2(g,names,v){names.forEach(function(n){var b=document.getElementById(g+'_'+n);if(b){var on=n==v;b.setAttribute('aria-pressed',on?'true':'false');b.classList.toggle('mctab-on',on);}});}
-function tdPut(k,v,ok){fetch('/setparam/?'+k+'='+encodeURIComponent(v)).then(function(r){return r.json();}).then(function(j){if(j&&j.returncode==0)ok(j);else alert('The T-Deck setting could not be set.');}).catch(function(){alert('The node did not answer. Try again.');});}
+function tdPut(k,v,ok){fetch('/setparam/?'+k+'='+encodeURIComponent(v)).then(function(r){return r.json();}).then(function(j){if(j&&j.returncode==0)ok(j);else mcAlert('Not saved','The T-Deck setting could not be set.');}).catch(function(){mcAlert('No answer','The node did not answer. Try again.');});}
 function tdTheme(v){tdPut('tdecktheme',v,function(){tdMark2('tdtheme',['auto','dark','light'],v);});}
 function tdFont(v){tdPut('tdchatfont',v,function(){tdMark2('tdfont',['s','m','l'],v);});}
 function tdDisp(v){tdPut('tdbldisp',v,function(j){tdMark2('tddisp',['auto','light','dark'],v);var s=document.getElementById('tdbright'),o=document.getElementById('tdbright_val');if(s&&j&&j.tdbldisp!==undefined){var l=parseInt(String(j.tdbldisp).split(':')[1],10);if(l>0){s.value=l;if(o)o.textContent=l;}}});}
@@ -362,7 +382,7 @@ if(g!=pnG)return;pnBusy=false;pnTxt('pn_note','Stale: the node did not answer, s
 }
 function pinsInit(){pinsLeave();pnOn=true;pnG++;pnMcpClr();pnPoll();}
 // MCP23017 "clear all" (was the MCP page): confirm first, then mcpclear (the node runs --setio clear); the button is server markup, bound here by id
-function pnMcpClr(){var b=pnEl('pn_mcpclr');if(b)b.onclick=function(){if(!confirm('Clear all MCP23017 pin settings (names, directions, outputs)?'))return;pnSet('mcpclear','on');};}
+function pnMcpClr(){var b=pnEl('pn_mcpclr');if(b)b.onclick=function(){mcConfirm('Clear MCP23017 pins?','Clear all MCP23017 pin settings (names, directions, outputs)? This cannot be undone.','Clear all',function(){pnSet('mcpclear','on');},1);};}
 function pinsLeave(){pnOn=false;pnG++;clearTimeout(pnT);pnT=0;pnBusy=false;pnRows={};pnAsg={};pnAsgOk={};pnAsgAny=false;pnAsgKnown=false;pnHw=false;pnGp={};pnGpAny=false;pnGpKnown=false;}
 function pnSet(param,val,refuse){
 fetch('/setparam/?'+param+'='+encodeURIComponent(val)).then(function(r){if(r.status==401)return null;return r.json();}).then(function(j){
@@ -785,22 +805,11 @@ function posFrameInit(pl,iv){var c=document.getElementById('pfcard'),o=document.
 // POSFRAME-JS-END
 // VIAWARN-JS-BEGIN
 // Station card: turning Via on asks first (operator 2026-12-13). The switch stays off until "Turn Via on anyway"; Cancel,
-// Escape and the backdrop leave it off and save nothing. Switching off saves at once. mcDlg() is the shared warning dialog
-// (role=alertdialog, red text, the first button is focused and is also what Escape and the backdrop do); the empty-call
-// guard of the KISS block uses it too. Look: the .symback/.symdlg rules.
-function mcDlg(title,text,btns){var w=document.createElement('div'),d=document.createElement('div'),h=document.createElement('h2'),p=document.createElement('p'),r=document.createElement('div'),bs=[],i,close;
-close=function(f){w.remove();if(f)f();};
-w.className='symback';d.className='symdlg viadlg';d.setAttribute('role','alertdialog');d.setAttribute('aria-modal','true');d.setAttribute('aria-labelledby','viattl');d.setAttribute('aria-describedby','viatxt');
-h.setAttribute('id','viattl');h.textContent=title;d.appendChild(h);p.setAttribute('id','viatxt');p.className='viawarn';p.textContent=text;d.appendChild(p);r.className='viabtns';
-for(i=0;i<btns.length;i++)(function(b){var e=document.createElement('button');e.setAttribute('type','button');if(b[1])e.className=b[1];e.textContent=b[0];e.addEventListener('click',function(){close(b[2]);});r.appendChild(e);bs.push(e);})(btns[i]);
-d.appendChild(r);
-d.addEventListener('keydown',function(e){var j;if(e.key=='Escape'){e.preventDefault();close(btns[0][2]);}else if(e.key=='Tab'){e.preventDefault();j=bs.indexOf(document.activeElement);bs[(j+(e.shiftKey?bs.length-1:1))%bs.length].focus();}});
-w.addEventListener('click',function(e){if(e.target==w)close(btns[0][2]);});
-w.appendChild(d);document.body.appendChild(w);bs[0].focus();}
+// Escape and the backdrop leave it off and save nothing. Switching off saves at once.
 function viaWarn(sw){var back;if(!sw.checked){setvalue('via','off',false);return;}sw.checked=false;if(typeof viaSync=='function')viaSync();
 back=function(){if(typeof viaSync=='function')viaSync();if(sw.focus)sw.focus();};
 mcDlg('Turn on Via?','Not recommended. Do not turn this on unless you fully understand the consequences: a via path causes packet loss and makes your own transmissions less reliable.',
-[['Cancel','',back],['Turn Via on anyway','viaon',function(){sw.checked=true;setvalue('via','on',false);back();}]]);}
+[['Cancel','',back],['Turn Via on anyway','dlgdanger',function(){sw.checked=true;setvalue('via','on',false);back();}]],1);}
 // VIAWARN-JS-END
 // SYMPICK-JS-BEGIN
 // Position page: APRS symbol picker (ESP32 only; the RAK keeps two text fields). Markup: button#symbtn[data-t table, data-c code,

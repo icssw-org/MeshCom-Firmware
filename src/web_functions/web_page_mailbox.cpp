@@ -56,7 +56,7 @@ void sub_page_mailbox()
     web_client.printf("<span class=\"mctab\">next action in %s</span>\n", buf_next);
     web_client.println("<span class=\"spacer\"></span>");
     web_client.println("<button type=\"button\" onclick=\"loadPage('mailbox',csender,false)\" title=\"Reload the list\">Refresh</button>\n");
-    web_client.printf("<button type=\"button\" title=\"Drop every stored message\" onclick=\"if(confirm('Purge all %d stored messages? The senders are not told.')){callfunction('mboxpurge','all');}\">Purge all</button>\n", used);
+    web_client.printf("<button type=\"button\" title=\"Drop every stored message\" onclick=\"mcConfirm('Purge all?','Purge all %d stored messages? The senders are not told. This cannot be undone.','Purge all',function(){callfunction('mboxpurge','all');},1);\">Purge all</button>\n", used);
     web_client.println("</div>");
 
     // The table sits in the card's scroll box; mc.css gives `.tblscroll > table` the page table look.
@@ -157,10 +157,10 @@ void sub_page_mailbox()
         else
         {
             // callsigns travel in HTML-escaped data attributes and are read back via the DOM, never spliced into a JS string
-            web_client.printf("<button type=\"button\" data-src=\"%s\" data-dst=\"%s\" onclick=\"if(confirm('Start a delivery ladder now for '+this.dataset.src+' to '+this.dataset.dst+' (NNN %03u)? Ignores the cooldown, still subject to the node caps.')){callfunction('mboxdeliver','%d');}\">Deliver</button>",
+            web_client.printf("<button type=\"button\" data-src=\"%s\" data-dst=\"%s\" onclick=\"mcConfirm('Deliver now?','Start a delivery ladder now for '+this.dataset.src+' to '+this.dataset.dst+' (NNN %03u)? Ignores the cooldown, still subject to the node caps.','Deliver',function(){callfunction('mboxdeliver','%d');});\">Deliver</button>",
                                htmlEscape(String(e->src)).c_str(), htmlEscape(String(e->dst)).c_str(), (unsigned)e->nnn, slot);
         }
-        web_client.printf("<button type=\"button\" data-src=\"%s\" data-dst=\"%s\" onclick=\"if(confirm('Purge the message for '+this.dataset.dst+' from '+this.dataset.src+' (NNN %03u)?')){callfunction('mboxpurge','%d');}\">Purge</button>",
+        web_client.printf("<button type=\"button\" data-src=\"%s\" data-dst=\"%s\" onclick=\"mcConfirm('Purge message?','Purge the message for '+this.dataset.dst+' from '+this.dataset.src+' (NNN %03u)? The sender is not told.','Purge',function(){callfunction('mboxpurge','%d');},1);\">Purge</button>",
                            htmlEscape(String(e->src)).c_str(), htmlEscape(String(e->dst)).c_str(), (unsigned)e->nnn, slot);
         web_client.println("</td></tr>");
     }
@@ -198,8 +198,8 @@ void sub_page_mailbox()
 
     // Store node card, below the counters (operator 2026-12-13) (stage 3, docs/dm-stage3-wave-plan-20260914.md / M7). The mode select is
     // hand-built like --maxhop above rather than _create_setup_switch_element, because it has
-    // four states and switching away from "off" must confirm() first and revert the select on
-    // cancel -- a plain on/off switch can't carry that. storecall/storetime/storeslots are
+    // four states and switching away from "off" must confirm first (mcConfirm, the select shows the old mode until "Store messages")
+    // and stay on cancel -- a plain on/off switch can't carry that. storecall/storetime/storeslots are
     // ordinary text settings and do fit _create_setup_textinput_element.
     web_client.println("<div class=\"cardlayout collapsablecard\">");
     web_client.println("<label class=\"cardlabel\">Store node</label>");
@@ -213,7 +213,7 @@ void sub_page_mailbox()
         const char *cur_mode = msgstoreModeName(msgstoreMode());
 
         web_client.println("<label for=\"storemode\">Store messages for</label>");
-        web_client.printf("<select id=\"storemode\" name=\"storemode\" data-prev=\"%s\" onchange=\"var s=this;if(s.value!='off' && !confirm('This node must run 24/7 on continuous power. Stored messages live in RAM only; a reboot discards all of them without notice.')){s.value=s.getAttribute('data-prev');return;}s.setAttribute('data-prev',s.value);setvalue('store',s.value,true);\">\n", cur_mode);
+        web_client.printf("<select id=\"storemode\" name=\"storemode\" data-prev=\"%s\" onchange=\"var s=this,v=s.value,go=function(){s.value=v;s.setAttribute('data-prev',v);setvalue('store',v,true);};if(v=='off'){go();return;}s.value=s.getAttribute('data-prev');mcConfirm('Store messages?','This node must run 24/7 on continuous power. Stored messages live in RAM only; a reboot discards all of them without notice.','Store messages',go,1);\">\n", cur_mode);
         for (int im = 0; im < 4; im++)
         {
             web_client.printf("\t<option value=\"%s\" %s>%s</option>\n", s_storemode_val[im], (strcmp(s_storemode_val[im], cur_mode) == 0) ? "selected" : "", s_storemode_lbl[im]);

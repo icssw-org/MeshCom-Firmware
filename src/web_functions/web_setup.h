@@ -25,7 +25,7 @@ struct setupStruct {
     String paramValue;
     uint8_t returnCode;
     String returnValue;
-    String why;          // refusal reason for the GUI alert ("why" in the JSON), empty = none
+    String why;          // refusal reason for the GUI dialog ("why" in the JSON), empty = none
 };
 
 

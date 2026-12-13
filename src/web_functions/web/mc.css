@@ -253,10 +253,14 @@ input[role=switch]:disabled:checked {background-color:var(--mcsw1);}
 .symt.symsel{border:solid 2px var(--mcgray);outline:2px solid var(--mcbg);}
 .symtab:focus-visible,.symovb:focus-visible,.symclose:focus-visible,.symt:focus-visible,#symbtn:focus-visible{outline:3px solid var(--mcred);outline-offset:2px;}
 .symcred{font-size:var(--fs-s);margin:6px 0 0;color:var(--mcmute);}
-/* VIAWARN: the warning dialog of the Via switch (shares .symback/.symdlg) */
-.viadlg .viawarn {color:var(--mcred);font-weight:bold;}
-.viadlg .viabtns {display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;}
-.viadlg .viaon {border-color:var(--mcred);color:var(--mcred);}
+/* MCDLG: the page's own alert/confirm dialogs (shares .symback/.symdlg). Theme tokens only; rem and inherit, so theme and font size follow. */
+.mcdlg {max-width:34rem;font-size:var(--fs-m);}
+.mcdlg h2 {font-size:var(--fs-m);font-weight:bold;margin:0 0 .6rem 0;}
+.mcdlg .dlgtxt {color:var(--mcgray);margin:0 0 1rem 0;line-height:1.4;overflow-wrap:anywhere;}
+.mcdlg.dlgwarn .dlgtxt {color:var(--mcred);font-weight:bold;}
+.mcdlg .dlgbtns {display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;}
+.mcdlg .dlgbtns button {font-size:var(--fs-m);font-family:inherit;background:var(--mcbg);color:var(--mcgray);border:1px solid var(--mcbord);border-radius:6px;padding:.4rem .9rem;cursor:pointer;}
+.mcdlg .dlgbtns .dlgdanger {border-color:var(--mcred);color:var(--mcred);font-weight:bold;}
 /* Remote page (sub_page_remote); keep it after the shared rules above */
 .rmrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:7px 0;}
 .rmrow input[type=text],.rmrow input[type=password]{flex:1;min-width:9em;}

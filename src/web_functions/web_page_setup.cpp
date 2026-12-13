@@ -724,7 +724,7 @@ void sub_page_setup()
         setupGrid("grid2");
         web_client.println("<span>Reboot into OTA Updater</span>");
         // OTA-BTN-01: mc.js otaGo() reports a refusal with its reason and follows the node into Safeboot
-        web_client.println("<button aria-label=\"Reboot into OTA Updater\" onclick=\"if(confirm('Node will reboot to OTA Updater, are you sure?')){otaGo();}\"><i class=\"btncheckmark\"></i></button>");
+        web_client.println("<button aria-label=\"Reboot into OTA Updater\" onclick=\"mcConfirm('Reboot into OTA Updater?','The node reboots into the OTA Updater.','Reboot',otaGo);\"><i class=\"btncheckmark\"></i></button>");
         web_client.println("<p id=\"ota_st\" class=\"hint\" role=\"status\" aria-live=\"polite\"></p>");
         setupCardClose();
     }
