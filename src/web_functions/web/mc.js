@@ -652,7 +652,7 @@ if(cap)cap.textContent=(posDirty||tx.cu?'Preview with your unsaved changes':'Pre
 if(by)by.textContent='payload '+len+' bytes';
 if(typeof posFrameInit=='function')posFrameInit(len,+telQ('posptime').value);}
 else{pre.textContent=posPv.pre;if(cap)cap.textContent=posPv.cap;if(by)by.textContent=posPv.by;if(typeof posFrameInit=='function')posFrameInit();}}
-function posbR(){var q=telQ('poscard'),d,h,n=0,i,k,c,t,tx,m,r,x,b,rows='',tel=0,over,cp,sv,ch,u,a,cv,nv,src;if(!q||!telQ('posrows'))return;d=q.dataset;
+function posbR(){var ps,q=telQ('poscard'),d,h,n=0,i,k,c,t,tx,m,r,x,b,rows='',tel=0,over,cp,sv,ch,u,a,cv,nv,src;if(!q||!telQ('posrows'))return;d=q.dataset;
 tx=posbTxt(d);for(i=0;i<telS.length;i++)if(telS[i])tel=1;
 m=posbModel(d,posS,function(kk){var e=posbC(kk);return e?e.dataset:null;},tx.cm,tx.nm,tel,posSw);
 function row(kk,air,s,by,right,cls){n++;return '<div class="telrow'+(cls?' '+cls:'')+'"><b>'+n+'</b><span class="pfk">'+telE(kk)+'</span><span class="pfair">'+air+'</span><span class="pfsrc">'+s+'</span><span class="pfb">'+by+'</span>'+right+'</div>';}
@@ -660,7 +660,7 @@ function na(){return '<span class="pfm pfna">not available</span>';}
 var MAND='<span class="pfm">mandatory</span>',OPTL='<span class="pfm">optional</span>';
 cv=(telQ('pfcomment')||{value:''}).value.trim();nv=(telQ('pfname')||{value:''}).value.trim();
 h='<div class="telrow pfhd" aria-hidden="true"><span>#</span><span>Value</span><span>Sent as (now / longest)</span><span>Source</span><span>Bytes</span><span></span></div>';
-h+=row('position',telE(d.pos||''),telE(d.possrc||''),(d.pos||'').length+' B',MAND);
+ps=d.pos||'';h+=row('position',ps.length>=19?telE(ps.slice(0,-1))+'<br><span class="pfmax">then symbol '+telE(ps.slice(-1))+' (not a separator)</span>':telE(ps),telE(d.possrc||''),ps.length+' B',MAND);
 h+=tx.cm?row('comment',telE(cv),'field APRS Comment above',tx.cm+' B',OPTL):row('comment','&ndash;','not sent: field APRS Comment above is empty','0 B',OPTL,'pfoff');
 h+=tx.nm?row('name','#'+telE(nv),'field Operator Name above',tx.nm+' B',OPTL):row('name','&ndash;','not sent: field Operator Name above is empty','0 B',OPTL,'pfoff');
 [['batt',d.b,6,d.bsrc,posbIn('batt')||posbIn('proz')],['alt',d.a,9,d.asrc,0],['neighbours',d.n,4,d.nsrc,0]].forEach(function(z){var w=z[1]||'';
