@@ -33,42 +33,6 @@ void sub_page_mailbox()
     _create_meshcom_subheader("Mailbox");
     web_client.println("<div id=\"content_inner\">");
 
-    // Store node card (stage 3, docs/dm-stage3-wave-plan-20260914.md / M7). The mode select is
-    // hand-built like --maxhop above rather than _create_setup_switch_element, because it has
-    // four states and switching away from "off" must confirm() first and revert the select on
-    // cancel -- a plain on/off switch can't carry that. storecall/storetime/storeslots are
-    // ordinary text settings and do fit _create_setup_textinput_element.
-    web_client.println("<div class=\"cardlayout collapsablecard\">");
-    web_client.println("<label class=\"cardlabel\">Store node</label>");
-    web_client.println("<span>Open this for the message store node settings.</span>\n");
-    web_client.println("<button class=\"cardtoggle\" aria-label=\"Open/close Store node\" aria-expanded=\"false\" onclick=\"togglecard(this);\"><i></i></button>\n");
-    web_client.println("<div class=\"cardbody\">"); // one body div: the sub-grids below live inside it
-    web_client.println("<div class=\"grid grid2\">");
-    {
-        static const char *s_storemode_val[4] = {"off", "own", "list", "heard"};
-        static const char *s_storemode_lbl[4] = {"off", "own callsign, all SSIDs", "callsign list", "every station heard directly (12 h)"};
-        const char *cur_mode = msgstoreModeName(msgstoreMode());
-
-        web_client.println("<label for=\"storemode\">Store messages for</label>");
-        web_client.printf("<select id=\"storemode\" name=\"storemode\" data-prev=\"%s\" onchange=\"var s=this;if(s.value!='off' && !confirm('This node must run 24/7 on continuous power. Stored messages live in RAM only; a reboot discards all of them without notice.')){s.value=s.getAttribute('data-prev');return;}s.setAttribute('data-prev',s.value);setvalue('store',s.value,true);\">\n", cur_mode);
-        for (int im = 0; im < 4; im++)
-        {
-            web_client.printf("\t<option value=\"%s\" %s>%s</option>\n", s_storemode_val[im], (strcmp(s_storemode_val[im], cur_mode) == 0) ? "selected" : "", s_storemode_lbl[im]);
-        }
-        web_client.println("</select>");
-    }
-    // Textfelder liefern Label + Feld + Knopf, brauchen also grid3 (wie die Node-Karte oben).
-    web_client.println("</div><div class=\"grid grid3\">");
-    _create_setup_textinput_element("storecall", "Callsign list (list mode, up to 16)", msgstoreListCsv(), "OE1KBC-4,DK5EN-14", "storecall", MSGSTORE_LIST_MAX * MSGSTORE_CALL_MAX, false, false);
-    _create_setup_textinput_element("storetime", "Hold time in hours (1 to 168)", String(msgstoreHoldHours()), "24", "storetime", 3, false, false);
-    _create_setup_textinput_element("storeslots", "Slots (1 to 50)", String(msgstoreSlots()), "50", "storeslots", 3, false, false);
-    web_client.println("</div><div class=\"grid grid2\">");
-    _create_setup_switch_element("storenotice", "Notify sender", "tell the sender when a message is held", msgstoreNotice()); // stage 4: --storenotice on|off
-    web_client.println("</div>");
-    web_client.printf("<div class=\"mbx-warn\"><b>Before you switch this on.</b> This node must run 24/7 on continuous power. Stored messages live in RAM only; a reboot discards all of them without notice, and nobody is told. About %.1f kB of RAM is reserved for %u slots.</div>\n",
-                       (float)(msgstoreSlots() * sizeof(struct MsgStoreEntry)) / 1024.0f, (unsigned)msgstoreSlots());
-    web_client.println("</div>"); // cardbody
-    web_client.println("</div>");
 
     char buf_next[24];
     uint32_t next_in_ms = msgstoreNextActionInMs();
@@ -80,6 +44,9 @@ void sub_page_mailbox()
     enum MsgStoreMode mode = msgstoreMode();
     int used = msgstoreUsed();
 
+    // operator 2026-12-13: status chips, table and legend in one card like the rest of the page
+    web_client.println("<div class=\"cardlayout\">");
+    web_client.println("<span class=\"cardlabel\">Stored messages</span>");
     web_client.println("<div class=\"mbx-toolbar\">");
     web_client.printf("<span class=\"mctab mctab-on\">store node: %s<span class=\"mcbadge\">%s</span></span>\n",
                        msgstoreModeName(mode), mode == MSGSTORE_OFF ? "OFF" : "ON");
@@ -92,7 +59,7 @@ void sub_page_mailbox()
     web_client.printf("<button type=\"button\" title=\"Drop every stored message\" onclick=\"if(confirm('Purge all %d stored messages? The senders are not told.')){callfunction('mboxpurge','all');}\">Purge all</button>\n", used);
     web_client.println("</div>");
 
-    // No wrapper div: the scaffold table rules match `#content_inner > table` only.
+    // The table sits in the card's scroll box; mc.css gives `.tblscroll > table` the page table look.
     web_client.println("<div class=\"tblscroll\"><table><thead><tr>");   // WEB-UI-02: ten columns scroll inside the card on narrow screens
     web_client.println("<th>Destination</th><th>Last heard</th><th>Source</th><th>NNN</th><th>Size</th><th>Age</th><th>Hold left</th><th>State</th><th>Attempts</th><th>Notified</th><th>Actions</th>");
     web_client.println("</tr></thead><tbody>");
@@ -207,6 +174,7 @@ void sub_page_mailbox()
     web_client.println("<span class=\"mbx-state mbx-cooldown\">COOLDOWN</span>ladder done without ack, 1 h before the next");
     web_client.println("<br>Attempts read cycle.attempt. Last heard in red is older than the 12 h store-set window: the entry is kept until hold runs out, but delivery needs a fresh direct sighting. Message text is never shown here.");
     web_client.println("</p>");
+    web_client.println("</div>"); // card Stored messages
 
     const struct MsgStoreCounters *cnt = msgstoreCounters();
     web_client.println("<div class=\"cardlayout\">");
@@ -226,6 +194,43 @@ void sub_page_mailbox()
     web_client.printf("<div><span>refused, already acked</span><b>%u</b></div>", (unsigned)cnt->dropped_acked);   // SNF-ACK-01
     web_client.println("</div>");
     web_client.println("<p class=\"font-small\" style=\"margin:7px;\">Same numbers as the <code>MBOX</code> setlog line. Dropped by cap and dropped no slot are two counters on purpose: the first means the 20-per-hour ceiling ate a hold time, the second means the mailbox was full.</p>");
+    web_client.println("</div>");
+
+    // Store node card, below the counters (operator 2026-12-13) (stage 3, docs/dm-stage3-wave-plan-20260914.md / M7). The mode select is
+    // hand-built like --maxhop above rather than _create_setup_switch_element, because it has
+    // four states and switching away from "off" must confirm() first and revert the select on
+    // cancel -- a plain on/off switch can't carry that. storecall/storetime/storeslots are
+    // ordinary text settings and do fit _create_setup_textinput_element.
+    web_client.println("<div class=\"cardlayout collapsablecard\">");
+    web_client.println("<label class=\"cardlabel\">Store node</label>");
+    web_client.println("<span>Open this for the message store node settings.</span>\n");
+    web_client.println("<button class=\"cardtoggle\" aria-label=\"Open/close Store node\" aria-expanded=\"false\" onclick=\"togglecard(this);\"><i></i></button>\n");
+    web_client.println("<div class=\"cardbody\">"); // one body div: the sub-grids below live inside it
+    web_client.println("<div class=\"grid grid2\">");
+    {
+        static const char *s_storemode_val[4] = {"off", "own", "list", "heard"};
+        static const char *s_storemode_lbl[4] = {"off", "own callsign, all SSIDs", "callsign list", "every station heard directly (12 h)"};
+        const char *cur_mode = msgstoreModeName(msgstoreMode());
+
+        web_client.println("<label for=\"storemode\">Store messages for</label>");
+        web_client.printf("<select id=\"storemode\" name=\"storemode\" data-prev=\"%s\" onchange=\"var s=this;if(s.value!='off' && !confirm('This node must run 24/7 on continuous power. Stored messages live in RAM only; a reboot discards all of them without notice.')){s.value=s.getAttribute('data-prev');return;}s.setAttribute('data-prev',s.value);setvalue('store',s.value,true);\">\n", cur_mode);
+        for (int im = 0; im < 4; im++)
+        {
+            web_client.printf("\t<option value=\"%s\" %s>%s</option>\n", s_storemode_val[im], (strcmp(s_storemode_val[im], cur_mode) == 0) ? "selected" : "", s_storemode_lbl[im]);
+        }
+        web_client.println("</select>");
+    }
+    // Textfelder liefern Label + Feld + Knopf, brauchen also grid3 (wie die Node-Karte oben).
+    web_client.println("</div><div class=\"grid grid3\">");
+    _create_setup_textinput_element("storecall", "Callsign list (list mode, up to 16)", msgstoreListCsv(), "OE1KBC-4,DK5EN-14", "storecall", MSGSTORE_LIST_MAX * MSGSTORE_CALL_MAX, false, false);
+    _create_setup_textinput_element("storetime", "Hold time in hours (1 to 168)", String(msgstoreHoldHours()), "24", "storetime", 3, false, false);
+    _create_setup_textinput_element("storeslots", "Slots (1 to 50)", String(msgstoreSlots()), "50", "storeslots", 3, false, false);
+    web_client.println("</div><div class=\"grid grid2\">");
+    _create_setup_switch_element("storenotice", "Notify sender", "tell the sender when a message is held", msgstoreNotice()); // stage 4: --storenotice on|off
+    web_client.println("</div>");
+    web_client.printf("<div class=\"mbx-warn\"><b>Before you switch this on.</b> This node must run 24/7 on continuous power. Stored messages live in RAM only; a reboot discards all of them without notice, and nobody is told. About %.1f kB of RAM is reserved for %u slots.</div>\n",
+                       (float)(msgstoreSlots() * sizeof(struct MsgStoreEntry)) / 1024.0f, (unsigned)msgstoreSlots());
+    web_client.println("</div>"); // cardbody
     web_client.println("</div>");
 
     web_client.println("</div>");

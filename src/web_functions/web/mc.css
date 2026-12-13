@@ -137,6 +137,11 @@ input:where([type="checkbox"][role="switch"]):checked::before {left:1.8em;backgr
 /* stage 3 mailbox card below: "before you switch this on" warning box. */
 .cardbody>.grid,.cardbody>.mbx-warn {margin:0 0 7px 0;}
 .tblscroll {overflow-x:auto;max-width:100%;}
+/* Mailbox: the message table inside the card's scroll box looks like the page tables (#content_inner > table) */
+.tblscroll > table {border-collapse:separate;border-spacing:0;border:solid 1px var(--mcbord);border-radius:10px;width:100%;background:var(--mctbl);}
+.tblscroll > table thead {background-color:var(--navbg);color:var(--navfg);}
+.tblscroll > table tr:nth-child(even) {background-color:var(--mceven);}
+.tblscroll > table td, .tblscroll > table th {text-align:left;vertical-align:top;padding:0.5em;border-bottom:solid 1px var(--mcline);}
 .mbx-warn {background:var(--mclightred);border:solid 1px var(--mcred);border-radius:5px;padding:6px 8px;margin:7px;}
 #content_inner .rmdet {border-top-color:var(--mcline);}
 /* AU web GUI: Auto update row of the info page: green row, disabled and red (Install now) buttons. */
