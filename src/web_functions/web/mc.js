@@ -183,7 +183,7 @@ var h=rmEl('kissauth_pw');if(h&&raPw!==null)h.hidden=raPw;}
 function viaSync(){var v=rmEl('via'),c=rmEl('viacall');if(v&&c){c.classList.toggle('dim',!v.checked);c.setAttribute('aria-disabled',v.checked?'false':'true');}}
 document.addEventListener('change',function(ev){var t=ev.target;if(!t||!t.id)return;
 var c=rmEl('viacall');
-if(t.id=='via'&&t.checked&&c&&!c.value.trim()){ev.stopImmediatePropagation();t.checked=false;viaSync();alert('Enter a via call sign first, then switch via on.');c.focus();return;}
+if(t.id=='via'&&t.checked&&c&&!c.value.trim()){ev.stopImmediatePropagation();t.checked=false;viaSync();mcDlg('Via call sign missing','Enter a via call sign first, then switch Via on.',[['OK','',function(){c.focus();}]]);return;}
 if(t.id=='via')viaSync();if(t.id=='kiss')kissSync();},true);
 // KISS-JS-END
 // T-Deck display theme buttons of the Settings page (TD-THEME-01 W3): one /setparam/?tdecktheme=auto|dark|light, no reload (tdPut/tdMark2 below).
@@ -785,17 +785,22 @@ function posFrameInit(pl,iv){var c=document.getElementById('pfcard'),o=document.
 // POSFRAME-JS-END
 // VIAWARN-JS-BEGIN
 // Station card: turning Via on asks first (operator 2026-12-13). The switch stays off until "Turn Via on anyway"; Cancel,
-// Escape and the backdrop leave it off and save nothing. Switching off saves at once. Dialog look: the .symback/.symdlg rules.
-function viaWarn(sw){var w,d,h,p,bc,bo,done;if(!sw.checked){setvalue('via','off',false);return;}sw.checked=false;if(typeof viaSync=='function')viaSync();
-done=function(on){w.remove();if(on){sw.checked=true;setvalue('via','on',false);}if(typeof viaSync=='function')viaSync();if(sw.focus)sw.focus();};
-w=document.createElement('div');w.className='symback';d=document.createElement('div');d.className='symdlg viadlg';d.setAttribute('role','alertdialog');d.setAttribute('aria-modal','true');d.setAttribute('aria-labelledby','viattl');d.setAttribute('aria-describedby','viatxt');
-h=document.createElement('h2');h.setAttribute('id','viattl');h.textContent='Turn on Via?';d.appendChild(h);
-p=document.createElement('p');p.setAttribute('id','viatxt');p.className='viawarn';p.textContent='Not recommended. Do not turn this on unless you fully understand the consequences: a via path causes packet loss and makes your own transmissions less reliable.';d.appendChild(p);
-p=document.createElement('div');p.className='viabtns';bc=document.createElement('button');bc.setAttribute('type','button');bc.textContent='Cancel';bc.addEventListener('click',function(){done(false);});
-bo=document.createElement('button');bo.setAttribute('type','button');bo.className='viaon';bo.textContent='Turn Via on anyway';bo.addEventListener('click',function(){done(true);});p.appendChild(bc);p.appendChild(bo);d.appendChild(p);
-d.addEventListener('keydown',function(e){if(e.key=='Escape'){e.preventDefault();done(false);}else if(e.key=='Tab'){e.preventDefault();(document.activeElement==bc?bo:bc).focus();}});
-w.addEventListener('click',function(e){if(e.target==w)done(false);});
-w.appendChild(d);document.body.appendChild(w);bc.focus();}
+// Escape and the backdrop leave it off and save nothing. Switching off saves at once. mcDlg() is the shared warning dialog
+// (role=alertdialog, red text, the first button is focused and is also what Escape and the backdrop do); the empty-call
+// guard of the KISS block uses it too. Look: the .symback/.symdlg rules.
+function mcDlg(title,text,btns){var w=document.createElement('div'),d=document.createElement('div'),h=document.createElement('h2'),p=document.createElement('p'),r=document.createElement('div'),bs=[],i,close;
+close=function(f){w.remove();if(f)f();};
+w.className='symback';d.className='symdlg viadlg';d.setAttribute('role','alertdialog');d.setAttribute('aria-modal','true');d.setAttribute('aria-labelledby','viattl');d.setAttribute('aria-describedby','viatxt');
+h.setAttribute('id','viattl');h.textContent=title;d.appendChild(h);p.setAttribute('id','viatxt');p.className='viawarn';p.textContent=text;d.appendChild(p);r.className='viabtns';
+for(i=0;i<btns.length;i++)(function(b){var e=document.createElement('button');e.setAttribute('type','button');if(b[1])e.className=b[1];e.textContent=b[0];e.addEventListener('click',function(){close(b[2]);});r.appendChild(e);bs.push(e);})(btns[i]);
+d.appendChild(r);
+d.addEventListener('keydown',function(e){var j;if(e.key=='Escape'){e.preventDefault();close(btns[0][2]);}else if(e.key=='Tab'){e.preventDefault();j=bs.indexOf(document.activeElement);bs[(j+(e.shiftKey?bs.length-1:1))%bs.length].focus();}});
+w.addEventListener('click',function(e){if(e.target==w)close(btns[0][2]);});
+w.appendChild(d);document.body.appendChild(w);bs[0].focus();}
+function viaWarn(sw){var back;if(!sw.checked){setvalue('via','off',false);return;}sw.checked=false;if(typeof viaSync=='function')viaSync();
+back=function(){if(typeof viaSync=='function')viaSync();if(sw.focus)sw.focus();};
+mcDlg('Turn on Via?','Not recommended. Do not turn this on unless you fully understand the consequences: a via path causes packet loss and makes your own transmissions less reliable.',
+[['Cancel','',back],['Turn Via on anyway','viaon',function(){sw.checked=true;setvalue('via','on',false);back();}]]);}
 // VIAWARN-JS-END
 // SYMPICK-JS-BEGIN
 // Position page: APRS symbol picker (ESP32 only; the RAK keeps two text fields). Markup: button#symbtn[data-t table, data-c code,

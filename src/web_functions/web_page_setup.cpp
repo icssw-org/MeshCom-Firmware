@@ -597,7 +597,9 @@ void sub_page_setup()
     setupGrid("grid2");
     _create_setup_switch_element("volt", "Voltage", "show batt. voltage, not percent", bDisplayVolt);
     _create_setup_switch_element("display", "Display", "keep display active permanently", !bDisplayOff);
-    _create_setup_switch_element("msgwake", "Message wake", "an incoming message turns an off display on", bMsgWake);   // T114-DARK-01 (#1314)
+    // operator 2026-12-13: shown as "Keep display off" (on = --msgwake off); hand-built because the switch is inverted
+    web_client.println("<label for=\"keepdark\">Keep display off <span class=\"font-small\">(an incoming message does not turn an off display on)</span></label>");
+    web_client.printf("<input type=\"checkbox\" role=\"switch\" id=\"keepdark\" %s onchange=\"setvalue('msgwake',this.checked?'off':'on',false)\"/>\n", bMsgWake ? "" : "checked");   // T114-DARK-01 (#1314)
     { // LED-08: the Charge LED switch lives on the Pins page only (slimming item 2); shown here as a hint on a node that has the LED
         const LedFitted ledHw = ledFittedNow();
         if (ledHw.charge)
