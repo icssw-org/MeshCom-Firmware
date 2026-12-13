@@ -1,5 +1,7 @@
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // web GUI is reachable over Ethernet only on nRF52
 #include "web_page_common.h"
+#include "pos_precision.h"   // WEB-UI-02 D2: precision name and rounding
+#include <fw_schedule.h>   // install plan defaults (FWSCHED_*)
 
 /**
  * ###########################################################################################################################
@@ -79,6 +81,24 @@ static const char *webChargeLedText()
 #endif
 }
 
+// WEB-UI-02 wave 2 (C): the info page mirrors the setup values in the setup card order, one table row per card,
+// one "Label: value<br>" line per setting. The two helpers keep the ~40 on/off lines to one call each; the
+// label is the setup switch label verbatim (test/golden/info_switch_lint.py reads infoOnOff("<Label>", ...)).
+// detail (optional, escaped here) is printed in brackets behind the state.
+static void infoOnOff(const char *label, bool on, const char *detail = NULL)
+{
+    web_client.printf("%s: %s", label, on ? "on" : "off");
+    if (detail != NULL && detail[0])
+        web_client.printf(" (%s)", htmlEscape(String(detail)).c_str());
+    web_client.print("<br>");
+}
+
+// "Label: text<br>" with the text escaped; an empty text reads "none"
+static void infoText(const char *label, const char *text)
+{
+    web_client.printf("%s: %s<br>", label, (text != NULL && text[0]) ? htmlEscape(String(text)).c_str() : "none");
+}
+
 /**
  * ###########################################################################################################################
  * delivers the info-page to be injected into the scaffold
@@ -92,15 +112,8 @@ void sub_page_info()
     web_client.println("<table class=\"table mw-600\">");
     web_client.println("<thead><tr class=\"font-bold\"><td>Item</td><td>Value</td></tr></thead>");
 
-    web_client.printf("<tr><td>Firmware</td><td>Meshcom %-4.4s%s<br>(build: %s / %s)<br>(flash-version %i)</td></tr>\n", SOURCE_VERSION, SOURCE_VERSION_WEB_SUB, __DATE__, __TIME__, meshcom_settings.node_fversion);
-    web_client.printf("<tr><td>Start Date</td><td>%s</td></tr>\n", meshcom_settings.node_update);
-    web_client.printf("<tr><td>Call</td><td>%s</td></tr>\n", meshcom_settings.node_call);
-    web_client.printf("<tr><td>Hardware</td><td>%s</td></tr>\n", nbrHardwareName(BOARD_HARDWARE));
-    web_client.printf("<tr><td>UTC offset</td><td>%.1f [%s]</td></tr>\n", meshcom_settings.node_utcoff, cTimeSource);
-    // TZ-01: escaped, see sub_page_setup(); an unparsable value (config import) is flagged
-    web_client.printf("<tr><td>Timezone</td><td>%s%s</td></tr>\n",
-        meshcom_settings.node_tz[0] ? htmlEscape(String(meshcom_settings.node_tz)).c_str() : "none",
-        (meshcom_settings.node_tz[0] && !tzActiveAbbrev()) ? " (invalid, ignored)" : "");
+    // ---- Firmware and battery ----
+    web_client.printf("<tr><td>Firmware</td><td>Meshcom %-4.4s%s<br>(build: %s / %s)<br>(flash-version %i)<br>Start Date: %s<br>Hardware: %s</td></tr>\n", SOURCE_VERSION, SOURCE_VERSION_WEB_SUB, __DATE__, __TIME__, meshcom_settings.node_fversion, meshcom_settings.node_update, nbrHardwareName(BOARD_HARDWARE));
     // BAT-01: global_batt==0.0 is the established "no reading" convention (grounded pin, or
     // the ADC-path no-battery detection in batt_functions.cpp) -- same check the on-device
     // displays already use, see loop_functions.cpp.
@@ -112,288 +125,360 @@ void sub_page_info()
         if (global_batt == 0.0) {
             web_client.print("<tr><td>Battery</td><td>USB (no battery)");
         } else {
-            web_client.printf("<tr><td>Battery</td><td>%.3fV (%d%%) max %.3fV", global_batt / 1000.0, global_proz, meshcom_settings.node_maxv);
+            web_client.printf("<tr><td>Battery</td><td>%.3fV (%d%%)", global_batt / 1000.0, global_proz);
         }
         if (bcsText[0]) web_client.printf(", %s", bcsText);
         web_client.print("</td></tr>\n");
     }
-#if defined(ESP32)
-    { // AU web GUI: the fixed lines come from here, the message and the action button are filled by the page JS from GET /austatus
-        const char *auChan = meshcom_settings.node_updchan ? "dev" : "prod";
-        web_client.printf("<tr id=\"au_tr\"><td>Auto update</td><td id=\"au_row\" data-bleguard=\"%d\">mode %s, channel %s<br>env %s, running %s",
-            AU_BLE_PAUSE ? 1 : 0, // AU-31: forced pause (BLE guard) exists: classic ESP32 only; mcau.js shows the phone hint there
-            meshcom_settings.node_autoupd == 2 ? "auto (notify only)" : "notify", auChan,
-            MC_ENV_NAME[0] ? MC_ENV_NAME : "(unknown)", MC_BUILD_TAG[0] ? MC_BUILD_TAG : "local");
-        web_client.print("<div id=\"au_msg\"></div><div id=\"au_sched\"></div><div id=\"au_err\"></div><div id=\"au_hint\"></div><button type=\"button\" id=\"au_btn\" disabled>Check now</button></td></tr>\n");
+
+    // ---- Station ----
+    web_client.print("<tr><td>Station</td><td>");
+    infoText("Call", meshcom_settings.node_call);
+    infoOnOff("Via", bVIA, meshcom_settings.node_via);   // switch and call in one line
+    web_client.printf("Country: %s<br>", getCountry(meshcom_settings.node_country).c_str());
+    #if defined(BOARD_TBEAM_1W)
+    {
+        char _ptxt[96];   // TBEAM1W-PWR-02: setting, effective setting, estimated output
+        tbeam1wPowerText(_ptxt, sizeof(_ptxt), getPower(), tbeam1wCurrentCap(), tbeam1wCapBatteryBand());
+        web_client.printf("TX Power: %s<br>", _ptxt);
     }
-#endif
-    // WEB-SW: grouped switch overview, one <tr> per group, labels matching
-    // sub_page_setup()'s _create_setup_switch_element() calls verbatim, same
-    // #if guards as there. test/golden/info_switch_lint.py checks every
-    // setup-page switch label appears somewhere on this page.
-    web_client.printf("<tr><td>Settings</td><td>");
-    web_client.printf("Gateway: %s<br>", (bGATEWAY ? "on" : "off"));
-    web_client.printf("Mesh: %s<br>", (bMESH ? "on" : "off"));
-    { // RM-07 (#1189): label equals the setup switch label (info_switch_lint); counters as in --info, no passwd, no tag
-        const RmStats &rm = g_rmStats;
-        unsigned long rmRej = (unsigned long)rm.rej_format + rm.rej_tag + rm.rej_replay + rm.rej_blocked +
-                              rm.rej_rate + rm.rej_lockout + rm.rej_disabled;
-        web_client.printf("Remote management (RM1): %s (ok=%lu rej=%lu)<br>", (meshcom_settings.node_rm == 1 ? "on" : "off"), (unsigned long)rm.ok, rmRej);
-        web_client.printf("RM strict security: %s<br>", (meshcom_settings.node_rmstrict == 1 ? "on" : "off")); // BF-01
-        #if defined(BAT_UVLO_SUPPORT) && defined(ESP32)
-        web_client.printf("Low battery sleep: %s<br>", (meshcom_settings.node_lowbattsleep == 1 ? "on" : "off")); // TBEAM1W-UVLO-01, matches the setup switch label
-        #endif
-    }
-    web_client.printf("Via: %s<br>", (bVIA ? "on" : "off"));
-    web_client.printf("Userbutton: %s<br>", (bButtonCheck ? "on" : "off"));
+    #else
+    web_client.printf("TX Power: %i dBm (%.2f mW)<br>", getPower(), 1000 * powf(10, ((float)getPower() - 30) / 10));
+    #endif
+    web_client.printf("LoRa: %.4f MHz, BW %.0f kHz, SF %i, CR %i<br>", getFreq(), getBW(), getSF(), getCR());
+    web_client.printf("Max Hop: text %i, position %i<br>", meshcom_settings.max_hop_text, meshcom_settings.max_hop_pos);
+    web_client.print("</td></tr>\n");
+
+    // ---- Time ----
+    web_client.print("<tr><td>Time</td><td>");
+    web_client.printf("UTC Offset: %.1f [%s]<br>", meshcom_settings.node_utcoff, cTimeSource);
+    // TZ-01: escaped, see sub_page_setup(); an unparsable value (config import) is flagged
+    web_client.printf("Timezone: %s%s<br>",
+        meshcom_settings.node_tz[0] ? htmlEscape(String(meshcom_settings.node_tz)).c_str() : "none",
+        (meshcom_settings.node_tz[0] && !tzActiveAbbrev()) ? " (invalid, ignored)" : "");
+    #if defined ENABLE_RTC
+    if (bRTCON)
+        web_client.printf("RTC UTC Date/Time: %s<br>", getStringRTCNow().c_str());
+    #endif
+    web_client.print("</td></tr>\n");
+
+    // ---- Display and power ----
+    web_client.print("<tr><td>Display and power</td><td>");
+    web_client.printf("Max voltage: %.2f V<br>", meshcom_settings.node_maxv);
+    infoOnOff("Voltage", bDisplayVolt);
+    infoOnOff("Display", !bDisplayOff);
+    infoOnOff("Message wake", bMsgWake);   // T114-DARK-01 (#1314)
     { // LED-08: outside the battery branch (USB-powered nodes too); labels equal the setup switch labels (info_switch_lint)
         const LedFitted ledHw = ledFittedNow();
         web_client.printf("Board LED: %s<br>", !ledHw.board ? "not fitted" : !bUSER_BOARD_LED ? "off" : boardLedPinUsable() ? boardLedModeName(boardLedModeGet()) : (boardLedModeGet() == BOARD_LED_MODE_STEADY ? "steady (pin busy)" : "flash (pin busy)"));   // as --info, WEB-LED-01
         web_client.printf("Charge LED: %s<br>", ledHw.charge ? webChargeLedText() : "not fitted");
     }
-    #if defined(ANALOG_PIN)
-    if (!bAnalogCheck)
-        web_client.printf("Analog: off<br>");
-    else if (meshcom_settings.node_analog_pin <= 0 || meshcom_settings.node_analog_pin >= 99)
-        web_client.printf("Analog: on (GPIO not set, measurement paused)<br>");
-    else
-        web_client.printf("Analog: on (GPIO %i)<br>", meshcom_settings.node_analog_pin);
+    #if defined(BAT_UVLO_SUPPORT) && defined(ESP32)
+    infoOnOff("Low battery sleep", meshcom_settings.node_lowbattsleep == 1);   // TBEAM1W-UVLO-01
     #endif
-    web_client.printf("</td></tr>\n");
+    web_client.print("</td></tr>\n");
 
-    web_client.printf("<tr><td>Display</td><td>");
-    web_client.printf("Display: %s<br>", (!bDisplayOff ? "on" : "off"));
-    web_client.printf("Voltage: %s<br>", (bDisplayVolt ? "on" : "off"));
-    web_client.printf("Message wake: %s<br>", (bMsgWake ? "on" : "off"));   // T114-DARK-01 (#1314)
-    web_client.printf("</td></tr>\n");
-
-    web_client.printf("<tr><td>Network</td><td>");
-    { // GW-LINK: MeshCom server path (Internet/Hamnet) and whether it still answers
+    // ---- Mesh and gateway ----
+    web_client.print("<tr><td>Mesh and gateway</td><td>");
+    infoOnOff("Mesh", bMESH);
+    { // GW-LINK: switch and MeshCom server path (Internet/Hamnet) with the answer state in one line
         char gwl[96];
         gwLinkFormat(gwl, sizeof(gwl), bGATEWAY, meshcom_settings.node_hasIPaddress, millis());
-        web_client.printf("Gateway: %s<br>", htmlEscape(String(gwl)).c_str());
+        infoOnOff("Gateway", bGATEWAY, bGATEWAY ? gwl : NULL);
     }
+    // NMTU-01 / #1190: configured MTU and the MSS derived from it (all boards)
+    web_client.printf("MTU: %i (MSS %i)<br>", (int)meshcom_settings.node_ethmtu, (int)meshcom_settings.node_ethmtu - 40);
+    // Neighbourhood: console-only --nbr* flags, no setup switch, but the relay-decision state
+    web_client.printf("NBR: debug %s, relay %s, sym %s<br>", (bNBRDEBUG ? "on" : "off"), (bNBRCANCEL ? "on" : (bNBRRELAY ? "count" : "off")), (bNBRSYM ? "on" : "off"));
+    web_client.print("</td></tr>\n");
+
+    // ---- Firmware update (the au_* row; ids and fixed lines as before, the page JS fills the rest from GET /austatus) ----
+#if defined(ESP32)
+    { // AU web GUI: the fixed lines come from here, the message and the action button are filled by the page JS from GET /austatus
+        const char *auChan = meshcom_settings.node_updchan ? "dev" : "prod";
+        web_client.printf("<tr id=\"au_tr\"><td>Firmware update</td><td id=\"au_row\" data-bleguard=\"%d\">mode %s, channel %s<br>env %s, running %s",
+            AU_BLE_PAUSE ? 1 : 0, // AU-31: forced pause (BLE guard) exists: classic ESP32 only; mcau.js shows the phone hint there
+            meshcom_settings.node_autoupd == 2 ? "auto (notify only)" : "notify", auChan,
+            MC_ENV_NAME[0] ? MC_ENV_NAME : "(unknown)", MC_BUILD_TAG[0] ? MC_BUILD_TAG : "local");
+        {   // install plan of the Firmware update card: weekday replaces the delay (src/fw_schedule.h)
+            static const char *const dayName[] = {"", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
+            const int pDay = (meshcom_settings.node_auday >= 1 && meshcom_settings.node_auday <= 7) ? meshcom_settings.node_auday : 0;
+            const int pDelay = (meshcom_settings.node_audelay >= 0 && meshcom_settings.node_audelay <= FWSCHED_DELAY_MAX) ? meshcom_settings.node_audelay : FWSCHED_DELAY_DEFAULT;
+            const int pTm = (meshcom_settings.node_autime >= 0 && meshcom_settings.node_autime <= 1439) ? meshcom_settings.node_autime : FWSCHED_TIME_DEFAULT;
+            if (pDay)
+                web_client.printf("<br>plan: %s %02d:%02d", dayName[pDay], pTm / 60, pTm % 60);
+            else
+                web_client.printf("<br>plan: %d days after release, %02d:%02d", pDelay, pTm / 60, pTm % 60);
+        }
+        web_client.print("<div id=\"au_msg\"></div><div id=\"au_sched\"></div><div id=\"au_err\"></div><div id=\"au_hint\"></div><button type=\"button\" id=\"au_btn\" disabled>Check now</button></td></tr>\n");
+    }
+#endif
+
+    // ---- Remote Admin ----
+    web_client.print("<tr><td>Remote Admin</td><td>");
+    { // RM-07 (#1189): label equals the setup switch label (info_switch_lint); counters as in --info, no passwd, no tag
+        const RmStats &rm = g_rmStats;
+        unsigned long rmRej = (unsigned long)rm.rej_format + rm.rej_tag + rm.rej_replay + rm.rej_blocked +
+                              rm.rej_rate + rm.rej_lockout + rm.rej_disabled;
+        char rmc[40];
+        snprintf(rmc, sizeof(rmc), "ok=%lu rej=%lu", (unsigned long)rm.ok, rmRej);
+        infoOnOff("Remote management", meshcom_settings.node_rm == 1, rmc);
+        infoOnOff("RM strict security", meshcom_settings.node_rmstrict == 1);   // BF-01
+    }
+    web_client.print("</td></tr>\n");
+
+    // ---- IP network (config and runtime state) ----
+    web_client.print("<tr><td>IP network</td><td>");
     #if defined(HAS_ETHERNET)
-    web_client.printf("Ethernet Mode: %s<br>", (meshcom_settings.node_netmode == 1 ? "on" : "off"));
+    infoOnOff("Ethernet Mode", meshcom_settings.node_netmode == 1);
     #endif
-    web_client.printf("ext UDP: %s<br>", (bEXTUDP ? "on" : "off"));
+    #ifndef BOARD_RAK4630
+    if (meshcom_settings.node_netmode == 0)
+    {
+        if (bWIFIAP)
+            web_client.printf("WiFi: access point %s<br>", htmlEscape(String(cBLEName)).c_str());
+        else
+            // WEB-02: BSSID shows which AP the node associated with when several APs share the same SSID (mesh sets)
+            web_client.printf("WiFi: %s (BSSID %s), RSSI %i, power %i dBm<br>", htmlEscape(String(meshcom_settings.node_ssid)).c_str(), WiFi.BSSIDstr().c_str(), WiFi.RSSI(), WiFi.getTxPower()/4);
+    }
+    #endif
+    web_client.printf("IP address: %s<br>", meshcom_settings.node_hasIPaddress ? meshcom_settings.node_ip : "none");
+    if (meshcom_settings.node_hasIPaddress)
+    {
+        web_client.printf("Subnet: %s<br>", meshcom_settings.node_subnet);
+        if (!bWIFIAP)
+            web_client.printf("Gateway address: %s, DNS: %s, NTP: %s<br>", meshcom_settings.node_gw, meshcom_settings.node_dns, getEffectiveNtpServer().c_str());
+    }
+    infoOnOff("ext UDP", bEXTUDP, meshcom_settings.node_extern);   // switch and peer IP in one line
     #if defined(HAS_APPLINK)
     web_client.printf("AppLink: %s<br>", applinkStateLabel());   // APPLINK-STATE-01
     #endif
     #if !defined(BOARD_RAK4630) && !defined(DISABLE_NET_CONSOLE)
-    web_client.printf("net console: %s<br>", (bNETCONSOLE ? "on" : "off"));
+    infoOnOff("net console", bNETCONSOLE);
     #endif
+    web_client.print("</td></tr>\n");
+
+    // ---- KISS ----
     #if defined(ESP32) && !defined(DISABLE_KISS_TCP)
-    web_client.printf("KISS/TCP: %s<br>", (bKISS ? "on" : "off"));
+    web_client.print("<tr><td>KISS</td><td>");
+    infoOnOff("KISS/TCP", bKISS);
     // security: flag transmit-enabled KISS clients with no HMAC auth gate
     web_client.printf("KISS TX: %s%s<br>", (bKISSTX ? "on" : "off"), (bKISSTX && bKISS && !bKISSAUTH) ? " (!)" : "");
-    web_client.printf("KISS RxMeta: %s<br>", (bKISSMETA ? "on" : "off"));
-    web_client.printf("KISS Auth: %s<br>", (bKISSAUTH ? "on" : "off"));
+    infoOnOff("KISS RxMeta", bKISSMETA);
+    infoOnOff("KISS Auth", bKISSAUTH);
+    web_client.print("</td></tr>\n");
     #endif
-    web_client.printf("</td></tr>\n");
 
-    web_client.printf("<tr><td>Position</td><td>");
+    // ---- Position (the value that goes out, rounded by the precision of D2) ----
+    web_client.print("<tr><td>Position</td><td>");
+    {
+        const int pre = (meshcom_settings.node_pospre >= 0 && meshcom_settings.node_pospre < POSPRE_COUNT) ? meshcom_settings.node_pospre : 0;
+        const double slat = nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c);
+        const double slon = nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c);
+        web_client.printf("Latitude / Longitude: %.5f / %.5f, altitude %i m<br>", slat, slon, (int)meshcom_settings.node_alt);
+        web_client.printf("Position precision: %s", posPrecisionName(pre));
+        if (pre != POSPRE_EXACT)
+            web_client.printf(" (goes out as %.5f / %.5f)", posPrecisionRound(slat, pre), posPrecisionRound(slon, pre));
+        web_client.print("<br>");
+    }
     #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
-    web_client.printf("GPS: %s<br>", (bGPSON ? "on" : "off"));
+    infoOnOff("GPS", bGPSON);
     #endif
-    web_client.printf("Track: %s<br>", (bDisplayTrack ? "on" : "off"));
-    web_client.printf("</td></tr>\n");
+    infoOnOff("Track", bDisplayTrack);
+    {   // APRS-TXT-03: only while the beacon drops the comment and/or name (as --info)
+        char ptxt[80];
+        if (posTextInfoLine(ptxt, sizeof(ptxt), POS_TEXT_BUDGET) > 0)
+            web_client.printf("%s<br>", htmlEscape(String(ptxt)).c_str());
+    }
+    web_client.print("</td></tr>\n");
+    {   // D5: the frame the next beacon would carry (dry run, nothing is sent or recorded)
+        char dropped[40];
+        dropped[0] = '\0';
+        const String pf = buildOwnPositionPayload(true, dropped, sizeof(dropped));
+        web_client.print("<tr><td>Position frame</td><td>");
+        if (pf.length() == 0)
+            web_client.print("none (no position set)");
+        else
+            web_client.printf("<span style=\"overflow-wrap:anywhere\">%s</span><br>%u bytes", htmlEscape(pf).c_str(), (unsigned)pf.length());
+        if (dropped[0])
+            web_client.printf("<br>dropped: %s", htmlEscape(String(dropped)).c_str());
+        web_client.print("</td></tr>\n");
+    }
 
-    web_client.printf("<tr><td>Sensors</td><td>");
-    web_client.printf("Temperature swap: %s<br>", (meshcom_settings.node_temp_swap ? "on" : "off")); // TEMP-SWAP-01
-    #ifdef OneWire_GPIO
-    web_client.printf("1-Wire: %s<br>", (bONEWIRE ? "on" : "off"));
-    #endif
+    // ---- APRS ----
+    web_client.print("<tr><td>APRS</td><td>");
+    infoText("Operator Name", meshcom_settings.node_name);
+    infoText("APRS Comment", meshcom_settings.node_atxt);
+    {   // the two symbol characters are free input: escaped, "none" while unset
+        char sym[2] = {0, 0};
+        sym[0] = meshcom_settings.node_symid;
+        const String symId = sym[0] ? htmlEscape(String(sym)) : String("none");
+        sym[0] = meshcom_settings.node_symcd;
+        const String symCd = sym[0] ? htmlEscape(String(sym)) : String("none");
+        web_client.printf("Symbol table / symbol: %s %s<br>", symId.c_str(), symCd.c_str());
+    }
+    web_client.print("</td></tr>\n");
+
+    // ---- Telemetry ----
+    web_client.print("<tr><td>Telemetry</td><td>");
+    infoText("PARM", meshcom_settings.node_parm);
+    infoText("UNIT", meshcom_settings.node_unit);
+    infoText("VALUES", memcmp(meshcom_settings.node_values, "T:", 2) == 0 ? "" : meshcom_settings.node_values);   // "T:" is a SOFTSER leftover, not sent
+    web_client.printf("Interval: %i min<br>", meshcom_settings.node_parm_time);
+    web_client.print("</td></tr>\n");
+    {   // D5: what the next telemetry beacon would carry
+        char tf[200];
+        web_client.print("<tr><td>Telemetry frame</td><td>");
+        tf[0] = '\0';
+        if (!telemetryPreview(tf, sizeof(tf)))
+            web_client.print("off");
+        else if (tf[0] == '\0')
+            web_client.print("nothing due now");
+        else
+            web_client.printf("<span style=\"overflow-wrap:anywhere\">%s</span><br>%u bytes", htmlEscape(String(tf)).c_str(), (unsigned)strlen(tf));
+        web_client.print("</td></tr>\n");
+    }
+
+    // ---- Sensors, one line per sensor (switch and detail together) ----
+    web_client.print("<tr><td>Sensors</td><td>");
     #if defined(ENABLE_BMX280)
-    web_client.printf("BMP280: %s<br>", (bBMPON ? "on" : "off"));
-    web_client.printf("BME280: %s<br>", (bBMEON ? "on" : "off"));
-    web_client.printf("BME680: %s<br>", (bBME680ON ? "on" : "off"));
-    web_client.printf("MCU811: %s<br>", (bMCU811ON ? "on" : "off"));
+    infoOnOff("BMP280", bBMPON);
+    infoOnOff("BME280", bBMEON);
+    infoOnOff("BME680", bBME680ON);
     #endif
-    #if defined (ENABLE_INA226)
-    web_client.printf("INA226: %s<br>", (bINA226ON ? "on" : "off"));
-    web_client.printf("INA226 transmit: %s<br>", (meshcom_settings.node_inatx ? "on" : "off"));
-    #endif
-    #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
-    web_client.printf("Beeper: %s<br>", (meshcom_settings.node_beep ? "on" : "off"));
-    web_client.printf("Beeper alarm: %s<br>", (meshcom_settings.node_beep_alarm ? "on" : "off"));
-    web_client.printf("Beeper active low: %s<br>", (meshcom_settings.node_beep_pol ? "on" : "off"));
+    #if defined(ENABLE_SHT21)
+    infoOnOff("SHT21", bSHT21ON);
     #endif
     #if defined(ENABLE_AHT20)
-    web_client.printf("AHT20: %s<br>", (bAHT20ON ? "on" : "off"));
+    infoOnOff("AHT20", bAHT20ON);
+    #endif
+    #if defined(ENABLE_BMX280)
+    infoOnOff("MCU811", bMCU811ON);
+    #endif
+    #if defined (ENABLE_INA226)
+    {
+        char ina[96];   // units as the firmware values: node_vbus V, node_vshunt mV, node_vcurrent mA, node_vpower mW
+        snprintf(ina, sizeof(ina), "vBUS %.2fV, vSHUNT %.2fmV, vCURRENT %.1fmA, vPOWER %.1fmW", meshcom_settings.node_vbus, meshcom_settings.node_vshunt, meshcom_settings.node_vcurrent, meshcom_settings.node_vpower);
+        infoOnOff("INA226", bINA226ON, bINA226ON ? ina : NULL);
+    }
+    infoOnOff("INA226 transmit", meshcom_settings.node_inatx);
     #endif
     #if defined(ENABLE_LTR390)
     {
+        char uv[96];
         float fuv = 0.0f;
-        if(bUVON)
-        {
-            if(wxMeanGet(&wx_uv_mean, &fuv))
-                web_client.printf("UV (LTR390): on (%s), UVI %.1f, mean %.1f (n=%lu)<br>", (ltr390_found ? "found" : "error"), wx_uv_last, fuv, (unsigned long)wxMeanCount(&wx_uv_mean));
-            else
-                web_client.printf("UV (LTR390): on (%s), UVI %.1f, mean - (n=0)<br>", (ltr390_found ? "found" : "error"), wx_uv_last);
-        }
+        if(wxMeanGet(&wx_uv_mean, &fuv))
+            snprintf(uv, sizeof(uv), "%s, UVI %.1f, mean %.1f (n=%lu)", (ltr390_found ? "found" : "error"), wx_uv_last, fuv, (unsigned long)wxMeanCount(&wx_uv_mean));
         else
-            web_client.printf("UV (LTR390): off<br>");
+            snprintf(uv, sizeof(uv), "%s, UVI %.1f, mean - (n=0)", (ltr390_found ? "found" : "error"), wx_uv_last);
+        infoOnOff("UV (LTR390)", bUVON, bUVON ? uv : NULL);
     }
     #endif
     #if defined(ENABLE_WIND)
     {
+        char wnd[96];
+        char swm[12] = "-", swg[12] = "-";
         float fwm = 0.0f, fwg = 0.0f;
         if(bWINDON)
         {
-            char swm[12] = "-", swg[12] = "-";
             if(wxMeanGet(&wx_wind_mean, &fwm)) snprintf(swm, sizeof(swm), "%.1f", fwm);
             if(wxGustGet(&wx_wind_gust, &fwg)) snprintf(swg, sizeof(swg), "%.1f", fwg);
-            web_client.printf("Anemometer: on (pin %i), %.1f km/h, mean %s, gust %s<br>", meshcom_settings.node_wind_pin, wx_wind_last_kmh, swm, swg);
         }
-        else
-            web_client.printf("Anemometer: off<br>");
+        snprintf(wnd, sizeof(wnd), "%.2f km/h per Hz, now %.1f km/h, mean %s, gust %s", meshcom_settings.node_wind_cal, wx_wind_last_kmh, swm, swg);
+        infoOnOff("Anemometer", bWINDON, bWINDON ? wnd : NULL);
     }
     #endif
-    #if defined(ENABLE_SHT21)
-    web_client.printf("SHT21: %s<br>", (bSHT21ON ? "on" : "off"));
+    #if defined(LPS33)
+    infoOnOff("LPS33", bLPS33);
+    #endif
+    #if defined(ENABLE_BMP390)
+    infoOnOff("BMP390", bBMP3ON);
+    #endif
+    #ifdef OneWire_GPIO
+    {
+        char dht[24];
+        snprintf(dht, sizeof(dht), "DHT%i", meshcom_settings.node_dht_type);
+        infoOnOff("1-Wire (DS18B20, DHT11, DHT22)", bONEWIRE, bONEWIRE ? dht : NULL);
+    }
+    #endif
+    infoOnOff("Swap indoor/outdoor temp", meshcom_settings.node_temp_swap != 0);   // TEMP-SWAP-01
+    web_client.printf("Temp Offset: indoor %.1f, outdoor %.1f<br>", meshcom_settings.node_tempi_off, meshcom_settings.node_tempo_off);
+    #if defined(ANALOG_PIN)
+    {
+        char ana[120];   // GPIO number or the paused hint, then calibration and the last value
+        if (meshcom_settings.node_analog_pin <= 0 || meshcom_settings.node_analog_pin >= 99)
+            snprintf(ana, sizeof(ana), "GPIO not set, measurement paused, factor %.4f", meshcom_settings.node_analog_faktor);
+        else
+            snprintf(ana, sizeof(ana), "GPIO %i, factor %.4f, slope %.4f, offset %.4f, value %.2fV", meshcom_settings.node_analog_pin, meshcom_settings.node_analog_faktor, meshcom_settings.node_analog_slope, meshcom_settings.node_analog_offset, fAnalogValue);
+        infoOnOff("Analog", bAnalogCheck, bAnalogCheck ? ana : NULL);
+    }
     #endif
     #if defined(ENABLE_SOFTSER)
-    web_client.printf("SoftSer: %s<br>", (bSOFTSERON ? "on" : "off"));
+    infoOnOff("SoftSer", bSOFTSERON);
     #endif
-    web_client.printf("</td></tr>\n");
+    web_client.print("</td></tr>\n");
 
-    web_client.printf("<tr><td>Messaging</td><td>");
-    web_client.printf("No MSG All: %s<br>", (bNoMSGtoALL ? "on" : "off"));
+    // ---- Groups / messaging ----
+    web_client.print("<tr><td>Groups / messaging</td><td>");
+    {
+        String grp;
+        for (int i = 0; i < (int)(sizeof(meshcom_settings.node_gcb) / sizeof(meshcom_settings.node_gcb[0])); i++)
+            if (meshcom_settings.node_gcb[i] != 0)
+                grp += (grp.length() ? ", " : "") + String(meshcom_settings.node_gcb[i]);
+        infoText("Groups", grp.c_str());
+    }
+    infoOnOff("No MSG All", bNoMSGtoALL);
+    infoOnOff("Only own DMs", (meshcom_settings.node_sset3 & 0x8000) != 0);   // D1, --nopmother
+    web_client.print("</td></tr>\n");
+
+    // ---- Store node (the Mailbox page card of the same name; "Notify sender" is its switch label there) ----
     #if defined(ENABLE_MSGSTORE)
-    web_client.printf("Notify sender: %s<br>", msgstoreNotice() ? "on" : "off"); // info_switch_lint: matches sub_page_setup()'s "storenotice" label
-    #endif
-    web_client.printf("</td></tr>\n");
-
-    // Neighbourhood: not on the setup page (no _create_setup_switch_element there --
-    // these are console-only --nbr* flags), so info_switch_lint.py does not require
-    // them, but they are the security/behaviour-relevant state for mesh relay decisions.
-    web_client.printf("<tr><td>Neighbourhood</td><td>");
-    web_client.printf("NBR debug: %s<br>", (bNBRDEBUG ? "on" : "off"));
-    web_client.printf("NBR relay: %s<br>", (bNBRCANCEL ? "on" : (bNBRRELAY ? "count" : "off")));
-    web_client.printf("NBR sym: %s<br>", (bNBRSYM ? "on" : "off"));
-    web_client.printf("</td></tr>\n");
-
-    #if defined(ESP32) && (defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO))
-    web_client.printf("<tr><td>Persistence</td><td>");
-    web_client.printf("SD: %s<br>", (meshcom_settings.node_persist_to_sd ? "on" : "off"));
-    web_client.printf("Flash: %s<br>", (meshcom_settings.node_persist_to_flash ? "on" : "off"));
-    web_client.printf("</td></tr>\n");
+    web_client.print("<tr><td>Store node</td><td>");
+    web_client.printf("Store messages for: %s<br>", msgstoreModeName(msgstoreMode()));
+    infoText("Callsign list", msgstoreListCsv());
+    web_client.printf("Hold time: %u h, slots: %u<br>", (unsigned)msgstoreHoldHours(), (unsigned)msgstoreSlots());
+    infoOnOff("Notify sender", msgstoreNotice());
+    web_client.print("</td></tr>\n");
     #endif
 
-    web_client.printf("<tr><td>Debug</td><td>");
-    web_client.printf("Debug: %s<br>", (bDEBUG ? "on" : "off"));
-    web_client.printf("Debug LoRa: %s<br>", (bLORADEBUG ? "on" : "off"));
-    web_client.printf("Debug GPS: %s<br>", (iGPSDEBUG ? "on" : "off"));
-    web_client.printf("Debug WX: %s<br>", (bWXDEBUG ? "on" : "off"));
-    web_client.printf("Debug BLE: %s<br>", (bBLEDEBUG ? "on" : "off"));
-    web_client.printf("</td></tr>\n");
-    web_client.printf("<tr><td>APRS text</td><td>%s</td></tr>\n", htmlEscape(String(meshcom_settings.node_atxt)).c_str());
-    web_client.printf("<tr><td>Mesh settings</td><td>");
-    web_client.printf("max_hop_text: %i<br>", meshcom_settings.max_hop_text);
-    web_client.printf("max_hop_pos: %i<br>", meshcom_settings.max_hop_pos);
-    web_client.printf("</td></tr>\n");
-    web_client.printf("<tr><td>Country</td><td>%s</td></tr>\n", getCountry(meshcom_settings.node_country).c_str());
-    web_client.printf("<tr><td>Frequency</td><td>%.4f MHz</td></tr>\n", getFreq());
-    web_client.printf("<tr><td>Bandwidth</td><td>%.0f kHz</td></tr>\n", getBW());
-    web_client.printf("<tr><td>Spreading Factor (SF)</td><td>%i</td></tr>\n", getSF());
-    web_client.printf("<tr><td>Coding Rate (CR)</td><td>%i</td></tr>\n", getCR());
-    #if defined(BOARD_TBEAM_1W)
-    {
-        char _ptxt[96];   // TBEAM1W-PWR-02: setting, effective setting, estimated output
-        tbeam1wPowerText(_ptxt, sizeof(_ptxt), getPower(), tbeam1wCurrentCap(), tbeam1wCapBatteryBand());
-        web_client.printf("<tr><td>TX Power</td><td>%s</td></tr>\n", _ptxt);
-    }
-    #else
-    web_client.printf("<tr><td>TX Power</td><td>%i dBm (%.2f mW)</td></tr>\n", getPower(), 1000 * powf(10, ((float)getPower() - 30) / 10));
+    // ---- Alarm / beeper ----
+    #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
+    web_client.print("<tr><td>Alarm / beeper</td><td>");
+    infoOnOff("Beeper", meshcom_settings.node_beep);
+    infoOnOff("Beeper alarm", meshcom_settings.node_beep_alarm != 0);
+    web_client.printf("Alarm time: %i s, emergency group %i<br>", meshcom_settings.node_beep_time, meshcom_settings.node_beep_emgrp);
+    infoOnOff("Beeper active low", meshcom_settings.node_beep_pol != 0);
+    web_client.print("</td></tr>\n");
     #endif
 
-    #if defined(HAS_ETHERNET)
-    web_client.printf("<tr><td>Netmode</td><td>%s</td></tr>\n", (meshcom_settings.node_netmode == 1 ? "Ethernet" : "WiFi"));
-    #endif
-
-    #ifndef BOARD_RAK4630
-    if(meshcom_settings.node_netmode == 0)
-    {
-        if (bWIFIAP)
-            web_client.printf("<tr><td>WiFi SSID</td><td>%s</td></tr>\n", htmlEscape(String(cBLEName)).c_str());
-        else
-        {
-            web_client.printf("<tr><td>WiFi SSID</td><td>%s</td></tr>\n", htmlEscape(String(meshcom_settings.node_ssid)).c_str());
-            // WEB-02: shows which AP the node associated with when several APs share the same SSID (mesh sets)
-            web_client.printf("<tr><td>WiFi BSSID</td><td>%s</td></tr>\n", WiFi.BSSIDstr().c_str());
-        }
-
-        web_client.printf("<tr><td>WiFi AP</td><td>%s</td></tr>\n", (bWIFIAP ? "yes" : "no"));
-        web_client.printf("<tr><td>WiFi RSSI</td><td>%i</td></tr>\n", WiFi.RSSI()); 
-        web_client.printf("<tr><td>WiFi POWER SET</td><td>%i dBm\n</td></tr>\n", WiFi.getTxPower()/4);
-    }
-    #endif
-
-    // wenn WIFI unterbrochen wird
-    // if(meshcom_settings.node_hasIPaddress && strcmp(meshcom_settings.node_ip, "0.0.0.0") == 0)
-    //    meshcom_settings.node_hasIPaddress = false;
-    //    web_client.printf("<tr><td><b>hasIpAddress</b></td><td>%s</td></tr>\n", (meshcom_settings.node_hasIPaddress?"yes":"no"));
-    
-    web_client.printf("<tr><td>hasIpAddress</td><td>%s</td></tr>\n", (meshcom_settings.node_hasIPaddress ? "yes" : "no"));
-
-    // NMTU-01 / #1190: configured MTU and the MSS derived from it (all boards)
-    web_client.printf("<tr><td>MTU</td><td>MTU %i (MSS %i)</td></tr>\n", (int)meshcom_settings.node_ethmtu, (int)meshcom_settings.node_ethmtu - 40);
-
-    if (meshcom_settings.node_hasIPaddress)
-    {
-        web_client.printf("<tr><td>IP address</td><td>%s</td></tr>\n", meshcom_settings.node_ip);
-        web_client.printf("<tr><td>SUB-MASK</td><td>%s</td></tr>\n", meshcom_settings.node_subnet);
-
-        if (!bWIFIAP)
-        {
-            web_client.printf("<tr><td>GW address</td><td>%s</td></tr>\n", meshcom_settings.node_gw);
-            web_client.printf("<tr><td>DNS address</td><td>%s</td></tr>\n", meshcom_settings.node_dns);
-            web_client.printf("<tr><td>NTP address</td><td>%s</td></tr>\n", getEffectiveNtpServer().c_str());
-        }
-    
-    }
-
-    if (bINA226ON)
-    {
-        web_client.println("<tr><td>INA226</td><td>");
-        web_client.printf("vBUS: %.2fV<br>", meshcom_settings.node_vbus);
-        web_client.printf("vSHUNT: %.2fmV<br>", meshcom_settings.node_vshunt);
-        web_client.printf("vCURRENT: %.1fmA<br>", meshcom_settings.node_vcurrent);
-        web_client.printf("vPOWER: %.1fmW<br>", meshcom_settings.node_vpower);
-        web_client.printf("</td></tr>\n");
-    }
-
-    if (bAnalogCheck)
-    {
-        web_client.println("<tr><td>Analog</td><td>");
-        if (meshcom_settings.node_analog_pin <= 0 || meshcom_settings.node_analog_pin >= 99)
-            web_client.printf("ANALOG GPIO: not set (measurement paused)<br>");
-        else
-            web_client.printf("ANALOG GPIO: %i<br>", meshcom_settings.node_analog_pin);
-        web_client.printf("Factor: %.4fV<br>", meshcom_settings.node_analog_faktor);
-        web_client.printf("Value: %.2fV<br>", fAnalogValue);
-        web_client.printf("</td></tr>\n");
-    }
-
-    #if defined ENABLE_RTC
-        if (bRTCON)
-        {
-            web_client.printf("<tr><td>RTC UTC Date/Time</td><td>%s</td></tr>\n", getStringRTCNow().c_str());
-        }
-    #endif
+    // ---- Userbutton, blocked calls, persistence, debug ----
+    web_client.print("<tr><td>Userbutton</td><td>");
+    infoOnOff("Userbutton", bButtonCheck);
+    web_client.print("</td></tr>\n");
 
     { // BLK-01
         char blkcsv[BLOCKLIST_CSV_MAX];
         blockListGet(blkcsv, sizeof(blkcsv));
         String blkshow = blkcsv[0] ? String(blkcsv) : String("none");
         blkshow.replace(",", ", ");
-        web_client.printf("<tr><td>Blocked calls</td><td>%s (dropped %lu)</td></tr>\n", htmlEscape(blkshow).c_str(), (unsigned long)blockListDrops());
+        web_client.printf("<tr><td>Blocked callsigns</td><td>%s (dropped %lu)</td></tr>\n", htmlEscape(blkshow).c_str(), (unsigned long)blockListDrops());
     }
 
-    // web_client.printf("<tr><td></td><td></td></tr>\n", );
-    // web_client.printf("<tr><td></td><td></td></tr>\n", );
-    // web_client.printf("<tr><td></td><td></td></tr>\n", );
+    #if defined(ESP32) && (defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO))
+    web_client.print("<tr><td>Persistence</td><td>");
+    infoOnOff("SD", meshcom_settings.node_persist_to_sd);
+    infoOnOff("Flash", meshcom_settings.node_persist_to_flash);
+    web_client.print("</td></tr>\n");
+    #endif
+
+    web_client.print("<tr><td>Debug</td><td>");
+    infoOnOff("Debug", bDEBUG);
+    infoOnOff("Debug LoRa", bLORADEBUG);
+    infoOnOff("Debug GPS", iGPSDEBUG);
+    infoOnOff("Debug WX", bWXDEBUG);
+    infoOnOff("Debug BLE", bBLEDEBUG);
+    web_client.print("</td></tr>\n");
+
     web_client.println("</table></div>");
     web_client.println(); // The HTTP response ends with another blank line
 }

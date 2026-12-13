@@ -1,18 +1,18 @@
 /* basic definitions */
 /* WEB-DARK-01/WEB-A11Y-01: light palette on :root, dark palette overrides the same names below (follows the OS). */
 /* --mcgray is the ink colour (text, borders). Contrast pairs are pinned by tools/webgui_theme_test.js. */
-:root {color-scheme:light;--fs-s:.85rem;--fs-m:1rem;--fs-l:1.25rem;--fs-xl:1.6rem;--mcbg:#FFFFFF;--mcgray:#252323;--mcred:#A2182F;--mclightred:#FCEDF0;--mcmidred:#FFA5B4;--mclightblue:#CADFEA;--mclightgreen:#CBFBD4;--widthfactor:1.0;--navicon:24px;--fscale:1;}
-:root {--mcbord:#767676;--mcline:#E0E0E0;--mcmute:#595959;--mcok:#1A7733;--mcyel:#F6E7B8;--mcredbtn:#A2182F;--mctbl:#F9F9F9;--mceven:#F0F0F0;--mcempty:#ECECEC;--mcsw0:#767676;--mcswf:#C8C8C8;--mcswb:#767676;--mcswk:#FFFFFF;--mcswkb:#595959;--mcsw1:#1A7F37;--mcsw2:#8A5A00;--mcp2:#E07B39;--mcp3:#3B7DD8;--mcp4:#6FA96F;--mcp5:#9E9E9E;}
+:root {color-scheme:light;--fs-s:.85rem;--fs-m:1rem;--fs-xl:1.6rem;--mcbg:#FFFFFF;--mcgray:#252323;--mcred:#A2182F;--mclightred:#FCEDF0;--mcmidred:#FFA5B4;--mclightblue:#CADFEA;--mclightgreen:#CBFBD4;--widthfactor:1.0;--navicon:24px;--fscale:1;}
+:root {--mcbord:#767676;--mcline:#E0E0E0;--mcmute:#595959;--mcok:#1A7733;--mcyel:#F6E7B8;--mcredbtn:#A2182F;--mctbl:#F9F9F9;--mceven:#F0F0F0;--mcempty:#ECECEC;--mcsw0:#767676;--mcswf:#C8C8C8;--mcswb:#767676;--mcswk:#FFFFFF;--mcswkb:#595959;--mcsw1:#1A7F37;--mcsw2:#0969DA;--mcp2:#6F42C1;--mcp3:#3B7DD8;--mcp4:#6FA96F;--mcp5:#9E9E9E;}
 :root {--navbg:#252323;--navfg:#FFFFFF;--navhov:#4A4545;--navselbg:#FFFFFF;--navselfg:#252323;--navinv:invert(1);}
 @media (prefers-color-scheme:dark) {:root:not([data-theme=light]) {color-scheme:dark;--mcbg:#14161A;--mcgray:#E8E8E8;--mcred:#FF8A9B;--mclightred:#3A1D24;--mcmidred:#6B2A37;--mclightblue:#1F3A4D;--mclightgreen:#1D4A2B;}}
-@media (prefers-color-scheme:dark) {:root:not([data-theme=light]) {--mcbord:#8A8F98;--mcline:#3A3F47;--mcmute:#A8ADB5;--mcok:#3FB950;--mcyel:#4A3D12;--mcredbtn:#AB1F36;}}
-@media (prefers-color-scheme:dark) {:root:not([data-theme=light]) {--mctbl:#1B1E23;--mceven:#22262C;--mcempty:#2A2E35;--mcsw0:#8A8F98;--mcswf:#3A3F47;--mcswb:#8A8F98;--mcswk:#C9CDD3;--mcswkb:#E8E8E8;--mcsw1:#3FB950;--mcsw2:#D29922;--mcp2:#F0883E;--mcp3:#5B9DF0;--mcp4:#6FBF6F;--mcp5:#9E9E9E;}}
+@media (prefers-color-scheme:dark) {:root:not([data-theme=light]) {--mcbord:#8A8F98;--mcline:#3A3F47;--mcmute:#A8ADB5;--mcok:#3FB950;--mcyel:#2D3748;--mcredbtn:#AB1F36;}}
+@media (prefers-color-scheme:dark) {:root:not([data-theme=light]) {--mctbl:#1B1E23;--mceven:#22262C;--mcempty:#2A2E35;--mcsw0:#8A8F98;--mcswf:#3A3F47;--mcswb:#8A8F98;--mcswk:#C9CDD3;--mcswkb:#E8E8E8;--mcsw1:#3FB950;--mcsw2:#58A6FF;--mcp2:#A371F7;--mcp3:#5B9DF0;--mcp4:#6FBF6F;--mcp5:#9E9E9E;}}
 @media (prefers-color-scheme:dark) {:root:not([data-theme=light]) {--navbg:#0B0C0E;--navfg:#E8E8E8;--navhov:#2C3037;--navselbg:#E8E8E8;--navselfg:#14161A;}}
 /* WEB-LOOK-01: Theme Light/Dark on the setup page sets data-theme on <html>; Auto removes it and follows the OS. The forced-dark block repeats the dark tokens above. */
 :root[data-theme=light] {color-scheme:light;}
 :root[data-theme=dark] {color-scheme:dark;--mcbg:#14161A;--mcgray:#E8E8E8;--mcred:#FF8A9B;--mclightred:#3A1D24;--mcmidred:#6B2A37;--mclightblue:#1F3A4D;--mclightgreen:#1D4A2B;}
-:root[data-theme=dark] {--mcbord:#8A8F98;--mcline:#3A3F47;--mcmute:#A8ADB5;--mcok:#3FB950;--mcyel:#4A3D12;--mcredbtn:#AB1F36;}
-:root[data-theme=dark] {--mctbl:#1B1E23;--mceven:#22262C;--mcempty:#2A2E35;--mcsw0:#8A8F98;--mcswf:#3A3F47;--mcswb:#8A8F98;--mcswk:#C9CDD3;--mcswkb:#E8E8E8;--mcsw1:#3FB950;--mcsw2:#D29922;--mcp2:#F0883E;--mcp3:#5B9DF0;--mcp4:#6FBF6F;--mcp5:#9E9E9E;}
+:root[data-theme=dark] {--mcbord:#8A8F98;--mcline:#3A3F47;--mcmute:#A8ADB5;--mcok:#3FB950;--mcyel:#2D3748;--mcredbtn:#AB1F36;}
+:root[data-theme=dark] {--mctbl:#1B1E23;--mceven:#22262C;--mcempty:#2A2E35;--mcsw0:#8A8F98;--mcswf:#3A3F47;--mcswb:#8A8F98;--mcswk:#C9CDD3;--mcswkb:#E8E8E8;--mcsw1:#3FB950;--mcsw2:#58A6FF;--mcp2:#A371F7;--mcp3:#5B9DF0;--mcp4:#6FBF6F;--mcp5:#9E9E9E;}
 :root[data-theme=dark] {--navbg:#0B0C0E;--navfg:#E8E8E8;--navhov:#2C3037;--navselbg:#E8E8E8;--navselfg:#14161A;}
 /* WEB-LOOK-01: font size S/M/L of this page scales the root size (every rem and --fs-* token follows) */
 html[data-font=s] {--fscale:.85;}
@@ -23,9 +23,9 @@ html[data-font=l] {--fscale:1.2;}
 h1,h2,h3,h4,h5,h6,small,code,pre,kbd,samp,button,input,select,textarea {font-size:inherit;}
 body {font-size:var(--fs-m);background:var(--mcbg);padding:0px;margin:0px 0px;height:100%;width:100%;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;color:var(--mcgray);font-family:sans-serif;}
 .font-small {font-size:var(--fs-s);}
-.font-large {font-size:var(--fs-l);}
-.font-xlarge {font-size:var(--fs-xl);}
 .font-bold {font-weight:bold;}
+/* WEB-UI-02: hint line inside a setup grid (replaces inline grid-column styles); [hidden] still hides it */
+.hint {grid-column:1/-1;font-size:var(--fs-s);margin:0;}
 .no-wrap {white-space:nowrap;}
 .mw-600 {max-width:600px;}
 /* nav-bar definitions */
@@ -41,12 +41,13 @@ body {font-size:var(--fs-m);background:var(--mcbg);padding:0px;margin:0px 0px;he
 .nav_button.nbactive>img {filter:var(--navinv);}
 .nav_button.extra_space {margin-top:40px !important;}
 select,input,textarea {font-family:monospace;border-radius:7px;padding:3px 5px;box-sizing:border-box;border:solid 1px var(--mcbord);background-color:var(--mcbg);color:var(--mcgray);-webkit-transition:0.5s;transition:0.5s;}
-select:focus,input:focus,textarea:focus {border:solid 1px var(--mcred);background-color:var(--mclightred);outline:none;}
+select:focus,input:focus,textarea:focus {border:solid 1px var(--mcred);background-color:var(--mclightred);}
+input:focus-visible,select:focus-visible,button:focus-visible,textarea:focus-visible {outline:2px solid var(--mcred);outline-offset:2px;}
 /* header (red bar with Call, Time, Date, etc) definitions */
 #head_layer {margin:0px 0px 0px calc(60px*var(--widthfactor)); padding:10px 30px 10px 0px;text-align:right;top:0px;overflow:hidden;background-color:#a2182f;color:#ffffff;width:auto;height:39px;}
 #head_layer>p {margin:0px 0px;}
 /* loader animation (the circling animation when content is loaded) */
-.loader {display:block;margin:150px auto 50px auto;width:100px;height:100px;border:5px solid #FFF;border-bottom-color:#FF3D00;border-radius:50%;box-sizing:border-box;animation:rotation 1s linear infinite;}
+.loader {display:block;margin:150px auto 50px auto;width:100px;height:100px;border:5px solid #FFF;border-bottom-color:var(--mcred);border-radius:50%;box-sizing:border-box;animation:rotation 1s linear infinite;}
 @keyframes rotation{0%{transform:rotate(0deg);}100%{transform:rotate(360deg);}}
 /* content definitions */
 #content_title {padding:0px 30px 0px 0px;margin:0px 0px 10px 0px;text-align:right;top:0px;overflow:hidden;background-color:var(--mclightred);}
@@ -90,11 +91,12 @@ input:where([type="checkbox"][role="switch"]):checked {background-color:var(--mc
 input:where([type="checkbox"][role="switch"])::before {content:"";position:absolute;top:50%;left:0;transform:translate(0,-50%);box-sizing:border-box;width:1.1em;height:1.1em;margin:0 0.15em;border-radius:50%;background:var(--mcswk);border:1px solid var(--mcswkb);-webkit-transition:0.5s;transition:0.5s;}
 input:where([type="checkbox"][role="switch"]):checked::before {left:1.8em;background:var(--mcbg);}
 /* content definitions -> setup collapsable cards */
-.collapsablecard>.cardtoggle {position:absolute;right:8px;top:-1px;transform:translateY(-50%);z-index:10;width:36px;height:36px;border-radius:50% !important;disjplay:none;}
+.collapsablecard>.cardtoggle {position:absolute;right:8px;top:-1px;transform:translateY(-50%);z-index:10;width:36px;height:36px;border-radius:50% !important;}
 .collapsablecard>.cardtoggle>i {padding:4px;margin:auto;border:solid var(--mcgray);border-width:2px 0 0 2px;display:block;-webkit-transform:rotate(-135deg);transform:rotate(-135deg);-webkit-transition:0.5s;transition:0.5s;}
 .cardopen>.cardtoggle>i {-webkit-transform: rotate(45deg);transform: rotate(45deg);}
-.collapsablecard>div {max-height:0px;-webkit-transition:opacity .15s .0s,max-height .25s .10s;transition:opacity .15s .0s,max-height .25s .10s,margin .0s .50s;	opacity:0.0;overflow:hidden;margin:0px;}
-.cardopen>div {-webkit-transition:opacity .15s .10s,max-height .25s .0s;transition:opacity .15s .10s,max-height .25s .0s;max-height:none;opacity:1;margin:7px;}
+/* WEB-UI-02 BITV 2.4.3: a collapsed card is visibility:hidden (no tab stops); the close animation runs first, the open state shows at once */
+.collapsablecard>div {max-height:0px;-webkit-transition:opacity .15s .0s,max-height .25s .10s;transition:opacity .15s .0s,max-height .25s .10s,margin .0s .50s,visibility .0s .50s;	opacity:0.0;overflow:hidden;margin:0px;visibility:hidden;}
+.cardopen>div {-webkit-transition:opacity .15s .10s,max-height .25s .0s;transition:opacity .15s .10s,max-height .25s .0s,visibility .0s .0s;max-height:none;opacity:1;margin:7px;visibility:visible;}
 .cardopen>span:first-of-type {display:none;}
 /* content definitions -> WQ-01 LoRa Queue panel (rxlog page) */
 .mcq-toggle {position:absolute;right:8px;top:-1px;transform:translateY(-50%);z-index:10;border:solid 1px var(--mcgray);background:var(--mcbg);border-radius:5px;padding:1px 8px;cursor:pointer;}
@@ -164,6 +166,29 @@ input:where([type="checkbox"][role="switch"]):checked::before {left:1.8em;backgr
 .mbx-toolbar .spacer {flex:1;}
 .mbx-legend {font-size:var(--fs-s);margin:8px 0 0 0;color:var(--mcmute);}
 .mbx-legend .mbx-state {margin-right:8px;}
+/* WEB-UI-02: disabled controls look disabled (gray text, dashed border); .dim greys a row whose control stays enabled (the via call, aria-disabled) */
+input:disabled,select:disabled,button:disabled {color:var(--mcmute);border-style:dashed;cursor:not-allowed;}
+input[role=switch]:disabled {background-color:var(--mcempty);}
+input[role=switch]:disabled:checked {background-color:var(--mcsw1);}
+.dim {opacity:.55;}
+/* WEB-UI-02: new shared rules go above the Remote page block at the end of this file (the rm test slices the tail). */
+/* WEB-UI-02 / TELE-WEB-02: telemetry card of the setup page (script: TELE-JS block of mc.js) */
+#telpool {display:flex;flex-wrap:wrap;gap:6px;margin:7px 0;}
+.telchip {display:inline-block;border:solid 1px var(--mcgray);border-radius:5px;background:var(--mclightblue);padding:2px 8px;cursor:pointer;user-select:none;}
+.telchip.teldis {background:var(--mcempty);color:var(--mcmute);border-style:dashed;cursor:not-allowed;}
+.telchip:focus-visible,.telrow input:focus-visible,.telrow button:focus-visible,#telcard button:focus-visible,#telptime:focus-visible {outline:2px solid var(--mcred);outline-offset:2px;}
+#telrows {margin:7px 0;}
+.telrow {display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:4px 0;padding:3px 0;border-bottom:solid 1px var(--mcline);}
+.telrow>b {min-width:1.2em;}
+.telrow button {min-width:2.2em;min-height:2.2em;}
+.telrow>span {flex:1 1 8em;min-width:6em;}
+.telrow input {width:6em;}
+@media (min-width:900px) {.telrow {flex-wrap:nowrap;}}
+.telbar {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:7px 0;}
+.telbar input {width:5em;}
+#telprev {font-family:monospace;margin:7px 0;padding:6px;border:solid 1px var(--mcline);border-radius:5px;white-space:pre-wrap;overflow-wrap:anywhere;}
+#telstat {min-height:1.4em;margin:4px 0;}
+#telstat.telerr {color:var(--mcred);font-weight:bold;}
 /* Remote page (sub_page_remote); keep it after the shared rules above */
 .rmrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:7px 0;}
 .rmrow input[type=text],.rmrow input[type=password]{flex:1;min-width:9em;}

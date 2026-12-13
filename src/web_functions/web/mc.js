@@ -107,35 +107,52 @@ function uploadconfig(){var e=document.getElementById("cfgfile");if(!e||e.files.
 // (a refused or refreshing setvalue() reloads the page and used to close every card).
 function mcCardKey(c){var l=c.querySelector('.cardlabel');return (typeof cpage!=='undefined'?cpage:'')+':'+(l?l.textContent.trim():'');}
 function mcCardsGet(){try{var o=JSON.parse(localStorage.getItem('mcCards')||'{}');return (o&&typeof o==='object')?o:{};}catch(e){return {};}}
-function togglecard(element){var c=element.parentElement;c.classList.toggle("cardopen");var o=mcCardsGet(),k=mcCardKey(c);if(c.classList.contains('cardopen'))o[k]=1;else delete o[k];try{localStorage.setItem('mcCards',JSON.stringify(o));}catch(e){}}
-function mcCardsApply(){var o=mcCardsGet(),cs=document.querySelectorAll('#content_layer .collapsablecard');for(var i=0;i<cs.length;i++){if(o[mcCardKey(cs[i])])cs[i].classList.add('cardopen');}}
+function mcCardExp(c){var t=c.querySelector('.cardtoggle');if(t)t.setAttribute('aria-expanded',c.classList.contains('cardopen')?'true':'false');}
+function togglecard(element){var c=element.parentElement;c.classList.toggle("cardopen");mcCardExp(c);var o=mcCardsGet(),k=mcCardKey(c);if(c.classList.contains('cardopen'))o[k]=1;else delete o[k];try{localStorage.setItem('mcCards',JSON.stringify(o));}catch(e){}}
+function mcCardsApply(){var o=mcCardsGet(),cs=document.querySelectorAll('#content_layer .collapsablecard');for(var i=0;i<cs.length;i++){if(o[mcCardKey(cs[i])])cs[i].classList.add('cardopen');mcCardExp(cs[i]);}}
 // CARDS-JS-END
+// Password cards of the Settings page, one parametric set for both: prefix 'ra' (node password, /rmpasswd) and 'wp' (web login password, /rmwebpwd).
+// Ids <p>_pw, <p>_pw2 (repeat), <p>_clr, <p>_msg. Password only in the POST body, never in a URL. Clear needs a second tap within 4 s.
+// PW-JS-BEGIN
+var pwA={ra:0,wp:0},pwT={ra:0,wp:0};
+function pwM(p,t,b){var e=rmEl(p+'_msg');if(e){e.textContent=t;e.style.color=b?'var(--mcred)':'';}}
+function pwX(p,e,t){pwM(p,e===0?'Log in again to change these settings.':t,1);}
+function pwDis(p,m){clearTimeout(pwT[p]);pwA[p]=0;var b=rmEl(p+'_clr');if(b)b.textContent='Clear';if(m)pwM(p,'');}
+function pwP(p,u,b,t,k){rmPost(u,b).then(rmJson).then(function(j){var o=!!(j&&j.ok);if(o)pwM(p,t);else pwM(p,rmErrText(j),1);k(o);}).catch(function(e){pwX(p,e,'The node did not answer. Try again.');});}
+function pwSet(p,u,pr,t,k){var i=rmEl(p+'_pw'),r=rmEl(p+'_pw2'),v=i.value,e=pr(v);pwDis(p);
+if(!e&&r&&v!=r.value)e='The two entries do not match.';
+if(e){pwM(p,e,1);return;}i.value='';if(r)r.value='';pwP(p,u,'act=set&pw='+rmEnc(v),t,k);}
+function pwClr(p,u,q,t,k){if(!pwA[p]){pwA[p]=1;rmEl(p+'_clr').textContent='Really? tap again';pwM(p,q);pwT[p]=setTimeout(function(){pwDis(p,1);},4000);return;}
+pwDis(p);pwP(p,u,'act=clear',t,k);}
+// PW-JS-END
 // Remote Admin card of the Settings page (sub_page_setup()): scripts of sub-pages never run, so the logic lives here;
-// loadPage() calls raSt() after the setup fragment is in. Password only in the POST body, never in a URL.
+// loadPage() calls raSt() after the setup fragment is in.
 // RA-JS-BEGIN
-var raA=0,raT=0;
-function raM(t,b){var e=rmEl('ra_msg');if(e){e.textContent=t;e.style.color=b?'var(--mcred)':'';}}
-function raX(e,t){raM(e===0?'Log in again to change these settings.':t,1);}
-function raDis(m){clearTimeout(raT);raA=0;var b=rmEl('ra_clr');if(b)b.textContent='Clear';if(m)raM('');}
-function raSt(){fetch('/rmstatus').then(rmJson).then(function(j){var o=rmEl('ra_on');if(!o)return;o.checked=!!j.on;o.disabled=!j.pw&&!j.on;
+var raPw=null;
+function raSt(){fetch('/rmstatus').then(rmJson).then(function(j){var o=rmEl('ra_on');if(!o)return;o.checked=!!j.on;o.disabled=!j.pw&&!j.on;raPw=!!j.pw;kissSync();
 rmEl('ra_hint').textContent=j.pw?'':'Set a password first, then switch remote management on.';
 rmEl('ra_st').textContent='node password (remote management, App Link): '+(j.pw?'set':'not set')+(j.lock?', a sender is blocked for '+(j.lockS||1)+' s after wrong attempts':'');})
-.catch(function(e){raX(e,'Could not read the state of this node. Reload the page.');});}
-function raP(b,t){rmPost('/rmpasswd',b).then(rmJson).then(function(j){if(j&&j.ok)raM(t);else raM(rmErrText(j),1);raSt();})
-.catch(function(e){raX(e,'The node did not answer. Try again.');});}
-function raSet(){var i=rmEl('ra_pw'),p=i.value,e=rmPwProblem(p);raDis();
-if(e){raM(e,1);return;}i.value='';raP('act=set&pw='+rmEnc(p),'Password set.');}
-function raClr(){if(!raA){raA=1;rmEl('ra_clr').textContent='Really? tap again';raM('Clear the password? Remote management will be switched off.');raT=setTimeout(function(){raDis(1);},4000);return;}
-raDis();raP('act=clear','Password cleared. Remote management is off.');}
+.catch(function(e){pwX('ra',e,'Could not read the state of this node. Reload the page.');});}
+function raSet(){pwSet('ra','/rmpasswd',rmPwProblem,'Password set.',raSt);}
+function raClr(){pwClr('ra','/rmpasswd','Clear the password? Remote management will be switched off.','Password cleared. Remote management is off.',raSt);}
 function raOn(){var o=rmEl('ra_on'),v=o.checked?'on':'off';o.disabled=true;fetch('/setparam/?rm='+v).then(rmJson).then(function(j){var k=j&&j.returncode==0;
-raM(k?'Remote management is '+v+'.':'Could not change it. Is a password set?',!k);raSt();})
-.catch(function(e){raX(e,'The node did not answer. Try again.');raSt();});}
+pwM('ra',k?'Remote management is '+v+'.':'Could not change it. Is a password set?',!k);raSt();})
+.catch(function(e){pwX('ra',e,'The node did not answer. Try again.');raSt();});}
 // RA-JS-END
-// T-Deck display theme buttons of the Settings page (TD-THEME-01 W3): one /setparam/?tdecktheme=auto|dark|light, no reload.
-// TD-JS-BEGIN
-function tdMark(v){['auto','dark','light'].forEach(function(n){var b=document.getElementById('tdtheme_'+n);if(b){var on=n==v;b.setAttribute('aria-pressed',on?'true':'false');b.classList.toggle('mctab-on',on);}});}
-function tdSet(v){fetch('/setparam/?tdecktheme='+encodeURIComponent(v)).then(function(r){return r.json();}).then(function(j){if(j&&j.returncode==0)tdMark(v);else alert('The T-Deck theme could not be set.');}).catch(function(){alert('The node did not answer. Try again.');});}
-// TD-JS-END
+// KISS card and Via row of the Settings page (WEB-UI-02). The server renders the first state, this keeps it in sync:
+// kiss off greys kisstx/kissmeta/kissauth; kissauth also needs a node password (raPw, from /rmstatus via raSt(); hint #kissauth_pw while none).
+// Via: a switch plus the input #viacall; off dims the input (class dim + aria-disabled, never disabled: it must stay typeable), on with an empty input is refused here (no request), the switch goes back off and #viacall gets the focus.
+// KISS-JS-BEGIN
+function kissSync(){var k=rmEl('kiss');if(k){var on=k.checked;['kisstx','kissmeta'].forEach(function(n){var e=rmEl(n);if(e)e.disabled=!on;});
+var a=rmEl('kissauth');if(a&&(raPw!==null||!on)){a.disabled=!on||raPw===false;if(a.disabled&&raPw===false)a.checked=false;}}
+var h=rmEl('kissauth_pw');if(h&&raPw!==null)h.hidden=raPw;}
+function viaSync(){var v=rmEl('via'),c=rmEl('viacall');if(v&&c){c.classList.toggle('dim',!v.checked);c.setAttribute('aria-disabled',v.checked?'false':'true');}}
+document.addEventListener('change',function(ev){var t=ev.target;if(!t||!t.id)return;
+var c=rmEl('viacall');
+if(t.id=='via'&&t.checked&&c&&!c.value.trim()){ev.stopImmediatePropagation();t.checked=false;viaSync();alert('Enter a via call sign first, then switch via on.');c.focus();return;}
+if(t.id=='via')viaSync();if(t.id=='kiss')kissSync();},true);
+// KISS-JS-END
+// T-Deck display theme buttons of the Settings page (TD-THEME-01 W3): one /setparam/?tdecktheme=auto|dark|light, no reload (tdPut/tdMark2 below).
 // WEB-TD-01: the page time (#mc_clock, data-epoch = node local date/time as UTC seconds) advances once a second from performance.now(),
 // not from the PC clock. A new render (new data-epoch) re-syncs; no #mc_clock (node without valid time) = nothing ticks.
 // mcClockTick() also runs right after each page render (loadPage) and at load, so t0 is the render, not the first interval tick.
@@ -176,27 +193,21 @@ g[k][1].forEach(function(n){var b=document.getElementById('weblook_'+g[k][0]+'_'
 function mcLookSet(k,v){try{if(v==='auto'||v==='m')localStorage.removeItem(k);else localStorage.setItem(k,v);}catch(e){}mcLookApply();mcLookMark();}
 mcLookApply();
 // WEBLOOK-JS-END
-// T-Deck font size / display mode / brightness of the Settings page (WEB-TD-01): /setparam/?tdchatfont=s|m|l, tdbldisp=auto|light|dark, tdblbright=1..16.
+// T-Deck theme / font size / display mode / brightness of the Settings page (WEB-TD-01): /setparam/?tdecktheme=auto|dark|light, tdchatfont=s|m|l, tdbldisp=auto|light|dark, tdblbright=1..16.
 // TD2-JS-BEGIN
 function tdMark2(g,names,v){names.forEach(function(n){var b=document.getElementById(g+'_'+n);if(b){var on=n==v;b.setAttribute('aria-pressed',on?'true':'false');b.classList.toggle('mctab-on',on);}});}
 function tdPut(k,v,ok){fetch('/setparam/?'+k+'='+encodeURIComponent(v)).then(function(r){return r.json();}).then(function(j){if(j&&j.returncode==0)ok(j);else alert('The T-Deck setting could not be set.');}).catch(function(){alert('The node did not answer. Try again.');});}
+function tdTheme(v){tdPut('tdecktheme',v,function(){tdMark2('tdtheme',['auto','dark','light'],v);});}
 function tdFont(v){tdPut('tdchatfont',v,function(){tdMark2('tdfont',['s','m','l'],v);});}
 function tdDisp(v){tdPut('tdbldisp',v,function(j){tdMark2('tddisp',['auto','light','dark'],v);var s=document.getElementById('tdbright'),o=document.getElementById('tdbright_val');if(s&&j&&j.tdbldisp!==undefined){var l=parseInt(String(j.tdbldisp).split(':')[1],10);if(l>0){s.value=l;if(o)o.textContent=l;}}});}
 function tdBright(v){var o=document.getElementById('tdbright_val');if(o)o.textContent=v;tdPut('tdblbright',v,function(){});}
 // TD2-JS-END
 // Web login password card (WEB-PWD-01): the login of this web GUI, NOT the RM/KISS password. Body only, never a URL.
 // WP-JS-BEGIN
-var wpA=0,wpT=0;
-function wpM(t,b){var e=rmEl('wp_msg');if(e){e.textContent=t;e.style.color=b?'var(--mcred)':'';}}
-function wpDis(m){clearTimeout(wpT);wpA=0;var b=rmEl('wp_clr');if(b)b.textContent='Clear';if(m)wpM('');}
 function wpProblem(p){return !p.length?'Enter a password.':p.length>19?'The web password can be at most 19 characters.':/[^\x20-\x7e]/.test(p)?'Use only plain letters, digits and symbols (no umlauts or special characters).':(p.charAt(0)==' '||p.charAt(p.length-1)==' ')?'The password must not start or end with a space.':p=='none'?'The word none is reserved. Choose another one.':'';}
-function wpP(b,t,ok){rmPost('/rmwebpwd',b).then(rmJson).then(function(j){if(j&&j.ok){wpM(t);rmEl('wp_st').textContent='web login password: '+ok;if(ok=='set')setTimeout(function(){location.reload();},1500);}else wpM(rmErrText(j),1);})
-.catch(function(e){wpM(e===0?'Log in again to change these settings.':'The node did not answer. Try again.',1);});}
-function wpSet(){var i=rmEl('wp_pw'),k=rmEl('wp_pw2'),p=i.value,e=wpProblem(p);wpDis();
-if(!e&&p!=k.value)e='The two entries do not match.';
-if(e){wpM(e,1);return;}i.value='';k.value='';wpP('act=set&pw='+rmEnc(p),'Web password set. You are logged out, log in again.','set');}
-function wpClr(){if(!wpA){wpA=1;rmEl('wp_clr').textContent='Really? tap again';wpM('Clear the web password? Everyone on the network can then open this page.');wpT=setTimeout(function(){wpDis(1);},4000);return;}
-wpDis();wpP('act=clear','Web password cleared. This page is now open without a login.','not set');}
+function wpDone(ok){return function(o){if(o){rmEl('wp_st').textContent='web login password: '+ok;if(ok=='set')setTimeout(function(){location.reload();},1500);}};}
+function wpSet(){pwSet('wp','/rmwebpwd',wpProblem,'Web password set. You are logged out, log in again.',wpDone('set'));}
+function wpClr(){pwClr('wp','/rmwebpwd','Clear the web password? Everyone on the network can then open this page.','Web password cleared. This page is now open without a login.',wpDone('not set'));}
 // WP-JS-END
 // WQ-01: LoRa Queue panel on the rxlog page. rxlog is fetched by loadPage()
 // and injected with innerHTML, which never runs a <script> tag it carries,
@@ -292,7 +303,7 @@ if(btn)btn.textContent=mcQueueOpen?'hide':'show';
 // Sub-pages are injected with innerHTML, so the logic lives here; loadPage() calls pinsInit() when the page is in and
 // pinsLeave() before the next page. GET /pinstatus every 5 s only while the page is shown; the answer is the node's
 // cached state (see src/pin_status_json.h), an input level can be ~5 s old. A failed poll keeps the last table; HTTP 401 (session over) stops the polling and says so.
-// Switches use /setparam/ (boardled, chargeled, mcpout<P>, mcpio<P>, mcpname<P>): fetch() carries X-MC through the wrapper above.
+// Switches use /setparam/ (boardled, chargeled, mcpout<P>, mcpio<P>, mcpname<P>, mcpclear): fetch() carries X-MC through the wrapper above.
 // Names are user text: only ever put into value/textContent, never into HTML.
 // PINS-JS-BEGIN
 var pnT=0,pnG=0,pnOn=false,pnBusy=false,pnRows={},pnAsg={},pnAsgOk={},pnAsgAny=false,pnAsgKnown=false,pnHw=false,pnGp={},pnGpAny=false,pnGpKnown=false;
@@ -315,7 +326,9 @@ pnRender(j);pnTxt('pn_note','');pnAssign(g);
 if(g!=pnG)return;pnBusy=false;pnTxt('pn_note','Stale: the node did not answer, showing the last values.');pnArm();
 });
 }
-function pinsInit(){pinsLeave();pnOn=true;pnG++;pnPoll();}
+function pinsInit(){pinsLeave();pnOn=true;pnG++;pnMcpClr();pnPoll();}
+// MCP23017 "clear all" (was the MCP page): confirm first, then mcpclear (the node runs --setio clear); the button is server markup, bound here by id
+function pnMcpClr(){var b=pnEl('pn_mcpclr');if(b)b.onclick=function(){if(!confirm('Clear all MCP23017 pin settings (names, directions, outputs)?'))return;pnSet('mcpclear','on');};}
 function pinsLeave(){pnOn=false;pnG++;clearTimeout(pnT);pnT=0;pnBusy=false;pnRows={};pnAsg={};pnAsgOk={};pnAsgAny=false;pnAsgKnown=false;pnHw=false;pnGp={};pnGpAny=false;pnGpKnown=false;}
 function pnSet(param,val,refuse){
 fetch('/setparam/?'+param+'='+encodeURIComponent(val)).then(function(r){if(r.status==401)return null;return r.json();}).then(function(j){
@@ -504,7 +517,7 @@ function specAfterLoad(){if(specAuto.on&&!specAuto.busy&&Date.now()-specAuto.t>S
 function specLeave(){specAuto.on=false;}
 // SPEC-AUTO-JS-END
 // TELE-WEB-02: telemetry card of the Settings page. Server markup: #telcard[data-values|parm|unit|ptime], #telpool .telchip[data-kw|label|unit|off],
-// #telrows, #telptime, #teloff, #telsave, #telprev, #telstat. telInit() runs from loadPage() after the fragment is in (and on DOMContentLoaded).
+// #telrows, #telptime, #teloff, #telsave, #telprev, #telstat. telInit() runs from loadPage() after the fragment is in.
 // Save = ONE setvalue('telemetry','values|parm|unit|ptime'); the node validates again and the refusal reason is shown by setvalue().
 // TELE-JS-BEGIN
 var telS=[],telD=null;
@@ -525,11 +538,11 @@ if(!(t>=5&&t<=120&&t%1==0))r.push('interval must be 5 to 120 minutes');return r;
 function telPrev(){var L=telL(),b=function(l,s){return l+' '+s+'   ('+telB(s)+'/49 bytes)\n';};
 telQ('telprev').textContent=L.n?b('--values',L.v)+b('--parm',L.p)+b('--unit',L.u)+'--ptime '+telQ('telptime').value:'--values none\n--parm none\n--unit none\n--ptime '+telQ('telptime').value;}
 function telAdd(i,k){var c=telC(k);telS[i]={k:k,l:c?c.dataset.label:'',u:c?c.dataset.unit:''};}
-function telFree(k){var i=telS.indexOf(null);if(telU(k))return;if(i<0||i>4){telSay('All 5 channels are in use; remove one first.',1);return;}telAdd(i,k);telR();}
+function telFree(k){var i=telS.indexOf(null),n;if(telU(k)){for(n=0;n<5;n++)if(telS[n]&&telS[n].k==k)break;telSay(k+' is already in channel '+(n+1));return;}if(i<0||i>4){telSay('All 5 channels are in use; remove one first.',1);return;}telAdd(i,k);telR();}
 function telR(){var h='',i,s,c=document.querySelectorAll('#telpool .telchip');
 for(i=0;i<5;i++){s=telS[i];var n=i+1;
 h+='<div class="telrow" data-i="'+i+'"'+(s?' draggable="true"':'')+'><b>'+n+'</b> ';
-if(!s)h+='<span>empty channel: drop a value here (stays an empty slot if a later channel is used)</span>';
+if(!s)h+='<span>empty (tap a value above)</span>';
 else h+='<span>'+telE(s.k)+(s.x?' (unsupported)':'')+'</span> <input data-f="l" maxlength="7" aria-label="Channel '+n+' label (PARM)" value="'+telE(s.l)+'"> <input data-f="u" maxlength="7" aria-label="Channel '+n+' unit (UNIT)" value="'+telE(s.u)+'">'
 +' <button type="button" data-a="up" aria-label="Move channel '+n+' up"'+(i?'':' disabled')+'>&#8593;</button><button type="button" data-a="down" aria-label="Move channel '+n+' down"'+(i<4?'':' disabled')+'>&#8595;</button><button type="button" data-a="rm" aria-label="Remove '+telE(s.k)+' from channel '+n+'">&#10005;</button>';
 h+='</div>';}
@@ -562,5 +575,4 @@ telQ('telptime').addEventListener('input',telPrev);
 telQ('teloff').addEventListener('click',function(){telS=[null,null,null,null,null];telR();telSay('Channels cleared; press the check mark to switch telemetry off.');});
 telQ('telsave').addEventListener('click',telSave);
 telR();}
-document.addEventListener('DOMContentLoaded',telInit);
 // TELE-JS-END

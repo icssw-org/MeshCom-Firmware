@@ -1,114 +1,12 @@
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // web GUI is reachable over Ethernet only on nRF52
 #include "web_page_common.h"
 
-void sub_page_mcp23017()
-{
-
-    char onclick[100];
-    char caption[40];
-    char id[40];
-    char value[40];
-
-    uint16_t t_io = meshcom_settings.node_mcp17io;
-    uint16_t t_out = meshcom_settings.node_mcp17out;
-    uint16_t t_in = meshcom_settings.node_mcp17in;
-
-    _create_meshcom_subheader("MCP23017 Status");
-    web_client.println("<div id=\"content_inner\">");
-
-    web_client.println("<table class=\"table mw-600\">");
-    web_client.println("<colgroup>");
-    web_client.println("<col style=\"width: 10%;\">");
-    web_client.println("<col style=\"width: 16%;\">");
-    web_client.println("<col style=\"width: 49%;\">");
-    web_client.println("<col style=\"width: 15%;\">");
-    web_client.println("<col style=\"width: 10%;\">");
-    web_client.println("</colgroup>");
-    web_client.println("<thead><tr class=\"font-bold\"><td>PORT</td><td>In/Out</td><td>Name</td><td>Status</td><td>Set</td></tr></thead>");
-
-
-    if(bDEBUG)
-    {
-        Serial.printf("t_out = %i\n", t_out);
-        Serial.printf("t_in = %i\n", t_in);
-    }
-
-
-    for (int io = 0; io < 16; io++)
-    {
-        bool bOut = false;
-        if ((t_io & 0x0001) == 0x0001)
-            bOut = true;
-
-        bool bOutValue = false;
-        if ((t_out & 0x0001) == 0x0001)
-            bOutValue = true;
-
-        bool bInValue = false;
-        if ((t_in & 0x0001) == 0x0001)
-            bInValue = true;
-
-        char cAB = 'B';
-        int iAB = io - 8;
-        if (io < 8)
-        {
-            cAB = 'A';
-            iAB = io;
-        }
-
-        if(bDEBUG)
-            Serial.printf("Port %c%i has mask %i and t_in %i and t_out %i\n",cAB, iAB, t_io, t_in, t_out);
-
-        web_client.printf("<tr><td>[%c%i]</td><td>", cAB, iAB);
-        snprintf(onclick, 100, "setvalue('mcpio%c%i','%s',true)", cAB, iAB, bOut ?"in":"out");
-        snprintf(caption, 4, "%s",  bOut ?"out":"in");
-        uic_button(&web_client, onclick, caption);
-        web_client.println("</td><td>");
-
-        snprintf(id, 40, "mcpname%c%i", cAB, iAB);
-        snprintf(value, 100, "%s", meshcom_settings.node_mcp17t[io]);
-        uic_input(&web_client, id, (char*)"", value);
-
-        snprintf(onclick, 100, "setvalue('mcpname%c%i', document.getElementById('mcpname%c%i').value,true);", cAB, iAB, cAB, iAB);
-        snprintf(caption, 4,  "set");
-        uic_button(&web_client, onclick, caption);
-
-        web_client.println("</td>");
-
-        if (bOut)
-        {
-                web_client.printf("<td>%s</td><td>", (bOutValue ? "HIGH" : "LOW"));
-                snprintf(onclick, 100, "setvalue('mcpout%c%i','%s',true)", cAB, iAB, (bOutValue ? "off" : "on"));
-                snprintf(caption, 5,  "%s", (bOutValue ? "LOW" : "HIGH"));
-                uic_button(&web_client, onclick, caption);
-                web_client.println("</td></tr>");
-        }
-        else
-        {
-            if (meshcom_settings.node_mcp17t[io][0] == 0x00)
-                web_client.printf("<td>%s</td><td></td></tr>\n", (bInValue ? "HIGH" : "LOW"));
-            else
-                web_client.printf("<td><b>%s</b></td><td></td></tr>\n", (bInValue ? "HIGH" : "LOW"));
-        }
-
-        t_io >>= 1;
-        t_out >>= 1;
-        t_in >>= 1;
-    }
-
-    web_client.println("<tr><td colspan=\"5\">");
-    snprintf(onclick, 100, "setvalue('mcpclear','',true)");
-    snprintf(caption, 10,  "%s", "clear all");
-    uic_button(&web_client, onclick, caption);
-    web_client.println("</td></tr></table></div>");
-}
-
 /**
  * ###########################################################################################################################
  * Pins page: only the frame. The rows are made by pinsInit()/pnRender() in web/mc.js from GET /pinstatus (scripts of
  * sub-pages never run). PINS-HTML-BEGIN is read by tools/webgui_pins_test.js.
- * Switches: board LED through setparam boardled, MCP pins through mcpout/mcpio/mcpname, the same handlers as the
- * MCP23017 page (kept as it is: server-rendered, no polling). Everything is hidden until the first answer says what exists.
+ * Switches: board LED through setparam boardled, MCP pins through mcpout/mcpio/mcpname, the handlers of the retired
+ * MCP23017 page (merged here, WEB-UI-02; the clear button pn_mcpclr is bound by id in mc.js and sends mcpclear). Everything is hidden until the first answer says what exists.
  */
 void sub_page_pins()
 {
@@ -142,7 +40,8 @@ void sub_page_pins()
     web_client.println("<p id=\"pn_none\" hidden>No switchable outputs on this node.</p>");
     web_client.println("<table class=\"table mw-600\" id=\"pn_mcp\" hidden><caption class=\"font-small\">MCP23017 pins</caption>");
     web_client.println("<thead><tr class=\"font-bold\"><th scope=\"col\">Pin</th><th scope=\"col\">Name</th><th scope=\"col\">In/Out</th><th scope=\"col\">Level</th></tr></thead>");
-    web_client.println("<tbody id=\"pn_body\"></tbody></table>");
+    web_client.println("<tbody id=\"pn_body\"></tbody>");
+    web_client.println("<tfoot><tr><td colspan=\"4\"><button type=\"button\" class=\"mctab\" id=\"pn_mcpclr\">clear all</button></td></tr></tfoot></table>");
     web_client.println("<p class=\"font-small pn-note\" id=\"pn_note\" role=\"status\"></p>");
     web_client.println("<p class=\"font-small pn-note\" id=\"pn_msg\" role=\"status\"></p>");
     web_client.println("<p class=\"font-small\">Refreshed every 5 s while this page is open. Output levels are what the node was told to set; input levels are sampled by the node every 5 s.</p>");

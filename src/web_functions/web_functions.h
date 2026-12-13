@@ -44,13 +44,12 @@ void sub_page_unknown();        // a 404 - page
 void sub_content_messages();    // only the formatted messages, not the complete message page
 void sub_page_login();          // login page
 void webLoginScaffoldJs();      // WEB-AUTH-01: login/logout JS (SHA-256, HMAC, nonce login), web_login_page.cpp
-void sub_page_mcp23017();       // mcp23017 page
 
 // related functions
 void send_http_header(uint16_t http_status_code, uint8_t response_type, const char *extra_header = nullptr);        // create and send a HTML Header 
+void _setup_check_caption(char *out, size_t outLen, const char *label);  // caption of a check-mark button: the icon with the accessible name "Save <label>" (BITV)
 void _create_setup_textinput_element(const char id[], const char labelText[], String inputValue, const char placeHolder[], const char parameterName[], uint8_t maxlength, bool isPassword, bool needConfirm);  // create and send a textinput element used in setup
-void _create_setup_numberinput_element(const char id[], const char labelText[], int inputValue, int minValue, int maxValue, const char parameterName[]);  // number input with range hint (D10)
-void _create_setup_switch_element(const char id[], const char labelText[], const char descriptionText[], bool checked, const char warnText[] = nullptr, bool warnVisible = false);     // create and send a switch element used in setup; TRK-01: optional Warnhinweis neben dem Switch
+void _create_setup_switch_element(const char id[], const char labelText[], const char descriptionText[], bool checked, const char warnText[] = nullptr, bool warnVisible = false, bool disabled = false);     // create and send a switch element used in setup; TRK-01: optional Warnhinweis neben dem Switch; WEB-UI-02: disabled = greyed, not clickable
 void _create_meshcom_subheader(String title);                                   // create the sub-page sub-header ( that header containing the date, time and title)
 void _create_button_component(bool needConfirm, String confirmText, String onClickHandler, String buttonCaption);
 

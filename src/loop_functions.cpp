@@ -5620,7 +5620,7 @@ unsigned int sendInjectedPosition(const char *srcCall, const char *posData)
     return aprsmsg.msg_id;
 }
 
-String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, char lat_c, double plon, char lon_c, int alt,  float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh)
+String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, char lat_c, double plon, char lon_c, int alt,  float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh, bool dryRun, PosTextFit *fitOut)
 {
     double lat=abs(plat);
     double lon=abs(plon);
@@ -5921,7 +5921,9 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     // [POS];shot, damit der Marker auch bei --debug off sichtbar ist).
     {
         const PosTextFit txtFit = posTextFit(strlen(strconcat), catxt, cname, POS_TEXT_BUDGET);
-        if(posTextDropRecord(txtFit, strlen(strconcat)))
+        if(fitOut != NULL)
+            *fitOut = txtFit;
+        if(!dryRun && posTextDropRecord(txtFit, strlen(strconcat)))
         {
             char cmark[64];
             if(posTextDropMarker(cmark, sizeof(cmark), txtFit, strlen(strconcat), POS_TEXT_BUDGET) > 0)
@@ -5932,6 +5934,36 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     snprintf(msg_start, sizeof(msg_start), "%07.2lf%c%c%08.2lf%c%c%s%s%s", slat, lat_c, meshcom_settings.node_symid, slon, lon_c, meshcom_settings.node_symcd, catxt, cname, strconcat);
 
     return String(msg_start);
+}
+
+// WEB-UI-02 D5: the position payload the non-track periodic beacon would carry now (same 14 fields as the
+// periodic sendPosition caller, same precision rounding), without recording the drop state or printing the
+// marker. dropped: names of the texts the position budget dropped ("" if none).
+String buildOwnPositionPayload(bool dryRun, char *dropped, size_t droppedLen)
+{
+    if(dropped != NULL && droppedLen > 0)
+        dropped[0] = 0x00;
+
+    if(meshcom_settings.node_lat == 0.0 && meshcom_settings.node_lon == 0.0)
+        return "";
+
+    const double plat = posPrecisionRound(meshcom_settings.node_lat, meshcom_settings.node_pospre);
+    const double plon = posPrecisionRound(meshcom_settings.node_lon, meshcom_settings.node_pospre);
+
+    PosTextFit fit = {false, false};
+    String payload = PositionToAPRS(true, false, true, plat, meshcom_settings.node_lat_c, plon, meshcom_settings.node_lon_c, meshcom_settings.node_alt, meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl, dryRun, &fit);
+
+    if(dropped != NULL && droppedLen > 0)
+    {
+        if(fit.atxt_dropped && fit.name_dropped)
+            snprintf(dropped, droppedLen, "atxt+name");
+        else if(fit.atxt_dropped)
+            snprintf(dropped, droppedLen, "atxt");
+        else if(fit.name_dropped)
+            snprintf(dropped, droppedLen, "name");
+    }
+
+    return payload;
 }
 
 void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, char lon_c, int alt, float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh)
@@ -6640,7 +6672,10 @@ bool sendHeyShot()
 #include "wx_telemetry.h"
 #endif
 
-void sendTelemetry(int ID)
+// Builds the text of the next ID telemetry frame into msg_text (PARM/UNIT/EQNS/BITS/T#, chosen by
+// iNextTelemetry). dryRun (WEB-UI-02 D5 preview): no iNextTelemetry advance, no wx mean/gust reset, no
+// SOFTSER wipe, no global strTelemetry write. Returns false when no frame is due (telemetry off).
+static bool telemetryBuildFrame(int ID, bool dryRun, char *msg_text, size_t msg_len)
 {
     String stationCall = meshcom_settings.node_call;
 
@@ -6653,7 +6688,7 @@ void sendTelemetry(int ID)
     if(ID == 1)
     {
         if(strlen(meshcom_settings.node_parm_1) == 0 || strcmp(meshcom_settings.node_parm_1, "none") == 0)
-            return;
+            return false;
     
         int iipos=0;
         iipos = strSOFTSERAPP_ID.length() - 9;
@@ -6664,55 +6699,40 @@ void sendTelemetry(int ID)
     else
     {
         if(strlen(meshcom_settings.node_parm) == 0 || strcmp(meshcom_settings.node_parm, "none") == 0)
-            return;
+            return false;
     }
 
     if(strlen(telUnit) == 0 || strcmp(telUnit, "none") == 0)
-        return;
+        return false;
 
     if(strlen(telValues) == 0 || strcmp(telValues, "none") == 0)
-        return;
+        return false;
 
     // TELE-WEB-01: a "T:..." in the operator's own VALUES is a leftover of the old SOFTSER path (it wrote the
     // app's values there and save_settings() kept them); not a keyword list, so ID 0 treats it as unset
     if(ID != 1 && memcmp(telValues, "T:", 2) == 0)
-        return;
+        return false;
 
-    uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
-
-    struct aprsMessage aprsmsg;
-
-    initAPRS(aprsmsg, ':');
-
-    aprsmsg.msg_len = 0;
-
-    // MSG ID zusammen setzen
-    // bei Text mit msg_destination_call 100001 keine MSB für repeat markiereb 
-    // [DK5EN] Passt so: diese Meldung wird gar nicht wiederholt (Ring-Status 0xFF beim
-    // [DK5EN] Einreihen), die msg_id bleibt unveraendert. Eine Wiederholungs-id bekommt nur eine
-    // [DK5EN] eigene PN (Text an Rufzeichen, endet auf {NNN), in updateRetransmissionStatus().
-    aprsmsg.msg_id = ((_GW_ID & 0x3FFFFF) << 10) | (meshcom_settings.node_msgid & 0x3FF);   // MAC-address + 3FF = 1023 max rela only 0-999
-    
-    mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
-    
-    mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "100001");
-    mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "100001");
+    String strTelemetryLocal = "";
+    String &strTelemetry = dryRun ? strTelemetryLocal : ::strTelemetry;
 
     if(iNextTelemetry == 0)
     {
-        snprintf(msg_text, sizeof(msg_text), "%-9.9s:PARM.%s", stationCall.c_str(), telParm);
+        snprintf(msg_text, msg_len, "%-9.9s:PARM.%s", stationCall.c_str(), telParm);
 
-        iNextTelemetry=1;
+        if(!dryRun)
+            iNextTelemetry=1;
     }
     else
     if(iNextTelemetry == 1)
     {
         if(strlen(telUnit) == 0 || strcmp(telUnit, "none") == 0)
-            return;
+            return false;
 
-        snprintf(msg_text, sizeof(msg_text), "%-9.9s:UNIT.%s", stationCall.c_str(), telUnit);
+        snprintf(msg_text, msg_len, "%-9.9s:UNIT.%s", stationCall.c_str(), telUnit);
 
-        iNextTelemetry=2;
+        if(!dryRun)
+            iNextTelemetry=2;
     }
     else
     if(iNextTelemetry == 2)
@@ -6725,21 +6745,23 @@ void sendTelemetry(int ID)
         if(count_char(strTelemetry, ',') != 14)
             strTelemetry = "0,1,0,0,1,0,0,1,0,0,1,0,0,1,0";
 
-        snprintf(msg_text, sizeof(msg_text), "%-9.9s:EQNS.%s", stationCall.c_str(), strTelemetry.c_str());
+        snprintf(msg_text, msg_len, "%-9.9s:EQNS.%s", stationCall.c_str(), strTelemetry.c_str());
 
-        iNextTelemetry=3;
+        if(!dryRun)
+            iNextTelemetry=3;
     }
     else
     if(iNextTelemetry == 3)
     {
-        memset(msg_text, 0x00, sizeof(msg_text));
+        memset(msg_text, 0x00, msg_len);
 
         if(strSOFTSERAPP_NAME.length() > 0 && ID == 1)
         {
-            snprintf(msg_text, sizeof(msg_text), "%-9.9s:BITS.00000000%s", stationCall.c_str(), strSOFTSERAPP_NAME.c_str());
+            snprintf(msg_text, msg_len, "%-9.9s:BITS.00000000%s", stationCall.c_str(), strSOFTSERAPP_NAME.c_str());
         }
 
-        iNextTelemetry=4;
+        if(!dryRun)
+            iNextTelemetry=4;
     }
     else
     // Values to APRS.FI
@@ -6788,11 +6810,14 @@ void sendTelemetry(int ID)
             strTelemetry.concat(",");
             strTelemetry.concat(meshcom_settings.node_parm_id);
 
-            memset(meshcom_settings.node_parm_1, 0x00, sizeof(meshcom_settings.node_parm_1));
-            memset(softserTeleUnit, 0x00, sizeof(softserTeleUnit));
-            memset(softserTeleValues, 0x00, sizeof(softserTeleValues));
-            memset(meshcom_settings.node_parm_t, 0x00, sizeof(meshcom_settings.node_parm_t));
-            memset(meshcom_settings.node_parm_id, 0x00, sizeof(meshcom_settings.node_parm_id));
+            if(!dryRun)
+            {
+                memset(meshcom_settings.node_parm_1, 0x00, sizeof(meshcom_settings.node_parm_1));
+                memset(softserTeleUnit, 0x00, sizeof(softserTeleUnit));
+                memset(softserTeleValues, 0x00, sizeof(softserTeleValues));
+                memset(meshcom_settings.node_parm_t, 0x00, sizeof(meshcom_settings.node_parm_t));
+                memset(meshcom_settings.node_parm_id, 0x00, sizeof(meshcom_settings.node_parm_id));
+            }
 
         }
         else
@@ -6913,26 +6938,62 @@ void sendTelemetry(int ID)
 #if defined(ENABLE_LTR390) || defined(ENABLE_WIND)
             // WX-01 (upstream #999): this frame carried the value slots (not PARM/UNIT/EQNS/BITS):
             // log the window and start the next one
-            if(bWXDEBUG)
+            if(!dryRun)
             {
-                char cwx[96];
-                wxTelemetryDebugLine(&wx_uv_mean, &wx_wind_mean, &wx_wind_gust, cwx, sizeof(cwx));
-                Serial.println(cwx);
+                if(bWXDEBUG)
+                {
+                    char cwx[96];
+                    wxTelemetryDebugLine(&wx_uv_mean, &wx_wind_mean, &wx_wind_gust, cwx, sizeof(cwx));
+                    Serial.println(cwx);
+                }
+                wxMeanReset(&wx_uv_mean);
+                wxMeanReset(&wx_wind_mean);
+                wxGustReset(&wx_wind_gust);
             }
-            wxMeanReset(&wx_uv_mean);
-            wxMeanReset(&wx_wind_mean);
-            wxGustReset(&wx_wind_gust);
 #endif
         }
 
 
-        snprintf(msg_text, sizeof(msg_text), "%s", strTelemetry.c_str());
+        snprintf(msg_text, msg_len, "%s", strTelemetry.c_str());
 
-        iNextTelemetry++;
-        // Alle 20 Werte - PARM, UNIT. EQNS. BITS. neuerlich senden
-        if(iNextTelemetry > 23)
-            iNextTelemetry=0;
+        if(!dryRun)
+        {
+            iNextTelemetry++;
+            // Alle 20 Werte - PARM, UNIT. EQNS. BITS. neuerlich senden
+            if(iNextTelemetry > 23)
+                iNextTelemetry=0;
+        }
     }
+
+    return true;
+}
+
+void sendTelemetry(int ID)
+{
+    // frame text first (WEB-UI-02 D5: shared with telemetryPreview); same early returns as before
+    if(!telemetryBuildFrame(ID, false, msg_text, sizeof(msg_text)))
+        return;
+
+    uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
+
+    struct aprsMessage aprsmsg;
+
+    initAPRS(aprsmsg, ':');
+
+    aprsmsg.msg_len = 0;
+
+    // MSG ID zusammen setzen
+    // bei Text mit msg_destination_call 100001 keine MSB für repeat markiereb 
+    // [DK5EN] Passt so: diese Meldung wird gar nicht wiederholt (Ring-Status 0xFF beim
+    // [DK5EN] Einreihen), die msg_id bleibt unveraendert. Eine Wiederholungs-id bekommt nur eine
+    // [DK5EN] eigene PN (Text an Rufzeichen, endet auf {NNN), in updateRetransmissionStatus().
+    aprsmsg.msg_id = ((_GW_ID & 0x3FFFFF) << 10) | (meshcom_settings.node_msgid & 0x3FF);   // MAC-address + 3FF = 1023 max rela only 0-999
+    
+    mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
+    
+    mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "100001");
+    mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "100001");
+
 
     if(strlen(msg_text) > 0)
     {
@@ -6975,6 +7036,24 @@ void sendTelemetry(int ID)
             addTxRingEntry(msg_buffer, tlng, 0xFF, "phone_raw"); // 0xFF no retransmission
         }
     }
+}
+
+// WEB-UI-02 D5: text of the next telemetry frame for ID 0, as sendTelemetry(0) would send it now.
+// Read only: no advance of the frame counter, no wx window reset, no SOFTSER wipe, nothing queued.
+bool telemetryPreview(char *out, size_t outLen)
+{
+    if(out == NULL || outLen == 0)
+        return false;
+
+    out[0] = 0x00;
+
+    char text[MAX_MSG_LEN_PHONE * 2] = {0};
+
+    if(!telemetryBuildFrame(0, true, text, sizeof(text)))
+        return false;
+
+    snprintf(out, outLen, "%s", text);
+    return true;
 }
 
 int GetHeadingDifference(int heading1, int heading2)
