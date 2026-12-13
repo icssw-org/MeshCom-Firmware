@@ -2707,7 +2707,7 @@ void sub_page_spectrum()
     {
         // SPECTRUM-AUTO-01: the button latches (specToggle() in mc.js): up to 10 scans back to back, a second click stops.
         web_client.println("<p><button id=\"spec_btn\" aria-pressed=\"false\" onclick=\"specToggle()\">Scan now</button> "
-                           "LoRa is off the air while a scan runs. A click starts up to 10 scans in a row, a second click stops.</p>");
+                           "LoRa is off the air while a scan runs. Opening this page starts up to 10 scans in a row; a click stops, another click starts again.</p>");
         const int8_t rc = spectralSweepLastRc();
         if (rc == SPS_BUSY)
             web_client.println("<p>The radio was busy with a packet. Try again.</p>");
@@ -2819,7 +2819,10 @@ void _create_setup_textinput_element(const char id[], const char labelText[], St
  */
 void _create_setup_switch_element(const char id[], const char labelText[], const char descriptionText[], bool checked, const char warnText[], bool warnVisible, bool disabled)
 {
-    web_client.printf("<label for=\"%s\">%s <span class=\"font-small\">(%s)</span>", id, labelText, descriptionText);
+    if (descriptionText && descriptionText[0])
+        web_client.printf("<label for=\"%s\">%s <span class=\"font-small\">(%s)</span>", id, labelText, descriptionText);
+    else   // WEB-UI-02: a self-explaining label ("Enable external UDP") gets no empty "()"
+        web_client.printf("<label for=\"%s\">%s", id, labelText);
     if (warnText != nullptr)
     { // TRK-01: zweiter Span mit der id "<id>_warn", damit setvalue() ihn live umschalten kann
         web_client.printf("<span id=\"%s_warn\" class=\"font-small\" style=\"color:var(--mcred)%s\"> %s</span>", id, warnVisible ? "" : ";display:none", warnText);
@@ -3009,6 +3012,8 @@ void call_function(const WebReq &wr, const String &full_header)
     // both the key and the value on serialise.
     JsonDocument doc;
     doc[functionData.functionName] = (functionData.returnCode == WF_RETURNCODE_OKAY) ? "ok" : "failed"; // {"functionName":"ok|failed"}
+    if (functionData.returnCode != WF_RETURNCODE_OKAY && functionData.why != nullptr && functionData.why[0] != '\0')
+        doc["why"] = functionData.why; // OTA-BTN-01: {"otaupdate":"failed","why":"dio|nopart|bootset"}; no other function sets it
     serializeJson(doc, web_client);
     web_client.println();
     rm_wipe_string(functionData.functionParameter); // WEB-WIPE-COPIES-01: a parameter can be a secret

@@ -225,7 +225,7 @@ void sub_page_setup()
             setupOption(String(p).c_str(), lbl, p == pw);
         }
         web_client.println("</select>");
-        setupSelButton("txpower", "txpower", "TX power");
+        setupSelButton("txpower", "txpower", "LoRa TX power");
     }
     #if defined(BOARD_TBEAM_1W)
     // TBEAM1W-PWR-02: chip power vs antenna port, current cap (hint only, range and stored value unchanged)
@@ -252,7 +252,7 @@ void sub_page_setup()
     // 2. Mesh and gateway (operator 2026-12-12: right after Station)
     setupCardOpen("Mesh and gateway", "Open this for mesh forwarding and the gateway.", false, "grid2");
     _create_setup_switch_element("mesh", "Mesh", "enable mesh/forwarding of received LoRa messages", bMESH);
-    _create_setup_switch_element("gateway", "Gateway", "enable gateway", bGATEWAY);
+    _create_setup_switch_element("gateway", "Gateway", "HamNet/Internet gateway", bGATEWAY);
     setupCardClose();
 
     // 3. Time
@@ -267,8 +267,7 @@ void sub_page_setup()
 
     // 4. Display and power
     setupCardOpen("Display and power", "Open this for display, battery and the look of this web page.", false, "grid3");
-    _create_setup_textinput_element("maxv", "Max voltage", String(meshcom_settings.node_maxv, 2), "4.12", "maxv", 5, false, false);
-    web_client.println("<p class=\"hint\">(2 decimals; Set stores the shown value)</p>");
+    _create_setup_textinput_element("maxv", "Max batt. voltage", String(meshcom_settings.node_maxv, 2), "4.12", "maxv", 5, false, false);
     setupGrid("grid2");
     _create_setup_switch_element("volt", "Voltage", "show batt. voltage, not percent", bDisplayVolt);
     _create_setup_switch_element("display", "Display", "keep display active permanently", !bDisplayOff);
@@ -348,7 +347,7 @@ void sub_page_setup()
         const int au_mode = meshcom_settings.node_autoupd;                 // 1 notify (default), 2 auto (console only, blocked)
         const int au_chan = meshcom_settings.node_updchan ? 1 : 0;         // 0 prod, 1 dev
         const bool au_sb_ok = fwNetSafebootCapable();                      // AU-12: Safeboot new enough for staged updates
-        setupCardOpen("Firmware update", "Open this for the firmware update settings.", false, "grid2");
+        setupCardOpen("Firmware update", "Open this for the firmware update settings.", false, "grid3");
         web_client.println("<label for=\"aumode\">Auto update:</label>");
         web_client.printf("<select id=\"aumode\" name=\"aumode\"%s onchange=\"setvalue('aumode',this.value,true);\">\r\n", au_sb_ok ? "" : " disabled");
         // D3: notify (prod), notify (dev), auto greyed. A console-set auto shows greyed and selected.
@@ -357,7 +356,7 @@ void sub_page_setup()
         setupOption("dev", "notify (dev, DK5EN releases)", au_mode != 2 && au_chan == 1);
 #endif
         web_client.printf("\t<option value=\"auto\" disabled %s>auto (coming soon)</option>\n", (au_mode == 2) ? "selected" : "");
-        web_client.println("</select>");
+        web_client.println("</select><span></span>");   // WEB-UI-02: field column like every other row (focus ring not clipped at the card edge)
         web_client.println("<p class=\"hint\">auto: coming soon -- for now the node notifies only. Install new firmware from the Info page.</p>");
         { // install schedule: shown on the Info page, nothing installs by itself (src/fw_schedule.h)
             static const char *const dayVal[] = {"off", "mon", "tue", "wed", "thu", "fri", "sat", "sun"};
@@ -367,13 +366,12 @@ void sub_page_setup()
             const int s_tm = (meshcom_settings.node_autime >= 0 && meshcom_settings.node_autime <= 1439) ? meshcom_settings.node_autime : FWSCHED_TIME_DEFAULT;
             char s_tms[8];
             snprintf(s_tms, sizeof(s_tms), "%02d:%02d", s_tm / 60, s_tm % 60);
-            setupGrid("grid3"); // text fields emit label + field + button
             _create_setup_textinput_element("audelay", "Planned install: days after release (0-7)", String(s_delay), "3", "audelay", 1, false, false);
             web_client.println("<label for=\"auday\">Planned install: weekday:</label>");
-            web_client.println("<select id=\"auday\" name=\"auday\" style=\"grid-column:2/-1\" onchange=\"setvalue('auday',this.value,true);\">");
+            web_client.println("<select id=\"auday\" name=\"auday\" onchange=\"setvalue('auday',this.value,true);\">");
             for (int i = 0; i < 8; i++)
                 setupOption(dayVal[i], dayTxt[i], i == s_day);
-            web_client.println("</select>");
+            web_client.println("</select><span></span>");
             _create_setup_textinput_element("autime", "Planned install: time (HH:MM)", String(s_tms), "03:00", "autime", 5, false, false);
             web_client.println("<p class=\"hint\">The plan is shown on the Info page. A weekday replaces the delay. Automatic install is not active in this firmware: the node does not install by itself, use Download or Install on the Info page.</p>");
         }
@@ -397,7 +395,9 @@ void sub_page_setup()
         // We support OTA only for ESP based devices, not RAK
         setupGrid("grid2");
         web_client.println("<span>Reboot into OTA Updater</span>");
-        web_client.println("<button aria-label=\"Reboot into OTA Updater\" onclick=\"if(confirm('Node will reboot to OTA Updater, are you sure?')){callfunction('otaupdate', '');setTimeout(function(){window.location.reload();},10000);}\"><i class=\"btncheckmark\"></i></button>");
+        // OTA-BTN-01: mc.js otaGo() reports a refusal with its reason and follows the node into Safeboot
+        web_client.println("<button aria-label=\"Reboot into OTA Updater\" onclick=\"if(confirm('Node will reboot to OTA Updater, are you sure?')){otaGo();}\"><i class=\"btncheckmark\"></i></button>");
+        web_client.println("<p id=\"ota_st\" class=\"hint\" role=\"status\" aria-live=\"polite\"></p>");
         setupCardClose();
     }
 #endif
@@ -410,7 +410,7 @@ void sub_page_setup()
     web_client.println("<span>Open this for the node password (remote management and App Link).</span>\n");
     web_client.println("<button class=\"cardtoggle\" aria-label=\"Open/close Remote Admin\" aria-expanded=\"false\" onclick=\"togglecard(this);\"><i></i></button>\n");
     web_client.println("<div class=\"grid grid3\">");
-    web_client.println("<label for=\"ra_on\">Remote management</label><span></span>"
+    web_client.println("<label for=\"ra_on\">Enable remote management</label><span></span>"
                        "<input type=\"checkbox\" role=\"switch\" id=\"ra_on\" disabled onchange=\"raOn()\">"
                        "<span id=\"ra_hint\" class=\"hint\"></span>"
                        "<style>#ra_hint:empty,#ra_msg:empty{display:none}</style>");
@@ -463,6 +463,7 @@ void sub_page_setup()
     _create_setup_textinput_element("owngw", "Gateway", String(meshcom_settings.node_gw), "192.168.2.1", "setowngw", 50, false, true);
     _create_setup_textinput_element("owndns", "DNS", String(meshcom_settings.node_dns), "192.168.2.1", "setowndns", 50, false, true);
     _create_setup_textinput_element("ownntp", "NTP", String(meshcom_settings.node_ownntp), "192.168.2.1", "setownntp", 50, false, true);
+    _create_setup_textinput_element("extudpip", "ext. UDP IP", String(meshcom_settings.node_extern), "192.168.100.100", "extudpip", 50, false, false);
     // WEB-UI-02: MTU sits in the IP network card (operator 2026-12-12). NMTU-01 / #1190: applies on change through setparam mtu (--mtu, read-back node_ethmtu); the MSS shown is MTU - 40.
     // A stored value outside the three presets (console --mtu 1350) gets its own selected "custom" option so the page never lies.
     {
@@ -479,14 +480,11 @@ void sub_page_setup()
         web_client.println("</select>");
         web_client.printf("<span id=\"mtu_mss\">MSS %i</span>\n", mtu_cur - 40);
     }
+    setupGrid("grid2");
     #if defined(HAS_ETHERNET)
-    setupGrid("grid2");
     _create_setup_switch_element("netmode", "Ethernet Mode", "switch between WiFi and Ethernet", meshcom_settings.node_netmode == 1);
-    setupGrid("grid3");
     #endif
-    _create_setup_textinput_element("extudpip", "ext. UDP IP", String(meshcom_settings.node_extern), "192.168.100.100", "extudpip", 50, false, false);
-    setupGrid("grid2");
-    _create_setup_switch_element("extudp", "ext UDP", "enable ext. UDP", bEXTUDP);
+    _create_setup_switch_element("extudp", "Enable external UDP", "", bEXTUDP);
     #if defined(HAS_APPLINK)
     _create_setup_switch_element("applink", "AppLink", "app over LAN (port 8002, needs the node password from Remote Admin; RAK: not together with ext UDP)", bAPPLINK);
     #endif
@@ -566,14 +564,14 @@ void sub_page_setup()
     _create_setup_switch_element("bmp", "BMP280", "enable BMP280 sensor", bBMPON);
     #endif
     #if defined(ENABLE_BMP390)
-    _create_setup_switch_element("bmp390", "BMP390", "enable BMP390 sensor", bBMP3ON);
+    _create_setup_switch_element("bmp390", "BMP390", "enable BMP390 sensor; restart the node if it is not found after switching on", bBMP3ON);
     #endif
     #if defined (ENABLE_INA226)
     _create_setup_switch_element("ina226", "INA226", "enable INA226 sensor", bINA226ON);
     _create_setup_switch_element("inatx", "INA226 transmit", "send the INA226 values in the position frame (off: weather tags)", meshcom_settings.node_inatx);
     #endif
     #if defined(LPS33)
-    _create_setup_switch_element("lps33", "LPS33", "enable LPS33 pressure sensor", bLPS33);
+    _create_setup_switch_element("lps33", "LPS33", "enable LPS33 pressure sensor; restart the node if it is not found after switching on", bLPS33);
     #endif
     #if defined(ENABLE_BMX280)
     _create_setup_switch_element("811", "MCU811", "enable MCU811 sensor", bMCU811ON);
@@ -583,15 +581,6 @@ void sub_page_setup()
     #endif
     #if defined(ENABLE_LTR390)
     _create_setup_switch_element("uv", "UV (LTR390)", "enable LTR390 UV sensor", bUVON);
-    #endif
-    #if defined(LPS33) || defined(ENABLE_BMP390)
-    #if defined(LPS33) && defined(ENABLE_BMP390)
-    web_client.println("<p class=\"hint\">LPS33 and BMP390: if the sensor is not found after switching it on, restart the node.</p>");
-    #elif defined(LPS33)
-    web_client.println("<p class=\"hint\">LPS33: if the sensor is not found after switching it on, restart the node.</p>");
-    #else
-    web_client.println("<p class=\"hint\">BMP390: if the sensor is not found after switching it on, restart the node.</p>");
-    #endif
     #endif
     #if defined(ENABLE_SOFTSER)
     _create_setup_switch_element("softser", "SoftSer", "enable software serial console", bSOFTSERON);

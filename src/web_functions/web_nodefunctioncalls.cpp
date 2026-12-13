@@ -92,7 +92,13 @@ void webFunctionCall(funCallStruct* functionData) {
     }
     #ifdef ESP32
     if(functionData->functionName.compareTo("otaupdate")==0) {
+                // OTA-BTN-01: commandAction() returns only when auRebootToSafeboot() refused (a success restarts the node
+                // and the request gets no answer). Report the reason: {"otaupdate":"failed","why":"dio|nopart|bootset"}.
+                auSafebootRefuseReset();
                 commandAction((char*)"--ota-update", bPhoneReady);
+                functionData->returnCode = WF_RETURNCODE_FAIL;
+                functionData->why = auSafebootRefuseWhy();
+                return;
     }
     #endif
     #ifdef ESP32

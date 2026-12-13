@@ -251,7 +251,7 @@ void sub_page_info()
     }
     // NMTU-01 / #1190: configured MTU and the MSS derived from it (all boards); WEB-UI-02: in IP network as on setup
     web_client.printf("MTU: %i (MSS %i)<br>", (int)meshcom_settings.node_ethmtu, (int)meshcom_settings.node_ethmtu - 40);
-    infoOnOff("ext UDP", bEXTUDP, meshcom_settings.node_extern);   // switch and peer IP in one line
+    infoOnOff("External UDP", bEXTUDP, meshcom_settings.node_extern);   // switch and peer IP in one line
     #if defined(HAS_APPLINK)
     web_client.printf("AppLink: %s<br>", applinkStateLabel());   // APPLINK-STATE-01
     #endif

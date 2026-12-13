@@ -101,6 +101,33 @@ function mcRenderHistory(){var panel=document.getElementById('messages_panel');i
 function setvalue(param,value,refresh) {fetch("/setparam/?"+param+"="+encodeURIComponent(value)).then(function(response){return response.json();}).then(function(jsonResponse){if(jsonResponse['returncode']==1)alert(jsonResponse['why']?"Value could not be set: "+jsonResponse['why']:"Value could not be set.");if(jsonResponse['returncode']==2)alert("Parameter unknown to node.");if(jsonResponse['returncode']==0){var w=document.getElementById(param+"_warn");if(w)w.style.display=(value=="on")?"":"none";}if(jsonResponse['returncode']>0){loadPage(cpage,csender,false)}if(refresh)loadPage(cpage,csender,false);});}
 // this function invokes a function call to the backend passing the function name and an optional parameter (e.g. sendpos)
 function callfunction(functionname,functionparameter){fetch("/callfunction/?"+functionname+"="+functionparameter).then(function(response){return response.json();}).then(function (jsonResponse) {/*Nothing todo yet.*/})}
+// OTA-BTN-01: "Reboot into OTA Updater" follows the node into Safeboot (status line #ota_st, no alert).
+// S0 request; S1a 422 + why = refusal; S1b other answer = did not restart; S1c no answer (8 s) or dropped connection = restarting;
+// S2 probe /ota/state every 2 s from drop+4 s; S3 JSON = Safeboot up -> /update; S4 the app scaffold (2xx HTML with "cpage=", the
+// app answers an unknown path like /ota/state with it; or its 401 login refusal) = normal firmware again; S5 60 s silence.
+// otaStale: an answer to a request started before the drop (or of an older click) never counts.
+var otaS={g:0,drop:0,tm:0,pr:0,end:0};
+var otaNav=function(u){location.href=u;};
+function otaTxt(m){var e=document.getElementById('ota_st');if(e)e.textContent=m;}
+function otaStale(g,t0){return g!=otaS.g||otaS.end||t0<otaS.drop;}
+function otaStop(){clearTimeout(otaS.tm);clearTimeout(otaS.pr);otaS.tm=0;otaS.pr=0;}
+function otaWhy(w){return w=='dio'?'The bootloader runs in DIO mode; the OTA updater would damage the settings. Flash the node once with the web flasher.':w=='nopart'?'This firmware has no OTA updater partition. Flash the node once with the web flasher.':w=='bootset'?'The OTA updater image is not valid. Flash the node once with the web flasher.':'The node refused to start the OTA updater.';}
+function otaGo(){otaStop();var g=++otaS.g,t0=Date.now();otaS.drop=0;otaS.end=0;otaTxt('Restarting into the OTA updater ...');
+otaS.tm=setTimeout(function(){otaDropped(g);},8000);
+fetch('/callfunction/?otaupdate=').then(function(r){if(/*OTA-STALE*/otaStale(g,t0))return;otaStop();otaS.end=1;
+if(r.status==422){r.json().then(function(j){otaTxt(otaWhy(j&&j.why));},function(){otaTxt(otaWhy(''));});}
+else otaTxt('The node did not restart (HTTP '+r.status+')');},function(){if(g==otaS.g)otaDropped(g);});}
+function otaDropped(g){if(g!=otaS.g||otaS.drop||otaS.end)return;otaStop();otaS.drop=Date.now();var d=otaS.drop;
+otaTxt('Waiting for the OTA updater ... 0 s');otaS.pr=setTimeout(function(){otaProbe(g,d);},4000);}
+function otaProbe(g,d){if(g!=otaS.g||otaS.end)return;var el=Date.now()-d;
+if(el>=60000){otaS.end=1;otaStop();otaTxt("No answer. The OTA updater may have opened its own WLAN: connect to the node's access point and open http://192.168.4.1 (or the node's hostname).");return;}
+otaTxt('Waiting for the OTA updater ... '+Math.floor(el/1000)+' s');otaS.pr=setTimeout(function(){otaProbe(g,d);},2000);
+var t0=Date.now();
+fetch('/ota/state',{cache:'no-store'}).then(function(r){return r.text().then(function(t){return{r:r,t:t};});}).then(function(a){
+if(/*OTA-STALE*/otaStale(g,t0))return;var j=null;try{j=JSON.parse(a.t);}catch(e){}
+if(a.r.ok&&j&&typeof j=='object'){otaS.end=1;otaStop();otaTxt('The OTA updater is up ...');otaNav('/update');return;}
+if((a.r.ok&&a.t.indexOf('cpage=')>=0)||a.r.status==401){otaS.end=1;otaStop();otaTxt('The node started the normal firmware again, not the OTA updater. Check the serial log or use the web flasher.');}
+},function(){});}
 // CS-03: config restore. Lives here and not in the setup page, because the
 // sub-pages are injected with innerHTML -- a <script> inside them never runs.
 function uploadconfig(){var e=document.getElementById("cfgfile");if(!e||e.files.length==0){alert("choose a config file first");return;}if(!confirm("Restore this configuration and reboot the node?"))return;var r=new FileReader();r.onload=function(){fetch("/config",{method:"POST",headers:{"Content-Type":"application/json"},body:r.result}).then(function(x){return x.text().then(function(t){var m=t.replace(/<[^>]*>/g," ").trim();if(x.ok){alert("config imported: "+m);}else{alert("import failed: "+m);}});}).catch(function(err){alert("upload failed: "+err);});};r.readAsText(e.files[0]);}
@@ -512,12 +539,14 @@ window.addEventListener('resize',function(){if(cpage=='neighbours')nbrFit();});
 // re-renders the button after every scan, specAfterLoad() restyles it and starts the next scan.
 // The next scan starts only from the reload that follows a scan within SPEC_AUTO_RELOAD_MS; a reload that never came
 // (reboot, expired login) ends the series instead of resuming it on a later visit of the page.
-var SPEC_AUTO_MAX=10,SPEC_AUTO_RELOAD_MS=15000,specAuto={on:false,n:0,busy:false,t:0};
+// Operator 2026-12-12: entering the page (from another page, or the first load) starts a series by itself;
+// specLeave() arms specAuto.entry, the reloads between scans do not.
+var SPEC_AUTO_MAX=10,SPEC_AUTO_RELOAD_MS=15000,specAuto={on:false,n:0,busy:false,t:0,entry:true};
 function specBtn(){var b=document.getElementById('spec_btn');if(!b)return;b.setAttribute('aria-pressed',specAuto.on?'true':'false');b.textContent=specAuto.on?'Stop ('+specAuto.n+'/'+SPEC_AUTO_MAX+')':'Scan now';b.disabled=specAuto.busy&&!specAuto.on;}
 function specRun(){specAuto.busy=true;specAuto.n++;specBtn();fetch('/callfunction/?spectrumscan=').then(function(r){return r.ok;}).catch(function(){return false;}).then(function(ok){specAuto.busy=false;specAuto.t=Date.now();if(!ok||specAuto.n>=SPEC_AUTO_MAX||cpage!='spectrum')specAuto.on=false;specBtn();if(cpage=='spectrum')loadPage('spectrum',csender,false);});}
 function specToggle(){if(specAuto.on){specAuto.on=false;specBtn();return;}if(specAuto.busy)return;specAuto.on=true;specAuto.n=0;specRun();}
-function specAfterLoad(){if(specAuto.on&&!specAuto.busy&&Date.now()-specAuto.t>SPEC_AUTO_RELOAD_MS)specAuto.on=false;specBtn();if(specAuto.on&&!specAuto.busy)specRun();}
-function specLeave(){specAuto.on=false;}
+function specAfterLoad(){var e=specAuto.entry;specAuto.entry=false;if(specAuto.on&&!specAuto.busy&&Date.now()-specAuto.t>SPEC_AUTO_RELOAD_MS)specAuto.on=false;specBtn();if(specAuto.on&&!specAuto.busy)specRun();else if(e&&!specAuto.on&&!specAuto.busy)specToggle();}
+function specLeave(){specAuto.on=false;specAuto.entry=true;}
 // SPEC-AUTO-JS-END
 // TELE-WEB-02: telemetry card of the Settings page. Server markup: #telcard[data-values|parm|unit|ptime], #telpool .telchip[data-kw|label|unit|off],
 // #telrows, #telptime, #teloff, #telsave, #telprev, #telstat. telInit() runs from loadPage() after the fragment is in.

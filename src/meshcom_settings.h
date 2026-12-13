@@ -183,8 +183,8 @@
     M(int, node_beep_alarm, 0)                                                                           \
     M(int, node_beep_time, 60)                                                                           \
     M(int, node_beep_emgrp, 0)                                                                           \
-    /* EXTUDP-STATUS-01: transmit INA226 values in the position frame (--ina226 tx), exported */          \
-    M(bool, node_inatx, true)                                                                            \
+    /* EXTUDP-STATUS-01: transmit INA226 values in the position frame (--ina226 tx), exported; default off (operator 2026-12-12, was on) */          \
+    M(bool, node_inatx, false)                                                                           \
     /* RELAY-ORDER-01: relay hold grows with own receiver noise (--relaynoise), exported */              \
     M(bool, node_relaynoise, true)                                                                       \
     /* WEB-UI-02 D2: own position rounded to this step (--posprec; enum PosPrecision in pos_precision.h, 0 = exact), exported */ \

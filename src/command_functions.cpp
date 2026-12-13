@@ -4,7 +4,7 @@
 #include "posinfo_next.h"   // POSINFO-NEXT-01: clamped NEXT countdown
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 #include "clock_valid.h"   // LIVE-HAZ-01: build-year clock validity
-#include "auto_reboot.h"   // #1395: announce-once auto-reboot plan
+#include "auto_reboot.h"   // P-0423: announce-once auto-reboot plan
 #include "num_parse.h"     // LIVE-HAZ-01 W7: mcDtValid
 #include "netmode_label.h" // RAK-NETMODE-01: --info NETWORK label
 #include "telemetry_parm.h" // TELE-WEB-01: --parm/--unit/--values validation
@@ -294,23 +294,8 @@ const char *applinkOnRefusal(void)
 #endif
 }
 
-#if defined(HAS_APPLINK)
-// --applink [on|off] from the phone: the resulting state as one JSON register frame.
-static void sendApplinkJson(void)
-{
-    JsonDocument aldoc;
-    aldoc["TYP"] = "AL";
-    aldoc["ON"] = bAPPLINK ? 1 : 0;
-    aldoc["IP"] = meshcom_settings.node_ip;
-    aldoc["PORT"] = APPLINK_PORT;
-    aldoc["PW"] = applinkPasswordSet() ? 1 : 0;
-    aldoc["SES"] = applinkSessionUp() ? 1 : 0;
-    sendBleJsonRegister(aldoc);
-}
-#endif
-
-// The AppLink state as the web Info shows it. A cleared password keeps the "on" setting (contract state nopw,
-// it resumes once a password is set), so "on" alone read as running.
+// APPLINK-STATE-01 (fork issue #4): the AppLink state as the web Info shows it. A cleared password keeps the
+// "on" setting (contract state nopw, it resumes once a password is set), so "on" alone read as running.
 const char *applinkStateLabel(void)
 {
 #if !defined(HAS_APPLINK)
@@ -327,6 +312,21 @@ const char *applinkStateLabel(void)
     return "on";
 #endif
 }
+
+#if defined(HAS_APPLINK)
+// --applink [on|off] from the phone: the resulting state as one JSON register frame.
+static void sendApplinkJson(void)
+{
+    JsonDocument aldoc;
+    aldoc["TYP"] = "AL";
+    aldoc["ON"] = bAPPLINK ? 1 : 0;
+    aldoc["IP"] = meshcom_settings.node_ip;
+    aldoc["PORT"] = APPLINK_PORT;
+    aldoc["PW"] = applinkPasswordSet() ? 1 : 0;
+    aldoc["SES"] = applinkSessionUp() ? 1 : 0;
+    sendBleJsonRegister(aldoc);
+}
+#endif
 
 // Both the case-insensitive compare and the matching rule now live in
 // src/command_match.h so that native_command_match can test them; this file
@@ -372,23 +372,38 @@ static_assert(MAXHOP_TEXT_MAX < MAX_HOP_LIMIT,
 // one copy of the sequence. Safeboot applies a staged update if it finds an FWS2 record,
 // otherwise it starts the OTA web page. Declared in esp32/fw_update_net.h. Returns false, without
 // restarting, if there is no Safeboot partition or it cannot be made the boot partition.
+static const char *s_auSafebootWhy = "";   // OTA-BTN-01: reason of the last refusal
+const char *auSafebootRefuseWhy(void) { return s_auSafebootWhy; }
+void auSafebootRefuseReset(void) { s_auSafebootWhy = ""; }
+
 bool auRebootToSafeboot(void)
 {
+    s_auSafebootWhy = "";
     // AU-16: refuse before any display, otadata or NVS write; callers check fwNetBootloaderQio() to
     // tell this from "no safeboot partition". No override.
     if(!fwNetBootloaderQio())
     {
+        s_auSafebootWhy = "dio";
         Serial.printf("[ERR];safeboot;bootloader_dio;renew with the web flasher\n");
         return false;
     }
     const esp_partition_t* partition = esp_partition_find_first(esp_partition_type_t::ESP_PARTITION_TYPE_APP, esp_partition_subtype_t::ESP_PARTITION_SUBTYPE_APP_FACTORY, "safeboot");
     if (!partition)
+    {
+        s_auSafebootWhy = "nopart";
+        Serial.printf("[ERR];safeboot;nopart\n");
         return false;
+    }
 
     // AU-08 R1: a boot partition that did not take must not be followed by a restart: the node
     // would reboot into the app again and, with a staged record, hand over again at every boot.
     if (esp_ota_set_boot_partition(partition) != ESP_OK)
+    {
+        s_auSafebootWhy = "bootset";
+        Serial.printf("[ERR];safeboot;bootset\n");
         return false;
+    }
+
     // The display comes after the boot switch and nothing blocks. On e-paper boards startDisplay() runs a full plus
     // a fast panel refresh (several seconds, busy wait with yield() only); the old order (display, a blocking 2 s
     // wait, then the switch) let the 5 s loop watchdog abort the node before the switch, so it came back in the
@@ -1221,7 +1236,7 @@ static void cmdPosRange(const char *label, const char *range, const char *msg_te
     }
 }
 
-// #1395: arm the console auto-reboot (rebootAuto deadline, last arm wins) and tell the real delay once per command line.
+// P-0423: arm the console auto-reboot (rebootAuto deadline, last arm wins) and tell the real delay once per command line.
 static void armAutoReboot(uint32_t delay_ms, bool announce)
 {
     static uint32_t s_announcedAt = 0;   // deadline of the last announced arm

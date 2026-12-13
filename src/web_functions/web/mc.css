@@ -42,7 +42,7 @@ body {font-size:var(--fs-m);background:var(--mcbg);padding:0px;margin:0px 0px;he
 .nav_button.nbactive>img {filter:var(--navinv);}
 .nav_button.extra_space {margin-top:40px !important;}
 select,input,textarea {font-family:monospace;border-radius:7px;padding:3px 5px;box-sizing:border-box;border:solid 1px var(--mcbord);background-color:var(--mcbg);color:var(--mcgray);-webkit-transition:0.5s;transition:0.5s;}
-select:focus,input:focus,textarea:focus {border:solid 1px var(--mcred);background-color:var(--mclightred);}
+select:focus,input:not([role=switch]):focus,textarea:focus {border:solid 1px var(--mcred);background-color:var(--mclightred);}
 input:focus-visible,select:focus-visible,button:focus-visible,textarea:focus-visible {outline:2px solid var(--mcred);outline-offset:2px;}
 /* header (red bar with Call, Time, Date, etc) definitions */
 #head_layer {margin:0px 0px 0px calc(60px*var(--widthfactor)); padding:10px 30px 10px 0px;text-align:right;top:0px;overflow:hidden;background-color:#a2182f;color:#ffffff;width:auto;height:39px;}
@@ -97,7 +97,7 @@ input:where([type="checkbox"][role="switch"]):checked::before {left:1.8em;backgr
 .cardopen>.cardtoggle>i {-webkit-transform: rotate(45deg);transform: rotate(45deg);}
 /* WEB-UI-02 BITV 2.4.3: a collapsed card is visibility:hidden (no tab stops); the close animation runs first, the open state shows at once */
 .collapsablecard>div {max-height:0px;-webkit-transition:opacity .15s .0s,max-height .25s .10s;transition:opacity .15s .0s,max-height .25s .10s,margin .0s .50s,visibility .0s .50s;	opacity:0.0;overflow:hidden;margin:0px;visibility:hidden;}
-.cardopen>div {-webkit-transition:opacity .15s .10s,max-height .25s .0s;transition:opacity .15s .10s,max-height .25s .0s,visibility .0s .0s;max-height:none;opacity:1;margin:7px;visibility:visible;}
+.cardopen>div {overflow:visible;-webkit-transition:opacity .15s .10s,max-height .25s .0s;transition:opacity .15s .10s,max-height .25s .0s,visibility .0s .0s;max-height:none;opacity:1;margin:7px;visibility:visible;}
 .cardopen>span:first-of-type {display:none;}
 /* content definitions -> WQ-01 LoRa Queue panel (rxlog page) */
 .mcq-toggle {position:absolute;right:8px;top:-1px;transform:translateY(-50%);z-index:10;border:solid 1px var(--mcgray);background:var(--mcbg);border-radius:5px;padding:1px 8px;cursor:pointer;}
