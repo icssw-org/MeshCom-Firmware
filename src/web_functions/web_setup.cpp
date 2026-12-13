@@ -144,6 +144,7 @@ static constexpr WsParam wsParams[] = {
     WSP_STR   ("unit", "unit", meshcom_settings.node_unit),
     WSP_STR   ("values", "values", meshcom_settings.node_values),
     WSP_INT   ("ptime", "ptime", meshcom_settings.node_parm_time),
+    WSP_ONOFF ("uvtag", "uvtag", meshcom_settings.node_uvtag),   // POS-CFG-01 w3: /S= UV index in the position frame
     WSP_ONOFF ("posparmk", "posparmkeep", meshcom_settings.node_posparmk),   // POS-PARM-01: --parm set keeps /B= /A= /N
     #if defined(ANALOG_PIN)
     WSP_INT   ("angpio", "analog gpio", meshcom_settings.node_analog_pin),

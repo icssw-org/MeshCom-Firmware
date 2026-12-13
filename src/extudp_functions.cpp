@@ -1085,7 +1085,7 @@ void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen,
                          aprspos.temp, aprspos.temp2, aprspos.hum,
                          aprspos.press, aprspos.qnh, aprspos.qfe,
                          aprspos.gasres, aprspos.co2,
-                         aprspos.din);
+                         aprspos.din, aprspos.uv);
     }
   }
   else

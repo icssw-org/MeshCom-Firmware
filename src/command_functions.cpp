@@ -671,8 +671,8 @@ static void tg_post_board_led_steady() { meshcom_settings.node_sset4 |= BOARD_LE
 static void tg_post_gps_on() { gpsInitDone = false; init_loop_function(); }
 #endif
 #if defined(ENABLE_LTR390)
-static void tg_post_uv_on() { wxMeanReset(&wx_uv_mean); ltr390_found = ltr390Begin(); }   // fresh window on switch-on
-static void tg_post_uv_off() { ltr390End(); ltr390_found = false; }
+static void tg_post_uv_on() { wxMeanReset(&wx_uv_mean); posUvInvalidate(&wx_uv_state); ltr390_found = ltr390Begin(); }   // fresh window on switch-on; no /S= before the first new reading
+static void tg_post_uv_off() { ltr390End(); ltr390_found = false; posUvInvalidate(&wx_uv_state); }
 #endif
 // GPIO-01: every setter that assigns one of the four pins asks the policy. Prints one line and returns true
 // when the pin is refused; the caller restores the old value. 0 = board default / off always passes, 99 is the
@@ -2103,7 +2103,7 @@ void commandAction(char *umsg_text, bool ble)
             printdeb("--setio a0-b7 in/out    MCP IO pin mode\n--setio clear           clear MCP IO config\n--setout a0-b7 on/off   MCP output\n");
             delay(100);
 
-            printdeb("\n== Telemetry ==\n--parm tm1,..,tm5       value names (unused: blank)\n--unit tm1,..,tm5       units (unused: blank)\n--format 1,1,1,1,1      decimals (unused: 0)\n--eqns 0,1,0,...        equations, 15 values\n--values press,hum,temp,onewire,co2  value sources\n--ptime 5..120          telemetry interval min\n--posparmkeep on/off   with --parm set: position frame keeps battery, altitude, neighbours\n");
+            printdeb("\n== Telemetry ==\n--parm tm1,..,tm5       value names (unused: blank)\n--unit tm1,..,tm5       units (unused: blank)\n--format 1,1,1,1,1      decimals (unused: 0)\n--eqns 0,1,0,...        equations, 15 values\n--values press,hum,temp,onewire,co2  value sources\n--ptime 5..120          telemetry interval min\n--posparmkeep on/off   with --parm set: position frame keeps battery, altitude, neighbours\n--uvtag on/off         UV index /S= in the position frame (LTR390; default off)\n");
             delay(100);
 
             printdeb("\n== Display ==\n--display on/off        display\n--nomsgall on/off       hide '*' messages\n--contrast 1-255        OLED contrast\n--msgwake on/off        message wakes an off display\n");
@@ -5107,6 +5107,27 @@ void commandAction(char *umsg_text, bool ble)
 
         save_settings();
 
+        return;
+    }
+    else
+    // POS-CFG-01 wave 3: --uvtag on|off = the UV index goes into the position frame as /S= (node_uvtag).
+    if(commandCheck(msg_text+2, (char*)"uvtag on") == 0)
+    {
+        meshcom_settings.node_uvtag = true;
+        save_settings();
+        printdeb("--uvtag on\n");
+        if(ble)
+            bSensSetting = true;
+        return;
+    }
+    else
+    if(commandCheck(msg_text+2, (char*)"uvtag off") == 0)
+    {
+        meshcom_settings.node_uvtag = false;
+        save_settings();
+        printdeb("--uvtag off\n");
+        if(ble)
+            bSensSetting = true;
         return;
     }
     else
@@ -8931,7 +8952,14 @@ void commandAction(char *umsg_text, bool ble)
             printfdeb("\n\nMeshCom %-4.4s%-1.1s\n", SOURCE_VERSION, SOURCE_VERSION_SUB);
 
             printfdeb("PARM:   %s\nUNIT:   %s\nFORMAT: %s\nEQNS:   %s\nVALUES: %s\nPTIME:  %i\n\n", meshcom_settings.node_parm, meshcom_settings.node_unit, meshcom_settings.node_format, meshcom_settings.node_eqns, meshcom_settings.node_values, meshcom_settings.node_parm_time);
-            printfdeb("POSPARMKEEP: %s\n\n", meshcom_settings.node_posparmk ? "on" : "off");   // --posparmkeep
+            printfdeb("POSPARMKEEP: %s\n", meshcom_settings.node_posparmk ? "on" : "off");   // --posparmkeep
+            printfdeb("UVTAG: %s%s\n\n", meshcom_settings.node_uvtag ? "on" : "off",   // --uvtag
+#if defined(ENABLE_LTR390)
+                      ""
+#else
+                      " (no UV sensor in this build)"
+#endif
+                      );
         }
 
         return;

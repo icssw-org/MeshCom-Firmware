@@ -173,12 +173,14 @@ extern bool bUVON;
 extern bool bWINDON;
 #if defined(ENABLE_LTR390) || defined(ENABLE_WIND)
 #include "wx_avg.h"
+#include "pos_uv_tag.h"
 extern wx_mean_t wx_uv_mean;
 extern wx_mean_t wx_wind_mean;
 extern wx_gust_t wx_wind_gust;
 extern bool ltr390_found;
 extern uint32_t wx_uv_raw;     // last LTR390 raw counts
 extern float wx_uv_last;       // last UVI
+extern PosUvState wx_uv_state; // POS-CFG-01 w3: last UVI is a real, fresh reading (pos_uv_tag.h)
 extern float wx_wind_last_kmh; // last 1 s wind sample
 #endif
 #if defined(ENABLE_WIND)

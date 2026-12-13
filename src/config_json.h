@@ -373,6 +373,8 @@ struct CfgField
     X("node_inatx",    CFG_BOOL, node_inatx,            CFG_NORANGE,        CFG_NOESC)        \
     /* POS-PARM-01: --posparmkeep; an older file without the key keeps the node's value (default off). */ \
     X("node_posparmk", CFG_BOOL, node_posparmk,         CFG_NORANGE,        CFG_NOESC)        \
+    /* POS-CFG-01 wave 3: --uvtag; an older file without the key keeps the node's value (default off). */ \
+    X("node_uvtag",    CFG_BOOL, node_uvtag,            CFG_NORANGE,        CFG_NOESC)        \
     X("node_relaynoise", CFG_BOOL, node_relaynoise,     CFG_NORANGE,        CFG_NOESC)        \
     /* WEB-UI-02 D2: position precision step 0..4 (POSPRE_*); an older file without the key keeps the node's value. */ \
     X("node_pospre",   CFG_INT,  node_pospre,           0.0, 4.0,           CFG_NOESC)        \

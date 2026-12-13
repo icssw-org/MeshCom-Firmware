@@ -11,6 +11,7 @@
 // Both shapes carry the same keys with the same physical meaning:
 //   qfe  station pressure in hPa (APRS /P=)
 //   qnh  pressure reduced to mean sea level in hPa (APRS /Q=)
+//   uv   UV index (APRS /S=, "lora" only, key omitted when absent)
 // The "lora" shape additionally carries pressure_alt, the barometric
 // pressure altitude in metres against 1013.25 hPa (APRS /F=). Before TLM-04
 // the /F= altitude was written under "qfe", so a relayed BME680 node showed
@@ -62,7 +63,7 @@ static inline size_t externTeleJsonLora(char *out, size_t out_len,
                                         float qfe, float qnh,
                                         int pressure_alt,
                                         float gas, float co2,
-                                        const char *din)
+                                        const char *din, float uv = -1.0f)
 {
     if(out == nullptr || out_len == 0)
         return 0;
@@ -83,6 +84,8 @@ static inline size_t externTeleJsonLora(char *out, size_t out_len,
     ctJson["co2"] = co2;
     if(din != nullptr && din[0] != 0)
         ctJson["din"] = din;
+    if(uv >= 0.0f)   // /S= UV index (POS-CFG-01 wave 3); the key is omitted when the frame had none
+        ctJson["uv"] = uv;
 
     return serializeJson(ctJson, out, out_len);
 }

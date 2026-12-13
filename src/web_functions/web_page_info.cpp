@@ -347,6 +347,13 @@ void sub_page_info()
     infoText("UNIT", meshcom_settings.node_unit);
     infoText("VALUES", memcmp(meshcom_settings.node_values, "T:", 2) == 0 ? "" : meshcom_settings.node_values);   // "T:" is a SOFTSER leftover, not sent
     web_client.printf("Interval: %i min<br>", meshcom_settings.node_parm_time);
+    {   // POS-CFG-01 w3 --uvtag; a board without the LTR390 driver can switch it but never sends /S=
+        const char *uvNote = NULL;
+        #if !defined(ENABLE_LTR390)
+        uvNote = "no UV sensor in this build";
+        #endif
+        infoOnOff("UV index tag (/S=)", meshcom_settings.node_uvtag, uvNote);
+    }
     infoOnOff("Keep battery, altitude, neighbours", meshcom_settings.node_posparmk);   // POS-PARM-01 --posparmkeep
     web_client.print("</td></tr>\n");
     {   // D5: what the next telemetry beacon would carry

@@ -73,6 +73,7 @@
 #include "mcp17_bits.h"
 #include "pos_tag_nan.h"
 #include "pos_tag_assemble.h"   // POS-NAN-01 / POS-PARM-01: tag block helpers
+#include "pos_uv_tag.h"   // POS-CFG-01 w3: /S= UV index tag and its validity
 #include "test_inject.h"   // POS-NAN-01 bench hook test_inject_temp()
 #include "deferred_save.h"   // QA-RX-02
 #include "prod_lock.h"   // production lock: {SET} hop range
@@ -463,6 +464,7 @@ wx_gust_t wx_wind_gust = {{0.0f, 0.0f, 0.0f}, 0, 0, 0.0f, false};
 bool ltr390_found = false;
 uint32_t wx_uv_raw = 0;
 float wx_uv_last = 0.0f;
+PosUvState wx_uv_state = {0, false};   // POS-CFG-01 wave 3: a reading exists (cleared on --uv on/off, failed read, stale)
 float wx_wind_last_kmh = 0.0f;
 #endif
 bool bSHT21ON = false;
@@ -5687,6 +5689,7 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     char cqnh[15]={0};
     char cgasres[15]={0};
     char cco2[15]={0};
+    char cuv[15]={0};   // POS-CFG-01 wave 3: /S= UV index, only with --uvtag
     char cgrc[50]={0};
     char cncnt[5]={0};
 
@@ -5846,6 +5849,13 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
             posTagClearNan(cco2);
         }
 
+#if defined(ENABLE_LTR390)
+        // POS-CFG-01 wave 3: /S= UV index (last reading, not the telemetry average that telemetry resets), clamped 0.0..15.0;
+        // off by default (node_uvtag), weather tag set only, and only while a reading exists and is fresh (wx_uv_state).
+        if(meshcom_settings.node_uvtag && bUVON && ltr390_found)
+            posUvTag(cuv, sizeof(cuv), &wx_uv_state, (uint32_t)millis(), wx_uv_last);
+#endif
+
         // MeshCom 5 (docs/meshcom5-campaign.md Welle 4, Konzept 4.8): /N geht
         // auf die Luft -- nbrNcntAir() kappt schon auf NBR_NCNT_AIR_MAX; der
         // Deckel hier bleibt trotzdem stehen (belt-and-suspenders, benannt
@@ -5899,7 +5909,8 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     // POS-NAN-01: a tag is appended only when it fits whole, else skipped (order kept); never cut mid-value.
     {
         const char *const posTagList[] = {cbatt, calt, cncnt, cpress, chum, ctemp, ctemp2, cqfe, cqnh, cgasres, cco2,
-                                          cgrc, csfpegel, csfpegel2, csftemp, csfbatt, cversion, cinaU, cinaI, cdigital, ctele};
+                                          cgrc, csfpegel, csfpegel2, csftemp, csfbatt, cversion, cinaU, cinaI, cdigital, ctele,
+                                          cuv};   // cuv last: /S= is the first to give way when the budget is short
         posTagsAssemble(strconcat, sizeof(strconcat), posTagList, (int)(sizeof(posTagList) / sizeof(posTagList[0])));
     }
 
