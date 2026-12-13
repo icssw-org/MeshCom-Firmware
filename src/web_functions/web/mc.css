@@ -236,6 +236,27 @@ input[role=switch]:disabled:checked {background-color:var(--mcsw1);}
 #posstat {min-height:1.4em;margin:4px 0;}
 #posstat.telerr {color:var(--mcred);font-weight:bold;}
 @media (max-width:700px) {#poscard #posrows .telrow {grid-template-columns:1.6em 1fr 3em;row-gap:2px;}#poscard .pfhd {display:none;}#poscard .pfair, #poscard .pfsrc {grid-column:2/-1;}#poscard .pfm, #poscard .pfbtn {grid-column:2/-1;justify-self:start;}}
+.symtile,.symt{display:inline-block;position:relative;width:24px;height:24px;background-size:384px 144px;background-repeat:no-repeat;background-color:#fff;border-radius:3px;vertical-align:middle;flex:none;}
+.symov{position:absolute;left:0;right:0;top:0;bottom:0;display:flex;align-items:center;justify-content:center;font:bold 14px/1 sans-serif;color:#000;text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 2px #fff;pointer-events:none;}
+#symbtn{display:inline-flex;align-items:center;gap:8px;min-height:2.2em;}
+.symcode{font-family:monospace;font-weight:bold;}
+.symback{position:fixed;left:0;top:0;right:0;bottom:0;z-index:1000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:8px;box-sizing:border-box;}
+.symdlg{background:var(--mcbg);color:var(--mcgray);border:solid 2px var(--mcbord);border-radius:12px;padding:14px;max-width:560px;width:100%;max-height:92vh;overflow:auto;box-sizing:border-box;font-family:sans-serif;}
+.symhead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;}
+.symhead h2{margin:0;font-size:var(--fs-m);}
+.symtabs,.symovrow{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0;}
+.symtab,.symovb,.symclose{min-height:2.2em;min-width:2.2em;border:solid 2px var(--mcbord);border-radius:8px;background:var(--mcbg);color:var(--mcgray);cursor:pointer;font-family:inherit;}
+.symtab[aria-pressed=true],.symovb[aria-pressed=true]{background:var(--mclightblue);border-color:var(--mcgray);font-weight:bold;text-decoration:underline;}
+.symgrid{display:grid;grid-template-columns:repeat(12,28px);gap:2px;justify-content:center;margin:8px 0;}
+.symt{box-sizing:content-box;padding:0;margin:0;min-height:0;min-width:0;border:solid 2px transparent;background-origin:content-box;cursor:pointer;}
+.symt[disabled]{opacity:.35;cursor:not-allowed;}
+.symt.symsel{border:solid 2px var(--mcgray);outline:2px solid var(--mcbg);}
+.symtab:focus-visible,.symovb:focus-visible,.symclose:focus-visible,.symt:focus-visible,#symbtn:focus-visible{outline:3px solid var(--mcred);outline-offset:2px;}
+.symcred{font-size:var(--fs-s);margin:6px 0 0;color:var(--mcmute);}
+/* VIAWARN: the warning dialog of the Via switch (shares .symback/.symdlg) */
+.viadlg .viawarn {color:var(--mcred);font-weight:bold;}
+.viadlg .viabtns {display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;}
+.viadlg .viaon {border-color:var(--mcred);color:var(--mcred);}
 /* Remote page (sub_page_remote); keep it after the shared rules above */
 .rmrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:7px 0;}
 .rmrow input[type=text],.rmrow input[type=password]{flex:1;min-width:9em;}

@@ -4,7 +4,7 @@
     python3 tools/gen_web_assets.py          # rewrite the header
     python3 tools/gen_web_assets.py --check  # exit 1 when the header is out of date
 
-Sources: src/web_functions/web/{mc.css,mc.js,mcau.js,mcrm.js}. Before compression every full-line comment
+Sources: src/web_functions/web/{mc.css,mc.js,mcau.js,mcrm.js} and the PNG sprites aprs-sym-*.png (raw arrays, ESP32 only). Before compression every full-line comment
 (`// ...` in .js, `/* ... */` in .css) and every blank line is dropped, so the sources can carry the comments
 and the blobs stay small. The blob is gzip level 9 with mtime 0 and no file name. The ?v= tag of an asset is
 the first 8 hex digits of the SHA-256 of the stripped text, so it does not depend on the zlib version.
@@ -29,6 +29,12 @@ ASSETS = (
     ("mc.js", "MC_JS", False),
     ("mcau.js", "MC_AU_JS", True),
     ("mcrm.js", "MC_RM_JS", False),
+)
+
+# (source file, C identifier stem): PNG sprites, ESP32 only, raw bytes (no gzip: PNG is compressed already)
+IMAGES = (
+    ("aprs-sym-0.png", "APRS_SYM_0"),
+    ("aprs-sym-1.png", "APRS_SYM_1"),
 )
 
 
@@ -75,6 +81,21 @@ def render():
         if esp_only:
             blk = ["#if defined(ESP32)"] + blk + ["#endif"]
         parts.append("\n" + "\n".join(blk) + "\n")
+    for fname, ident in IMAGES:
+        raw = (WEB / fname).read_bytes()
+        body = []
+        for i in range(0, len(raw), 16):
+            body.append("    " + ",".join("0x%02x" % b for b in raw[i : i + 16]) + ",")
+        blk = [
+            "#if defined(ESP32)",
+            "// %s: %d B, served as image/png without gzip" % (fname, len(raw)),
+            '#define WEB_%s_TAG "%s"' % (ident, tag(raw)),
+            "static const uint8_t web_%s_png[] = {" % ident.lower(),
+            *body,
+            "};",
+            "#endif",
+        ]
+        parts.append("\n" + "\n".join(blk) + "\n")
     parts.append("\n#endif // _WEB_ASSETS_H_\n")
     return "".join(parts)
 
@@ -83,10 +104,10 @@ def decode_header(text):
     """{identifier: (tag, decompressed bytes)} of a generated header."""
     res = {}
     for m in re.finditer(
-        r'#define WEB_(\w+)_TAG "(\w+)"\nstatic const uint8_t web_\w+_gz\[\] = \{(.*?)\};', text, re.S
+        r'#define WEB_(\w+)_TAG "(\w+)"\nstatic const uint8_t web_\w+_(gz|png)\[\] = \{(.*?)\};', text, re.S
     ):
-        blob = bytes(int(x, 16) for x in re.findall(r"0x([0-9a-f]{2})", m.group(3)))
-        res[m.group(1)] = (m.group(2), zlib.decompress(blob, 31))
+        blob = bytes(int(x, 16) for x in re.findall(r"0x([0-9a-f]{2})", m.group(4)))
+        res[m.group(1)] = (m.group(2), zlib.decompress(blob, 31) if m.group(3) == "gz" else blob)
     return res
 
 

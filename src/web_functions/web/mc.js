@@ -783,3 +783,53 @@ awxR();if(c.closest&&c.closest('.cardopen'))awxPrev();}
 function posToA(sf,bw,cr,pre,len){var ts=Math.pow(2,sf)/bw,de=ts>=0.016?1:0,n=8*len-4*sf+28+16,s=8+Math.max(Math.ceil(n/(4*(sf-2*de)))*cr,0);return(pre+4.25)*ts+s*ts;}
 function posFrameInit(pl,iv){var c=document.getElementById('pfcard'),o=document.getElementById('pfair'),d,p,f,t,i,h,k;if(!c||!o)return;d=c.dataset;p=pl!==undefined?pl:+d.plen;if(!(p>0)){o.textContent='';return;}f=p+(+d.ovh);t=posToA(+d.sf,+d.bw,+d.cr,+d.pre,f);i=iv!==undefined?iv:+d.int;k=1+Math.max(+d.hops||0,0);h=i>0?Math.round(t*3600/i*k):0;o.textContent='Frame on air '+f+' bytes (payload '+p+' + header and trailer '+(+d.ovh)+'). Airtime '+t.toFixed(2)+' s per send'+(i>0?', at least '+h+' s per hour at the set interval of '+i+' s ('+(k-1)+(k==2?' hop':' hops')+': up to '+k+' transmission'+(k==1?'':'s')+', relayed copies carry a longer path)':'')+'.';}
 // POSFRAME-JS-END
+// VIAWARN-JS-BEGIN
+// Station card: turning Via on asks first (operator 2026-12-13). The switch stays off until "Turn Via on anyway"; Cancel,
+// Escape and the backdrop leave it off and save nothing. Switching off saves at once. Dialog look: the .symback/.symdlg rules.
+function viaWarn(sw){var w,d,h,p,bc,bo,done;if(!sw.checked){setvalue('via','off',false);return;}sw.checked=false;if(typeof viaSync=='function')viaSync();
+done=function(on){w.remove();if(on){sw.checked=true;setvalue('via','on',false);}if(typeof viaSync=='function')viaSync();if(sw.focus)sw.focus();};
+w=document.createElement('div');w.className='symback';d=document.createElement('div');d.className='symdlg viadlg';d.setAttribute('role','alertdialog');d.setAttribute('aria-modal','true');d.setAttribute('aria-labelledby','viattl');d.setAttribute('aria-describedby','viatxt');
+h=document.createElement('h2');h.setAttribute('id','viattl');h.textContent='Turn on Via?';d.appendChild(h);
+p=document.createElement('p');p.setAttribute('id','viatxt');p.className='viawarn';p.textContent='Not recommended. Do not turn this on unless you fully understand the consequences: a via path causes packet loss and makes your own transmissions less reliable.';d.appendChild(p);
+p=document.createElement('div');p.className='viabtns';bc=document.createElement('button');bc.setAttribute('type','button');bc.textContent='Cancel';bc.addEventListener('click',function(){done(false);});
+bo=document.createElement('button');bo.setAttribute('type','button');bo.className='viaon';bo.textContent='Turn Via on anyway';bo.addEventListener('click',function(){done(true);});p.appendChild(bc);p.appendChild(bo);d.appendChild(p);
+d.addEventListener('keydown',function(e){if(e.key=='Escape'){e.preventDefault();done(false);}else if(e.key=='Tab'){e.preventDefault();(document.activeElement==bc?bo:bc).focus();}});
+w.addEventListener('click',function(e){if(e.target==w)done(false);});
+w.appendChild(d);document.body.appendChild(w);bc.focus();}
+// VIAWARN-JS-END
+// SYMPICK-JS-BEGIN
+// Position page: APRS symbol picker (ESP32 only; the RAK keeps two text fields). Markup: button#symbtn[data-t table, data-c code,
+// data-s0/data-s1 URL of the primary/secondary sprite]. Sprite: 384x144, 16 columns x 6 rows of 24 px, index = charcode - 33.
+// Overlay symbols are the secondary sprite with the overlay character (the symbol table) drawn on top. A pick saves symid, then
+// symcd (the existing setters); the dialog is a div role=dialog appended to the body, Escape or Close removes it. Tiles are native buttons: Enter and Space click them.
+var sympB=null,sympTb='pri',sympO='A',sympD=null,sympBody=null;
+function sympPos(ch){var i=ch.charCodeAt(0)-33;return(-(i%16)*24)+'px '+(-Math.floor(i/16)*24)+'px';}
+function sympEl(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e;}
+function sympPaint(e,t,c){var o;e.style.backgroundImage='url('+(t=='/'?sympB.dataset.s0:sympB.dataset.s1)+')';e.style.backgroundPosition=sympPos(c);if(t!='/'&&t!='\\'){o=sympEl('span','symov',t);e.appendChild(o);}}
+function sympDraw(){var b=document.getElementById('symbtn'),t,c,i;if(!b)return;sympB=b;t=b.dataset.t;c=b.dataset.c;b.textContent='';i=sympEl('span','symtile');sympPaint(i,t,c);b.appendChild(i);b.appendChild(sympEl('span','symcode',t+c));b.setAttribute('aria-label','APRS symbol: table '+t+' symbol '+c+'. Change symbol');}
+function sympTab(n){sympTb=n;sympRender(1);}
+function sympOv(ch){var f;sympO=ch;sympRender(0);f=sympBody&&sympBody.querySelector?sympBody.querySelector('.symovb[data-ov="'+ch+'"]'):null;if(!f&&sympBody)f=(function q(e){var i,r;if(e.dataset&&e.dataset.ov==ch)return e;for(i=0;e.children&&i<e.children.length;i++){r=q(e.children[i]);if(r)return r;}return null;})(sympBody);if(f&&f.focus)f.focus();}
+function sympRender(ft){var b=sympBody,ct=sympB.dataset.t,cc=sympB.dataset.c,tabs,names,keys,i,k,r,g,t,x,ch,tb;if(!b)return;b.textContent='';
+tabs=sympEl('div','symtabs');names=['Primary (/)','Secondary (\\)','Overlay (0-9 A-Z)'];keys=['pri','sec','ov'];
+for(i=0;i<3;i++){x=sympEl('button','symtab',names[i]);x.setAttribute('type','button');x.dataset.tab=keys[i];x.setAttribute('aria-pressed',sympTb==keys[i]?'true':'false');(function(key){x.addEventListener('click',function(){sympTab(key);});})(keys[i]);if(ft&&sympTb==keys[i])tb=x;tabs.appendChild(x);}
+b.appendChild(tabs);
+if(sympTb=='ov'){r=sympEl('div','symovrow');for(i=0;i<36;i++){ch=String.fromCharCode(i<10?48+i:55+i);x=sympEl('button','symovb',ch);x.setAttribute('type','button');x.dataset.ov=ch;x.setAttribute('aria-pressed',sympO==ch?'true':'false');x.setAttribute('aria-label','overlay '+ch);(function(v){x.addEventListener('click',function(){sympOv(v);});})(ch);r.appendChild(x);}b.appendChild(r);}
+t=sympTb=='pri'?'/':sympTb=='sec'?'\\':sympO;g=sympEl('div','symgrid');
+for(i=33;i<=126;i++){k=String.fromCharCode(i);x=sympEl('button','symt'+(t==ct&&k==cc?' symsel':''));x.setAttribute('type','button');x.dataset.code=k;x.setAttribute('aria-label','table '+t+' symbol '+k);if(t==ct&&k==cc)x.setAttribute('aria-current','true');
+sympPaint(x,t,k);
+if(i>125){x.setAttribute('disabled','disabled');x.setAttribute('title','The node does not accept this code');}
+else(function(a,c){x.addEventListener('click',function(){sympPick(a,c);});})(t,k);
+g.appendChild(x);}
+b.appendChild(g);
+b.appendChild(sympEl('p','symcred','Symbols: aprs-symbols by Heikki Hannikainen OH7LZB and contributors (github.com/hessu/aprs-symbols), CC BY-SA 2.0.'));
+if(tb)tb.focus();}
+function sympOpen(){var b=document.getElementById('symbtn'),t,h,c,w,x;if(!b)return;sympClose(1);sympB=b;t=b.dataset.t;sympTb=t=='/'?'pri':t=='\\'?'sec':'ov';if(sympTb=='ov')sympO=t;
+w=sympEl('div','symback');sympD=sympEl('div','symdlg');sympD.setAttribute('role','dialog');sympD.setAttribute('aria-modal','true');sympD.setAttribute('aria-labelledby','symttl');
+h=sympEl('div','symhead');x=sympEl('h2','','Select APRS Symbol');x.setAttribute('id','symttl');h.appendChild(x);
+c=sympEl('button','symclose','Close');c.setAttribute('type','button');c.dataset.close='1';c.addEventListener('click',function(){sympClose();});h.appendChild(c);
+sympD.appendChild(h);sympBody=sympEl('div','symbody');sympD.appendChild(sympBody);
+sympD.addEventListener('keydown',function(e){var f,i;if(e.key=='Escape'){e.preventDefault();sympClose();}else if(e.key=='Tab'&&sympD.querySelectorAll){f=sympD.querySelectorAll('button:not([disabled])');if(f.length){i=f[e.shiftKey?0:f.length-1];if(document.activeElement==i){e.preventDefault();f[e.shiftKey?f.length-1:0].focus();}}}});
+w.appendChild(sympD);w.dataset.back='1';document.body.appendChild(w);sympD.parent=w;sympRender(1);c.focus();}
+function sympClose(q){var w=sympD&&sympD.parent;if(w)w.remove();sympD=null;sympBody=null;if(!q&&sympB&&sympB.focus)sympB.focus();}
+function sympPick(t,c){var b=sympB,pc,ps,m;sympClose();setvalue('symid',t,false,function(r){if(r&&r.returncode==0){b.dataset.t=t;sympDraw();}if(r&&r.returncode==0)setvalue('symcd',c,false,function(r2){if(r2&&r2.returncode==0){b.dataset.t=t;b.dataset.c=c;sympDraw();pc=document.getElementById('poscard');ps=pc&&pc.dataset.pos;m=ps&&/^(\d{4}\.\d\d[NS])(.)(\d{5}\.\d\d[EW])(.)$/.exec(ps);if(m){pc.dataset.pos=m[1]+t+m[3]+c;if(typeof posbR=='function')posbR();}}});});}
+// SYMPICK-JS-END

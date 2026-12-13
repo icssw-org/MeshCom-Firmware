@@ -27,6 +27,10 @@ static void setupCardOpen(const char *title, const char *hint, bool open, const 
         web_client.printf("<div class=\"grid %s\">\n", gridClass);
 }
 
+#if defined(ESP32)
+void webSymbolPickerButton(char symTable, char symCode);   // web_functions.cpp (SYMPICK: the sprite tags live where web_assets.h is included)
+#endif
+
 static void setupGrid(const char *gridClass)   // close the open grid, start the next one inside the same card
 {
     web_client.printf("</div><div class=\"grid %s\">\n", gridClass);
@@ -70,6 +74,21 @@ static void setupPosInput(const char *id, const char *label, double cur, const c
     const String now = String(cur, 4);
     web_client.printf("<label for=\"%s\">%s:</label>\n", id, label);   // WEB-UI-02: the placeholder shows the stored value
     web_client.printf("<input type=\"text\" name=\"%s\" id=\"%s\" value=\"\" maxlength=\"12\" size=\"10\" inputmode=\"decimal\" placeholder=\"%s\">\n", id, id, now.c_str());
+    uic_button(&web_client, onclick, caption);
+}
+
+// operator 2026-12-13: like latitude and longitude, the altitude field starts empty and its placeholder shows the
+// altitude in use (nodeAltNow(): GPS while it has a fix, else the stored one); only a typed value is sent (--setalt)
+static void setupAltInput()
+{
+    char caption[120];
+    const int altNow = nodeAltNow();
+    const String now = altKnown(altNow) ? String(altNow) : String("not set");
+    _setup_check_caption(caption, sizeof(caption), "Altitude (meter)");
+    web_client.println("<label for=\"altitude\">Altitude (meter):</label>");
+    web_client.printf("<input type=\"text\" name=\"altitude\" id=\"altitude\" value=\"\" maxlength=\"5\" size=\"10\" inputmode=\"numeric\" placeholder=\"%s\">\n", now.c_str());
+    char onclick[100];
+    snprintf(onclick, sizeof(onclick), "var v=document.getElementById('altitude').value.trim();if(v)setvalue('setalt',v,false)");
     uic_button(&web_client, onclick, caption);
 }
 
@@ -147,8 +166,8 @@ void webPositionCard()
     // POSFRAME-BUILDER: the old locked-row table (position, symbol, /B /A /N /R) is gone; the builder below shows them
     setupPosInput("latitude", "Latitude (+/-)", nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c), "setlat");
     setupPosInput("longitude", "Longitude (+/-)", nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c), "setlon");
-    _create_setup_textinput_element("altitude", "Altitude (meter)", altKnown(meshcom_settings.node_alt) ? String(meshcom_settings.node_alt) : String(""), "not set", "setalt", 5, false, false);
-    web_client.println("<p class=\"hint\">Stored altitude. With GPS it is refined and stored automatically; -1 clears it.</p>");
+    setupAltInput();
+    web_client.println("<p class=\"hint\">Altitude in use: from GPS while it has a fix, else the stored one. Type a value to store it; -1 clears it.</p>");
     { // WEB-UI-02 D2: position precision of the beacon, Track and APRS-IS (setparam posprec -> --posprec)
         static const char *const preLbl[POSPRE_COUNT] = {"exact", "0.01'", "0.1'", "1'", "10'"};
         web_client.println("<label for=\"posprec\">Position precision:</label>");
@@ -159,8 +178,15 @@ void webPositionCard()
         setupSelButton("posprec", "posprec", "Position precision");
     }
     // moved from the APRS card (one place per setting)
+    #if defined(ESP32)
+    // SYMPICK: picker button + dialog (mc.js block SYMPICK-JS); a pick saves symid, then symcd. The RAK keeps the two text fields (flash).
+    web_client.println("<label for=\"symbtn\">Symbol:</label>");
+    webSymbolPickerButton(meshcom_settings.node_symid, meshcom_settings.node_symcd);
+    web_client.println("<span></span>");
+    #else
     _create_setup_textinput_element("pfsymtab", "Symbol table", String(meshcom_settings.node_symid), "/", "symid", 1, false, false);
     _create_setup_textinput_element("pfsymcode", "Symbol", String(meshcom_settings.node_symcd), "-", "symcd", 1, false, false);
+    #endif
     _create_setup_textinput_element("pfcomment", "APRS Comment", String(meshcom_settings.node_atxt), "aprstext", "atxt", 25, false, false);
     _create_setup_textinput_element("pfname", "Operator Name", String(meshcom_settings.node_name), "aprsname", "setname", 25, false, false);
     web_client.println("<p class=\"hint\">Comment and name count toward the frame budget in the builder below; shorten them when the frame is too long.</p>");
@@ -490,7 +516,7 @@ void sub_page_setup()
         snprintf(onclick, sizeof(onclick), "setvalue('setvia', document.getElementById('viacall').value,false)");
         _setup_check_caption(caption, sizeof(caption), "Via call sign");
         web_client.println("<div class=\"mcsegrow\" id=\"via_row\"><label for=\"via\">Via:</label>");
-        web_client.printf("<div class=\"mcsegval\"><input type=\"checkbox\" role=\"switch\" id=\"via\" %s onchange=\"setvalue(this.id,this.checked?'on':'off',false)\"/>\n", bVIA ? "checked" : "");
+        web_client.printf("<div class=\"mcsegval\"><input type=\"checkbox\" role=\"switch\" id=\"via\" %s onchange=\"viaWarn(this)\"/>\n", bVIA ? "checked" : "");
         web_client.printf("<input type=\"text\" name=\"viacall\" id=\"viacall\" value=\"%s\" maxlength=\"9\" size=\"10\" placeholder=\"AB1CDE-12\" aria-label=\"Via call sign\"%s>\n", htmlEscape(String(meshcom_settings.node_via)).c_str(),
                           bVIA ? "" : " class=\"dim\" aria-disabled=\"true\"");   // never disabled: a disabled field cannot be typed into, so via could not be switched on
         uic_button(&web_client, onclick, caption);

@@ -462,6 +462,7 @@ static bool deliver_web_asset(const String &req)
     const uint8_t *blob = NULL;
     size_t len = 0;
     const char *type = "application/javascript";
+    bool raw = false; // PNG: no Content-Encoding
     if (req.startsWith("GET /mc.css"))
     {
         blob = web_mc_css_gz;
@@ -484,14 +485,50 @@ static bool deliver_web_asset(const String &req)
         blob = web_mc_au_js_gz;
         len = sizeof(web_mc_au_js_gz);
     }
+    else if (req.startsWith("GET /aprs-sym-0.png")) // SYMPICK: sprites of the symbol picker, raw PNG
+    {
+        blob = web_aprs_sym_0_png;
+        len = sizeof(web_aprs_sym_0_png);
+        type = "image/png";
+        raw = true;
+    }
+    else if (req.startsWith("GET /aprs-sym-1.png"))
+    {
+        blob = web_aprs_sym_1_png;
+        len = sizeof(web_aprs_sym_1_png);
+        type = "image/png";
+        raw = true;
+    }
 #endif
     else
         return false;
 
-    webSendFixedHead(200, type, len, "Content-Encoding: gzip\r\n", "public, max-age=31536000, immutable");
+    webSendFixedHead(200, type, len, raw ? NULL : "Content-Encoding: gzip\r\n", "public, max-age=31536000, immutable");
     web_client.write(blob, len);
     return true;
 }
+
+#if defined(ESP32)
+/**
+ * SYMPICK: the button of the APRS symbol picker on the Position page (mc.js block SYMPICK-JS draws the dialog). The sprite
+ * URLs carry the content tags of web_assets.h, so this function lives here. Tile position: index = charcode - 33 in a
+ * 16 x 6 sprite of 24 px tiles; a table that is neither / nor \\ is an overlay: secondary sprite plus the table character on top.
+ */
+void webSymbolPickerButton(char symTable, char symCode)
+{
+    const int idx = (symCode >= 33 && symCode <= 126) ? symCode - 33 : 0;
+    const String t = htmlEscape(String(symTable));
+    const String c = htmlEscape(String(symCode));
+    const bool overlay = symTable != '/' && symTable != '\\';
+    web_client.printf("<button type=\"button\" id=\"symbtn\" onclick=\"sympOpen()\" data-t=\"%s\" data-c=\"%s\" data-s0=\"/aprs-sym-0.png?v=" WEB_APRS_SYM_0_TAG "\" data-s1=\"/aprs-sym-1.png?v=" WEB_APRS_SYM_1_TAG "\" aria-label=\"APRS symbol: table %s symbol %s. Change symbol\">",
+                      t.c_str(), c.c_str(), t.c_str(), c.c_str());
+    web_client.printf("<span class=\"symtile\" style=\"background-image:url(/aprs-sym-%c.png?v=%s);background-position:%dpx %dpx\">", symTable == '/' ? '0' : '1',
+                      symTable == '/' ? WEB_APRS_SYM_0_TAG : WEB_APRS_SYM_1_TAG, -(idx % 16) * 24, -(idx / 16) * 24);
+    if (overlay)
+        web_client.printf("<span class=\"symov\">%s</span>", t.c_str());
+    web_client.printf("</span><span class=\"symcode\">%s%s</span></button>\n", t.c_str(), c.c_str());
+}
+#endif
 
 #if INSTRUMENT_ENABLED && (defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS))
 // First request: switch the shadow on and force a redraw, 503 until the frame is there. Afterwards
@@ -1442,15 +1479,7 @@ void sub_page_position()
     web_client.println("<div id=\"content_inner\">");
     web_client.println("<table class=\"table mw-600\">");
     web_client.println("<thead><tr class=\"font-bold\"><td>Item</td><td>Value</td></tr></thead>");
-    web_client.printf("<tr><td>Latitude</td><td>%.4lf %c</td></tr>\n", meshcom_settings.node_lat, meshcom_settings.node_lat_c);
-    web_client.printf("<tr><td>Longitude</td><td>%.4lf %c</td></tr>\n", meshcom_settings.node_lon, meshcom_settings.node_lon_c);
-    {   // ALT-QNH: the altitude in use (settled GPS, else the stored one); -1 = not set
-        const int altNow = nodeAltNow();
-        if(altKnown(altNow))
-            web_client.printf("<tr><td>Altitude</td><td>%i m</td></tr>\n", altNow);
-        else
-            web_client.println("<tr><td>Altitude</td><td>not set</td></tr>");
-    }
+    // Latitude, Longitude, Altitude and Symbol: fields of the Position frame card below (operator 2026-12-13)
     web_client.printf("<tr><td>Satellites</td><td>%i - %s - HDOP %i</td></tr>\n", (int)posinfo_satcount, (posinfo_fix ? "fix" : "nofix"), (int)fposinfo_hdop);
     web_client.printf("<tr><td>Rate</td><td>%i</td></tr>\n", (int)posinfo_interval);
     web_client.printf("<tr><td>Next</td><td>%i sec</td></tr>\n", posinfoNextSeconds(millis(), (uint32_t)posinfo_timer, (uint32_t)posinfo_interval));
@@ -1458,7 +1487,6 @@ void sub_page_position()
     web_client.printf("<tr><td>Dir (current)</td><td>%i&deg;</td></tr>\n", (int)posinfo_direction);
     web_client.printf("<tr><td>Dir (last)</td><td>%i&deg;</td></tr>\n", (int)posinfo_last_direction);
     web_client.printf("<tr><td>Date</td><td>%i.%02i.%02i %02i:%02i:%02i %s</td></tr>\n", meshcom_settings.node_date_year, meshcom_settings.node_date_month, meshcom_settings.node_date_day, meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second, getTimeZone().c_str());
-    web_client.printf("<tr><td>Symbol</td><td>%c %c</td></tr>\n", meshcom_settings.node_symid, meshcom_settings.node_symcd);
     // GPS and Track: shown by the switches of the Position card below (operator 2026-12-12)
     web_client.printf("<tr><td></td><td><button onclick=\"callfunction('sendpos','')\"><i class=\"btnrefresh\"></i>Send Position</button></td></tr>\n");
     // web_client.printf("<tr><td></td><td></td></tr>\n", );
