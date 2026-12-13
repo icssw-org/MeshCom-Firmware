@@ -6,7 +6,9 @@
 #include "pos_precision.h"   // WEB-UI-02 D2: POSPRE_NAMES for the position precision select
 #include "web_page_cards.h"   // webTelemetryCard(), webAprsWxCard()
 #include "aprs_wx_fields.h"   // aprsWxFieldsMaskOrDefault(): the effective APRS-IS field list for data-fields
-#include "web_pos_frame.h"   // POS-CFG-01 w5: webPosFrameTag(), the tag block of the position payload
+#include "pos_ina226_tx.h"   // POSFRAME-BUILDER: posTagSet(), why the classic frame left /B /A /N out
+#include <batt_functions.h>   // battHardwarePresent(): a missing /B= is "no battery" or "telemetry is on"
+#include "web_pos_frame.h"   // POS-CFG-01 w5: webPosFrameTag(), the tag block of the position payload; POSFRAME-BUILDER: webPosValMax(), webPosValSource()
 
 // ---------------------------------------------------------------------------------------------------------------------
 // WEB-UI-02: small helpers of the setup page (one header per card, the check-mark button of a select, hints).
@@ -120,6 +122,31 @@ static void posFrameTagRow(const char *pf, int tagsAt, bool hasFrame, const char
     posFrameRow(name, n > 0 ? tag + skip : "not in the frame", n, note);
 }
 
+// the sensor class behind a value of the position table (telemetry rules: setupTelSensorBuilt / setupTelSensorOn)
+static TelSensor setupPosValSensor(char letter)
+{
+    switch (letter)
+    {
+        case 'P': case 'H': case 'T': case 'F': case 'Q': return TEL_SENS_ENV;
+        case 'O': return TEL_SENS_ONEWIRE;
+        case 'G': return TEL_SENS_BME680;
+        case 'C': return TEL_SENS_MCU811;
+        case 'U': case 'I': return TEL_SENS_INA226;
+        case 'S': return TEL_SENS_LTR390;
+        default:  return TEL_SENS_ALWAYS;   // 'D': MCP23017 bits, present says it
+    }
+}
+
+// why a mandatory tag is not in the frame now: the source text of its row in the builder (never empty)
+static const char *posAbsentReason(bool hasFrame, bool telHeld, const char *own)
+{
+    if (!hasFrame)
+        return "no position yet";
+    if (telHeld)
+        return "not sent now: telemetry is on";
+    return own;
+}
+
 // WEB-UI-02 (operator 2026-12-12): the position settings live on the Position page, next to the values
 // they set. The page refreshes itself; mc.js autorefresh() skips while a field of the page has the focus.
 // POS-CFG-01 w5: card "Position frame" (concept-pos-frames section 4.1): what the frame must carry (fixed rows with their
@@ -133,7 +160,7 @@ void webPositionCard()
     const bool hasFrame = pf.length() >= 19;
     char val[40];
 
-    setupCardOpen("Position frame", "What the position frame carries, what you can set, what it costs on air.", true, "grid3");
+    setupCardOpen("Position frame and Sensor Data", "What the position beacon carries: the mandatory parts and the values you choose, within the byte budget.", true, "grid3");
     web_client.println("<div class=\"pfrows\">");
     if (hasFrame)
     {
@@ -173,24 +200,116 @@ void webPositionCard()
     _create_setup_textinput_element("pfsymcode", "Symbol", String(meshcom_settings.node_symcd), "-", "symcd", 1, false, false);
     _create_setup_textinput_element("pfcomment", "APRS Comment", String(meshcom_settings.node_atxt), "aprstext", "atxt", 25, false, false);
     _create_setup_textinput_element("pfname", "Operator Name", String(meshcom_settings.node_name), "aprsname", "setname", 25, false, false);
-    web_client.println("<p class=\"hint\">Comment and name share the text budget with the tags; the comment is dropped first, then the name.</p>");
-    // POS-CFG-01 w5: the interval; the console setter clamps to PRODLOCK_POSTIME_MIN..MAX and the page shows the stored value
-    _create_setup_textinput_element("pfpostime", "Position interval (s)", String(meshcom_settings.node_postime), "1800", "postime", 5, false, false);
-    web_client.printf("<p class=\"hint\">minimum %i s, maximum %i s; 0 = default (%i s).</p>\n", PRODLOCK_POSTIME_MIN, PRODLOCK_POSTIME_MAX, POSINFO_INTERVAL);
+    web_client.println("<p class=\"hint\">Comment and name count toward the frame budget in the builder below; shorten them when the frame is too long.</p>");
     setupGrid("grid2");
     #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
     _create_setup_switch_element("gps", "GPS", "enable GPS", bGPSON);
     #endif
     _create_setup_switch_element("track", "Track", "enable display of SmartBeaconing", bDisplayTrack, TRACK_WARNING_TEXT, bDisplayTrack); // TRK-01: Warnhinweis neben dem Switch
-    _create_setup_switch_element("posparmk", "Keep battery, altitude, neighbours with telemetry", "--posparmkeep", meshcom_settings.node_posparmk);   // POS-PARM-01
-    #if defined(ENABLE_LTR390)
-    _create_setup_switch_element("uvtag", "Send UV index /S=", "--uvtag", meshcom_settings.node_uvtag);   // POS-CFG-01 w3
-    web_client.println("<p class=\"hint\">off until the map server and the reflector know /S=</p>");
-    #endif
-    #if defined(ENABLE_INA226)
-    // moved from the Sensors card: which tag family the frame carries (INA226 values or the weather tags)
-    _create_setup_switch_element("inatx", "INA226 transmit", "send the INA226 values in the position frame (off: weather tags)", meshcom_settings.node_inatx);
-    #endif
+    web_client.println("</div>");   // end of the switch grid; the builder and the preview are not grid rows
+    // POSFRAME-BUILDER w3a (D1, D9-D11): the frame builder. posparmk, uvtag and inatx have no switch any more (console
+    // --posparmkeep / --uvtag / --inatx edit the same selection), the interval is the select below, the temperature
+    // swap is the select of the builder rows. Markup contract with mc.js (posframe builder, id prefix "pos").
+    {
+        const bool inUse = posValsInUse(meshcom_settings.node_posvals);
+        size_t pbA = 0, pbN = 0, pbG = 0;
+        bool pbT = false;
+        posBudgetInputs(&pbA, &pbN, &pbG, &pbT);
+        PosValueNow now[16];
+        const size_t nNow = posValuesNow(now, 16);
+        char kw[POS_VALS_KW_MAX];
+        if (inUse)
+            posValsToKw(meshcom_settings.node_posvals, kw, sizeof(kw));
+        else
+        {   // the classic frame: the values its own dry frame really sends (not those that merely have a reading), in table order;
+            // the swapped temperatures are mapped back to temp / onewire (webPosClassicLetters, host-tested)
+            char cl[16];
+            kw[0] = '\0';
+            if (webPosClassicLetters(pf.c_str(), tagsAt, meshcom_settings.node_temp_swap != 0, cl, sizeof(cl)) > 0)
+                posValsToKw(cl, kw, sizeof(kw));
+        }
+        char left[POS_VALS_KW_MAX];   // "" = nothing was left out (posValsToKw("") would say "off")
+        left[0] = '\0';
+        if (posValsDroppedLast()[0] != '\0')
+            posValsToKw(posValsDroppedLast(), left, sizeof(left));
+        // the mandatory parts as the dry frame sends them ("" = absent), with their source text
+        char tB[48], tA[48], tN[48], tR[48];
+        const bool gpsOn =
+        #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
+            bGPSON;
+        #else
+            false;
+        #endif
+        const int nB = hasFrame ? webPosFrameTag(pf.c_str(), tagsAt, 'B', tB, sizeof(tB)) : 0;
+        const int nA = hasFrame ? webPosFrameTag(pf.c_str(), tagsAt, 'A', tA, sizeof(tA)) : 0;
+        const int nN = hasFrame ? webPosFrameTag(pf.c_str(), tagsAt, 'N', tN, sizeof(tN)) : 0;
+        const int nR = hasFrame ? webPosFrameTag(pf.c_str(), tagsAt, 'R', tR, sizeof(tR)) : 0;
+        char bsrc[56], asrc[56], nsrc[56], possrc[96], head[24];
+        // the classic frame leaves /B /A /N out while --parm is set (and /N under INA226): then the reason is that, not a missing reading
+        const bool parmSet = meshcom_settings.node_parm[0] != '\0' && strcmp(meshcom_settings.node_parm, "none") != 0;
+        const PosTagSet classicTags = inUse ? POS_TAGS_WEATHER : posTagSet(parmSet, bINA226ON, meshcom_settings.node_inatx, meshcom_settings.node_posparmk);
+        const bool telHeld = classicTags == POS_TAGS_NONE;
+        const int altNow = nodeAltNow();   // the altitude in use, like the Position information page
+        if (nB > 0) snprintf(bsrc, sizeof(bsrc), "battery %i %%", atoi(tB + 2)); else snprintf(bsrc, sizeof(bsrc), "%s", posAbsentReason(hasFrame, telHeld && battHardwarePresent(), "no battery reading on this board (USB)"));
+        if (nA > 0 && altKnown(altNow)) snprintf(asrc, sizeof(asrc), "%i m, %s", altNow, gpsOn ? "GPS" : "stored"); else snprintf(asrc, sizeof(asrc), "%s", posAbsentReason(hasFrame, telHeld && altKnown(altNow), "not set"));
+        if (nN > 0) snprintf(nsrc, sizeof(nsrc), "%i nodes heard directly", atoi(tN + 1)); else snprintf(nsrc, sizeof(nsrc), "%s", posAbsentReason(hasFrame, telHeld, classicTags == POS_TAGS_INA226 ? "not sent in the INA226 frame" : "no neighbour heard"));
+        head[0] = '\0';
+        if (hasFrame)
+        {
+            snprintf(head, sizeof(head), "%.19s", pf.c_str());
+            snprintf(possrc, sizeof(possrc), "%s, precision %s; symbol %c%c", gpsOn ? "GPS" : "stored position", POSPRE_NAMES[meshcom_settings.node_pospre < POSPRE_COUNT ? meshcom_settings.node_pospre : 0], pf.c_str()[8], pf.c_str()[18]);
+        }
+        else
+            snprintf(possrc, sizeof(possrc), "no position set");
+        const int ptime = meshcom_settings.node_postime > 0 ? (int)meshcom_settings.node_postime : (int)POSINFO_INTERVAL;
+        web_client.printf("<div id=\"poscard\" data-posvals=\"%s\" data-inuse=\"%i\" data-tswap=\"%i\" data-postime=\"%i\" data-budget=\"%i\" data-atxt=\"%u\" data-name=\"%u\" data-grc=\"%u\" data-left=\"%s\"\n",
+                          htmlEscape(String(kw)).c_str(), inUse ? 1 : 0, meshcom_settings.node_temp_swap != 0 ? 1 : 0, ptime, POS_TEXT_BUDGET, (unsigned)pbA, (unsigned)pbN, (unsigned)pbG, htmlEscape(String(left)).c_str());
+        web_client.printf(" data-b=\"%s\" data-bsrc=\"%s\" data-a=\"%s\" data-asrc=\"%s\" data-n=\"%s\" data-nsrc=\"%s\" data-r=\"%s\" data-pos=\"%s\" data-possrc=\"%s\">\n",
+                          htmlEscape(String(nB > 0 ? String("/") + tB : String(""))).c_str(), htmlEscape(String(bsrc)).c_str(),
+                          htmlEscape(String(nA > 0 ? String("/") + tA : String(""))).c_str(), htmlEscape(String(asrc)).c_str(),
+                          htmlEscape(String(nN > 0 ? String("/") + tN : String(""))).c_str(), htmlEscape(String(nsrc)).c_str(),
+                          htmlEscape(String(nR > 0 ? String("/") + tR : String(""))).c_str(), htmlEscape(String(head)).c_str(), htmlEscape(String(possrc)).c_str());
+        web_client.println("<p class=\"hint\">Available values: click or press Enter on a value to add it to the frame, or drag it onto a row. A value already in the frame is greyed out.</p>");
+        web_client.println("<div id=\"pospool\">");
+        for (size_t i = 0; i < nNow; i++)
+        {
+            const PosValueDef *d = posValueByLetter(now[i].letter);
+            if (d == NULL)
+                continue;
+            char mx[24];
+            webPosValMax(mx, sizeof(mx), d->letter);
+            // a sensor this build does not have gets no chip (the telemetry pool does the same), unless the stored
+            // selection holds it (set on the console): then the chip stays so the browser counts its longest tag
+            // like the node's budget check does; it never has a reading (data-off)
+            if (!setupTelSensorBuilt(setupPosValSensor(d->letter)) &&
+                !(posValsInUse(meshcom_settings.node_posvals) && strchr(meshcom_settings.node_posvals, d->letter) != NULL))
+                continue;
+            web_client.printf("<span class=\"telchip\" data-kw=\"%s\" data-unit=\"%s\" data-now=\"%s\" data-max=\"%s\" data-src=\"%s\"%s></span>\n",
+                              d->kw, htmlEscape(String(d->unit)).c_str(), htmlEscape(String(now[i].tag)).c_str(), htmlEscape(String(mx)).c_str(),
+                              htmlEscape(String(webPosValSource(d->letter))).c_str(), now[i].present ? "" : " data-off=\"1\"");   // data-off: built, but no reading now
+        }
+        web_client.println("</div>");
+        web_client.println("<div id=\"posrows\"></div>");
+        // D11: five web values, the console --postime stays free; any other stored value is shown as an extra option (Q2)
+        static const int ptimes[] = {900, 1200, 1800, 2700, 3600};
+        static const char *const plabels[] = {"15 min", "20 min", "30 min (default)", "45 min", "60 min"};
+        web_client.println("<div class=\"telbar\"><label for=\"posptime\">Interval:</label><select id=\"posptime\">");
+        bool known = false;
+        for (size_t i = 0; i < sizeof(ptimes) / sizeof(ptimes[0]); i++)
+        {
+            web_client.printf("<option value=\"%i\"%s>%s</option>\n", ptimes[i], ptimes[i] == ptime ? " selected" : "", plabels[i]);
+            known = known || ptimes[i] == ptime;
+        }
+        if (!known)
+            web_client.printf("<option value=\"%i\" selected>custom (%i min)</option>\n", ptime, (ptime + 30) / 60);
+        web_client.println("</select><button type=\"button\" id=\"posreset\" aria-label=\"Reset position frame builder\">Reset</button>"
+                           "<button type=\"button\" id=\"possave\" aria-label=\"Save position frame settings\"><i class=\"btncheckmark\"></i></button></div>");
+        web_client.println("<p class=\"hint\">Save comment and name first; they count with their saved value.</p>");   // posBudgetInputs() reads the stored fields
+        web_client.println("<pre id=\"posprev\"></pre>");
+        web_client.println("<div id=\"posstat\" role=\"status\" aria-live=\"polite\"></div>");
+        web_client.println("<p class=\"hint\">Bytes counts each value now and at its longest (a temperature of 1.3 is 6 bytes, -17.8 is 8). Comment, name and tags together must fit 100 bytes with every value at its longest, so a frame never loses a value later when the weather changes; a selection that does not fit is marked red and cannot be saved. Mandatory parts are sent whenever the node has a value and cannot be removed or moved. Comment and name come from their fields above and count with their current length; nothing is dropped behind your back. The two temperatures can trade places: choose in Sent as which one goes as indoor /T= and which as outdoor /O=. Values that also go out in telemetry are marked \"also in telemetry\".</p>");
+        web_client.println("</div>");
+    }
 
     // Preview: the frame the beacon would carry now. Air time: mc.js posFrameInit() (Semtech formula) from the data attributes.
     // On-air frame = payload + 6 (type, 4-byte id, flags/hop: encodeStartAPRS, aprs_functions.cpp:1057-1064) + call + ">" + "*"
@@ -200,40 +319,26 @@ void webPositionCard()
     const int pre = meshcom_settings.node_preamplebits > 0 ? meshcom_settings.node_preamplebits : LORA_PREAMBLE_LENGTH;
     web_client.printf("<div id=\"pfcard\" class=\"pfprev\" data-sf=\"%i\" data-bw=\"%i\" data-cr=\"%i\" data-pre=\"%i\" data-ovh=\"%i\" data-plen=\"%u\" data-int=\"%lu\" data-hops=\"%i\">\n",
                       getSF(), (int)(getBW() * 1000.0f + 0.5f), getCR(), pre, ovh, (unsigned)(hasFrame ? pf.length() : 0), (unsigned long)posinfo_interval, meshcom_settings.max_hop_pos);
-    web_client.println("<span class=\"pfcap\">Preview: the frame the next beacon carries</span>");
+    web_client.println("<span class=\"pfcap\" id=\"pfcap\">Preview: the frame the next beacon carries</span>");
     if (hasFrame)
-        web_client.printf("<pre class=\"pfpre\" aria-label=\"Position frame preview\">%s</pre>\n<p class=\"hint\">payload %u bytes</p>\n", htmlEscape(pf).c_str(), (unsigned)pf.length());
+        web_client.printf("<pre class=\"pfpre\" id=\"pfpre\" aria-label=\"Position frame preview\">%s</pre>\n<p class=\"hint\" id=\"pfbytes\">payload %u bytes</p>\n", htmlEscape(pf).c_str(), (unsigned)pf.length());
     else
-        web_client.println("<pre class=\"pfpre\" aria-label=\"Position frame preview\">none (no position set)</pre>");
+        web_client.println("<pre class=\"pfpre\" id=\"pfpre\" aria-label=\"Position frame preview\">none (no position set)</pre>");
     if (dropped[0])
         web_client.printf("<p class=\"hint\">dropped for the text budget: %s</p>\n", htmlEscape(String(dropped)).c_str());
     web_client.println("<p class=\"hint\" id=\"pfair\" role=\"status\"></p>");
     web_client.println("</div>");
-    setupCardClose();
+    web_client.println("</div>");   // the grid was closed above: only the card is left
 }
 
-// WEB-UI-02 (operator 2026-12-12): temperature swap and offsets live on the WX page, next to the temperatures.
+// WEB-UI-02 (operator 2026-12-12): the temperature offsets live on the WX page, next to the temperatures (the swap moved to the position builder, POSFRAME-BUILDER D9).
 void webTempCard()
 {
-    // Offsets belong to the sensor (main: node_tempi_off, second: node_tempo_off); the select only decides which
-    // sensor goes out as indoor (/T=) and which as outdoor (/O=). Param tempswap (on = main sensor is outdoor).
+    // Offsets belong to the sensor (main: node_tempi_off, second: node_tempo_off). Which sensor goes out as /T= and which
+    // as /O= is chosen in the position frame builder (POSFRAME-BUILDER D9), not here.
     const String mainName = webTempMainName();
     const String secondName = webTempSecondName();
-    const String mainShow = mainName.length() ? mainName : String("BMP280/BME280/BME680/BMP390/AHT20, none on");
-    const String secondShow = secondName.length() ? secondName : String("DS18B20/SHT21, none on");
-    setupCardOpen("Temperature", "Open this to choose which sensor is sent as indoor and which as outdoor, and for the offsets.", false, "grid3");
-    web_client.printf("<label for=\"tempswap\">Main sensor (%s) is sent as:</label>\n", htmlEscape(mainShow).c_str());
-    web_client.println("<select id=\"tempswap\" name=\"tempswap\">");
-    setupOption("off", "indoor (/T=)", meshcom_settings.node_temp_swap == 0);
-    setupOption("on", "outdoor (/O=)", meshcom_settings.node_temp_swap != 0);
-    web_client.println("</select>");
-    {
-        char caption[120];
-        _setup_check_caption(caption, sizeof(caption), "Main sensor role");
-        uic_button(&web_client, (char *)"setvalue('tempswap', document.getElementById('tempswap').value,true)", caption);
-    }
-    web_client.printf("<p class=\"hint\">The second sensor (%s) is sent as the other one: %s.</p>\n", htmlEscape(secondShow).c_str(),
-                      meshcom_settings.node_temp_swap ? "indoor (/T=)" : "outdoor (/O=)");
+    setupCardOpen("Temperature", "Open this for the offsets of the two temperature sensors. Which one is sent as indoor /T= or outdoor /O= is set in the position frame builder on the Position page.", false, "grid3");
     {
         char lbl[96];
         snprintf(lbl, sizeof(lbl), "Offset main sensor (%s), &deg;C", mainName.length() ? mainName.c_str() : "main");
@@ -248,7 +353,7 @@ void webTempCard()
 // mc.js (telInit() after the fragment is in). One setvalue('telemetry', 'values|parm|unit|ptime'); the node validates again (telApplyAll).
 void webTelemetryCard()
 {
-    setupCardOpen("Telemetry over LoRa", "Sends the chosen sensor values as APRS telemetry over LoRa (group 100001). Gateways pass them to the MeshCom server, which forwards them to APRS-IS under the node call; aprs.fi shows them as telemetry graphs. With telemetry on, the position beacon carries no weather tags.", false, nullptr);
+    setupCardOpen("Telemetry over LoRa", "Sends the chosen sensor values as APRS telemetry over LoRa (group 100001). Gateways pass them to the MeshCom server, which forwards them to APRS-IS under the node call; aprs.fi shows them as telemetry graphs. Values that also go out here are marked in the position frame builder above.", false, nullptr);
     web_client.printf("<div id=\"telcard\" data-values=\"%s\" data-parm=\"%s\" data-unit=\"%s\" data-ptime=\"%i\">\n",
                       htmlEscape(String(meshcom_settings.node_values)).c_str(), htmlEscape(String(meshcom_settings.node_parm)).c_str(),
                       htmlEscape(String(meshcom_settings.node_unit)).c_str(), (int)meshcom_settings.node_parm_time);

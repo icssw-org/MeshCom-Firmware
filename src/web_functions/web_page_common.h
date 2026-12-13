@@ -42,7 +42,7 @@
 // WEB-UI-02 (operator 2026-12-12): names of the two temperature sources, as the firmware fills them.
 // Main sensor -> node_temp, offset node_tempi_off (BMP280/BME280/BME680/BMP390/AHT20); second sensor ->
 // node_temp2, offset node_tempo_off (DS18B20 on 1-Wire, SHT21). Default: main -> indoor /T=, second ->
-// outdoor /O=; --tempswap on exchanges the two tags (loop_functions.cpp posTempSlots, TEMP-SWAP-01).
+// outdoor /O=; the swap select of the position frame builder (--tempswap on, TEMP-SWAP-01) exchanges the two tags.
 static inline String webTempMainName()
 {
     String n;

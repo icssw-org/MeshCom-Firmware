@@ -8,7 +8,7 @@ setInterval(autorefresh,30000);
 // WEB-UI-02: the WX and Position pages carry settings cards; a reload would wipe what the user is typing.
 // mcEditing(): a field of the page has the focus, or a text / number / password field holds a value that differs from the rendered one,
 // or the Telemetry / APRS-IS weather configurator holds an unsaved change (telDirty / awxDirty, reset by telInit() / awxInit() and after the save).
-function mcEditing(){var c=document.getElementById('content_inner');if(!c)return false;var a=document.activeElement;if(a&&c.contains(a)&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))return true;if((typeof telDirty!='undefined'&&telDirty&&c.querySelector('#telcard'))||(typeof awxDirty!='undefined'&&awxDirty&&c.querySelector('#awxcard')))return true;var f=c.querySelectorAll('.cardlayout input[type=text],.cardlayout input:not([type]),.cardlayout input[type=number],.cardlayout input[type=password]');for(var i=0;i<f.length;i++){if(f[i].value!==f[i].defaultValue)return true;}return false;}
+function mcEditing(){var c=document.getElementById('content_inner');if(!c)return false;var a=document.activeElement;if(a&&c.contains(a)&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))return true;if((typeof telDirty!='undefined'&&telDirty&&c.querySelector('#telcard'))||(typeof posDirty!='undefined'&&posDirty&&c.querySelector('#poscard'))||(typeof awxDirty!='undefined'&&awxDirty&&c.querySelector('#awxcard')))return true;var f=c.querySelectorAll('.cardlayout input[type=text],.cardlayout input:not([type]),.cardlayout input[type=number],.cardlayout input[type=password]');for(var i=0;i<f.length;i++){if(f[i].value!==f[i].defaultValue)return true;}return false;}
 function autorefresh() {if(cpage=='messages')updateMessages();if(cpage=='wx'&&!mcEditing())loadPage('wx',csender,false);if(cpage=='position'&&!mcEditing())loadPage('position',csender,false);if(cpage=='mheard')loadPage('mheard',csender,false);if(cpage=='path')loadPage('path',csender,false);if(cpage=='rxlog')loadPage('rxlog',csender,false);};
 // this function is used to send a message from the browser via node to the mesh
 //
@@ -99,7 +99,7 @@ function mcRenderHistory(){var panel=document.getElementById('messages_panel');i
 // this function sends a parameter:value request to the backend
 // TRK-01: bei Erfolg (returncode==0, die Seite wird hier NICHT neu geladen) den Warnhinweis
 // "<id>_warn" live ein-/ausblenden -- generisch ueber param, damit kuenftige Switches denselben Mechanismus erben
-function setvalue(param,value,refresh) {fetch("/setparam/?"+param+"="+encodeURIComponent(value)).then(function(response){return response.json();}).then(function(jsonResponse){if(jsonResponse['returncode']==1)alert(jsonResponse['why']?"Value could not be set: "+jsonResponse['why']:"Value could not be set.");if(jsonResponse['returncode']==2)alert("Parameter unknown to node.");if(jsonResponse['returncode']==0){var w=document.getElementById(param+"_warn");if(w)w.style.display=(value=="on")?"":"none";var f=document.getElementById(param);if(f&&f.tagName=="INPUT"&&f.type!="checkbox"){if(f.type=="password"){f.value="";if(typeof jsonResponse.returnValue=="string")f.placeholder=jsonResponse.returnValue;}else f.defaultValue=f.value;}}if(jsonResponse['returncode']>0){loadPage(cpage,csender,false)}if(refresh)loadPage(cpage,csender,false);});}
+function setvalue(param,value,refresh,done) {fetch("/setparam/?"+param+"="+encodeURIComponent(value)).then(function(response){return response.json();}).then(function(jsonResponse){if(typeof done=="function")done(jsonResponse);if(jsonResponse['returncode']==1)alert(jsonResponse['why']?"Value could not be set: "+jsonResponse['why']:"Value could not be set.");if(jsonResponse['returncode']==2)alert("Parameter unknown to node.");if(jsonResponse['returncode']==0){var w=document.getElementById(param+"_warn");if(w)w.style.display=(value=="on")?"":"none";var f=document.getElementById(param);if(f&&f.tagName=="INPUT"&&f.type!="checkbox"){if(f.type=="password"){f.value="";if(typeof jsonResponse.returnValue=="string")f.placeholder=jsonResponse.returnValue;}else f.defaultValue=f.value;}}if(jsonResponse['returncode']>0){loadPage(cpage,csender,false)}if(refresh)loadPage(cpage,csender,false);});}
 // this function invokes a function call to the backend passing the function name and an optional parameter (e.g. sendpos)
 function callfunction(functionname,functionparameter){fetch("/callfunction/?"+functionname+"="+functionparameter).then(function(response){return response.json();}).then(function (jsonResponse) {/*Nothing todo yet.*/})}
 // OTA-BTN-01: "Reboot into OTA Updater" follows the node into Safeboot (status line #ota_st, no alert).
@@ -562,7 +562,7 @@ function telE(s){return String(s).replace(/[&<>"]/g,function(c){return '&#'+c.ch
 function telB(s){return encodeURIComponent(s).replace(/%../g,'x').length;}
 function telC(k){var c=document.querySelectorAll('#telpool .telchip');for(var i=0;i<c.length;i++)if(c[i].dataset.kw==k)return c[i];return null;}
 function telU(k){for(var i=0;i<5;i++)if(telS[i]&&telS[i].k==k)return 1;return 0;}
-function telSay(t,e){var s=telQ('telstat');s.textContent=t;s.classList.toggle('telerr',!!e);}
+function telSay(t,e,id){var s=telQ(id||'telstat');s.textContent=t;s.classList.toggle('telerr',!!e);}
 function telL(){var n=0,i,s,v=[],p=[],u=[];for(i=0;i<5;i++)if(telS[i])n=i+1;
 for(i=0;i<n;i++){s=telS[i];v.push(s?s.k:'');p.push(s?s.l.trim():'');u.push(s?s.u.trim():'');}
 return {n:n,v:v.join(','),p:p.join(','),u:u.join(',')};}
@@ -584,13 +584,13 @@ else h+='<span>'+telE(s.k)+(s.x?' (unsupported)':'')+'</span> <input data-f="l" 
 h+='</div>';}
 telQ('telrows').innerHTML=h;telDirty=true;
 for(i=0;i<c.length;i++){var u=telU(c[i].dataset.kw);c[i].draggable=!u;c[i].classList.toggle('teldis',!!u);c[i].setAttribute('aria-disabled',u?'true':'false');}
-telPrev();telSay('');}
+telPrev();telSay('');document.dispatchEvent(new Event('telchange'));}
 function telAct(i,a){var j=a=='up'?i-1:a=='down'?i+1:i,t;if(j<0||j>4)return;if(a=='rm')telS[i]=null;else{t=telS[i];telS[i]=telS[j];telS[j]=t;}
 telR();var r=telQ('telrows').querySelector('[data-i="'+j+'"]'),b=r&&(r.querySelector('[data-a="'+a+'"]:not([disabled])')||r.querySelector('button:not([disabled])'))||document.querySelector('#telpool .telchip:not(.teldis)');if(b)b.focus();}
 function telDrop(i){var d=telD,t;telD=null;if(!d)return;if(d.k){if(telU(d.k))return;telAdd(i,d.k);}else{t=telS[i];telS[i]=telS[d.i];telS[d.i]=t;}telR();}
 function telSave(){var L=telL(),p=telP(L);if(p.length){telSay('Not set: '+p.join('; ')+'.',1);return;}
 telSay('Sending ...');telDirty=false;setvalue('telemetry',(L.n?L.v+'|'+L.p+'|'+L.u:'none|none|none')+'|'+telQ('telptime').value,true);}
-function telInit(){var c=telQ('telcard'),d,v,pl,ul,i,k,x,ch=document.querySelectorAll('#telpool .telchip');if(!c||c.dataset.ti)return;c.dataset.ti=1;d=c.dataset;telS=[null,null,null,null,null];
+function telInit(){var c=telQ('telcard'),d,v,pl,ul,i,k,x,ch=document.querySelectorAll('#telpool .telchip');if(typeof posbInit=='function')posbInit();if(!c||c.dataset.ti)return;c.dataset.ti=1;d=c.dataset;telS=[null,null,null,null,null];
 v=(d.values||'').trim();pl=d.parm&&d.parm!='none'?d.parm.split(','):[];ul=d.unit&&d.unit!='none'?d.unit.split(','):[];
 if(v&&v!='none'&&v.indexOf('T:')!=0){v=v.split(',');for(i=0;i<5&&i<v.length;i++){k=v[i].trim();if(!k)continue;x=telC(k);
 telS[i]={k:k,x:!x,l:pl[i]!==undefined?pl[i].trim():x?x.dataset.label:'',u:ul[i]!==undefined?ul[i].trim():x?x.dataset.unit:''};}}
@@ -612,6 +612,112 @@ telQ('teloff').addEventListener('click',function(){telS=[null,null,null,null,nul
 telQ('telsave').addEventListener('click',telSave);
 telR();telDirty=false;}
 // TELE-JS-END
+// POSFRAME-BUILDER 3b: position frame builder ("Position frame and Sensor Data" card, same page as the Telemetry card). Server markup:
+// #poscard[data-posvals|inuse|tswap|postime|budget|atxt|name|grc|left|b|bsrc|a|asrc|n|nsrc|r|pos|possrc], #pospool .telchip[data-kw|unit|now|max|src|off],
+// #posrows, #posptime, #posreset, #possave, #posprev, #posstat; comment and name come live from #pfcomment / #pfname.
+// Save = ONE setvalue('posframe','KEYWORDS|TSWAP|POSTIME'); the node validates again. posbInit() runs from telInit() (loadPage), telchange re-renders.
+// POSB-JS-BEGIN
+var posbLs=0,posS=[],posSw=0,posS0=[],posSw0=0,posT0='',posL=[],posD=null,posOver=0,posDirty=false,posWhy='',posPv=null;
+function posbC(k){return document.querySelector('#pospool .telchip[data-kw="'+k+'"]');}
+function posbIn(k){for(var i=0;i<telS.length;i++)if(telS[i]&&telS[i].k==k)return 1;return 0;}
+function posbTag(k,t,sw){return t&&(k=='temp'||k=='onewire')?t.replace(/^\/[TO]=/,'/'+((k=='temp')==!sw?'T':'O')+'='):t;}
+function posbBytes(t,x){return t.length==x?t.length+' B':t.length+'&ndash;'+x+' B';}
+// comment and name as the node counts them (posBudgetInputs): bytes, comment cut at 25, "none" and empty are nothing, the name counts its '#'
+function posbCm(v){v=v.trim();return v=='none'?0:Math.min(telB(v),25);}
+function posbNm(v){v=v.trim();return v&&v!='none'?telB(v)+1:0;}
+function posbCut(v,n){while(v.length&&telB(v)>n)v=v.slice(0,-1);return v;}
+// a field counts its live value only after an edit: unedited it is the saved value, which the node counted (data-atxt / data-name).
+// The unedited value is the one the page was built with (data-pb0), not defaultValue, which setvalue() moves on a save without a reload.
+function posbTxt(d){var c=telQ('pfcomment'),n=telQ('pfname'),ce=c&&c.value!==(c.dataset.pb0!==undefined?c.dataset.pb0:c.defaultValue),ne=n&&n.value!==(n.dataset.pb0!==undefined?n.dataset.pb0:n.defaultValue);
+return {cm:ce?posbCm(c.value):(+d.atxt||0),nm:ne?posbNm(n.value):(+d.name||0),ce:ce,ne:ne,cu:!!(c&&c.value!==c.defaultValue)||!!(n&&n.value!==n.defaultValue)};}
+// The byte math of the builder, no DOM: d = the data-* of #poscard (inuse, budget, b, a, n, grc = bytes of the groups tag, also without a position), S = selected keywords, cf(k) = {now,max} of the chip or null,
+// cm / nm = comment and name bytes (name with its '#'), tel = a telemetry row is set, sw = temperatures swapped. Counts the way posBudgetCheck() does:
+// text + /B /A /N at their longest + the groups tag + every selected value at its longest; over > 0 = the node refuses. A classic frame with telemetry on
+// holds its values back now (held), but the builder frame sent after the save carries them, so they count.
+function posbModel(d,S,cf,cm,nm,tel,sw){var bud=+d.budget||100,txt=cm+nm,grc=+d.grc||0,now=txt+grc,max=txt+grc,rows=[],first=-1,i,k,c,nw,mx,ov;
+[['b',6],['a',9],['n',4]].forEach(function(x){now+=(d[x[0]]||'').length;max+=x[1];});
+for(i=0;i<S.length;i++){k=S[i];c=cf(k);if(!c){rows.push({k:k,i:i,unk:1});continue;}
+nw=posbTag(k,c.now||'',sw);mx=posbTag(k,c.max||'',sw);now+=nw.length;max+=mx.length;ov=max>bud;if(ov&&first<0)first=i;
+rows.push({k:k,i:i,nw:nw,mx:mx,over:ov,held:d.inuse!='1'&&tel?1:0,c:c});}
+return {bud:bud,txt:txt,grc:grc,now:now,max:max,over:max-bud,first:first,rows:rows};}
+// the frame the beacon would carry after the save: position head, comment, #name, /B /A /N, the values that have a reading, groups
+function posbFrame(d,m,c,n,tx){var f=d.pos||'',cv=c?c.value.trim():'',nv=n?n.value.trim():'',i;if(!f)return '';
+if(cv&&cv!='none')f+=tx.ce?posbCut(cv,25):cv;if(nv&&nv!='none')f+='#'+nv;
+f+=(d.b||'')+(d.a||'')+(d.n||'');for(i=0;i<m.rows.length;i++)if(!m.rows[i].unk)f+=m.rows[i].nw;return f+(d.r||'');}
+function posbPrev(d,m,tx){var pre=telQ('pfpre'),cap=telQ('pfcap'),by=telQ('pfbytes'),show,f,len;if(!pre)return;
+if(!posPv)posPv={pre:pre.textContent,cap:cap?cap.textContent:'',by:by?by.textContent:''};
+show=(posDirty||tx.ce||tx.ne)&&d.pos;
+if(show){f=posbFrame(d,m,telQ('pfcomment'),telQ('pfname'),tx);len=telB(f);pre.textContent=f;
+if(cap)cap.textContent=(posDirty||tx.cu?'Preview with your unsaved changes':'Preview with your saved changes')+((d.inuse!='1'&&!(d.b||d.a||d.n)&&m.rows.length)?' (battery, altitude and neighbours are added once this frame is saved)':'');
+if(by)by.textContent='payload '+len+' bytes';
+if(typeof posFrameInit=='function')posFrameInit(len,+telQ('posptime').value);}
+else{pre.textContent=posPv.pre;if(cap)cap.textContent=posPv.cap;if(by)by.textContent=posPv.by;if(typeof posFrameInit=='function')posFrameInit();}}
+function posbR(){var q=telQ('poscard'),d,h,n=0,i,k,c,t,tx,m,r,x,b,rows='',tel=0,over,cp,sv,ch,u,a,cv,nv,src;if(!q||!telQ('posrows'))return;d=q.dataset;
+tx=posbTxt(d);for(i=0;i<telS.length;i++)if(telS[i])tel=1;
+m=posbModel(d,posS,function(kk){var e=posbC(kk);return e?e.dataset:null;},tx.cm,tx.nm,tel,posSw);
+function row(kk,air,s,by,right,cls){n++;return '<div class="telrow'+(cls?' '+cls:'')+'"><b>'+n+'</b><span class="pfk">'+telE(kk)+'</span><span class="pfair">'+air+'</span><span class="pfsrc">'+s+'</span><span class="pfb">'+by+'</span>'+right+'</div>';}
+function na(){return '<span class="pfm pfna">not available</span>';}
+var MAND='<span class="pfm">mandatory</span>',OPTL='<span class="pfm">optional</span>';
+cv=(telQ('pfcomment')||{value:''}).value.trim();nv=(telQ('pfname')||{value:''}).value.trim();
+h='<div class="telrow pfhd" aria-hidden="true"><span>#</span><span>Value</span><span>Sent as (now / longest)</span><span>Source</span><span>Bytes</span><span></span></div>';
+h+=row('position',telE(d.pos||''),telE(d.possrc||''),(d.pos||'').length+' B',MAND);
+h+=tx.cm?row('comment',telE(cv),'field APRS Comment above',tx.cm+' B',OPTL):row('comment','&ndash;','not sent: field APRS Comment above is empty','0 B',OPTL,'pfoff');
+h+=tx.nm?row('name','#'+telE(nv),'field Operator Name above',tx.nm+' B',OPTL):row('name','&ndash;','not sent: field Operator Name above is empty','0 B',OPTL,'pfoff');
+[['batt',d.b,6,d.bsrc,posbIn('batt')||posbIn('proz')],['alt',d.a,9,d.asrc,0],['neighbours',d.n,4,d.nsrc,0]].forEach(function(z){var w=z[1]||'';
+h+=row(z[0],w?telE(w)+'<br><span class="pfmax">up to '+z[2]+' B</span>':na(),telE(z[3]||'')+(z[4]?'<br><span class="pfalso">also in telemetry</span>':''),posbBytes(w,z[2]),MAND,w?'':'pfoff');});
+for(i=0;i<m.rows.length;i++){r=m.rows[i];k=r.k;
+if(r.unk){rows+=row(k,'&ndash;','unknown value','0 B','<span class="pfbtn"><button type="button" data-i="'+i+'" data-a="rm" aria-label="Remove '+telE(k)+' from the frame">&#10005;</button></span>','pfoff');continue;}
+x=r.c;
+b='<span class="pfbtn"><button type="button" data-i="'+i+'" data-a="up" aria-label="Move '+telE(k)+' up"'+(i?'':' disabled')+'>&#8593;</button><button type="button" data-i="'+i+'" data-a="down" aria-label="Move '+telE(k)+' down"'+(i<posS.length-1?'':' disabled')+'>&#8595;</button><button type="button" data-i="'+i+'" data-a="rm" aria-label="Remove '+telE(k)+' from the frame">&#10005;</button></span>';
+t=r.nw?(r.mx&&r.mx!=r.nw?telE(r.nw)+'<br><span class="pfmax">up to '+telE(r.mx)+'</span>':telE(r.nw)):na();
+if(k=='temp'||k=='onewire'){var isT=r.nw?r.nw.charAt(1)=='T':((k=='temp')==!posSw);t='<select data-k="'+k+'" aria-label="'+k+' is sent as"><option value="T"'+(isT?' selected':'')+'>/T= indoor</option><option value="O"'+(isT?'':' selected')+'>/O= outdoor</option></select><br>'+t;}
+src=r.held?'not sent now: telemetry is on (sent once you save this frame)':telE(x.src||'')+(x.off?' (no reading now)':'');
+rows+=row(k,t,src+(posbIn(k)?'<br><span class="pfalso">also in telemetry</span>':'')+(posL.indexOf(k)>=0?'<br><span class="pfovt">left out of the last frame</span>':'')+(r.over?'<br><span class="pfovt">over budget</span>':''),posbBytes(r.nw,r.mx),b,r.over?'pfover':(r.held?'pfoff':''));}
+h+=rows;h+=row('groups',d.r?telE(d.r):(m.grc?'/R=... (not shown without a position)':'&ndash;'),'Groups card on page Messages',m.grc+' B',MAND);
+over=m.over;posOver=over;
+h+='<div class="telrow pfsum'+(over>0?' pfbad':'')+'"><b></b><span class="pfk">Total</span><span class="pfair">text '+m.txt+' B + tags '+(m.now-m.txt)+' B now, up to '+(m.max-m.txt)+' B</span><span class="pfsrc">'+(over>0?'over budget by '+over+' B':(m.bud-m.max)+' B left')+'</span><span class="pfb">'+m.max+'/'+m.bud+'</span><span class="pfm'+(over>0?' pfmbad':'')+'">'+(over>0?'too long':'fits')+'</span></div>';
+telQ('posrows').innerHTML=h;
+ch=document.querySelectorAll('#pospool .telchip');for(i=0;i<ch.length;i++){k=ch[i].dataset.kw;u=posS.indexOf(k)>=0;a=posbIn(k);ch[i].draggable=!u;ch[i].classList.toggle('teldis',u);ch[i].setAttribute('aria-disabled',u?'true':'false');
+ch[i].textContent=k+' '+ch[i].dataset.unit+(ch[i].dataset.off?' (no reading now)':'')+(a?' (also in telemetry)':'');
+ch[i].setAttribute('aria-label',k+', '+ch[i].dataset.unit+(ch[i].dataset.off?', no reading now':'')+(a?', also in telemetry':'')+(u?', already in the frame':', press Enter to add'));}
+cp=telQ('posclassic');if(cp)cp.textContent=d.inuse!='1'?'Classic frame: save this frame to choose its values yourself.':'';
+telQ('posprev').textContent='--posvalues '+(posS.length?posS.join(','):'none')+'   (up to '+m.max+'/'+m.bud+' bytes)\n--tempswap '+(posSw?'on':'off')+'\n--postime '+telQ('posptime').value;
+sv=telQ('possave');sv.setAttribute('aria-disabled',over>0?'true':'false');sv.title=over>0?'Over budget: remove values to save':'';
+telSay(over>0?'Over budget by '+over+' bytes: comment, name and tags need up to '+m.max+' of '+m.bud+' bytes with the longest possible values. Shorten the comment or name, or remove a value, to save.':posWhy,over>0||!!posWhy,'posstat');
+posbPrev(d,m,tx);}
+function posbAdd(k){if(posS.indexOf(k)>=0)return;posS.push(k);posWhy='';posDirty=true;posbR();}
+function posbAct(i,a){var j=a=='up'?i-1:i+1,t,r,f;if(a=='rm')posS.splice(i,1);else{if(j<0||j>=posS.length)return;t=posS[i];posS[i]=posS[j];posS[j]=t;}posWhy='';posDirty=true;posbR();
+r=telQ('posrows').querySelector('button[data-i="'+(a=='rm'?Math.min(i,posS.length-1):j)+'"][data-a="'+a+'"]:not([disabled])');f=r||telQ('posrows').querySelector('button:not([disabled])')||document.querySelector('#pospool .telchip:not(.teldis)');if(f)f.focus();}
+// A refusal of the node (setvalue() alerts it and reloads the page) is also written to #posstat after the reload; comment and name count with their saved value there.
+function posbSave(){var c=telQ('pfcomment'),n=telQ('pfname'),ed=(c&&c.value!==c.defaultValue)||(n&&n.value!==n.defaultValue);
+posWhy='';if(posOver>0){telSay('Not saved: over budget by '+posOver+' bytes. Remove a value first.',1,'posstat');return;}
+telSay('Sending ...'+(ed?' Comment and name count with their saved value; save them first.':''),0,'posstat');posDirty=false;
+setvalue('posframe',(posS.length?posS.join(','):'none')+'|'+posSw+'|'+telQ('posptime').value,true,function(j){if(j['returncode']!=0)posWhy='Not saved by the node: '+(j['why']||'refused')+'. Save comment and name first; they count with their saved value.';});}
+function posbSet(v,sw,t){var p=telQ('posptime'),i,f=0;posS=v.slice();posSw=sw;for(i=0;i<p.options.length;i++)if(p.options[i].value==t)f=1;
+if(!f&&t){var o=document.createElement('option');o.value=t;o.textContent='custom ('+Math.round(t/60)+' min)';p.appendChild(o);}if(t)p.value=t;}
+function posbInit(){var c=telQ('poscard'),d,v,ch,i,p;if(!c||c.dataset.pi||!telQ('posrows'))return;c.dataset.pi=1;d=c.dataset;posPv=null;
+['pfcomment','pfname'].forEach(function(id){var e=telQ(id);if(e)e.dataset.pb0=e.defaultValue;});
+v=(d.posvals||'').trim();v=v&&v!='none'?v.split(',').map(function(x){return x.trim();}).filter(function(x){return x;}):[];
+posL=(d.left||'').split(',').map(function(x){return x.trim();}).filter(function(x){return x;});
+posbSet(v,d.tswap=='1'?1:0,d.postime);posS0=posS.slice();posSw0=posSw;posT0=telQ('posptime').value;
+if(!telQ('posclassic')){p=document.createElement('p');p.id='posclassic';p.className='hint';p.setAttribute('role','status');telQ('posrows').parentNode.insertBefore(p,telQ('posrows'));}
+ch=document.querySelectorAll('#pospool .telchip');
+for(i=0;i<ch.length;i++)(function(e){var k=e.dataset.kw;e.tabIndex=0;e.setAttribute('role','button');
+e.addEventListener('dragstart',function(ev){posD={k:k};if(ev.dataTransfer)ev.dataTransfer.setData('text/plain',k);});
+e.addEventListener('keydown',function(ev){if(ev.key=='Enter'||ev.key==' '){ev.preventDefault();if(!e.classList.contains('teldis'))posbAdd(k);}});
+e.addEventListener('click',function(){if(!e.classList.contains('teldis'))posbAdd(k);});})(ch[i]);
+var ro=telQ('posrows');
+ro.addEventListener('dragover',function(ev){ev.preventDefault();});
+ro.addEventListener('drop',function(ev){ev.preventDefault();if(posD&&posD.k)posbAdd(posD.k);posD=null;});
+ro.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('button');if(b&&b.dataset.a)posbAct(+b.dataset.i,b.dataset.a);});
+ro.addEventListener('change',function(ev){var s=ev.target;if(s.tagName=='SELECT'&&s.dataset.k){var wantT=s.value=='T';posSw=(s.dataset.k=='temp')?(wantT?0:1):(wantT?1:0);posWhy='';posDirty=true;posbR();}});
+telQ('posptime').addEventListener('change',function(){posWhy='';posDirty=true;posbR();});
+['pfcomment','pfname'].forEach(function(id){var e=telQ(id);if(e)e.addEventListener('input',function(){posWhy='';posbR();});});
+telQ('posreset').addEventListener('click',function(){posbSet(posS0,posSw0,posT0);posWhy='';posDirty=false;posbR();});
+telQ('possave').addEventListener('click',posbSave);
+if(!posbLs){posbLs=1;document.addEventListener('telchange',posbR);}
+posDirty=false;posbR();}
+// POSB-JS-END
 // APRSWX-WEB: configurator + preview of the card "Weather to APRS-IS over Wi-Fi" (WX page, ESP32). Server markup: #awxcard[data-fields = stored list],
 // #awxpool .telchip[data-kw|label|off], #awxrows, #awxsave, #awxcmd, #awxstat, #awxline, #awxtext, #awxlast; outside #awxcard: #awx_missing, #awx_sendst.
 // The list comes from data-fields (never from defaults); without one the preview seeds it, and until then #awxsave is disabled.
@@ -670,8 +776,9 @@ awxR();if(c.closest&&c.closest('.cardopen'))awxPrev();}
 // APRSWX-JS-END
 // POS-CFG-01 w5: air time of the "Position frame" card (Semtech SX127x datasheet 4.1.1.7, explicit header, CRC on).
 // Server markup: #pfcard[data-sf|bw (Hz)|cr (4/x: 5..8)|pre|ovh (header + trailer bytes)|plen (payload bytes)|int (s)], #pfair.
-// posFrameInit() runs from mcCardsApply(), i.e. after every page load and autorefresh.
+// posFrameInit() runs from mcCardsApply(), i.e. after every page load and autorefresh. posFrameInit(plen,interval) is the same line for the
+// frame the builder shows with unsaved changes (POSB-JS posbPrev) and the interval selected there.
 // POSFRAME-JS-BEGIN
 function posToA(sf,bw,cr,pre,len){var ts=Math.pow(2,sf)/bw,de=ts>=0.016?1:0,n=8*len-4*sf+28+16,s=8+Math.max(Math.ceil(n/(4*(sf-2*de)))*cr,0);return(pre+4.25)*ts+s*ts;}
-function posFrameInit(){var c=document.getElementById('pfcard'),o=document.getElementById('pfair'),d,p,f,t,i,h,k;if(!c||!o)return;d=c.dataset;p=+d.plen;if(!(p>0)){o.textContent='';return;}f=p+(+d.ovh);t=posToA(+d.sf,+d.bw,+d.cr,+d.pre,f);i=+d.int;k=1+Math.max(+d.hops||0,0);h=i>0?Math.round(t*3600/i*k):0;o.textContent='Frame on air '+f+' bytes (payload '+p+' + header and trailer '+(+d.ovh)+'). Airtime '+t.toFixed(2)+' s per send'+(i>0?', at least '+h+' s per hour at the set interval of '+i+' s ('+(k-1)+(k==2?' hop':' hops')+': up to '+k+' transmission'+(k==1?'':'s')+', relayed copies carry a longer path)':'')+'.';}
+function posFrameInit(pl,iv){var c=document.getElementById('pfcard'),o=document.getElementById('pfair'),d,p,f,t,i,h,k;if(!c||!o)return;d=c.dataset;p=pl!==undefined?pl:+d.plen;if(!(p>0)){o.textContent='';return;}f=p+(+d.ovh);t=posToA(+d.sf,+d.bw,+d.cr,+d.pre,f);i=iv!==undefined?iv:+d.int;k=1+Math.max(+d.hops||0,0);h=i>0?Math.round(t*3600/i*k):0;o.textContent='Frame on air '+f+' bytes (payload '+p+' + header and trailer '+(+d.ovh)+'). Airtime '+t.toFixed(2)+' s per send'+(i>0?', at least '+h+' s per hour at the set interval of '+i+' s ('+(k-1)+(k==2?' hop':' hops')+': up to '+k+' transmission'+(k==1?'':'s')+', relayed copies carry a longer path)':'')+'.';}
 // POSFRAME-JS-END

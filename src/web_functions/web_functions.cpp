@@ -6,6 +6,7 @@
 #include "gps_functions.h"   // ALT-QNH: nodeAltNow()
 #include "alt_qnh.h"         // ALT-QNH: altKnown()
 #include "web_page_common.h"
+#include "web_page_cards.h"    // webTelemetryCard() (Position page, POSFRAME-BUILDER D15)
 #include "web_assets.h"        // gzip blobs of the GUI's CSS/JS (tools/gen_web_assets.py); include here only
 // RM GUI W1c: set per request in work_webpage() (webGuardCorsAllowed). No CORS headers are emitted any more
 // (the GUI is same-origin and there is no documented cross-origin consumer); kept for the request plumbing.
@@ -1464,6 +1465,7 @@ void sub_page_position()
     // web_client.printf("<tr><td></td><td></td></tr>\n", );
     web_client.println("</table>");
     webPositionCard();   // WEB-UI-02: position settings next to the values, inside #content_inner (styling, mc.js mcEditing)
+    webTelemetryCard();   // POSFRAME-BUILDER D15: both builders on one page, Telemetry directly below the position frame card
     web_client.println("</div>");
     web_client.println(); // The HTTP response ends with another blank line
 }

@@ -203,6 +203,37 @@ input[role=switch]:disabled:checked {background-color:var(--mcsw1);}
 #telprev {font-family:monospace;margin:7px 0;padding:6px;border:solid 1px var(--mcline);border-radius:5px;white-space:pre-wrap;overflow-wrap:anywhere;}
 #telstat {min-height:1.4em;margin:4px 0;}
 #telstat.telerr {color:var(--mcred);font-weight:bold;}
+/* POSFRAME-BUILDER 3b: position frame builder (script: POSB-JS block of mc.js); grid and states as in the operator-approved mock */
+#poscard #posrows {margin:7px 0;}
+#poscard #posrows .telrow {display:grid;grid-template-columns:1.6em 6.2em 13.5em minmax(6em,1fr) 4.2em 7em;column-gap:8px;align-items:center;}
+#poscard #posrows .telrow>* {min-width:0;}
+#poscard .pfhd>span {font-size:var(--fs-s);font-weight:bold;color:var(--mcmute);}
+#poscard .pfhd>span:nth-child(5) {text-align:right;}
+#poscard .pfk {font-weight:bold;}
+#poscard .pfair {font-family:monospace;font-size:var(--fs-s);overflow-wrap:anywhere;}
+#poscard .pfair select {font-family:monospace;font-size:var(--fs-s);width:auto;margin:0 0 2px;padding:1px 4px;}
+#poscard .pfsrc {font-size:var(--fs-s);color:var(--mcmute);}
+#poscard .pfb {text-align:right;font-weight:bold;white-space:nowrap;}
+#poscard .pfm {text-align:center;font-size:var(--fs-s);border:dashed 1px var(--mcbord);border-radius:5px;padding:1px 0;}
+#poscard .pfm.pfna {border-style:dotted;font-style:italic;}
+#poscard .pfbtn {display:flex;gap:4px;justify-content:flex-end;}
+#poscard .pfmax {color:var(--mcmute);}
+#poscard .telrow.pfover {background:var(--mclightred);}
+#poscard .pfovt {color:var(--mcred);font-style:normal;font-weight:bold;}
+#poscard .pfalso {font-style:italic;}
+#poscard .pfsum {border-top:solid 2px var(--mcbord);padding-top:4px;font-weight:bold;}
+#poscard .pfsum.pfbad {background:var(--mclightred);color:var(--mcred);}
+#poscard .pfsum.pfbad .pfsrc {color:var(--mcred);}
+#poscard .pfm.pfmbad {border-color:var(--mcred);border-style:solid;}
+#poscard #possave[aria-disabled=true] {opacity:.45;cursor:not-allowed;}
+#poscard .pfoff .pfair, #poscard .pfoff .pfsrc {font-style:italic;}
+#poscard .telbar select {width:auto;}
+#poscard #possave {min-width:4em;min-height:2.2em;}
+#poscard .telchip:focus-visible, #poscard button:focus-visible, #posptime:focus-visible {outline:2px solid var(--mcred);outline-offset:2px;}
+#posprev {font-family:monospace;margin:7px 0;padding:6px;border:solid 1px var(--mcline);border-radius:5px;white-space:pre-wrap;overflow-wrap:anywhere;}
+#posstat {min-height:1.4em;margin:4px 0;}
+#posstat.telerr {color:var(--mcred);font-weight:bold;}
+@media (max-width:700px) {#poscard #posrows .telrow {grid-template-columns:1.6em 1fr 3em;row-gap:2px;}#poscard .pfhd {display:none;}#poscard .pfair, #poscard .pfsrc {grid-column:2/-1;}#poscard .pfm, #poscard .pfbtn {grid-column:2/-1;justify-self:start;}}
 /* Remote page (sub_page_remote); keep it after the shared rules above */
 .rmrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:7px 0;}
 .rmrow input[type=text],.rmrow input[type=password]{flex:1;min-width:9em;}

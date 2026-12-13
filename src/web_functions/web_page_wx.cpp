@@ -90,8 +90,6 @@ void sub_page_wx()
     const bool wxPress = bBMPON || bBMEON || bBME680ON || wxB390 || bLPS33;
     const bool wxTemp  = wxPress || wxSht || wxAht;
     const bool wxHum   = bBMEON || bBME680ON || wxSht || wxAht;
-    if (wxTemp || bONEWIRE)
-        web_client.printf("<tr><td>Main sensor sent as</td><td>%s</td></tr>\n", (meshcom_settings.node_temp_swap ? "outdoor (/O=)" : "indoor (/T=)")); // TEMP-SWAP-01, wording as the Temperature card
     // the air format carries one I2C and one 1-Wire temperature; the offsets are --tempoff in / out
     if (wxTemp)
         web_client.printf("<tr><td>Temperature (I2C)</td><td>%.1f &deg;C</td></tr>\n", meshcom_settings.node_temp);
@@ -131,8 +129,7 @@ void sub_page_wx()
     web_client.printf("<tr><td>NTC / FAN %s</td><td>%.1f &deg;C</td></tr>\n", digitalRead(FAN_CTRL) ? "on" : "off", meshcom_settings.node_ntctemp);
     #endif
     web_client.println("</table>");
-    webTempCard();   // WEB-UI-02: swap and offsets next to the temperatures
-    webTelemetryCard();   // operator 2026-12-13: moved here from Settings
+    webTempCard();   // WEB-UI-02: offsets next to the temperatures (Telemetry card: Position page, POSFRAME-BUILDER D15)
     webAprsWxCard();      // ESP32 only (empty elsewhere)
     web_client.println("</div>");
     web_client.println(); // The HTTP response ends with another blank line

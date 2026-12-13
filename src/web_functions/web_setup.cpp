@@ -22,6 +22,8 @@ This file contains all web-based setup functions
 #include <mcpout_refusal.h> // WEB-PIN-01
 #include "web_guard.h" // webGuardIsGpioParam
 #include "web_coord.h" // P-0124 webCoordMatches (setlat/setlon read-back)
+#include "pos_values.h" // POSFRAME-BUILDER: posValsToKw, posValsInUse (read-back of the "posframe" parameter)
+#include "web_pos_frame.h" // POSFRAME-BUILDER: webPosFrameApply (the "posframe" parameter)
 #include "web_int_clamp.h" // POS-CFG-01 w5: webIntMatches (postime/ptime: a value the setter clamped is OK)
 #include "gpio_control.h" // GPIO-01 Part B: gpioCtlCommand (ESP32 only)
 #include <string>
@@ -416,6 +418,34 @@ void webSetup_setParam(setupStruct *setupData){
             setupData->returnCode = WS_RETURNCODE_FAIL;
         }
         setupData->returnValue = String(meshcom_settings.node_values) + "|" + meshcom_settings.node_parm + "|" + meshcom_settings.node_unit + "|" + String(meshcom_settings.node_parm_time);
+        return;
+    }
+
+    // POSFRAME-BUILDER w3a: posframe = "KEYWORDS|TSWAP|POSTIME", one combined setter (all or nothing), like "telemetry".
+    // KEYWORDS: comma list, "none" (mandatory parts only) or "off" (classic frame). webPosFrameApply() (web_pos_frame.h,
+    // host-tested) checks all three fields and the byte budget with the same posBudgetCheck/posBudgetReason as the console,
+    // from the node's own comment / name / groups lengths; the settings are stored only when it says yes. The single
+    // setters posparmk, uvtag, inatx, postime, tempswap stay for other clients.
+    if(setupData->paramName.equals("posframe")) {
+        char pfLetters[16], pfWhy[120];
+        long pfTs = 0, pfPt = 0;
+        size_t pa = 0, pn = 0, pg = 0;
+        bool pt = false;
+        posBudgetInputs(&pa, &pn, &pg, &pt);
+        if(webPosFrameApply(setupData->paramValue.c_str(), pa, pn, pg, pfLetters, sizeof(pfLetters), &pfTs, &pfPt, pfWhy, sizeof(pfWhy))) {
+            memcpy(meshcom_settings.node_posvals, pfLetters, strlen(pfLetters) + 1);
+            meshcom_settings.node_temp_swap = (int)pfTs;
+            meshcom_settings.node_postime = prodClampPostime((int)pfPt);   // as --postime: 0 = default, 1..299 -> 300
+            posinfo_interval = meshcom_settings.node_postime > 0 ? meshcom_settings.node_postime : POSINFO_INTERVAL;
+            save_settings();
+            setupData->returnCode = WS_RETURNCODE_OKAY;
+        } else {
+            setupData->why = pfWhy;
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+        }
+        char pfKwOut[POS_VALS_KW_MAX];
+        posValsToKw(meshcom_settings.node_posvals, pfKwOut, sizeof(pfKwOut));
+        setupData->returnValue = String(posValsInUse(meshcom_settings.node_posvals) ? (pfKwOut[0] ? pfKwOut : "none") : "off") + "|" + String((int)meshcom_settings.node_temp_swap) + "|" + String((int)meshcom_settings.node_postime);
         return;
     }
 
