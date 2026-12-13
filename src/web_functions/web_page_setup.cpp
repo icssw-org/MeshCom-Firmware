@@ -2,6 +2,7 @@
 #include "web_page_common.h"
 #include "tbeam1w_pa_cap.h"   // TBEAM1W-PWR-02: T-Beam 1W power text; lost in the page split (7eee254d)
 #include "pos_precision.h"   // WEB-UI-02 D2: POSPRE_NAMES for the position precision select
+#include "web_pos_frame.h"   // POS-CFG-01 w5: webPosFrameTag(), the tag block of the position payload
 
 // ---------------------------------------------------------------------------------------------------------------------
 // WEB-UI-02: small helpers of the setup page (one header per card, the check-mark button of a select, hints).
@@ -100,11 +101,56 @@ static bool setupTelSensorBuilt(TelSensor s)
  * delivers the setup-page to be injected into the scaffold
  * Card order: concept-web-ui-cleanup-20261212.md section 3 (17 cards, "Station" open by default).
  */
+// one locked row of the Position frame card: "fixed" is text, so the state does not rest on the grey colour (BITV)
+static void posFrameRow(const char *name, const char *value, int bytes, const char *note)
+{
+    web_client.printf("<div class=\"pfrow\"><span class=\"pfst\">fixed</span><span class=\"pfn\">%s</span><span class=\"pfv\">%s%s%s</span><span class=\"pfb\">%i B</span></div>\n",
+                      name, htmlEscape(String(value)).c_str(), note[0] ? " - " : "", note, bytes);
+}
+
+// a locked row for the tag of one letter: its value (behind "X=" or "N" = skip bytes) and its byte cost, or "not in the frame" and 0 B
+static void posFrameTagRow(const char *pf, int tagsAt, bool hasFrame, const char *name, char letter, int skip, const char *note)
+{
+    char tag[48];
+    const int n = hasFrame ? webPosFrameTag(pf, tagsAt, letter, tag, sizeof(tag)) : 0;   // tags only from the offset PositionToAPRS() reports: a '/' in the name is no tag
+    posFrameRow(name, n > 0 ? tag + skip : "not in the frame", n, note);
+}
+
 // WEB-UI-02 (operator 2026-12-12): the position settings live on the Position page, next to the values
 // they set. The page refreshes itself; mc.js autorefresh() skips while a field of the page has the focus.
+// POS-CFG-01 w5: card "Position frame" (concept-pos-frames section 4.1): what the frame must carry (fixed rows with their
+// bytes from the firmware's own frame), what the operator sets, and the preview with payload bytes and airtime.
 void webPositionCard()
 {
-    setupCardOpen("Position", "Open this for position-specific settings.", false, "grid3");
+    char dropped[40];
+    dropped[0] = '\0';
+    int tagsAt = -1;
+    const String pf = buildOwnPositionPayload(true, dropped, sizeof(dropped), &tagsAt);   // same dry run as the Info page row
+    const bool hasFrame = pf.length() >= 19;
+    char val[40];
+
+    setupCardOpen("Position frame", "What the position frame carries, what you can set, what it costs on air.", true, "grid3");
+    web_client.println("<div class=\"pfrows\">");
+    if (hasFrame)
+    {
+        // "%07.2lf" N/S "%c" "%08.2lf" E/W "%c": 7 + 1 + 1 + 8 + 1 + 1 = 19 bytes, the last symbol byte belongs to the symbol row
+        snprintf(val, sizeof(val), "%.8s %.9s, precision %s", pf.c_str(), pf.c_str() + 9, POSPRE_NAMES[meshcom_settings.node_pospre < POSPRE_COUNT ? meshcom_settings.node_pospre : 0]);
+        posFrameRow("Position", val, 17, "");
+        snprintf(val, sizeof(val), "table %c, symbol %c", pf.c_str()[8], pf.c_str()[18]);
+        posFrameRow("Symbol", val, 2, "");
+    }
+    else
+    {
+        posFrameRow("Position", "none (no position set)", 0, "");
+        posFrameRow("Symbol", "none", 0, "");
+    }
+    posFrameTagRow(pf.c_str(), tagsAt, hasFrame, "Battery /B=", 'B', 2, "automatic");
+    posFrameTagRow(pf.c_str(), tagsAt, hasFrame, "Altitude /A=", 'A', 2, "automatic");
+    posFrameTagRow(pf.c_str(), tagsAt, hasFrame, "Neighbours /N", 'N', 1, "automatic");
+    posFrameTagRow(pf.c_str(), tagsAt, hasFrame, "Groups /R=", 'R', 2, "from the Groups card");
+    web_client.println("<p class=\"hint\">Groups /R=: see card Groups / messaging on page <a href=\"#\" onclick=\"var b=document.querySelector('.nav_button[onclick*=messages]');if(b)loadPage('messages',b,true);return false;\">Messages</a>.</p>");
+    web_client.println("</div>");
+
     setupPosInput("latitude", "Latitude (+/-)", nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c), "setlat");
     setupPosInput("longitude", "Longitude (+/-)", nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c), "setlon");
     _create_setup_textinput_element("altitude", "Altitude (meter)", String(meshcom_settings.node_alt), "300", "setalt", 5, false, false);
@@ -118,11 +164,47 @@ void webPositionCard()
         web_client.println("</select>");
         setupSelButton("posprec", "posprec", "Position precision");
     }
+    // moved from the APRS card (one place per setting)
+    _create_setup_textinput_element("pfsymtab", "Symbol table", String(meshcom_settings.node_symid), "/", "symid", 1, false, false);
+    _create_setup_textinput_element("pfsymcode", "Symbol", String(meshcom_settings.node_symcd), "-", "symcd", 1, false, false);
+    _create_setup_textinput_element("pfcomment", "APRS Comment", String(meshcom_settings.node_atxt), "aprstext", "atxt", 25, false, false);
+    _create_setup_textinput_element("pfname", "Operator Name", String(meshcom_settings.node_name), "aprsname", "setname", 25, false, false);
+    web_client.println("<p class=\"hint\">Comment and name share the text budget with the tags; the comment is dropped first, then the name.</p>");
+    // POS-CFG-01 w5: the interval; the console setter clamps to PRODLOCK_POSTIME_MIN..MAX and the page shows the stored value
+    _create_setup_textinput_element("pfpostime", "Position interval (s)", String(meshcom_settings.node_postime), "1800", "postime", 5, false, false);
+    web_client.printf("<p class=\"hint\">minimum %i s, maximum %i s; 0 = default (%i s).</p>\n", PRODLOCK_POSTIME_MIN, PRODLOCK_POSTIME_MAX, POSINFO_INTERVAL);
     setupGrid("grid2");
     #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
     _create_setup_switch_element("gps", "GPS", "enable GPS", bGPSON);
     #endif
     _create_setup_switch_element("track", "Track", "enable display of SmartBeaconing", bDisplayTrack, TRACK_WARNING_TEXT, bDisplayTrack); // TRK-01: Warnhinweis neben dem Switch
+    _create_setup_switch_element("posparmk", "Keep battery, altitude, neighbours with telemetry", "--posparmkeep", meshcom_settings.node_posparmk);   // POS-PARM-01
+    #if defined(ENABLE_LTR390)
+    _create_setup_switch_element("uvtag", "Send UV index /S=", "--uvtag", meshcom_settings.node_uvtag);   // POS-CFG-01 w3
+    web_client.println("<p class=\"hint\">off until the map server and the reflector know /S=</p>");
+    #endif
+    #if defined(ENABLE_INA226)
+    // moved from the Sensors card: which tag family the frame carries (INA226 values or the weather tags)
+    _create_setup_switch_element("inatx", "INA226 transmit", "send the INA226 values in the position frame (off: weather tags)", meshcom_settings.node_inatx);
+    #endif
+
+    // Preview: the frame the beacon would carry now. Air time: mc.js posFrameInit() (Semtech formula) from the data attributes.
+    // On-air frame = payload + 6 (type, 4-byte id, flags/hop: encodeStartAPRS, aprs_functions.cpp:1057-1064) + call + ">" + "*"
+    // + payload type byte (aprs_functions.cpp:1078-1080) + 9 trailer bytes (0x00, HW, MOD, FCS 2, FW, last HW, FW sub, 0x7E:
+    // encodeAPRS, aprs_functions.cpp:1136-1166).
+    const int ovh = 6 + (int)strlen(meshcom_settings.node_call) + 1 + 1 + 1 + 9;
+    const int pre = meshcom_settings.node_preamplebits > 0 ? meshcom_settings.node_preamplebits : LORA_PREAMBLE_LENGTH;
+    web_client.printf("<div id=\"pfcard\" class=\"pfprev\" data-sf=\"%i\" data-bw=\"%i\" data-cr=\"%i\" data-pre=\"%i\" data-ovh=\"%i\" data-plen=\"%u\" data-int=\"%lu\" data-hops=\"%i\">\n",
+                      getSF(), (int)(getBW() * 1000.0f + 0.5f), getCR(), pre, ovh, (unsigned)(hasFrame ? pf.length() : 0), (unsigned long)posinfo_interval, meshcom_settings.max_hop_pos);
+    web_client.println("<span class=\"pfcap\">Preview: the frame the next beacon carries</span>");
+    if (hasFrame)
+        web_client.printf("<pre class=\"pfpre\" aria-label=\"Position frame preview\">%s</pre>\n<p class=\"hint\">payload %u bytes</p>\n", htmlEscape(pf).c_str(), (unsigned)pf.length());
+    else
+        web_client.println("<pre class=\"pfpre\" aria-label=\"Position frame preview\">none (no position set)</pre>");
+    if (dropped[0])
+        web_client.printf("<p class=\"hint\">dropped for the text budget: %s</p>\n", htmlEscape(String(dropped)).c_str());
+    web_client.println("<p class=\"hint\" id=\"pfair\" role=\"status\"></p>");
+    web_client.println("</div>");
     setupCardClose();
 }
 
@@ -561,13 +643,7 @@ void sub_page_setup()
 
     // 10. Position: on the Position page (webPositionCard(), operator 2026-12-12)
 
-    // 11. APRS
-    setupCardOpen("APRS", "Open this for APRS-specific settings.", false, "grid3");
-    _create_setup_textinput_element("nametext", "Operator Name", String(meshcom_settings.node_name), "aprsname", "setname", 25, false, false);
-    _create_setup_textinput_element("aprstext", "APRS Comment", String(meshcom_settings.node_atxt), "aprstext", "atxt", 25, false, false);
-    _create_setup_textinput_element("aprssymbol", "Symbol table", String(meshcom_settings.node_symid), "/", "symid", 1, false, false);
-    _create_setup_textinput_element("aprsgroup", "Symbol", String(meshcom_settings.node_symcd), "-", "symcd", 1, false, false);
-    setupCardClose();
+    // 11. APRS: name, comment and symbol are in the Position frame card (webPositionCard(), POS-CFG-01 w5)
 
     // 11b. APRS-IS weather (MCFW-WX1, ESP32: the reports go out over Wi-Fi). Writes go through the console commands
     // (--aprswx, --aprswxint, --aprswxcall, --aprsis server|port|pass); the passcode is write-only.
@@ -637,7 +713,6 @@ void sub_page_setup()
     #endif
     #if defined (ENABLE_INA226)
     _create_setup_switch_element("ina226", "INA226", "enable INA226 sensor", bINA226ON);
-    _create_setup_switch_element("inatx", "INA226 transmit", "send the INA226 values in the position frame (off: weather tags)", meshcom_settings.node_inatx);
     #endif
     #if defined(LPS33)
     _create_setup_switch_element("lps33", "LPS33", "enable LPS33 pressure sensor; restart the node if it is not found after switching on", bLPS33);

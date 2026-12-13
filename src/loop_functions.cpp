@@ -5918,10 +5918,8 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     // der Kommentar, dann der Name (pos_text_budget.h). APRS-TXT-03: nicht mehr still,
     // sondern mit Marker, einmal je Wechsel des Ergebnisses (Rohes Serial.printf wie bei
     // [POS];shot, damit der Marker auch bei --debug off sichtbar ist).
+    PosTextFit txtFit = posTextFit(strlen(strconcat), catxt, cname, POS_TEXT_BUDGET);
     {
-        const PosTextFit txtFit = posTextFit(strlen(strconcat), catxt, cname, POS_TEXT_BUDGET);
-        if(fitOut != NULL)
-            *fitOut = txtFit;
         if(!dryRun && posTextDropRecord(txtFit, strlen(strconcat)))
         {
             char cmark[64];
@@ -5932,14 +5930,23 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
 
     snprintf(msg_start, sizeof(msg_start), "%07.2lf%c%c%08.2lf%c%c%s%s%s", slat, lat_c, meshcom_settings.node_symid, slon, lon_c, meshcom_settings.node_symcd, catxt, cname, strconcat);
 
+    // POS-CFG-01 w5: where the tags start (the operator name in front of them may hold a '/'); -1 = no tags
+    if(strconcat[0] != 0x00 && strlen(msg_start) >= strlen(strconcat))
+        txtFit.tagsAt = (int)(strlen(msg_start) - strlen(strconcat));
+    if(fitOut != NULL)
+        *fitOut = txtFit;
+
     return String(msg_start);
 }
 
 // WEB-UI-02 D5: the position payload the non-track periodic beacon would carry now (same 14 fields as the
 // periodic sendPosition caller, same precision rounding), without recording the drop state or printing the
 // marker. dropped: names of the texts the position budget dropped ("" if none).
-String buildOwnPositionPayload(bool dryRun, char *dropped, size_t droppedLen)
+String buildOwnPositionPayload(bool dryRun, char *dropped, size_t droppedLen, int *tagsAt)
 {
+    if(tagsAt != NULL)
+        *tagsAt = -1;
+
     if(dropped != NULL && droppedLen > 0)
         dropped[0] = 0x00;
 
@@ -5949,7 +5956,7 @@ String buildOwnPositionPayload(bool dryRun, char *dropped, size_t droppedLen)
     const double plat = posPrecisionRound(meshcom_settings.node_lat, meshcom_settings.node_pospre);
     const double plon = posPrecisionRound(meshcom_settings.node_lon, meshcom_settings.node_pospre);
 
-    PosTextFit fit = {false, false};
+    PosTextFit fit = {false, false, -1};
     String payload = PositionToAPRS(true, false, true, plat, meshcom_settings.node_lat_c, plon, meshcom_settings.node_lon_c, meshcom_settings.node_alt, meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl, dryRun, &fit);
 
     if(dropped != NULL && droppedLen > 0)
@@ -5961,6 +5968,9 @@ String buildOwnPositionPayload(bool dryRun, char *dropped, size_t droppedLen)
         else if(fit.name_dropped)
             snprintf(dropped, droppedLen, "name");
     }
+
+    if(tagsAt != NULL)
+        *tagsAt = fit.tagsAt;
 
     return payload;
 }

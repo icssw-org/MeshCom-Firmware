@@ -276,8 +276,9 @@ void sub_page_info()
     web_client.print("</td></tr>\n");
     #endif
 
-    // ---- Position (the value that goes out, rounded by the precision of D2) ----
-    web_client.print("<tr><td>Position</td><td>");
+    // ---- Position frame (the card of the same name on the Position page; POS-CFG-01 w5: the former "Position" and "APRS"
+    // rows and the INA226 transmit switch live here; the position is the value that goes out, rounded by the precision of D2) ----
+    web_client.print("<tr><td>Position frame</td><td>");
     {
         const int pre = (meshcom_settings.node_pospre >= 0 && meshcom_settings.node_pospre < POSPRE_COUNT) ? meshcom_settings.node_pospre : 0;
         const double slat = nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c);
@@ -292,28 +293,6 @@ void sub_page_info()
     infoOnOff("GPS", bGPSON);
     #endif
     infoOnOff("Track", bDisplayTrack);
-    {   // APRS-TXT-03: only while the beacon drops the comment and/or name (as --info)
-        char ptxt[80];
-        if (posTextInfoLine(ptxt, sizeof(ptxt), POS_TEXT_BUDGET) > 0)
-            web_client.printf("%s<br>", htmlEscape(String(ptxt)).c_str());
-    }
-    web_client.print("</td></tr>\n");
-    {   // D5: the frame the next beacon would carry (dry run, nothing is sent or recorded)
-        char dropped[40];
-        dropped[0] = '\0';
-        const String pf = buildOwnPositionPayload(true, dropped, sizeof(dropped));
-        web_client.print("<tr><td>Position frame</td><td>");
-        if (pf.length() == 0)
-            web_client.print("none (no position set)");
-        else
-            web_client.printf("<span style=\"overflow-wrap:anywhere\">%s</span><br>%u bytes", htmlEscape(pf).c_str(), (unsigned)pf.length());
-        if (dropped[0])
-            web_client.printf("<br>dropped: %s", htmlEscape(String(dropped)).c_str());
-        web_client.print("</td></tr>\n");
-    }
-
-    // ---- APRS ----
-    web_client.print("<tr><td>APRS</td><td>");
     infoText("Operator Name", meshcom_settings.node_name);
     infoText("APRS Comment", meshcom_settings.node_atxt);
     {   // the two symbol characters are free input: escaped, "none" while unset
@@ -323,6 +302,26 @@ void sub_page_info()
         sym[0] = meshcom_settings.node_symcd;
         const String symCd = sym[0] ? htmlEscape(String(sym)) : String("none");
         web_client.printf("Symbol table / symbol: %s %s<br>", symId.c_str(), symCd.c_str());
+    }
+    #if defined (ENABLE_INA226)
+    infoOnOff("INA226 transmit", meshcom_settings.node_inatx);   // moved from Sensors: it sets the tag family of this frame
+    #endif
+    {   // APRS-TXT-03: only while the beacon drops the comment and/or name (as --info)
+        char ptxt[80];
+        if (posTextInfoLine(ptxt, sizeof(ptxt), POS_TEXT_BUDGET) > 0)
+            web_client.printf("%s<br>", htmlEscape(String(ptxt)).c_str());
+    }
+    {   // D5: the frame the next beacon would carry (dry run, nothing is sent or recorded)
+        char dropped[40];
+        dropped[0] = '\0';
+        const String pf = buildOwnPositionPayload(true, dropped, sizeof(dropped));
+        web_client.print("Frame: ");
+        if (pf.length() == 0)
+            web_client.print("none (no position set)");
+        else
+            web_client.printf("<span style=\"overflow-wrap:anywhere\">%s</span><br>%u bytes", htmlEscape(pf).c_str(), (unsigned)pf.length());
+        if (dropped[0])
+            web_client.printf("<br>dropped: %s", htmlEscape(String(dropped)).c_str());
     }
     web_client.print("</td></tr>\n");
 
@@ -403,7 +402,6 @@ void sub_page_info()
         snprintf(ina, sizeof(ina), "vBUS %.2fV, vSHUNT %.2fmV, vCURRENT %.1fmA, vPOWER %.1fmW", meshcom_settings.node_vbus, meshcom_settings.node_vshunt, meshcom_settings.node_vcurrent, meshcom_settings.node_vpower);
         infoOnOff("INA226", bINA226ON, bINA226ON ? ina : NULL);
     }
-    infoOnOff("INA226 transmit", meshcom_settings.node_inatx);
     #endif
     #if defined(LPS33)
     infoOnOff("LPS33", bLPS33);

@@ -139,7 +139,7 @@ function mcCardKey(c){var l=c.querySelector('.cardlabel');return (typeof cpage!=
 function mcCardsGet(){try{var o=JSON.parse(localStorage.getItem('mcCards')||'{}');return (o&&typeof o==='object')?o:{};}catch(e){return {};}}
 function mcCardExp(c){var t=c.querySelector('.cardtoggle');if(t)t.setAttribute('aria-expanded',c.classList.contains('cardopen')?'true':'false');}
 function togglecard(element){var c=element.parentElement;c.classList.toggle("cardopen");mcCardExp(c);var o=mcCardsGet(),k=mcCardKey(c);if(c.classList.contains('cardopen'))o[k]=1;else delete o[k];try{localStorage.setItem('mcCards',JSON.stringify(o));}catch(e){}}
-function mcCardsApply(){var o=mcCardsGet(),cs=document.querySelectorAll('#content_layer .collapsablecard');for(var i=0;i<cs.length;i++){if(o[mcCardKey(cs[i])])cs[i].classList.add('cardopen');mcCardExp(cs[i]);}}
+function mcCardsApply(){if(typeof posFrameInit=='function')posFrameInit();var o=mcCardsGet(),cs=document.querySelectorAll('#content_layer .collapsablecard');for(var i=0;i<cs.length;i++){if(o[mcCardKey(cs[i])])cs[i].classList.add('cardopen');mcCardExp(cs[i]);}}
 // CARDS-JS-END
 // Password cards of the Settings page, one parametric set for both: prefix 'ra' (node password, /rmpasswd) and 'wp' (web login password, /rmwebpwd).
 // Ids <p>_pw, <p>_pw2 (repeat), <p>_clr, <p>_msg. Password only in the POST body, never in a URL. Clear needs a second tap within 4 s.
@@ -608,3 +608,10 @@ telQ('teloff').addEventListener('click',function(){telS=[null,null,null,null,nul
 telQ('telsave').addEventListener('click',telSave);
 telR();}
 // TELE-JS-END
+// POS-CFG-01 w5: air time of the "Position frame" card (Semtech SX127x datasheet 4.1.1.7, explicit header, CRC on).
+// Server markup: #pfcard[data-sf|bw (Hz)|cr (4/x: 5..8)|pre|ovh (header + trailer bytes)|plen (payload bytes)|int (s)], #pfair.
+// posFrameInit() runs from mcCardsApply(), i.e. after every page load and autorefresh.
+// POSFRAME-JS-BEGIN
+function posToA(sf,bw,cr,pre,len){var ts=Math.pow(2,sf)/bw,de=ts>=0.016?1:0,n=8*len-4*sf+28+16,s=8+Math.max(Math.ceil(n/(4*(sf-2*de)))*cr,0);return(pre+4.25)*ts+s*ts;}
+function posFrameInit(){var c=document.getElementById('pfcard'),o=document.getElementById('pfair'),d,p,f,t,i,h,k;if(!c||!o)return;d=c.dataset;p=+d.plen;if(!(p>0)){o.textContent='';return;}f=p+(+d.ovh);t=posToA(+d.sf,+d.bw,+d.cr,+d.pre,f);i=+d.int;k=1+Math.max(+d.hops||0,0);h=i>0?Math.round(t*3600/i*k):0;o.textContent='Frame on air '+f+' bytes (payload '+p+' + header and trailer '+(+d.ovh)+'). Airtime '+t.toFixed(2)+' s per send'+(i>0?', at least '+h+' s per hour at the set interval of '+i+' s ('+(k-1)+(k==2?' hop':' hops')+': up to '+k+' transmission'+(k==1?'':'s')+', relayed copies carry a longer path)':'')+'.';}
+// POSFRAME-JS-END

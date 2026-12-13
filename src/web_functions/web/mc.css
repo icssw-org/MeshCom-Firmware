@@ -175,6 +175,16 @@ input:disabled,select:disabled,button:disabled {color:var(--mcmute);border-style
 input[role=switch]:disabled {background-color:var(--mcempty);}
 input[role=switch]:disabled:checked {background-color:var(--mcsw1);}
 .dim {opacity:.55;}
+/* POS-CFG-01 w5: Position frame card. Locked rows carry the word "fixed" (BITV: not colour only); tokens only. */
+.pfrows {grid-column:1/-1;display:flex;flex-direction:column;gap:4px;margin-bottom:6px;}
+.pfrow {display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;color:var(--mcmute);border-bottom:solid 1px var(--mcline);padding:2px 0;}
+.pfst {font-size:var(--fs-s);font-weight:bold;border:dashed 1px var(--mcbord);border-radius:5px;padding:0 6px;}
+.pfn {min-width:9em;}
+.pfv {flex:1 1 12em;overflow-wrap:anywhere;}
+.pfb {margin-left:auto;font-weight:bold;white-space:nowrap;}
+.pfprev {grid-column:1/-1;margin-top:8px;}
+.pfcap {font-size:var(--fs-s);font-weight:bold;}
+.pfpre {font-family:monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0;padding:6px;background-color:var(--mcempty);border:solid 1px var(--mcline);border-radius:5px;}
 /* WEB-UI-02: new shared rules go above the Remote page block at the end of this file (the rm test slices the tail). */
 /* WEB-UI-02 / TELE-WEB-02: telemetry card of the setup page (script: TELE-JS block of mc.js) */
 #telpool {display:flex;flex-wrap:wrap;gap:6px;margin:7px 0;}

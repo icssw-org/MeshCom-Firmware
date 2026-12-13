@@ -22,6 +22,7 @@ This file contains all web-based setup functions
 #include <mcpout_refusal.h> // WEB-PIN-01
 #include "web_guard.h" // webGuardIsGpioParam
 #include "web_coord.h" // P-0124 webCoordMatches (setlat/setlon read-back)
+#include "web_int_clamp.h" // POS-CFG-01 w5: webIntMatches (postime/ptime: a value the setter clamped is OK)
 #include "gpio_control.h" // GPIO-01 Part B: gpioCtlCommand (ESP32 only)
 #include <string>
 
@@ -144,6 +145,8 @@ static constexpr WsParam wsParams[] = {
     WSP_STR   ("unit", "unit", meshcom_settings.node_unit),
     WSP_STR   ("values", "values", meshcom_settings.node_values),
     WSP_INT   ("ptime", "ptime", meshcom_settings.node_parm_time),
+    // POS-CFG-01 w5: position interval; the console setter clamps to 300..86400 (prod_lock.h) and the read-back echoes the stored value (0 = default)
+    WSP_INT   ("postime", "postime", meshcom_settings.node_postime),
     WSP_ONOFF ("uvtag", "uvtag", meshcom_settings.node_uvtag),   // POS-CFG-01 w3: /S= UV index in the position frame
     WSP_ONOFF ("posparmk", "posparmkeep", meshcom_settings.node_posparmk),   // POS-PARM-01: --parm set keeps /B= /A= /N
     #if defined(ANALOG_PIN)
@@ -278,7 +281,7 @@ static const WsParam *wsFindParam(const String &name){
 static bool wsMatches(const WsParam &p, const String &value){
     switch(p.type) {
         case WS_T_ONOFF: return (wsNum(p.var) != 0) == (value.compareTo("on")==0);
-        case WS_T_INT:   return (int)wsNum(p.var) == value.toInt();
+        case WS_T_INT:   return webIntMatches(p.name, (int)wsNum(p.var), value.c_str());   // postime/ptime: the clamped value counts
         case WS_T_FLOAT: return fabs(wsNum(p.var)) == fabs(value.toFloat());
         default:         return strcmp(wsStr(p.var), value.c_str()) == 0;
     }
