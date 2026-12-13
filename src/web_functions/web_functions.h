@@ -35,6 +35,7 @@ void sub_page_setup();          // setup page
 void sub_page_messages();
 void webPositionCard();        // Position card (web_page_setup.cpp), shown on the position page
 void webTempCard();            // Temperature swap/offset card (web_page_setup.cpp), shown on the WX page
+void webAnalogCard();          // Analog input card and value table (web_page_setup.cpp), shown on the Pins page
 void webGroupsCard();           // Groups / messaging card (web_page_setup.cpp), shown on the messages page       // messages page
 void sub_page_rxlog();          // RX Log page
 void sub_page_path();           // path page

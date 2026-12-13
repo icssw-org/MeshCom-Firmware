@@ -1,6 +1,7 @@
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // web GUI is reachable over Ethernet only on nRF52
 #include "web_page_common.h"
 #include "pos_precision.h"   // WEB-UI-02 D2: precision name and rounding
+#include "aprs_is_format.h"   // MCFW-WX1: aprsIsWxCall (the WX call as the reports use it)
 #include <fw_schedule.h>   // install plan defaults (FWSCHED_*)
 
 /**
@@ -321,6 +322,21 @@ void sub_page_info()
     }
     web_client.print("</td></tr>\n");
 
+    // ---- APRS-IS weather (MCFW-WX1, ESP32): the passcode is never shown, only whether it is set ----
+    #if defined(ESP32)
+    {
+        char wxc[16];
+        const bool callOk = aprsIsWxCall(wxc, sizeof(wxc), meshcom_settings.node_aprswxcall, meshcom_settings.node_call);
+        web_client.print("<tr><td>APRS-IS weather</td><td>");
+        infoOnOff("Weather reports", meshcom_settings.node_aprswx != 0);
+        web_client.printf("Report interval: %i min<br>", meshcom_settings.node_aprswxint);
+        infoText("WX call", callOk ? wxc : "");
+        web_client.printf("Server: %s:%i<br>", htmlEscape(String(meshcom_settings.node_aprsisserver)).c_str(), meshcom_settings.node_aprsisport);
+        web_client.printf("Passcode: %s<br>", meshcom_settings.node_aprsispass[0] ? "set" : "not set");
+        web_client.print("</td></tr>\n");
+    }
+    #endif
+
     // ---- Telemetry ----
     web_client.print("<tr><td>Telemetry</td><td>");
     infoText("PARM", meshcom_settings.node_parm);
@@ -414,6 +430,13 @@ void sub_page_info()
         else
             snprintf(ana, sizeof(ana), "GPIO %i, factor %.4f, slope %.4f, offset %.4f, value %.2fV", meshcom_settings.node_analog_pin, meshcom_settings.node_analog_faktor, meshcom_settings.node_analog_slope, meshcom_settings.node_analog_offset, fAnalogValue);
         infoOnOff("Analog", bAnalogCheck, bAnalogCheck ? ana : NULL);
+        char flt[40];   // WEB-UI-02: filter state, alpha and (ESP32) attenuation, set on the Pins page
+        #if defined(ESP32)
+        snprintf(flt, sizeof(flt), "alpha %.3f, atten %i", meshcom_settings.node_analog_alpha, (int)meshcom_settings.node_analog_atten);
+        #else
+        snprintf(flt, sizeof(flt), "alpha %.3f", meshcom_settings.node_analog_alpha);
+        #endif
+        infoOnOff("Analog filter", bAnalogFilter, flt);
     }
     #endif
     #if defined(ENABLE_SOFTSER)

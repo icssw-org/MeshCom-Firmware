@@ -105,6 +105,16 @@ To set a parameter to the node, use:
 	/setparam/?symcd=C					Sets the desired APRS Group ID
 	/setparam/?angpio=XX				Sets the GPIO to be used for analog input
 	/setparam/?checkanalog=on|off		Enables the analog measurement at the configured GPIO
+	/setparam/?afactor=X | aslope=X | aoffset=X	Analog factor / slope / offset in mV (boards with an analog pin; Pins page); --analog factor|slope|offset
+	/setparam/?aatten=0..3			Analog ADC attenuation (ESP32 boards with an analog pin); --analog atten
+	/setparam/?aalpha=X				Analog filter alpha; the value also carries the intervals: sampling ms = alpha % 100, output s = alpha / 100 (no separate command exists); --analog alpha
+	/setparam/?afilter=on|off			Analog filter; --analog filter
+	/setparam/?aprswx=on|off			(ESP32) APRS-IS weather over Wi-Fi; "on" is refused without a WX call (read back off: FAIL); --aprswx
+	/setparam/?aprswxint=5..1440		(ESP32) minutes between APRS-IS weather reports; --aprswxint
+	/setparam/?aprswxcall=CALL-SSID		(ESP32) WX call, must differ from the node call, stored upper case; - or empty clears; --aprswxcall
+	/setparam/?aprsisserver=HOST		(ESP32) APRS-IS server, 1..39 characters, no spaces; --aprsis server
+	/setparam/?aprsisport=1..65535		(ESP32) APRS-IS port; --aprsis port
+	/setparam/?aprsispass=N			(ESP32) APRS-IS passcode, write-only: the answer (and /getparam/) is only "set" or "not set"; --aprsis pass
 	/setparam/?bmp=on|off				Enables BMP280 sensor support
 	/setparam/?bme=on|off				Enables BME280 sensor support
 	/setparam/?680=on|off				Enables BME680 sensor support
@@ -201,6 +211,7 @@ Functions available so far:
 
 	/callfunction/?sendpos				The node will send its position or path 
 	/callfunction/?reboot				The node will reboot 
+	/callfunction/?sendaprswx			(ESP32) Send one APRS-IS weather report now (same as --sendaprswx; the console says why when it refuses)
 	/callfunction/?otaupdate			The node will binto the OTA updater
 	/callfunction/?updcheck			(ESP32 only) Check for a newer release now (same as --update check; 200 if the job started, 422 if busy or WiFi is down; read the result on the info page)
 	/callfunction/?updinstall		(ESP32 only) Download and stage the newest release (same as --update install; 200 if the job started or the image is already staged, 422 otherwise)

@@ -45,6 +45,7 @@ void sub_page_pins()
     web_client.println("<p class=\"font-small pn-note\" id=\"pn_note\" role=\"status\"></p>");
     web_client.println("<p class=\"font-small pn-note\" id=\"pn_msg\" role=\"status\"></p>");
     web_client.println("<p class=\"font-small\">Refreshed every 5 s while this page is open. Output levels are what the node was told to set; input levels are sampled by the node every 5 s.</p>");
+    webAnalogCard();   // WEB-UI-02: analog input settings (operator 2026-12-12), inside #content_inner or the card loses its styling
     web_client.println("</div>");
     // PINS-HTML-END
 }

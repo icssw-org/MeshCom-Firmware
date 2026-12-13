@@ -60,7 +60,7 @@ static void setupPosInput(const char *id, const char *label, double cur, const c
     snprintf(onclick, sizeof(onclick), "var v=document.getElementById('%s').value.trim();if(v)setvalue('%s',v,false)", id, param);
     _setup_check_caption(caption, sizeof(caption), label);
     const String now = String(cur, 4);
-    web_client.printf("<label for=\"%s\">%s <span class=\"font-small\">(now %s)</span>:</label>\n", id, label, now.c_str());
+    web_client.printf("<label for=\"%s\">%s:</label>\n", id, label);   // WEB-UI-02: the placeholder shows the stored value
     web_client.printf("<input type=\"text\" name=\"%s\" id=\"%s\" value=\"\" maxlength=\"12\" size=\"10\" inputmode=\"decimal\" placeholder=\"%s\">\n", id, id, now.c_str());
     uic_button(&web_client, onclick, caption);
 }
@@ -107,7 +107,7 @@ void webPositionCard()
     setupPosInput("latitude", "Latitude (+/-)", nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c), "setlat");
     setupPosInput("longitude", "Longitude (+/-)", nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c), "setlon");
     _create_setup_textinput_element("altitude", "Altitude (meter)", String(meshcom_settings.node_alt), "300", "setalt", 5, false, false);
-    web_client.println("<p class=\"hint\">Latitude and longitude show 4 decimals (about 11 m) and start empty: only a value you type is sent, the stored position is never overwritten by the shortened text.</p>");
+    web_client.println("<p class=\"hint\">Only a value you type is stored.</p>");
     { // WEB-UI-02 D2: position precision of the beacon, Track and APRS-IS (setparam posprec -> --posprec)
         static const char *const preLbl[POSPRE_COUNT] = {"exact", "0.01'", "0.1'", "1'", "10'"};
         web_client.println("<label for=\"posprec\">Position precision:</label>");
@@ -157,6 +157,58 @@ void webTempCard()
     setupCardClose();
 }
 
+// WEB-UI-02 (operator 2026-12-12): the analog input settings live on the Pins page, next to the pin assignment.
+// Called from sub_page_pins() inside #content_inner. No analog pin on the board: one line instead of hiding silently.
+// The alpha value is a combined number (adc_functions.cpp): xxxx.999 = filter coefficient 0.001..0.999, hundreds =
+// output interval s, last two digits = sampling interval ms; there is no separate console command for the intervals.
+void webAnalogCard()
+{
+    #if defined(ANALOG_PIN)
+    setupCardOpen("Analog input", "Open this for the analog measurement at one GPIO (the pin is set in the table above).", false, "grid2");
+    _create_setup_switch_element("analogcheck", "Analog", "enable analog GPIO measurement", bAnalogCheck);
+    _create_setup_switch_element("afilter", "Analog filter", "smooth the measured value", bAnalogFilter);
+    setupGrid("grid3");
+    _create_setup_textinput_element("afactor", "Analog Factor", String(meshcom_settings.node_analog_faktor, 6), "1.000", "afactor", 10, false, false);
+    _create_setup_textinput_element("aslope", "Analog Slope", String(meshcom_settings.node_analog_slope, 6), "1.000", "aslope", 10, false, false);
+    _create_setup_textinput_element("aoffset", "Analog Offset (mV)", String(meshcom_settings.node_analog_offset, 6), "0", "aoffset", 3, false, false);
+    #if defined(ESP32)
+    _create_setup_textinput_element("aatten", "Attenuation (0-3)", String((int)meshcom_settings.node_analog_atten), "0", "aatten", 1, false, false);
+    #endif
+    _create_setup_textinput_element("aalpha", "Filter alpha (SSMM.aaa)", String(meshcom_settings.node_analog_alpha, 3), "0.100", "aalpha", 9, false, false);
+    web_client.println("<p class=\"hint\">Alpha is one number: SS = output interval in s, MM = sampling interval in ms (2-99), aaa = filter coefficient (0.001-0.999).</p>");
+    setupCardClose();
+    const int pin = meshcom_settings.node_analog_pin;
+    const bool pinSet = pin > 0 && pin < 99;
+    const int alphaInt = (int)meshcom_settings.node_analog_alpha;
+    web_client.println("<table class=\"table mw-600\" id=\"pn_analog\"><caption class=\"font-small\">Analog values (as of page load)</caption>");
+    web_client.println("<thead><tr class=\"font-bold\"><th scope=\"col\">Value</th><th scope=\"col\">Now</th></tr></thead><tbody>");
+    if (pinSet)
+        web_client.printf("<tr><td>Pin</td><td>GPIO %i</td></tr>\n", pin);
+    else
+        web_client.println("<tr><td>Pin</td><td>not set, measurement paused</td></tr>");
+    web_client.printf("<tr><td>ADC value</td><td>%.3f V</td></tr>\n", fAnalogValue);
+    #if defined(ESP32)
+    web_client.printf("<tr><td>Raw</td><td>%u</td></tr>\n", (unsigned)ADCraw);
+    web_client.printf("<tr><td>Filtered 1</td><td>%.1f</td></tr>\n", ADCexp1);
+    web_client.printf("<tr><td>Filtered 2</td><td>%.1f</td></tr>\n", ADCexp2);
+    #endif
+    web_client.printf("<tr><td>Factor</td><td>%.6f</td></tr>\n", meshcom_settings.node_analog_faktor);
+    web_client.printf("<tr><td>Slope</td><td>%.6f</td></tr>\n", meshcom_settings.node_analog_slope);
+    web_client.printf("<tr><td>Offset</td><td>%.0f mV</td></tr>\n", meshcom_settings.node_analog_offset);
+    #if defined(ESP32)
+    web_client.printf("<tr><td>Attenuation</td><td>%i</td></tr>\n", (int)meshcom_settings.node_analog_atten);
+    #endif
+    web_client.printf("<tr><td>Output interval</td><td>%i s</td></tr>\n", alphaInt / 100);
+    web_client.printf("<tr><td>Sampling interval</td><td>%i ms</td></tr>\n", alphaInt % 100);
+    web_client.printf("<tr><td>Filter alpha</td><td>%.3f</td></tr>\n", meshcom_settings.node_analog_alpha);
+    web_client.printf("<tr><td>Filter</td><td>%s</td></tr>\n", bAnalogFilter ? "on" : "off");
+    web_client.printf("<tr><td>Check</td><td>%s</td></tr>\n", bAnalogCheck ? "on" : "off");
+    web_client.println("</tbody></table>");
+    #else
+    web_client.println("<p class=\"hint\">This board has no analog input pin.</p>");
+    #endif
+}
+
 // WEB-UI-02 (operator 2026-12-12): the group settings live on the Messages page, next to the group tabs they
 // define. Saving reloads the page so the tabs follow at once. Uses the setup card helpers of this file.
 void webGroupsCard()
@@ -181,7 +233,7 @@ void sub_page_setup()
     web_client.println("<div id=\"content_inner\">");
 
     // 1. Station
-    setupCardOpen("Station", "Open this for call sign, via, country and TX power.", true, "grid3");
+    setupCardOpen("Station", "Open this for call sign, via, country and LoRa TX power.", true, "grid3");
     _create_setup_textinput_element("nodecall", "Call-Sign", meshcom_settings.node_call, "AB1CDE-12", "setcall", 9, false, false);
     // Via: switch and call field in ONE row (switch off greys the field; mc.js). Param setvia stays for the call.
     {
@@ -210,7 +262,7 @@ void sub_page_setup()
     { // TX power: dropdown TX_POWER_MIN..TX_POWER_MAX in 1 dB steps; a stored value outside the range stays visible, selected
         const int pw = meshcom_settings.node_power;
         const bool inRange = (pw >= (int)TX_POWER_MIN && pw <= (int)TX_POWER_MAX);
-        web_client.println("<label for=\"txpower\">TX power:</label>");
+        web_client.println("<label for=\"txpower\">LoRa TX power:</label>");
         web_client.println("<select id=\"txpower\" name=\"txpower\">");
         if (!inRange)
         {
@@ -464,21 +516,20 @@ void sub_page_setup()
     _create_setup_textinput_element("owndns", "DNS", String(meshcom_settings.node_dns), "192.168.2.1", "setowndns", 50, false, true);
     _create_setup_textinput_element("ownntp", "NTP", String(meshcom_settings.node_ownntp), "192.168.2.1", "setownntp", 50, false, true);
     _create_setup_textinput_element("extudpip", "ext. UDP IP", String(meshcom_settings.node_extern), "192.168.100.100", "extudpip", 50, false, false);
-    // WEB-UI-02: MTU sits in the IP network card (operator 2026-12-12). NMTU-01 / #1190: applies on change through setparam mtu (--mtu, read-back node_ethmtu); the MSS shown is MTU - 40.
+    // WEB-UI-02: MTU sits in the IP network card (operator 2026-12-12). NMTU-01 / #1190: applies on change through setparam mtu (--mtu, read-back node_ethmtu).
     // A stored value outside the three presets (console --mtu 1350) gets its own selected "custom" option so the page never lies.
     {
         const int mtu_cur = meshcom_settings.node_ethmtu;
         const bool mtu_preset = (mtu_cur == 1280 || mtu_cur == 1400 || mtu_cur == 1500);
-        setupGrid("grid3");
-        web_client.println("<label for=\"mtu\">MTU:</label>");
-        web_client.println("<select id=\"mtu\" name=\"mtu\" onchange=\"document.getElementById('mtu_mss').textContent='MSS '+(parseInt(this.value)-40);setvalue('mtu',this.value,true);\">");
+        web_client.println("<label for=\"mtu\">MTU:</label>");   // same grid as the addresses above (operator 2026-12-12)
+        web_client.println("<select id=\"mtu\" name=\"mtu\" onchange=\"setvalue('mtu',this.value,true);\">");
         setupOption("1280", "1280 (HAMNET / VPN, default)", mtu_cur == 1280);
         setupOption("1400", "1400", mtu_cur == 1400);
         setupOption("1500", "1500 (plain LAN)", mtu_cur == 1500);
         if (!mtu_preset)
             web_client.printf("\t<option value=\"%i\" selected>custom (%i)</option>\n", mtu_cur, mtu_cur);
         web_client.println("</select>");
-        web_client.printf("<span id=\"mtu_mss\">MSS %i</span>\n", mtu_cur - 40);
+        web_client.println("<span></span>");   // MSS readout removed (operator 2026-12-12)
     }
     setupGrid("grid2");
     #if defined(HAS_ETHERNET)
@@ -516,6 +567,24 @@ void sub_page_setup()
     _create_setup_textinput_element("aprssymbol", "Symbol table", String(meshcom_settings.node_symid), "/", "symid", 1, false, false);
     _create_setup_textinput_element("aprsgroup", "Symbol", String(meshcom_settings.node_symcd), "-", "symcd", 1, false, false);
     setupCardClose();
+
+    // 11b. APRS-IS weather (MCFW-WX1, ESP32: the reports go out over Wi-Fi). Writes go through the console commands
+    // (--aprswx, --aprswxint, --aprswxcall, --aprsis server|port|pass); the passcode is write-only.
+    #if defined(ESP32)
+    setupCardOpen("APRS-IS weather", "Open this to send the weather values to APRS-IS over Wi-Fi.", false, "grid2");
+    _create_setup_switch_element("aprswx", "Weather reports", "send a weather report to APRS-IS", meshcom_settings.node_aprswx != 0);
+    setupGrid("grid3");
+    _create_setup_textinput_element("aprswxint", "Interval (min, 5-1440)", String(meshcom_settings.node_aprswxint), "10", "aprswxint", 4, false, false);
+    _create_setup_textinput_element("aprswxcall", "WX call (CALL-SSID)", String(meshcom_settings.node_aprswxcall), "not set", "aprswxcall", 9, false, false);
+    _create_setup_textinput_element("aprsisserver", "Server", String(meshcom_settings.node_aprsisserver), "euro.aprs2.net", "aprsisserver", 39, false, false);
+    _create_setup_textinput_element("aprsisport", "Port", String(meshcom_settings.node_aprsisport), "14580", "aprsisport", 5, false, false);
+    _create_setup_textinput_element("aprsispass", "Passcode", "", meshcom_settings.node_aprsispass[0] ? "set" : "not set", "aprsispass", 15, true, false);
+    setupGrid("grid2");
+    web_client.println("<label for=\"aprswx_send\">Weather report:</label>");
+    web_client.println("<button type=\"button\" id=\"aprswx_send\" onclick=\"callfunction('sendaprswx','')\">Send weather report now</button>");
+    web_client.println("<p class=\"hint\">Needs a WX call that differs from the node call. The passcode is never shown, only whether it is set.</p>");
+    setupCardClose();
+    #endif
 
     // 12. Telemetry (TELE-WEB-02): the script is the TELE-JS block of mc.js (telInit() after the fragment is in).
     // One setvalue('telemetry', 'values|parm|unit|ptime'); the node validates again (telApplyAll).
@@ -598,15 +667,8 @@ void sub_page_setup()
     setupGrid("grid2");
     #endif
     // Swap and temperature offsets: on the WX page (webTempCard(), operator 2026-12-12)
-    #if defined(ANALOG_PIN)
-    setupGrid("grid2");
-    _create_setup_switch_element("analogcheck", "Analog", "enable analog GPIO measurement", bAnalogCheck);
-    setupGrid("grid3");
-    _create_setup_textinput_element("afactor", "Analog Factor", String(meshcom_settings.node_analog_faktor, 6), "1.000", "afactor", 10, false, false);
-    _create_setup_textinput_element("aslope", "Analog Slope", String(meshcom_settings.node_analog_slope, 6), "1.000", "aslope", 10, false, false);
-    _create_setup_textinput_element("aoffset", "Analog Offset", String(meshcom_settings.node_analog_offset, 6), "0", "aoffset", 3, false, false);
-    #endif
-    setupPinsHint("Sensor GPIOs");
+    // Analog input: on the Pins page (webAnalogCard(), operator 2026-12-12)
+    setupPinsHint("Sensor GPIOs and the analog input");
     setupCardClose();
 
     // 14. Groups / messaging: on the Messages page (webGroupsCard(), operator 2026-12-12)

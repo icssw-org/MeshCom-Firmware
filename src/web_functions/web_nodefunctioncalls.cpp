@@ -102,6 +102,15 @@ void webFunctionCall(funCallStruct* functionData) {
     }
     #endif
     #ifdef ESP32
+    // MCFW-WX1 / WEB-UI-02: "Send weather report now" of the APRS-IS weather card, through the console command
+    // (it refuses without a WX call and says why on the console; the card shows the state on the Info page).
+    if(functionData->functionName.compareTo("sendaprswx")==0) {
+        commandAction((char*)"--sendaprswx", bPhoneReady);
+        functionData->returnCode = WF_RETURNCODE_OKAY;
+        return;
+    }
+    #endif
+    #ifdef ESP32
     // AU-09 (#1187) / AU web GUI: firmware update actions of the Info page row, routed through "--update <verb>".
     // OKAY when the job started (or the image is already staged), FAIL otherwise.
     if(functionData->functionName.compareTo("updcheck")==0) {

@@ -150,12 +150,29 @@ static constexpr WsParam wsParams[] = {
     WSP_FLOAT ("aslope", "analog slope", -1, meshcom_settings.node_analog_slope),
     WSP_FLOAT ("aoffset", "analog offset", -1, meshcom_settings.node_analog_offset),
     WSP_ONOFF ("analogcheck", "analog check", bAnalogCheck),
+    // WEB-UI-02 (operator 2026-12-12): the rest of the analog settings, on the Pins page (webAnalogCard). atten 0..3 and
+    // alpha are checked by the console; the sampling / output interval is part of alpha (ms = alpha % 100, s = alpha / 100).
+    WSP_FLOAT ("aatten", "analog atten", 0, meshcom_settings.node_analog_atten),
+    WSP_FLOAT ("aalpha", "analog alpha", 3, meshcom_settings.node_analog_alpha),
+    WSP_ONOFF ("afilter", "analog filter", bAnalogFilter),
     #else
     WSP_INT_RO("angpio", meshcom_settings.node_analog_pin),
     WSP_FLOAT_RO("afactor", -1, meshcom_settings.node_analog_faktor),
     WSP_FLOAT_RO("aslope", -1, meshcom_settings.node_analog_slope),
     WSP_FLOAT_RO("aoffset", -1, meshcom_settings.node_analog_offset),
     WSP_ONOFF_RO("analogcheck", bAnalogCheck),
+    WSP_FLOAT_RO("aatten", 0, meshcom_settings.node_analog_atten),
+    WSP_FLOAT_RO("aalpha", 3, meshcom_settings.node_analog_alpha),
+    WSP_ONOFF_RO("afilter", bAnalogFilter),
+    #endif
+    // MCFW-WX1 / WEB-UI-02: APRS-IS weather (Wi-Fi, ESP32 only: the settings fields exist only there, so no read-only twins). All writes go through the console (--aprswx,
+    // --aprswxint, --aprsis server|port), so the refusals (no WX call, range, spaces) stay in one place and a refused
+    // value reads back unchanged -> FAIL. aprswxcall and aprsispass (write-only) are explicit branches below.
+    #if defined(ESP32)
+    WSP_ONOFF ("aprswx", "aprswx", meshcom_settings.node_aprswx),
+    WSP_INT   ("aprswxint", "aprswxint", meshcom_settings.node_aprswxint),
+    WSP_STR   ("aprsisserver", "aprsis server", meshcom_settings.node_aprsisserver),
+    WSP_INT   ("aprsisport", "aprsis port", meshcom_settings.node_aprsisport),
     #endif
     #if defined(ENABLE_BMX280)
     WSP_ONOFF ("bmp", "bmp", bBMPON),
@@ -301,7 +318,7 @@ void webSetup_setParam(setupStruct *setupData){
     char message_text[200];
 
     if(bDEBUG)
-        Serial.println("Processing Param: "+setupData->paramName+" with value: "+setupData->paramValue);
+        Serial.println("Processing Param: "+setupData->paramName+" with value: "+(setupData->paramName.equals("aprsispass") ? String("***") : setupData->paramValue));
 
     // uniform parameters (table above); a row without setter on this board falls through to UNKNOWN
     const WsParam *wsRow = wsFindParam(setupData->paramName);
@@ -313,6 +330,30 @@ void webSetup_setParam(setupStruct *setupData){
         setupData->returnValue = wsReadback(*wsRow);
         return;
     }
+
+    // MCFW-WX1: WX call (stored upper case; "-" or empty clears) and the write-only IS passcode. The passcode is
+    // never read back or logged: the answer is "set" / "not set".
+    #if defined(ESP32)
+    if(setupData->paramName.equals("aprswxcall")) {
+        String wxc = setupData->paramValue;
+        wxc.trim();
+        const bool bClear = wxc.length() == 0 || wxc.equals("-");
+        snprintf(message_text, sizeof(message_text), "--aprswxcall %s", bClear ? "-" : wxc.c_str());
+        commandAction(message_text, bPhoneReady);
+        const bool bOk = bClear ? (meshcom_settings.node_aprswxcall[0] == 0x00) : (strcasecmp(meshcom_settings.node_aprswxcall, wxc.c_str()) == 0);
+        setupData->returnValue = String(meshcom_settings.node_aprswxcall);
+        setupData->returnCode = bOk ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
+        return;
+    }
+    if(setupData->paramName.equals("aprsispass")) {
+        snprintf(message_text, sizeof(message_text), "--aprsis pass %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        memset(message_text, 0, sizeof(message_text));
+        setupData->returnCode = (setupData->paramValue.length() > 0 && strcmp(meshcom_settings.node_aprsispass, setupData->paramValue.c_str()) == 0) ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
+        setupData->returnValue = meshcom_settings.node_aprsispass[0] ? "set" : "not set";
+        return;
+    }
+    #endif
 
     // TELE-WEB-02: telemetry = values|parm|unit|ptime, one combined setter (all or nothing), so a refusal of
     // one list cannot leave the node half configured. The old rows parm / unit / values / ptime stay. The card
@@ -1047,6 +1088,16 @@ void webSetup_getParam(setupStruct *setupData){
         return;
     }
 
+    #if defined(ESP32)
+    if(setupData->paramName.equals("aprswxcall")) {  // MCFW-WX1
+        setupData->returnValue = String(meshcom_settings.node_aprswxcall);
+        return;
+    }
+    if(setupData->paramName.equals("aprsispass")) {  // MCFW-WX1: write-only, never the value
+        setupData->returnValue = meshcom_settings.node_aprsispass[0] ? "set" : "not set";
+        return;
+    }
+    #endif
     if(setupData->paramName.equals("telemetry")) {   // TELE-WEB-02: values|parm|unit|ptime
         setupData->returnValue = String(meshcom_settings.node_values) + "|" + meshcom_settings.node_parm + "|" + meshcom_settings.node_unit + "|" + String(meshcom_settings.node_parm_time);
         return;
