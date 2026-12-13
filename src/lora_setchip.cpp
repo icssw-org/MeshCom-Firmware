@@ -217,7 +217,6 @@ int getMOD()
 
 void lora_setcountry(int iCtry)
 {
-    float dec_bandwith = 0;
 
     // RF-EU-RETIRE-01: EU (0) runs as EU8, and the stored code follows.
     if(countryCanonical(iCtry) != iCtry)
@@ -276,9 +275,9 @@ void lora_setcountry(int iCtry)
         // frequency, 869.525. This widens what --setcountry 7 accepts on
         // both platforms; see command_functions.cpp's --txfreq site for the
         // matching fix.
-        dec_bandwith = (bw_khz/2.0)/1000.0;
-
-        if(!((freq_mhz >= (430.0 + dec_bandwith) && freq_mhz <= (439.000 - dec_bandwith)) || (freq_mhz >= (869.4 + dec_bandwith) && freq_mhz <= (869.65 - dec_bandwith))))
+        // radioFreqInBand() is the one band check (same as --txfreq): a float-vs-double
+        // bound dropped an accepted 869.525 @ 250 kHz back to RF_FREQUENCY at every boot
+        if(!radioFreqInBand((double)freq_mhz, bw_khz))
             freq_mhz = radioFreqStoredToMhz(RF_FREQUENCY, indexed);
 
         meshcom_settings.node_freq = radioFreqMhzToStored(freq_mhz, indexed);

@@ -62,6 +62,7 @@
 #include "charset_filter.h"
 #include "pos_text_budget.h"
 #include "pos_temp_slots.h"   // TEMP-SWAP-01
+#include "pos_precision.h"   // WEB-UI-02 D2
 #include "msgid_counter.h"
 #include <counters_store.h>
 #include "setlog_lines.h"
@@ -5938,6 +5939,11 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
     // position 0.0/0.0 no message sent
     if(lat == 0.0 && lon == 0.0)
         return;
+
+    // WEB-UI-02 D2: reduced precision of the own position on LoRa (beacon and
+    // Track). After the GPS-11 grid hold: hold first, then round.
+    lat = posPrecisionRound(lat, meshcom_settings.node_pospre);
+    lon = posPrecisionRound(lon, meshcom_settings.node_pospre);
 
     // Mindestabstand fuer den Sofort-Pfad (0x9999: --sendpos, User-Button,
     // EXTUDP-Telemetrie). Begruendung und Feldbefund: src/beacon_rate.h.

@@ -503,3 +503,64 @@ function specToggle(){if(specAuto.on){specAuto.on=false;specBtn();return;}if(spe
 function specAfterLoad(){if(specAuto.on&&!specAuto.busy&&Date.now()-specAuto.t>SPEC_AUTO_RELOAD_MS)specAuto.on=false;specBtn();if(specAuto.on&&!specAuto.busy)specRun();}
 function specLeave(){specAuto.on=false;}
 // SPEC-AUTO-JS-END
+// TELE-WEB-02: telemetry card of the Settings page. Server markup: #telcard[data-values|parm|unit|ptime], #telpool .telchip[data-kw|label|unit|off],
+// #telrows, #telptime, #teloff, #telsave, #telprev, #telstat. telInit() runs from loadPage() after the fragment is in (and on DOMContentLoaded).
+// Save = ONE setvalue('telemetry','values|parm|unit|ptime'); the node validates again and the refusal reason is shown by setvalue().
+// TELE-JS-BEGIN
+var telS=[],telD=null;
+function telQ(i){return document.getElementById(i);}
+function telE(s){return String(s).replace(/[&<>"]/g,function(c){return '&#'+c.charCodeAt(0)+';';});}
+function telB(s){return encodeURIComponent(s).replace(/%../g,'x').length;}
+function telC(k){var c=document.querySelectorAll('#telpool .telchip');for(var i=0;i<c.length;i++)if(c[i].dataset.kw==k)return c[i];return null;}
+function telU(k){for(var i=0;i<5;i++)if(telS[i]&&telS[i].k==k)return 1;return 0;}
+function telSay(t,e){var s=telQ('telstat');s.textContent=t;s.classList.toggle('telerr',!!e);}
+function telL(){var n=0,i,s,v=[],p=[],u=[];for(i=0;i<5;i++)if(telS[i])n=i+1;
+for(i=0;i<n;i++){s=telS[i];v.push(s?s.k:'');p.push(s?s.l.trim():'');u.push(s?s.u.trim():'');}
+return {n:n,v:v.join(','),p:p.join(','),u:u.join(',')};}
+function telP(L){var r=[],i,s,t=+telQ('telptime').value;
+[['VALUES',L.v],['PARM',L.p],['UNIT',L.u]].forEach(function(x){if(telB(x[1])>49)r.push(x[0]+' is longer than 49 bytes');});
+for(i=0;i<5;i++){s=telS[i];if(!s)continue;if(!s.l.trim())r.push('channel '+(i+1)+': label is empty');
+if(/[|~{,]/.test(s.l+s.u))r.push('channel '+(i+1)+': no | ~ { or comma in label or unit');}
+if(!(t>=5&&t<=120&&t%1==0))r.push('interval must be 5 to 120 minutes');return r;}
+function telPrev(){var L=telL(),b=function(l,s){return l+' '+s+'   ('+telB(s)+'/49 bytes)\n';};
+telQ('telprev').textContent=L.n?b('--values',L.v)+b('--parm',L.p)+b('--unit',L.u)+'--ptime '+telQ('telptime').value:'--values none\n--parm none\n--unit none\n--ptime '+telQ('telptime').value;}
+function telAdd(i,k){var c=telC(k);telS[i]={k:k,l:c?c.dataset.label:'',u:c?c.dataset.unit:''};}
+function telFree(k){var i=telS.indexOf(null);if(telU(k))return;if(i<0||i>4){telSay('All 5 channels are in use; remove one first.',1);return;}telAdd(i,k);telR();}
+function telR(){var h='',i,s,c=document.querySelectorAll('#telpool .telchip');
+for(i=0;i<5;i++){s=telS[i];var n=i+1;
+h+='<div class="telrow" data-i="'+i+'"'+(s?' draggable="true"':'')+'><b>'+n+'</b> ';
+if(!s)h+='<span>empty channel: drop a value here (stays an empty slot if a later channel is used)</span>';
+else h+='<span>'+telE(s.k)+(s.x?' (unsupported)':'')+'</span> <input data-f="l" maxlength="7" aria-label="Channel '+n+' label (PARM)" value="'+telE(s.l)+'"> <input data-f="u" maxlength="7" aria-label="Channel '+n+' unit (UNIT)" value="'+telE(s.u)+'">'
++' <button type="button" data-a="up" aria-label="Move channel '+n+' up"'+(i?'':' disabled')+'>&#8593;</button><button type="button" data-a="down" aria-label="Move channel '+n+' down"'+(i<4?'':' disabled')+'>&#8595;</button><button type="button" data-a="rm" aria-label="Remove '+telE(s.k)+' from channel '+n+'">&#10005;</button>';
+h+='</div>';}
+telQ('telrows').innerHTML=h;
+for(i=0;i<c.length;i++){var u=telU(c[i].dataset.kw);c[i].draggable=!u;c[i].classList.toggle('teldis',!!u);c[i].setAttribute('aria-disabled',u?'true':'false');}
+telPrev();telSay('');}
+function telAct(i,a){var j=a=='up'?i-1:a=='down'?i+1:i,t;if(j<0||j>4)return;if(a=='rm')telS[i]=null;else{t=telS[i];telS[i]=telS[j];telS[j]=t;}
+telR();var r=telQ('telrows').querySelector('[data-i="'+j+'"]'),b=r&&(r.querySelector('[data-a="'+a+'"]:not([disabled])')||r.querySelector('button:not([disabled])'))||document.querySelector('#telpool .telchip:not(.teldis)');if(b)b.focus();}
+function telDrop(i){var d=telD,t;telD=null;if(!d)return;if(d.k){if(telU(d.k))return;telAdd(i,d.k);}else{t=telS[i];telS[i]=telS[d.i];telS[d.i]=t;}telR();}
+function telSave(){var L=telL(),p=telP(L);if(p.length){telSay('Not set: '+p.join('; ')+'.',1);return;}
+telSay('Sending ...');setvalue('telemetry',(L.n?L.v+'|'+L.p+'|'+L.u:'none|none|none')+'|'+telQ('telptime').value,true);}
+function telInit(){var c=telQ('telcard'),d,v,pl,ul,i,k,x,ch=document.querySelectorAll('#telpool .telchip');if(!c||c.dataset.ti)return;c.dataset.ti=1;d=c.dataset;telS=[null,null,null,null,null];
+v=(d.values||'').trim();pl=d.parm&&d.parm!='none'?d.parm.split(','):[];ul=d.unit&&d.unit!='none'?d.unit.split(','):[];
+if(v&&v!='none'&&v.indexOf('T:')!=0){v=v.split(',');for(i=0;i<5&&i<v.length;i++){k=v[i].trim();if(!k)continue;x=telC(k);
+telS[i]={k:k,x:!x,l:pl[i]!==undefined?pl[i].trim():x?x.dataset.label:'',u:ul[i]!==undefined?ul[i].trim():x?x.dataset.unit:''};}}
+telQ('telptime').value=d.ptime||15;
+for(i=0;i<ch.length;i++)(function(e){var k=e.dataset.kw;e.textContent=k+' '+e.dataset.unit+(e.dataset.off?' (sensor off)':'');e.tabIndex=0;e.setAttribute('role','button');e.setAttribute('aria-label',k+', '+e.dataset.unit+(e.dataset.off?', sensor off':'')+', press Enter to add');
+e.addEventListener('dragstart',function(ev){telD={k:k};if(ev.dataTransfer)ev.dataTransfer.setData('text/plain',k);});
+e.addEventListener('keydown',function(ev){if(ev.key=='Enter'||ev.key==' '){ev.preventDefault();telFree(k);}});
+e.addEventListener('click',function(){telFree(k);});})(ch[i]);
+var po=telQ('telpool'),ro=telQ('telrows');
+po.addEventListener('dragover',function(ev){if(telD&&telD.i!==undefined)ev.preventDefault();});
+po.addEventListener('drop',function(ev){ev.preventDefault();if(telD&&telD.i!==undefined){telS[telD.i]=null;telD=null;telR();}});
+ro.addEventListener('dragover',function(ev){ev.preventDefault();});
+ro.addEventListener('dragstart',function(ev){var r=ev.target.closest&&ev.target.closest('.telrow');if(ev.target.tagName=='INPUT'){ev.preventDefault();return;}if(r&&telS[+r.dataset.i]){telD={i:+r.dataset.i};if(ev.dataTransfer)ev.dataTransfer.setData('text/plain',telS[telD.i].k);}});
+ro.addEventListener('drop',function(ev){var r=ev.target.closest&&ev.target.closest('.telrow');ev.preventDefault();if(r)telDrop(+r.dataset.i);});
+ro.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('button'),r=b&&b.closest('.telrow');if(r)telAct(+r.dataset.i,b.dataset.a);});
+ro.addEventListener('input',function(ev){var t=ev.target,r=t.closest('.telrow');if(r&&t.dataset.f){telS[+r.dataset.i][t.dataset.f]=t.value;telPrev();}});
+telQ('telptime').addEventListener('input',telPrev);
+telQ('teloff').addEventListener('click',function(){telS=[null,null,null,null,null];telR();telSay('Channels cleared; press the check mark to switch telemetry off.');});
+telQ('telsave').addEventListener('click',telSave);
+telR();}
+document.addEventListener('DOMContentLoaded',telInit);
+// TELE-JS-END

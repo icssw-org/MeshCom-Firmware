@@ -146,7 +146,7 @@ int sendMessage(char *msg_text, int len, const char *src_override = nullptr,
 // (and without any timestamp). The caller has already verified srcCall.
 // Returns the assigned msg_id, or 0 on a bad argument.
 unsigned int sendInjectedPosition(const char *srcCall, const char *posData);
-String PositionToAPRS(bool bConvPos, bool bWeather, bool bFuss, double lat, char lat_c, double lon, char lon_c, int alt, float press, float hum, float temp, float temp2, float gasres, int qfe, float qnh);
+String PositionToAPRS(bool bConvPos, bool bWeather, bool bFuss, double lat, char lat_c, double lon, char lon_c, int alt, float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh);
 void sendPosition(unsigned long intervall, double lat, char lat_c, double lon, char lon_c, int alt, float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh);
 // Time of the last position TX of any kind (sendPosition(): periodic, track, instant) -- spacing
 // for automatic beacons in the main loops (POSINFO_AUTO_MIN_MS, beacon_rate.h / posinfo_timer.h).

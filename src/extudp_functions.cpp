@@ -16,6 +16,7 @@
 #include "extern_tele_json.h"
 #include "extern_msg_json.h"
 #include "mcp17_bits.h"
+#include "gw_phone_route.h"   // gwTextIsForeignDm (D1 --nopmother)
 #include "posinfo_timer.h"   // POSINFO_AUTO_MIN_MS gate for the tele beacon (D6)
 #include "beacon_rate.h"
 // DR-18 part 2: queueExternAck()'s declaration and its pure JSON builder
@@ -1105,12 +1106,10 @@ void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen,
     // (today's behaviour, every deployed node already reads 0) so the
     // existing fleet forwards exactly as before, 1 = suppress -- an operator
     // opts in with "--nopmother on".
-    bool bIsGroupOrAll = (strcmp(aprsmsg.msg_destination_call, "*") == 0) ||
-                         (CheckGroup(aprsmsg.msg_destination_call) > 0);
-    bool bForOwnOrFromOwn = (strcmp(aprsmsg.msg_destination_call, meshcom_settings.node_call) == 0) ||
-                            (strcmp(aprsmsg.msg_source_call, meshcom_settings.node_call) == 0);
-
-    if((meshcom_settings.node_sset3 & 0x8000) && !bIsGroupOrAll && !bForOwnOrFromOwn)
+    if((meshcom_settings.node_sset3 & 0x8000) &&
+       gwTextIsForeignDm(aprsmsg.msg_destination_call, aprsmsg.msg_source_call,
+                         meshcom_settings.node_call,
+                         CheckGroup(aprsmsg.msg_destination_call) > 0))
     {
       Serial.printf("[EXT] pm dropped (NoPMOther): src;%s;dst;%s\n",
                     aprsmsg.msg_source_call, aprsmsg.msg_destination_call);

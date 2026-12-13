@@ -37,4 +37,22 @@ static inline bool gwUdpPhoneWants(uint8_t msgType, const char *payload, bool fo
     return forNode;
 }
 
+// D1 (WEB-UI-02, --nopmother): a text frame is a foreign DM when its destination is
+// not "*", not a numeric group (dstIsGroup = CheckGroup(dst) > 0, passed in to keep
+// this header host-pure), not the own call, and the source is not the own call.
+// The own-call test is the caller's: EXTUDP compares the exact call, KISS accepts any SSID
+// of the base call (baseCallMatches), so a client sending as DK5EN-7 via node DK5EN-12 is own.
+static inline bool gwTextIsForeignDmOwn(const char *dst, bool dstIsGroup, bool dstIsOwn, bool srcIsOwn)
+{
+    if(strcmp(dst, "*") == 0 || dstIsGroup)
+        return false;
+
+    return !dstIsOwn && !srcIsOwn;
+}
+
+static inline bool gwTextIsForeignDm(const char *dst, const char *src, const char *ownCall, bool dstIsGroup)
+{
+    return gwTextIsForeignDmOwn(dst, dstIsGroup, strcmp(dst, ownCall) == 0, strcmp(src, ownCall) == 0);
+}
+
 #endif

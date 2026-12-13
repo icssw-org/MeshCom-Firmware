@@ -69,3 +69,17 @@ float radioFreqMhzToStored(float mhz, bool indexed)
 
     return mhz * 1000000.0f;
 }
+
+bool radioFreqInBand(double mhz, float bw_khz)
+{
+    const double guard = ((double)bw_khz / 2.0) / 1000.0;   // kHz -> MHz
+    const double tol = 4e-5;                                // 40 Hz: above half a float ulp at 869 MHz (3.1e-5)
+
+    if(mhz >= 430.0 + guard - tol && mhz <= 439.0 - guard + tol)
+        return true;
+
+    if(mhz >= 869.4 + guard - tol && mhz <= 869.65 - guard + tol)
+        return true;
+
+    return false;
+}

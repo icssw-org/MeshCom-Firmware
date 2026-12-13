@@ -372,6 +372,8 @@ struct CfgField
     /* EXTUDP-STATUS-01 / RELAY-ORDER-01: both default true, an older file without the keys keeps the node's value. */ \
     X("node_inatx",    CFG_BOOL, node_inatx,            CFG_NORANGE,        CFG_NOESC)        \
     X("node_relaynoise", CFG_BOOL, node_relaynoise,     CFG_NORANGE,        CFG_NOESC)        \
+    /* WEB-UI-02 D2: position precision step 0..4 (POSPRE_*); an older file without the key keeps the node's value. */ \
+    X("node_pospre",   CFG_INT,  node_pospre,           0.0, 4.0,           CFG_NOESC)        \
     CFG_FIELD_LIST_PLATFORM(X)
 
 /* Platform-only persisted fields.

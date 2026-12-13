@@ -21,6 +21,7 @@
 #include "loop_functions_extern.h"
 #include "aprs_wx_format.h"
 #include "aprs_is_format.h"
+#include "pos_precision.h"   // WEB-UI-02 D2
 
 // Whole cycle (DNS + connect + banner + login + send) must finish within this.
 #define APRSIS_TOTAL_TIMEOUT_MS 15000UL
@@ -276,8 +277,8 @@ static AprsStart aprsIsStartCycle(void)
 
     char body[100];
     if(!aprsWxFormatBody(body, sizeof(body),
-                         meshcom_settings.node_lat, meshcom_settings.node_lat_c,
-                         meshcom_settings.node_lon, meshcom_settings.node_lon_c,
+                         posPrecisionRound(meshcom_settings.node_lat, meshcom_settings.node_pospre), meshcom_settings.node_lat_c,
+                         posPrecisionRound(meshcom_settings.node_lon, meshcom_settings.node_pospre), meshcom_settings.node_lon_c,
                          meshcom_settings.node_temp, meshcom_settings.node_hum, qnh))
         return APS_NODATA;
 

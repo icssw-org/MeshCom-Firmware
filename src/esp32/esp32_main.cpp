@@ -2014,7 +2014,14 @@ void esp32setup()
     bKISS = meshcom_settings.node_sset4 & 0x0010;
     bKISSTX = meshcom_settings.node_sset4 & 0x0020;
     bKISSMETA = meshcom_settings.node_sset4 & 0x0040;
-    bKISSAUTH = meshcom_settings.node_sset4 & 0x0080;
+    // D6: auth is on only with a node password (same test as the --kiss auth on refusal); an imported
+    // 0x0080 bit without one is dropped here and persists as off with the next save
+    bKISSAUTH = (meshcom_settings.node_sset4 & 0x0080) && meshcom_settings.node_passwd[0] != 0x00 && meshcom_settings.node_passwd[0] != ' ';
+    if(!bKISSAUTH && (meshcom_settings.node_sset4 & 0x0080))
+    {
+        meshcom_settings.node_sset4 &= ~0x0080;
+        Serial.println("[KISS] auth bit cleared: no node password");
+    }
     #endif
     bAPPLINK = applinkSettingOn(APPLINK_SSET_WORD(meshcom_settings));
     if(bAPPLINK)

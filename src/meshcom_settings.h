@@ -187,6 +187,8 @@
     M(bool, node_inatx, true)                                                                            \
     /* RELAY-ORDER-01: relay hold grows with own receiver noise (--relaynoise), exported */              \
     M(bool, node_relaynoise, true)                                                                       \
+    /* WEB-UI-02 D2: own position rounded to this step (--posprec; enum PosPrecision in pos_precision.h, 0 = exact), exported */ \
+    M(int, node_pospre, 0)                                                                               \
     /* ---- runtime state, never persisted ("nicht im Flash" in the old headers) ---- */                 \
     M(int, node_press_alt, 0)                                                                            \
     M(float, node_press_asl, 0)                                                                          \

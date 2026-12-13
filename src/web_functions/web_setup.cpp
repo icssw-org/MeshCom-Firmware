@@ -16,6 +16,8 @@ This file contains all web-based setup functions
 #include <msgstore_api.h> // stage 3 store node: store/storecall/storetime/storeslots/storenotice setparam mapping
 #endif
 #include <blocked_calls.h> // BLK-01
+#include <telemetry_parm.h> // TELE-WEB-02: telApplyAll (the "telemetry" parameter)
+#include "pos_precision.h" // WEB-UI-02 D2: posprec names
 #include "beep.h" // NOTIFY-01: beepOutputApply() after a change of on / pin / pol / led
 #include <mcpout_refusal.h> // WEB-PIN-01
 #include "web_guard.h" // webGuardIsGpioParam
@@ -94,12 +96,19 @@ static constexpr WsParam wsParams[] = {
     #ifdef OneWire_GPIO
     WSP_INT   ("onewiregpio", "onewire gpio", meshcom_settings.node_owgpio),
     WSP_ONOFF ("onewire", "onewire", bONEWIRE),
+    WSP_INT   ("dht", "dht", meshcom_settings.node_dht_type), // SENS-05(c): 11 or 22; WEB-UI-02: settable (--dht refuses others)
     #else
     WSP_INT_RO("onewiregpio", meshcom_settings.node_owgpio),
     WSP_ONOFF_RO("onewire", bONEWIRE),
+    WSP_INT_RO("dht", meshcom_settings.node_dht_type), // no 1-Wire on this board: read-only
     #endif
-    WSP_INT_RO("dht", meshcom_settings.node_dht_type), // SENS-05(c): 11 or 22, set with --dht
     WSP_ONOFF ("tempswap", "tempswap", meshcom_settings.node_temp_swap),   // TEMP-SWAP-01: int-backed 0/1 (wsOnOffVar)
+    #if defined(LPS33)
+    WSP_ONOFF ("lps33", "lps33", bLPS33),          // WEB-UI-02 D8: same guard as the --lps33 rung (RAK variant)
+    #endif
+    #if defined(ENABLE_BMP390)
+    WSP_ONOFF ("bmp390", "390", bBMP3ON),          // WEB-UI-02 D8: only where ENABLE_BMP390 is built
+    #endif
     #ifndef BOARD_T_DECK_PRO
     WSP_INT   ("buttongpio", "button gpio", meshcom_settings.node_button_pin),
     #else
@@ -302,6 +311,52 @@ void webSetup_setParam(setupStruct *setupData){
         // beepOutputApply() is the console setter's job, on success only (a refused pin must not end a running alarm)
         setupData->returnCode = wsMatches(*wsRow, setupData->paramValue)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = wsReadback(*wsRow);
+        return;
+    }
+
+    // TELE-WEB-02: telemetry = values|parm|unit|ptime, one combined setter (all or nothing), so a refusal of
+    // one list cannot leave the node half configured. The old rows parm / unit / values / ptime stay. The card
+    // edits positions 1..5; the stored MCP23017 bit labels (6..13) are passed in and carried over.
+    if(setupData->paramName.equals("telemetry")) {
+        char tValues[TEL_BUF_BYTES], tParm[TEL_BUF_BYTES], tUnit[TEL_BUF_BYTES];
+        int tPtime = 0;
+        const char *tWhy = NULL;
+        if(telApplyAll(setupData->paramValue.c_str(), tValues, tParm, tUnit, &tPtime, &tWhy, meshcom_settings.node_parm, meshcom_settings.node_unit)) {
+            snprintf(meshcom_settings.node_values, sizeof(meshcom_settings.node_values), "%s", tValues);
+            snprintf(meshcom_settings.node_parm, sizeof(meshcom_settings.node_parm), "%s", tParm);
+            snprintf(meshcom_settings.node_unit, sizeof(meshcom_settings.node_unit), "%s", tUnit);
+            meshcom_settings.node_parm_time = tPtime;
+            save_settings();
+            setupData->returnCode = WS_RETURNCODE_OKAY;
+        } else {
+            setupData->why = tWhy != NULL ? tWhy : "refused";
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+        }
+        setupData->returnValue = String(meshcom_settings.node_values) + "|" + meshcom_settings.node_parm + "|" + meshcom_settings.node_unit + "|" + String(meshcom_settings.node_parm_time);
+        return;
+    }
+
+    // WEB-UI-02 D2: position precision by name (exact|0.01|0.1|1|10); the setter refuses anything else
+    if(setupData->paramName.equals("posprec")) {
+        snprintf(message_text, sizeof(message_text), "--posprec %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnValue = posPrecisionName(meshcom_settings.node_pospre);
+        setupData->returnCode = setupData->returnValue.equals(setupData->paramValue) ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
+        return;
+    }
+
+    // WEB-UI-02 D1: --nopmother is a bit (node_sset3 0x8000), not a bool, so it has its own branch
+    if(setupData->paramName.equals("nopmother")) {
+        const bool bOn = setupData->paramValue.equals("on");
+        if(!bOn && !setupData->paramValue.equals("off")) {
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+            setupData->returnValue = (meshcom_settings.node_sset3 & 0x8000) ? "on" : "off";
+            return;
+        }
+        snprintf(message_text, sizeof(message_text), "--nopmother %s", bOn ? "on" : "off");
+        commandAction(message_text, bPhoneReady);
+        setupData->returnValue = (meshcom_settings.node_sset3 & 0x8000) ? "on" : "off";
+        setupData->returnCode = (((meshcom_settings.node_sset3 & 0x8000) != 0) == bOn) ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
         return;
     }
 
@@ -989,6 +1044,19 @@ void webSetup_getParam(setupStruct *setupData){
     const WsParam *wsRow = wsFindParam(setupData->paramName);
     if(wsRow) {
         setupData->returnValue = wsReadback(*wsRow);
+        return;
+    }
+
+    if(setupData->paramName.equals("telemetry")) {   // TELE-WEB-02: values|parm|unit|ptime
+        setupData->returnValue = String(meshcom_settings.node_values) + "|" + meshcom_settings.node_parm + "|" + meshcom_settings.node_unit + "|" + String(meshcom_settings.node_parm_time);
+        return;
+    }
+    if(setupData->paramName.equals("posprec")) {     // WEB-UI-02 D2
+        setupData->returnValue = posPrecisionName(meshcom_settings.node_pospre);
+        return;
+    }
+    if(setupData->paramName.equals("nopmother")) {   // WEB-UI-02 D1
+        setupData->returnValue = (meshcom_settings.node_sset3 & 0x8000) ? "on" : "off";
         return;
     }
 

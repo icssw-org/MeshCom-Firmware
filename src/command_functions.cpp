@@ -51,6 +51,7 @@
 #include <esp32/esp32_main.h>   // TD-30: esp32SetBleEnabled / esp32SetWifiEnabled
 #endif
 #include "gw_servers.h"   // GWU: gwCodes(), gwSelectNet() for --setnet / --gateway srv
+#include "pos_precision.h"  // WEB-UI-02 D2: --posprec
 #include "radio_units.h"   // RF-01..RF-03 unit conversions
 #include "web_functions/web_auth.h" // WEB-AUTH-01: webAuthReset()
 #include "extudp_functions.h"
@@ -908,6 +909,13 @@ void nodePasswdApply(const char *pw)
         if(bAPPLINK)
             printfdeb("...AppLink stopped: no password\n");
         printfdeb("...net console password cleared (open access)\n");
+        // D6: KISS auth without a password is never on; clear it here, the save below persists it
+        if(bKISSAUTH || (meshcom_settings.node_sset4 & 0x0080))
+        {
+            bKISSAUTH = false;
+            meshcom_settings.node_sset4 &= ~0x0080;
+            printfdeb("...KISS auth off: no password\n");
+        }
         meshcom_settings.node_rm = 0;
         Serial.printf("[RM];off;passwd_cleared\n");
     }
@@ -2012,7 +2020,7 @@ void commandAction(char *umsg_text, bool ble)
                 printdeb("--gateway lab <host[:port]>  lab server (instrumentation), reboots; --gateway srv OE restores\n");
                 #endif
             }
-            printdeb("--setudpcall <call>     UDP callsign\n--setnet auto/inet/hamnet  gateway network (auto: Hamnet if own IP is 44.x)\n--setnet                show network mode\n--sethamnet on/off      deprecated alias of --setnet hamnet/inet\n--setinet on/off        deprecated alias of --setnet inet/hamnet\n--extudp on/off         external UDP\n--extudpip a.b.c.d/none external UDP peer\n--nopmother on/off      no foreign DMs to EXTUDP peer\n--webserver on/off      web server\n--webpwd <pwd>/none     web password\n--webtimer 0            reset web session timer\n");
+            printdeb("--setudpcall <call>     UDP callsign\n--setnet auto/inet/hamnet  gateway network (auto: Hamnet if own IP is 44.x)\n--setnet                show network mode\n--sethamnet on/off      deprecated alias of --setnet hamnet/inet\n--setinet on/off        deprecated alias of --setnet inet/hamnet\n--extudp on/off         external UDP\n--extudpip a.b.c.d/none external UDP peer\n--nopmother on/off      foreign DMs reach no output (ext UDP, KISS)\n--posprec exact|0.01|0.1|1|10  own position rounded to this step (arc minutes)\n--webserver on/off      web server\n--webpwd <pwd>/none     web password\n--webtimer 0            reset web session timer\n");
             #ifndef DISABLE_NET_CONSOLE
             printdeb("--netconsole on/off     console on TCP 2323\n");
             #endif
@@ -3915,13 +3923,18 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"kiss auth on") == 0)
     {
+        // D6: without a node password the auth would not be enforced; refuse instead of a silent "on"
+        if(meshcom_settings.node_passwd[0] == 0x00 || meshcom_settings.node_passwd[0] == ' ')
+        {
+            cmdRefuse("kiss auth on: set the node password first (--passwd)\n");
+            return;
+        }
         bKISSAUTH = true;
         meshcom_settings.node_sset4 |= 0x0080;
         save_settings();
         if(ble)
             sendNodeSetting();
-        bool hasPw = (meshcom_settings.node_passwd[0] != 0x00 && meshcom_settings.node_passwd[0] != ' ');
-        printfdeb("...KISS/TCP auth on%s\n", hasPw ? "" : " (WARNING: --passwd not set — not enforced)");
+        printfdeb("...KISS/TCP auth on\n");
         return;
     }
     else
@@ -5103,6 +5116,33 @@ void commandAction(char *umsg_text, bool ble)
     }
     else
     #endif
+    // WEB-UI-02 D2: --posprec exact|0.01|0.1|1|10 rounds the own position (pos_precision.h); alone it prints the current step.
+    if(commandCheck(msg_text+2, (char*)"posprec") == 0)
+    {
+        const char *_ppa = msg_text + 9;
+        while(*_ppa == ' ')
+            _ppa++;
+
+        if(*_ppa == 0)
+        {
+            const int cur = (meshcom_settings.node_pospre >= 0 && meshcom_settings.node_pospre < POSPRE_COUNT) ? meshcom_settings.node_pospre : 0;
+            printfdeb("--posprec %s\n", POSPRE_NAMES[cur]);
+            return;
+        }
+
+        int ppv = 0;
+        if(!posPrecisionParse(_ppa, &ppv))
+        {
+            cmdRefuse("posprec <%s>: use exact|0.01|0.1|1|10\n", _ppa);
+            return;
+        }
+
+        meshcom_settings.node_pospre = ppv;
+        save_settings();
+        printfdeb("--posprec %s\n", POSPRE_NAMES[ppv]);
+        return;
+    }
+    else
     // RELAY-NOISE-HOLD-01 (decision 20 P8): --relaynoise on|off, default on; the state is in --info (RELAYNOISE).
     if(commandCheck(msg_text+2, (char*)"relaynoise on") == 0)
     {
@@ -6934,10 +6974,10 @@ void commandAction(char *umsg_text, bool ble)
         // lora_setchip.cpp's guard band. radioBwStoredToKhz() normalizes
         // first, same as that site.
         float bw_khz = radioBwStoredToKhz(LORA_BANDWIDTH, radioUnitsIndexed());
-        float dec_bandwith = (bw_khz/2.0)/1000.0;
-        if(!((fVar >= (430.0 + dec_bandwith) && fVar <= (439.000 - dec_bandwith)) || (fVar >= (869.4 + dec_bandwith) && fVar <= (869.65 - dec_bandwith))))
+        // float vs double bounds refused 869.525 @ 250 kHz and 869.5875 @ 125 kHz: radioFreqInBand() has a 40 Hz tolerance
+        if(!radioFreqInBand((double)fVar, bw_khz))
         {
-            printfdeb("txfrequency %.3f MHz not within Band\n", fVar);
+            cmdRefuse("txfrequency %.4f MHz not within Band (guard %.4f MHz each side)\n", fVar, (bw_khz/2.0)/1000.0);
         }
         else
         {
@@ -7085,9 +7125,9 @@ void commandAction(char *umsg_text, bool ble)
 
         if(!bArgOk) { cmdArgNotNumber("specstart", msg_text+12); return; }
 
-        if(!((fVar >= 430.0 && fVar <= (439.000)) || (fVar >= 869.4 && fVar <= 869.65)))
+        if(!radioFreqInBand((double)fVar, 0.0f))
         {
-            printfdeb("Start-Frequency %.3f MHz not within Band\n", fVar);
+            cmdRefuse("Start-Frequency %.3f MHz not within Band\n", fVar);
         }
         else
         {
@@ -7107,9 +7147,9 @@ void commandAction(char *umsg_text, bool ble)
 
         if(!bArgOk) { cmdArgNotNumber("specend", msg_text+10); return; }
 
-        if(!((fVar >= 430.0 && fVar <= 439.000) || (fVar >= 869.4 && fVar <= 869.65)))
+        if(!radioFreqInBand((double)fVar, 0.0f))
         {
-            printfdeb("End-Frequency %.3f MHz not within Band\n", fVar);
+            cmdRefuse("End-Frequency %.3f MHz not within Band\n", fVar);
         }
         else
         {
@@ -9202,7 +9242,7 @@ void commandAction(char *umsg_text, bool ble)
                 (meshcom_settings.node_keyboardlock?"on":"off"));
             #endif
 
-            printfdeb("...EXTUDP %s ...EXT IP %s ...NOPMOTHER %s\n", (bEXTUDP?"on":"off"), meshcom_settings.node_extern,
+            printfdeb("...EXTUDP %s ...EXT IP %s ...NOPMOTHER %s (foreign DMs reach no output: ext UDP, KISS)\n", (bEXTUDP?"on":"off"), meshcom_settings.node_extern,
                     ((meshcom_settings.node_sset3 & 0x8000)?"on":"off"));
 
             printfdeb("...BTCODE %06i\n", meshcom_settings.bt_code);
@@ -9310,6 +9350,7 @@ void commandAction(char *umsg_text, bool ble)
             // CS-01: max_hop_text ist persistent und ueber --maxhop setzbar,
             // max_hop_pos bleibt der Compile-Default.
             printfdeb("...MAXHOP text %i / pos %i\n", meshcom_settings.max_hop_text, meshcom_settings.max_hop_pos);
+            printfdeb("...POSPRE %s\n", POSPRE_NAMES[(meshcom_settings.node_pospre >= 0 && meshcom_settings.node_pospre < POSPRE_COUNT) ? meshcom_settings.node_pospre : 0]);
 
 #if defined(ENABLE_MSGSTORE)
             // Store node (mailbox), stage 3 + stage 4 notice --
@@ -9870,6 +9911,7 @@ void sendNodeSetting()
     #if defined(BOARD_HELTEC_T114) || (defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS))
     nsetdoc2["BEEP"] = meshcom_settings.node_beep;
     #endif
+    nsetdoc2["POSPRE"] = meshcom_settings.node_pospre;   // WEB-UI-02 D2: enum value, 0 = exact (SN is full, so SN2)
 
     sendBleJsonRegister(nsetdoc2); // JSN-01
 }
