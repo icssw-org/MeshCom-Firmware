@@ -93,7 +93,7 @@ void sub_page_mailbox()
     web_client.println("</div>");
 
     // No wrapper div: the scaffold table rules match `#content_inner > table` only.
-    web_client.println("<table><thead><tr>");
+    web_client.println("<div class=\"tblscroll\"><table><thead><tr>");   // WEB-UI-02: ten columns scroll inside the card on narrow screens
     web_client.println("<th>Destination</th><th>Last heard</th><th>Source</th><th>NNN</th><th>Size</th><th>Age</th><th>Hold left</th><th>State</th><th>Attempts</th><th>Notified</th><th>Actions</th>");
     web_client.println("</tr></thead><tbody>");
 
@@ -198,7 +198,7 @@ void sub_page_mailbox()
         web_client.println("</td></tr>");
     }
 
-    web_client.println("</tbody></table>");
+    web_client.println("</tbody></table></div>");
 
     web_client.println("<p class=\"mbx-legend\">");
     web_client.println("<span class=\"mbx-state mbx-held\">HELD</span>waiting for the destination to be heard directly");

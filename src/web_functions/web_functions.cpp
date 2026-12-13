@@ -2521,6 +2521,7 @@ void sub_page_messages()
     web_client.println("</tr><tr>");
     web_client.println("<td><button onclick=\"updateMessages()\"><i class=\"btnrefresh\"></i>Update</button></td></td><td><button id=\"sendmessage\" onclick=\"sendMessage(); updateCharsLeft(); updateMessages();\"><i class=\"btncheckmark\"></i>Send</button></td>");
     web_client.println("</tr></tbody></table>");
+    webGroupsCard();   // WEB-UI-02: group settings next to the group tabs
     web_client.println("</div>");
 
     web_client.println("</div>");

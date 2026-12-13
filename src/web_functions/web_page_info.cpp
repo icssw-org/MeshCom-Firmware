@@ -113,7 +113,9 @@ void sub_page_info()
     web_client.println("<thead><tr class=\"font-bold\"><td>Item</td><td>Value</td></tr></thead>");
 
     // ---- Firmware and battery ----
-    web_client.printf("<tr><td>Firmware</td><td>Meshcom %-4.4s%s<br>(build: %s / %s)<br>(flash-version %i)<br>Start Date: %s<br>Hardware: %s</td></tr>\n", SOURCE_VERSION, SOURCE_VERSION_WEB_SUB, __DATE__, __TIME__, meshcom_settings.node_fversion, meshcom_settings.node_update, nbrHardwareName(BOARD_HARDWARE));
+    web_client.printf("<tr><td>Firmware</td><td>Meshcom %-4.4s%s<br>(build: %s / %s)<br>(flash-version %i)<br>Start Date: %s</td></tr>\n", SOURCE_VERSION, SOURCE_VERSION_WEB_SUB, __DATE__, __TIME__, meshcom_settings.node_fversion, meshcom_settings.node_update);
+    // Hardware stays its own row: tools/webflash.py (and other scrapers) read "Hardware</td><td>NAME" to refuse a wrong-board OTA
+    web_client.printf("<tr><td>Hardware</td><td>%s</td></tr>\n", nbrHardwareName(BOARD_HARDWARE));
     // BAT-01: global_batt==0.0 is the established "no reading" convention (grounded pin, or
     // the ADC-path no-battery detection in batt_functions.cpp) -- same check the on-device
     // displays already use, see loop_functions.cpp.
@@ -149,6 +151,18 @@ void sub_page_info()
     web_client.printf("Max Hop: text %i, position %i<br>", meshcom_settings.max_hop_text, meshcom_settings.max_hop_pos);
     web_client.print("</td></tr>\n");
 
+    // ---- Mesh and gateway ----
+    web_client.print("<tr><td>Mesh and gateway</td><td>");
+    infoOnOff("Mesh", bMESH);
+    { // GW-LINK: switch and MeshCom server path (Internet/Hamnet) with the answer state in one line
+        char gwl[96];
+        gwLinkFormat(gwl, sizeof(gwl), bGATEWAY, meshcom_settings.node_hasIPaddress, millis());
+        infoOnOff("Gateway", bGATEWAY, bGATEWAY ? gwl : NULL);
+    }
+    // Neighbourhood: console-only --nbr* flags, no setup switch, but the relay-decision state
+    web_client.printf("NBR: debug %s, relay %s, sym %s<br>", (bNBRDEBUG ? "on" : "off"), (bNBRCANCEL ? "on" : (bNBRRELAY ? "count" : "off")), (bNBRSYM ? "on" : "off"));
+    web_client.print("</td></tr>\n");
+
     // ---- Time ----
     web_client.print("<tr><td>Time</td><td>");
     web_client.printf("UTC Offset: %.1f [%s]<br>", meshcom_settings.node_utcoff, cTimeSource);
@@ -176,20 +190,6 @@ void sub_page_info()
     #if defined(BAT_UVLO_SUPPORT) && defined(ESP32)
     infoOnOff("Low battery sleep", meshcom_settings.node_lowbattsleep == 1);   // TBEAM1W-UVLO-01
     #endif
-    web_client.print("</td></tr>\n");
-
-    // ---- Mesh and gateway ----
-    web_client.print("<tr><td>Mesh and gateway</td><td>");
-    infoOnOff("Mesh", bMESH);
-    { // GW-LINK: switch and MeshCom server path (Internet/Hamnet) with the answer state in one line
-        char gwl[96];
-        gwLinkFormat(gwl, sizeof(gwl), bGATEWAY, meshcom_settings.node_hasIPaddress, millis());
-        infoOnOff("Gateway", bGATEWAY, bGATEWAY ? gwl : NULL);
-    }
-    // NMTU-01 / #1190: configured MTU and the MSS derived from it (all boards)
-    web_client.printf("MTU: %i (MSS %i)<br>", (int)meshcom_settings.node_ethmtu, (int)meshcom_settings.node_ethmtu - 40);
-    // Neighbourhood: console-only --nbr* flags, no setup switch, but the relay-decision state
-    web_client.printf("NBR: debug %s, relay %s, sym %s<br>", (bNBRDEBUG ? "on" : "off"), (bNBRCANCEL ? "on" : (bNBRRELAY ? "count" : "off")), (bNBRSYM ? "on" : "off"));
     web_client.print("</td></tr>\n");
 
     // ---- Firmware update (the au_* row; ids and fixed lines as before, the page JS fills the rest from GET /austatus) ----
@@ -242,13 +242,15 @@ void sub_page_info()
             web_client.printf("WiFi: %s (BSSID %s), RSSI %i, power %i dBm<br>", htmlEscape(String(meshcom_settings.node_ssid)).c_str(), WiFi.BSSIDstr().c_str(), WiFi.RSSI(), WiFi.getTxPower()/4);
     }
     #endif
-    web_client.printf("IP address: %s<br>", meshcom_settings.node_hasIPaddress ? meshcom_settings.node_ip : "none");
+    web_client.printf("IP address: %s<br>", meshcom_settings.node_hasIPaddress ? htmlEscape(String(meshcom_settings.node_ip)).c_str() : "none");
     if (meshcom_settings.node_hasIPaddress)
     {
-        web_client.printf("Subnet: %s<br>", meshcom_settings.node_subnet);
+        web_client.printf("Subnet: %s<br>", htmlEscape(String(meshcom_settings.node_subnet)).c_str());
         if (!bWIFIAP)
-            web_client.printf("Gateway address: %s, DNS: %s, NTP: %s<br>", meshcom_settings.node_gw, meshcom_settings.node_dns, getEffectiveNtpServer().c_str());
+            web_client.printf("Gateway address: %s, DNS: %s, NTP: %s<br>", htmlEscape(String(meshcom_settings.node_gw)).c_str(), htmlEscape(String(meshcom_settings.node_dns)).c_str(), htmlEscape(getEffectiveNtpServer()).c_str());
     }
+    // NMTU-01 / #1190: configured MTU and the MSS derived from it (all boards); WEB-UI-02: in IP network as on setup
+    web_client.printf("MTU: %i (MSS %i)<br>", (int)meshcom_settings.node_ethmtu, (int)meshcom_settings.node_ethmtu - 40);
     infoOnOff("ext UDP", bEXTUDP, meshcom_settings.node_extern);   // switch and peer IP in one line
     #if defined(HAS_APPLINK)
     web_client.printf("AppLink: %s<br>", applinkStateLabel());   // APPLINK-STATE-01
@@ -275,10 +277,10 @@ void sub_page_info()
         const int pre = (meshcom_settings.node_pospre >= 0 && meshcom_settings.node_pospre < POSPRE_COUNT) ? meshcom_settings.node_pospre : 0;
         const double slat = nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c);
         const double slon = nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c);
-        web_client.printf("Latitude / Longitude: %.5f / %.5f, altitude %i m<br>", slat, slon, (int)meshcom_settings.node_alt);
+        web_client.printf("Latitude / Longitude: %.4f / %.4f, altitude %i m<br>", slat, slon, (int)meshcom_settings.node_alt);
         web_client.printf("Position precision: %s", posPrecisionName(pre));
         if (pre != POSPRE_EXACT)
-            web_client.printf(" (goes out as %.5f / %.5f)", posPrecisionRound(slat, pre), posPrecisionRound(slon, pre));
+            web_client.printf(" (goes out as %.4f / %.4f)", posPrecisionRound(slat, pre), posPrecisionRound(slon, pre));
         web_client.print("<br>");
     }
     #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
@@ -341,38 +343,9 @@ void sub_page_info()
 
     // ---- Sensors, one line per sensor (switch and detail together) ----
     web_client.print("<tr><td>Sensors</td><td>");
-    #if defined(ENABLE_BMX280)
-    infoOnOff("BMP280", bBMPON);
-    infoOnOff("BME280", bBMEON);
-    infoOnOff("BME680", bBME680ON);
-    #endif
-    #if defined(ENABLE_SHT21)
-    infoOnOff("SHT21", bSHT21ON);
-    #endif
+    // alphabetical, as the setup Sensors card (WEB-UI-02, operator 2026-12-12)
     #if defined(ENABLE_AHT20)
     infoOnOff("AHT20", bAHT20ON);
-    #endif
-    #if defined(ENABLE_BMX280)
-    infoOnOff("MCU811", bMCU811ON);
-    #endif
-    #if defined (ENABLE_INA226)
-    {
-        char ina[96];   // units as the firmware values: node_vbus V, node_vshunt mV, node_vcurrent mA, node_vpower mW
-        snprintf(ina, sizeof(ina), "vBUS %.2fV, vSHUNT %.2fmV, vCURRENT %.1fmA, vPOWER %.1fmW", meshcom_settings.node_vbus, meshcom_settings.node_vshunt, meshcom_settings.node_vcurrent, meshcom_settings.node_vpower);
-        infoOnOff("INA226", bINA226ON, bINA226ON ? ina : NULL);
-    }
-    infoOnOff("INA226 transmit", meshcom_settings.node_inatx);
-    #endif
-    #if defined(ENABLE_LTR390)
-    {
-        char uv[96];
-        float fuv = 0.0f;
-        if(wxMeanGet(&wx_uv_mean, &fuv))
-            snprintf(uv, sizeof(uv), "%s, UVI %.1f, mean %.1f (n=%lu)", (ltr390_found ? "found" : "error"), wx_uv_last, fuv, (unsigned long)wxMeanCount(&wx_uv_mean));
-        else
-            snprintf(uv, sizeof(uv), "%s, UVI %.1f, mean - (n=0)", (ltr390_found ? "found" : "error"), wx_uv_last);
-        infoOnOff("UV (LTR390)", bUVON, bUVON ? uv : NULL);
-    }
     #endif
     #if defined(ENABLE_WIND)
     {
@@ -388,11 +361,41 @@ void sub_page_info()
         infoOnOff("Anemometer", bWINDON, bWINDON ? wnd : NULL);
     }
     #endif
-    #if defined(LPS33)
-    infoOnOff("LPS33", bLPS33);
+    #if defined(ENABLE_BMX280)
+    infoOnOff("BME280", bBMEON);
+    infoOnOff("BME680", bBME680ON);
+    infoOnOff("BMP280", bBMPON);
     #endif
     #if defined(ENABLE_BMP390)
     infoOnOff("BMP390", bBMP3ON);
+    #endif
+    #if defined (ENABLE_INA226)
+    {
+        char ina[96];   // units as the firmware values: node_vbus V, node_vshunt mV, node_vcurrent mA, node_vpower mW
+        snprintf(ina, sizeof(ina), "vBUS %.2fV, vSHUNT %.2fmV, vCURRENT %.1fmA, vPOWER %.1fmW", meshcom_settings.node_vbus, meshcom_settings.node_vshunt, meshcom_settings.node_vcurrent, meshcom_settings.node_vpower);
+        infoOnOff("INA226", bINA226ON, bINA226ON ? ina : NULL);
+    }
+    infoOnOff("INA226 transmit", meshcom_settings.node_inatx);
+    #endif
+    #if defined(LPS33)
+    infoOnOff("LPS33", bLPS33);
+    #endif
+    #if defined(ENABLE_BMX280)
+    infoOnOff("MCU811", bMCU811ON);
+    #endif
+    #if defined(ENABLE_SHT21)
+    infoOnOff("SHT21", bSHT21ON);
+    #endif
+    #if defined(ENABLE_LTR390)
+    {
+        char uv[96];
+        float fuv = 0.0f;
+        if(wxMeanGet(&wx_uv_mean, &fuv))
+            snprintf(uv, sizeof(uv), "%s, UVI %.1f, mean %.1f (n=%lu)", (ltr390_found ? "found" : "error"), wx_uv_last, fuv, (unsigned long)wxMeanCount(&wx_uv_mean));
+        else
+            snprintf(uv, sizeof(uv), "%s, UVI %.1f, mean - (n=0)", (ltr390_found ? "found" : "error"), wx_uv_last);
+        infoOnOff("UV (LTR390)", bUVON, bUVON ? uv : NULL);
+    }
     #endif
     #ifdef OneWire_GPIO
     {

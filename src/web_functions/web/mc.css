@@ -17,7 +17,8 @@
 /* WEB-LOOK-01: font size S/M/L of this page scales the root size (every rem and --fs-* token follows) */
 html[data-font=s] {--fscale:.85;}
 html[data-font=l] {--fscale:1.2;}
-@media screen and (max-width:600px) {html {font-size:calc(12px*var(--fscale));} :root{--widthfactor:0.7;--navicon:20px;}}
+/* WEB-UI-02 Chrome check at 380 px: long selects (auto update) and the file input pushed the grid past the card; grid cells may shrink, selects stop at 55vw */
+@media screen and (max-width:600px) {html {font-size:calc(12px*var(--fscale));} :root{--widthfactor:0.7;--navicon:20px;} .grid>* {min-width:0;} .grid2 {grid-template-columns:minmax(0,550px) minmax(min-content,50px);} #content_inner select {max-width:55vw;} #content_inner input[type=file] {max-width:100%;min-width:0;box-sizing:border-box;}}
 @media screen and (min-width:601px) {html {font-size:calc(14px*var(--fscale));} :root{--widthfactor:1.0;}}
 @media screen and (min-width:801px) {html {font-size:calc(14px*var(--fscale));} :root{--widthfactor:1.0;}}
 h1,h2,h3,h4,h5,h6,small,code,pre,kbd,samp,button,input,select,textarea {font-size:inherit;}
@@ -128,11 +129,14 @@ input:where([type="checkbox"][role="switch"]):checked::before {left:1.8em;backgr
 /* setup: label left, segment group / slider right, one line spanning both grid columns */
 #content_inner .mcsegrow {grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:8px;}
 #content_inner .mcsegrow .mcsegval {display:flex;align-items:center;gap:6px;}
+/* WEB-UI-02: the via row's check button matches the grid3 check column (minmax(min-content,50px)) */
+#content_inner .mcsegrow .mcsegval>button {min-width:50px;justify-content:center;box-sizing:border-box;}
 #content_inner .mcsegrow input[type=range] {accent-color:var(--mcsw1);}
 #content_inner .mcledgrp .mctab-on {background-color:var(--mcsw1);color:var(--mcbg);}
 .mcbadge {font-size:var(--fs-s);font-weight:bold;margin-left:4px;}
 /* stage 3 mailbox card below: "before you switch this on" warning box. */
 .cardbody>.grid,.cardbody>.mbx-warn {margin:0 0 7px 0;}
+.tblscroll {overflow-x:auto;max-width:100%;}
 .mbx-warn {background:var(--mclightred);border:solid 1px var(--mcred);border-radius:5px;padding:6px 8px;margin:7px;}
 #content_inner .rmdet {border-top-color:var(--mcline);}
 /* AU web GUI: Auto update row of the info page: green row, disabled and red (Install now) buttons. */

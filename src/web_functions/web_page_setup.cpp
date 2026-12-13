@@ -99,6 +99,24 @@ static bool setupTelSensorBuilt(TelSensor s)
  * delivers the setup-page to be injected into the scaffold
  * Card order: concept-web-ui-cleanup-20261212.md section 3 (17 cards, "Station" open by default).
  */
+// WEB-UI-02 (operator 2026-12-12): the group settings live on the Messages page, next to the group tabs they
+// define. Saving reloads the page so the tabs follow at once. Uses the setup card helpers of this file.
+void webGroupsCard()
+{
+    setupCardOpen("Groups / messaging", "Open this for messaging-groups-related settings.", false, "grid2");
+    for (int i = 0; i < (int)sizeof(meshcom_settings.node_gcb) / (int)sizeof(meshcom_settings.node_gcb[0]); i++)
+    {
+        web_client.printf("<label for=\"grp%i\">Group %i:</label>\n", i, i + 1);
+        web_client.printf("<input type=\"text\" id=\"grp%i\" value=\"%i\" maxlength=\"5\" size=\"20\" placeholder=\"0\"/>\n", i, meshcom_settings.node_gcb[i]);
+    }
+    web_client.println("<i></i>");
+    web_client.println("<button aria-label=\"Save groups\" onclick=\"setvalue('setgrc', (document.getElementById('grp0').value+';'+document.getElementById('grp1').value+';'+document.getElementById('grp2').value+';'+document.getElementById('grp3').value+';'+document.getElementById('grp4').value+';'+document.getElementById('grp5').value),true)\"><i class=\"btncheckmark\"></i></button>");
+    _create_setup_switch_element("nomsgall", "No MSG All", "do not show messages send to all", bNoMSGtoALL);
+    // WEB-UI-02 D1: --nopmother (node_sset3 0x8000); foreign DMs reach no output path, relaying is unchanged
+    _create_setup_switch_element("nopmother", "Only own DMs", "foreign DMs reach no output: McApp / ext. UDP, KISS", (meshcom_settings.node_sset3 & 0x8000) != 0);
+    setupCardClose();
+}
+
 void sub_page_setup()
 {
     _create_meshcom_subheader("Node Setup");
@@ -113,7 +131,7 @@ void sub_page_setup()
         char caption[120];
         snprintf(onclick, sizeof(onclick), "setvalue('setvia', document.getElementById('viacall').value,false)");
         _setup_check_caption(caption, sizeof(caption), "Via call sign");
-        web_client.println("<div class=\"mcsegrow\" id=\"via_row\"><label for=\"via\">Via</label>");
+        web_client.println("<div class=\"mcsegrow\" id=\"via_row\"><label for=\"via\">Via:</label>");
         web_client.printf("<div class=\"mcsegval\"><input type=\"checkbox\" role=\"switch\" id=\"via\" %s onchange=\"setvalue(this.id,this.checked?'on':'off',false)\"/>\n", bVIA ? "checked" : "");
         web_client.printf("<input type=\"text\" name=\"viacall\" id=\"viacall\" value=\"%s\" maxlength=\"9\" size=\"10\" placeholder=\"AB1CDE-12\" aria-label=\"Via call sign\"%s>\n", htmlEscape(String(meshcom_settings.node_via)).c_str(),
                           bVIA ? "" : " class=\"dim\" aria-disabled=\"true\"");   // never disabled: a disabled field cannot be typed into, so via could not be switched on
@@ -173,7 +191,13 @@ void sub_page_setup()
     }
     setupCardClose();
 
-    // 2. Time
+    // 2. Mesh and gateway (operator 2026-12-12: right after Station)
+    setupCardOpen("Mesh and gateway", "Open this for mesh forwarding and the gateway.", false, "grid2");
+    _create_setup_switch_element("mesh", "Mesh", "enable mesh/forwarding of received LoRa messages", bMESH);
+    _create_setup_switch_element("gateway", "Gateway", "enable gateway", bGATEWAY);
+    setupCardClose();
+
+    // 3. Time
     setupCardOpen("Time", "Open this for the UTC offset and the timezone.", false, "grid3");
     _create_setup_textinput_element("utcoffset", "UTC Offset", String(meshcom_settings.node_utcoff, 1).c_str(), "1.0", "utcoffset", 4, false, false);
     // TZ-01: a set POSIX TZ rule overrides the fixed offset above; the offset then shows the derived value
@@ -183,9 +207,9 @@ void sub_page_setup()
     web_client.println("<p class=\"hint\">A set POSIX TZ rule overrides the fixed UTC offset (DST handled automatically); the UTC offset field then shows the derived value. Empty or &quot;none&quot; = fixed offset only.</p>");
     setupCardClose();
 
-    // 3. Display and power
+    // 4. Display and power
     setupCardOpen("Display and power", "Open this for display, battery and the look of this web page.", false, "grid3");
-    _create_setup_textinput_element("maxv", "max. Voltage", String(meshcom_settings.node_maxv, 2), "4.12", "maxv", 5, false, false);
+    _create_setup_textinput_element("maxv", "Max voltage", String(meshcom_settings.node_maxv, 2), "4.12", "maxv", 5, false, false);
     web_client.println("<p class=\"hint\">(2 decimals; Set stores the shown value)</p>");
     setupGrid("grid2");
     _create_setup_switch_element("volt", "Voltage", "show batt. voltage, not percent", bDisplayVolt);
@@ -255,28 +279,6 @@ void sub_page_setup()
         // TD2-HTML-END
     }
 #endif
-    setupCardClose();
-
-    // 4. Mesh and gateway
-    setupCardOpen("Mesh and gateway", "Open this for mesh forwarding, the gateway and the MTU.", false, "grid2");
-    _create_setup_switch_element("mesh", "Mesh", "enable mesh/forwarding of received LoRa messages", bMESH);
-    _create_setup_switch_element("gateway", "Gateway", "enable gateway", bGATEWAY);
-    // NMTU-01 / #1190: applies on change through setparam mtu (--mtu, read-back node_ethmtu); the MSS shown is MTU - 40.
-    // A stored value outside the three presets (console --mtu 1350) gets its own selected "custom" option so the page never lies.
-    {
-        const int mtu_cur = meshcom_settings.node_ethmtu;
-        const bool mtu_preset = (mtu_cur == 1280 || mtu_cur == 1400 || mtu_cur == 1500);
-        setupGrid("grid3");
-        web_client.println("<label for=\"mtu\">MTU:</label>");
-        web_client.println("<select id=\"mtu\" name=\"mtu\" onchange=\"document.getElementById('mtu_mss').textContent='MSS '+(parseInt(this.value)-40);setvalue('mtu',this.value,true);\">");
-        setupOption("1280", "1280 (HAMNET / VPN, default)", mtu_cur == 1280);
-        setupOption("1400", "1400", mtu_cur == 1400);
-        setupOption("1500", "1500 (plain LAN)", mtu_cur == 1500);
-        if (!mtu_preset)
-            web_client.printf("\t<option value=\"%i\" selected>custom (%i)</option>\n", mtu_cur, mtu_cur);
-        web_client.println("</select>");
-        web_client.printf("<span id=\"mtu_mss\">MSS %i</span>\n", mtu_cur - 40);
-    }
     setupCardClose();
 
 #if defined(ESP32)
@@ -393,7 +395,7 @@ void sub_page_setup()
     // WP-HTML-END
 
     // 8. IP network
-    setupCardOpen("IP network", "Open this for network-specific settings.", false, "grid3");
+    setupCardOpen("IP network", "Open this for WiFi, addresses, MTU, ext UDP and AppLink.", false, "grid3");
     #ifndef BOARD_RAK4630
     _create_setup_textinput_element("wifissid", "SSID", String(meshcom_settings.node_ssid), "wifi-name", "setssid", 50, false, true);
     _create_setup_textinput_element("wifipassword", "WiFi Password", String(meshcom_settings.node_pwd), "", "setpwd", 50, true, true);
@@ -403,6 +405,22 @@ void sub_page_setup()
     _create_setup_textinput_element("owngw", "Gateway", String(meshcom_settings.node_gw), "192.168.2.1", "setowngw", 50, false, true);
     _create_setup_textinput_element("owndns", "DNS", String(meshcom_settings.node_dns), "192.168.2.1", "setowndns", 50, false, true);
     _create_setup_textinput_element("ownntp", "NTP", String(meshcom_settings.node_ownntp), "192.168.2.1", "setownntp", 50, false, true);
+    // WEB-UI-02: MTU sits in the IP network card (operator 2026-12-12). NMTU-01 / #1190: applies on change through setparam mtu (--mtu, read-back node_ethmtu); the MSS shown is MTU - 40.
+    // A stored value outside the three presets (console --mtu 1350) gets its own selected "custom" option so the page never lies.
+    {
+        const int mtu_cur = meshcom_settings.node_ethmtu;
+        const bool mtu_preset = (mtu_cur == 1280 || mtu_cur == 1400 || mtu_cur == 1500);
+        setupGrid("grid3");
+        web_client.println("<label for=\"mtu\">MTU:</label>");
+        web_client.println("<select id=\"mtu\" name=\"mtu\" onchange=\"document.getElementById('mtu_mss').textContent='MSS '+(parseInt(this.value)-40);setvalue('mtu',this.value,true);\">");
+        setupOption("1280", "1280 (HAMNET / VPN, default)", mtu_cur == 1280);
+        setupOption("1400", "1400", mtu_cur == 1400);
+        setupOption("1500", "1500 (plain LAN)", mtu_cur == 1500);
+        if (!mtu_preset)
+            web_client.printf("\t<option value=\"%i\" selected>custom (%i)</option>\n", mtu_cur, mtu_cur);
+        web_client.println("</select>");
+        web_client.printf("<span id=\"mtu_mss\">MSS %i</span>\n", mtu_cur - 40);
+    }
     #if defined(HAS_ETHERNET)
     setupGrid("grid2");
     _create_setup_switch_element("netmode", "Ethernet Mode", "switch between WiFi and Ethernet", meshcom_settings.node_netmode == 1);
@@ -494,26 +512,9 @@ void sub_page_setup()
 
     // 13. Sensors: switches and sensor settings only; every GPIO number is on the Pins page.
     setupCardOpen("Sensors", "Open this for sensors and their calibration.", false, "grid2");
-    #if defined(ENABLE_BMX280)
-    _create_setup_switch_element("bmp", "BMP280", "enable BMP280 sensor", bBMPON);
-    _create_setup_switch_element("bme", "BME280", "enable BME280 sensor", bBMEON);
-    _create_setup_switch_element("680", "BME680", "enable BME680 sensor", bBME680ON);
-    #endif
-    #if defined(ENABLE_SHT21)
-    _create_setup_switch_element("sht21", "SHT21", "enable SHT21 sensor", bSHT21ON);
-    #endif
+    // WEB-UI-02 (operator 2026-12-12): sensors in alphabetical order (same order on the info and WX pages)
     #if defined(ENABLE_AHT20)
     _create_setup_switch_element("aht20", "AHT20", "enable AHT20 sensor", bAHT20ON);
-    #endif
-    #if defined(ENABLE_BMX280)
-    _create_setup_switch_element("811", "MCU811", "enable MCU811 sensor", bMCU811ON);
-    #endif
-    #if defined (ENABLE_INA226)
-    _create_setup_switch_element("ina226", "INA226", "enable INA226 sensor", bINA226ON);
-    _create_setup_switch_element("inatx", "INA226 transmit", "send the INA226 values in the position frame (off: weather tags)", meshcom_settings.node_inatx);
-    #endif
-    #if defined(ENABLE_LTR390)
-    _create_setup_switch_element("uv", "UV (LTR390)", "enable LTR390 UV sensor", bUVON);
     #endif
     #if defined(ENABLE_WIND)
     _create_setup_switch_element("wind", "Anemometer", "enable anemometer (reed contact)", bWINDON);
@@ -521,14 +522,38 @@ void sub_page_setup()
     _create_setup_textinput_element("windcal", "Anemometer km/h per Hz", String(meshcom_settings.node_wind_cal, 2), "2.4", "windcal", 6, false, false);
     setupGrid("grid2");
     #endif
-    #if defined(LPS33)
-    _create_setup_switch_element("lps33", "LPS33", "enable LPS33 pressure sensor", bLPS33);
+    #if defined(ENABLE_BMX280)
+    _create_setup_switch_element("bme", "BME280", "enable BME280 sensor", bBMEON);
+    _create_setup_switch_element("680", "BME680", "enable BME680 sensor", bBME680ON);
+    _create_setup_switch_element("bmp", "BMP280", "enable BMP280 sensor", bBMPON);
     #endif
     #if defined(ENABLE_BMP390)
     _create_setup_switch_element("bmp390", "BMP390", "enable BMP390 sensor", bBMP3ON);
     #endif
+    #if defined (ENABLE_INA226)
+    _create_setup_switch_element("ina226", "INA226", "enable INA226 sensor", bINA226ON);
+    _create_setup_switch_element("inatx", "INA226 transmit", "send the INA226 values in the position frame (off: weather tags)", meshcom_settings.node_inatx);
+    #endif
+    #if defined(LPS33)
+    _create_setup_switch_element("lps33", "LPS33", "enable LPS33 pressure sensor", bLPS33);
+    #endif
+    #if defined(ENABLE_BMX280)
+    _create_setup_switch_element("811", "MCU811", "enable MCU811 sensor", bMCU811ON);
+    #endif
+    #if defined(ENABLE_SHT21)
+    _create_setup_switch_element("sht21", "SHT21", "enable SHT21 sensor", bSHT21ON);
+    #endif
+    #if defined(ENABLE_LTR390)
+    _create_setup_switch_element("uv", "UV (LTR390)", "enable LTR390 UV sensor", bUVON);
+    #endif
     #if defined(LPS33) || defined(ENABLE_BMP390)
+    #if defined(LPS33) && defined(ENABLE_BMP390)
     web_client.println("<p class=\"hint\">LPS33 and BMP390: if the sensor is not found after switching it on, restart the node.</p>");
+    #elif defined(LPS33)
+    web_client.println("<p class=\"hint\">LPS33: if the sensor is not found after switching it on, restart the node.</p>");
+    #else
+    web_client.println("<p class=\"hint\">BMP390: if the sensor is not found after switching it on, restart the node.</p>");
+    #endif
     #endif
     #if defined(ENABLE_SOFTSER)
     _create_setup_switch_element("softser", "SoftSer", "enable software serial console", bSOFTSERON);
@@ -557,22 +582,10 @@ void sub_page_setup()
     _create_setup_textinput_element("aslope", "Analog Slope", String(meshcom_settings.node_analog_slope, 6), "1.000", "aslope", 10, false, false);
     _create_setup_textinput_element("aoffset", "Analog Offset", String(meshcom_settings.node_analog_offset, 6), "0", "aoffset", 3, false, false);
     #endif
-    web_client.println("<p class=\"hint\">Pins: see page Pins.</p>");
+    setupPinsHint("Sensor GPIOs");
     setupCardClose();
 
-    // 14. Groups / Messaging
-    setupCardOpen("Groups / messaging", "Open this for messaging-groups-related settings.", false, "grid2");
-    for (int i = 0; i < (int)sizeof(meshcom_settings.node_gcb) / (int)sizeof(meshcom_settings.node_gcb[0]); i++)
-    {
-        web_client.printf("<label for=\"grp%i\">Group %i:</label>\n", i, i + 1);
-        web_client.printf("<input type=\"text\" id=\"grp%i\" value=\"%i\" maxlength=\"5\" size=\"20\" placeholder=\"0\"/>\n", i, meshcom_settings.node_gcb[i]);
-    }
-    web_client.println("<i></i>");
-    web_client.println("<button aria-label=\"Save groups\" onclick=\"setvalue('setgrc', (document.getElementById('grp0').value+';'+document.getElementById('grp1').value+';'+document.getElementById('grp2').value+';'+document.getElementById('grp3').value+';'+document.getElementById('grp4').value+';'+document.getElementById('grp5').value),false)\"><i class=\"btncheckmark\"></i></button>");
-    _create_setup_switch_element("nomsgall", "No MSG All", "do not show messages send to all", bNoMSGtoALL);
-    // WEB-UI-02 D1: --nopmother (node_sset3 0x8000); foreign DMs reach no output path, relaying is unchanged
-    _create_setup_switch_element("nopmother", "Only own DMs", "foreign DMs reach no output: McApp / ext. UDP, KISS", (meshcom_settings.node_sset3 & 0x8000) != 0);
-    setupCardClose();
+    // 14. Groups / messaging: on the Messages page (webGroupsCard(), operator 2026-12-12)
 
     // 15. Alarm / Beeper (NOTIFY-01: ESP32 boards with the beeper; the T-Deck uses --mute, no other web board has one)
     #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
@@ -590,7 +603,19 @@ void sub_page_setup()
 
     // 16. Userbutton: the switch only; the pin is on the Pins page
     setupCardOpen("Userbutton", "Open this for the user button.", false, "grid2");
-    _create_setup_switch_element("button", "Userbutton", "enable user-button", bButtonCheck);
+    _create_setup_switch_element("button", "Userbutton", "use the board's button (PRG/USER) or a button on the Userbutton GPIO", bButtonCheck);
+    // WEB-UI-02 (operator 2026-12-12): say what the button does. Mirrors src/onebutton_functions.cpp
+    // (singleClick, doubleClick, tripleClick, PressLong); the long press depends on the board.
+    #if defined(WP_DISP) || defined(BOARD_TRACKER) || defined(BOARD_HELTEC_V2) || defined(BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4) || defined(BOARD_HELTEC_T114) || defined(BOARD_TLORA_OLV216)
+    const char *btnLong = "deep sleep (press again to wake)";
+    #elif defined(BOARD_T_ECHO)
+    const char *btnLong = "power off";
+    #elif defined(BOARD_E290)
+    const char *btnLong = "back to the main display page";
+    #else
+    const char *btnLong = "display off / on";
+    #endif
+    web_client.printf("<p class=\"hint\">Click: next display page (also wakes the display and ends a beeper alarm). Double click: display off / on. Triple click: track (SmartBeaconing) on / off. Long press: %s.</p>\n", btnLong);
     #ifndef BOARD_T_DECK_PRO
     setupPinsHint("Userbutton GPIO");
     #endif
