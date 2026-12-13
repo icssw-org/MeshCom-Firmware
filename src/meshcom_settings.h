@@ -73,7 +73,7 @@
     M(char, node_lat_c, ' ')                                                                             \
     M(double, node_lon, 0.0)                                                                             \
     M(char, node_lon_c, ' ')                                                                             \
-    M(int, node_alt, 0)                                                                                  \
+    M(int, node_alt, -1)                                                                                  \
     M(char, node_symid, '/')                                                                             \
     M(char, node_symcd, '#')                                                                             \
     A(char, node_ossid, [40], {0})                                                                       \

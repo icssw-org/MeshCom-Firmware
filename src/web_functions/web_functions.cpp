@@ -3,6 +3,8 @@
  *  @author      Ralph Weich (DD5RW)
  *  @date        2025-12-03
  */
+#include "gps_functions.h"   // ALT-QNH: nodeAltNow()
+#include "alt_qnh.h"         // ALT-QNH: altKnown()
 #include "web_page_common.h"
 #include "web_assets.h"        // gzip blobs of the GUI's CSS/JS (tools/gen_web_assets.py); include here only
 // RM GUI W1c: set per request in work_webpage() (webGuardCorsAllowed). No CORS headers are emitted any more
@@ -1441,7 +1443,13 @@ void sub_page_position()
     web_client.println("<thead><tr class=\"font-bold\"><td>Item</td><td>Value</td></tr></thead>");
     web_client.printf("<tr><td>Latitude</td><td>%.4lf %c</td></tr>\n", meshcom_settings.node_lat, meshcom_settings.node_lat_c);
     web_client.printf("<tr><td>Longitude</td><td>%.4lf %c</td></tr>\n", meshcom_settings.node_lon, meshcom_settings.node_lon_c);
-    web_client.printf("<tr><td>Altitude</td><td>%i</td></tr>\n", meshcom_settings.node_alt);
+    {   // ALT-QNH: the altitude in use (settled GPS, else the stored one); -1 = not set
+        const int altNow = nodeAltNow();
+        if(altKnown(altNow))
+            web_client.printf("<tr><td>Altitude</td><td>%i m</td></tr>\n", altNow);
+        else
+            web_client.println("<tr><td>Altitude</td><td>not set</td></tr>");
+    }
     web_client.printf("<tr><td>Satellites</td><td>%i - %s - HDOP %i</td></tr>\n", (int)posinfo_satcount, (posinfo_fix ? "fix" : "nofix"), (int)fposinfo_hdop);
     web_client.printf("<tr><td>Rate</td><td>%i</td></tr>\n", (int)posinfo_interval);
     web_client.printf("<tr><td>Next</td><td>%i sec</td></tr>\n", posinfoNextSeconds(millis(), (uint32_t)posinfo_timer, (uint32_t)posinfo_interval));

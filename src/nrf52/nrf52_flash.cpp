@@ -22,6 +22,7 @@
 #include <rm_nodes_store.h>	  // RM GUI known-node store (contract C1): codec, slot logic, rmNodesLoad/Save/Wipe
 
 #include "WisBlock-API.h"
+#include <alt_qnh.h> // altMigrateLegacyZero() (ALT-QNH wave 6)
 #include "settings_store_nrf52.h" // settingsStoreLoad()/settingsStoreSave()/writeFileAtomic(), the keyed store (W3/C1 cutover)
 #include "ble_settings_v1.h"	  // s_ble_settings_v1, bleSettingsFromV1()/bleSettingsToV1() -- the frozen legacy blob layout
 
@@ -120,6 +121,33 @@ void recordLegacyBlobCrc(uint32_t crc)
 	{
 		writeFileAtomic(kLegacyBlobCrcPath, kLegacyBlobCrcTmpPath, buf, (size_t)n);
 	}
+}
+
+// ---------------------------------------------------------------------------
+// ALT-QNH wave 6: one-time migration of a stored node_alt 0 ("unset" in older firmware) to ALT_UNSET.
+// The marker is its own tiny file next to the settings store, NOT a settings row: a new row would be an
+// s_meshcom_settings member (layout change, FLASH_STRUCT_VERSION bump). It is written AFTER the migrated value
+// was persisted, so a missing marker only ever repeats the migration for a value that is still 0.
+// ---------------------------------------------------------------------------
+const char kAltMigPath[] = "/alt_mig";
+const char kAltMigTmpPath[] = "/alt_mig.tmp";
+
+bool altMigMarkerPresent()
+{
+	File f(InternalFS);
+	if (!f.open(kAltMigPath, FILE_O_READ))
+	{
+		f.close();
+		return false;
+	}
+	f.close();
+	return true;
+}
+
+void altMigMarkerWrite()
+{
+	static const char kMark[] = "1\n";
+	writeFileAtomic(kAltMigPath, kAltMigTmpPath, kMark, sizeof(kMark) - 1);
 }
 } // namespace
 
@@ -478,6 +506,33 @@ void sanitize_loaded_settings(void)
 	}
 }
 
+// Called on every load path right before sanitize_loaded_settings(): settings fully loaded, nothing has read
+// node_alt yet. A changed value is persisted first, the marker second.
+static void altMigrateOnLoad(bool persist)
+{
+	if (altMigMarkerPresent())
+	{
+		return;
+	}
+	const int migrated = altMigrateLegacyZero(meshcom_settings.node_alt, false);
+	if (!persist)
+	{
+		// legacy-blob path: the one-time migration into the keyed store below saves the value and then writes the
+		// marker (so a 0 typed before the next boot stays a real 0).
+		meshcom_settings.node_alt = migrated;
+		return;
+	}
+	if (migrated != meshcom_settings.node_alt)
+	{
+		meshcom_settings.node_alt = migrated;
+		if (!settingsStoreSave())
+		{
+			return; // marker stays unset; the next boot retries
+		}
+	}
+	altMigMarkerWrite();
+}
+
 void init_flash(void)
 {
 	if (init_flash_done)
@@ -581,6 +636,7 @@ void init_flash(void)
 					  (unsigned)keyed.stats.fields_set, (unsigned)keyed.stats.unknown_keys,
 					  (unsigned)keyed.stats.malformed_lines, (unsigned)keyed.stats.lines_total);
 		s_store_substituted = (unsigned)keyed.stats.values_substituted;
+		altMigrateOnLoad(true);
 		sanitize_loaded_settings();
 		countersLoad();
 		log_settings();
@@ -698,6 +754,7 @@ void init_flash(void)
 	// bleSettingsFromV1() skips node_msgid on purpose (a BLE write must not rewind the counter --
 	// ble_settings_v1.cpp). Here the blob IS the only source of the counter, so copy it explicitly.
 	meshcom_settings.node_msgid = legacy_v1_image.node_msgid;
+	altMigrateOnLoad(false);
 	sanitize_loaded_settings();
 	// Legacy path == the blob is the newest truth (absent keyed store, or a blob rewritten since we
 	// last looked -- official firmware writes it on every save and advances node_msgid in it). A
@@ -716,6 +773,7 @@ void init_flash(void)
 	// legacy blob is left on the filesystem untouched from here on.
 	if (settingsStoreSave())
 	{
+		altMigMarkerWrite(); // ALT-QNH: the migrated altitude is saved; mark it now, not on the next boot
 		DEBUG_MSG("FLASH", "*** Migrated legacy settings into the keyed store ***");
 		Serial.printf("[SETST];path;legacy_migrated\n");
 	}
@@ -819,6 +877,8 @@ void flash_reset(void)
 	bool legacy_existed = lora_file.open(settings_name, FILE_O_READ);
 	lora_file.close();
 	bool legacy_removed = !legacy_existed || InternalFS.remove(settings_name);
+	// ALT-QNH: a reset forgets the altitude migration too (the struct default 0 is then migrated once more on the next load)
+	InternalFS.remove(kAltMigPath);
 	bool keyed_removed = settingsStoreRemove(); // also removes the keyed store's temp file, if any
 	// RM GUI: the saved known nodes hold derived RM keys, so a factory reset (and a
 	// FLASH_STRUCT_VERSION bump, which comes through here) forgets them like node_passwd. A file that

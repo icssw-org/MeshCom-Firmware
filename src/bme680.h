@@ -11,7 +11,8 @@ int bme680_get_endTime();
 
 void getBME680();
 
-float getPressASL680(int current_alt);
+void bme680BaseClear(void);        // altitude "not set": forget the base
+void bme680BaseSet(float alt_m);   // base altitude + reset of the base pressure (re-anchored on the next read)
 
 #endif
 

@@ -1,5 +1,7 @@
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // web GUI is reachable over Ethernet only on nRF52
 #include "web_page_common.h"
+#include "gps_functions.h"   // nodeAltNow()
+#include "alt_qnh.h"   // ALT_UNSET, altKnown()
 #include "tbeam1w_pa_cap.h"   // TBEAM1W-PWR-02: T-Beam 1W power text; lost in the page split (7eee254d)
 #include "pos_precision.h"   // WEB-UI-02 D2: POSPRE_NAMES for the position precision select
 #include "web_page_cards.h"   // webTelemetryCard(), webAprsWxCard()
@@ -155,8 +157,8 @@ void webPositionCard()
 
     setupPosInput("latitude", "Latitude (+/-)", nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c), "setlat");
     setupPosInput("longitude", "Longitude (+/-)", nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c), "setlon");
-    _create_setup_textinput_element("altitude", "Altitude (meter)", String(meshcom_settings.node_alt), "300", "setalt", 5, false, false);
-    web_client.println("<p class=\"hint\">Only a value you type is stored.</p>");
+    _create_setup_textinput_element("altitude", "Altitude (meter)", altKnown(meshcom_settings.node_alt) ? String(meshcom_settings.node_alt) : String(""), "not set", "setalt", 5, false, false);
+    web_client.println("<p class=\"hint\">Stored altitude. With GPS it is refined and stored automatically; -1 clears it.</p>");
     { // WEB-UI-02 D2: position precision of the beacon, Track and APRS-IS (setparam posprec -> --posprec)
         static const char *const preLbl[POSPRE_COUNT] = {"exact", "0.01'", "0.1'", "1'", "10'"};
         web_client.println("<label for=\"posprec\">Position precision:</label>");

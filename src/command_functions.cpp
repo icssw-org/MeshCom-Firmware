@@ -150,6 +150,7 @@ extern void rxSilenceGetStats(uint32_t *silences, uint32_t *longest_s, uint32_t 
 
 // GPS
 #include "gps_functions.h"
+#include "alt_qnh.h"   // ALT_UNSET, altKnown (ALT-QNH wave 6)
 
 #include "INA226.h"
 //TEST #include "compress_functions.h"
@@ -1197,10 +1198,21 @@ bool nodeSetLon(double lon)
     return true;
 }
 
-// The altitude filter / barometer reference follow the new value (GPS-03/F7). The caller range-checks.
+// The one writer of a TYPED altitude (web, --setalt, BLE phone frame, T-Deck setup, RM pos). It stores the value,
+// the altitude filter / barometer reference follow it at once (GPS-03/F7, ALT-QNH wave 6: the barometer base pressure
+// is reset together with the base altitude). ALT_UNSET (-1) clears: "not set", nothing is seeded and the barometer
+// bases are forgotten on every sensor, so no barometric altitude is shown or sent. The caller range-checks.
+// The config import (config_json.cpp) does NOT use this: it writes node_alt straight into the settings.
 void nodeSetAlt(int alt)
 {
     meshcom_settings.node_alt = alt;
+    nodeAltLiveReset();   // the typed value wins and reseeds the GPS average until the GPS settles again
+
+    if(!altKnown(alt))
+    {
+        baroBaseClear();
+        return;
+    }
 
 #ifdef ENABLE_GPS
     WZ_GPS_AltSeed((float)alt);
@@ -3718,10 +3730,15 @@ void commandAction(char *umsg_text, bool ble)
         // GPS-04/F9: nicht direkt schreiben -- baroBaseRelatch() zieht JEDE
         // vorhandene Basishoehe nach (BMx280 und BME680), der direkte Griff
         // auf fBaseAltidude liess die des BME680 stehen.
-        baroBaseRelatch((float)meshcom_settings.node_alt);
-        fBasePress = meshcom_settings.node_press;
-
-        printfdeb("\nBase Press set to: %.1f at %.1f m\n", fBasePress, fBaseAltidude);
+        // ALT-QNH wave 6: re-anchors on the current altitude; the base pressure is reset inside the relatch
+        // (bmxBaseSet/bme680BaseSet) and re-anchored on the next read.
+        if(altKnown(nodeAltNow()))
+        {
+            baroBaseRelatch((float)nodeAltNow());
+            printfdeb("\nBase altitude re-anchored at %i m, base pressure follows on the next reading\n", nodeAltNow());
+        }
+        else
+            printfdeb("\nAltitude not set, base not changed (set it with --setalt)\n");
 
         if(ble)
         {
@@ -4908,7 +4925,7 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"sendpos") == 0)
     {
-        sendPosition(0x9999, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, meshcom_settings.node_alt, meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
+        sendPosition(0x9999, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
 
         if(ble)
         {
@@ -4920,7 +4937,7 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"sendtele") == 0)
     {
-        sendPosition(0xEEEE, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, meshcom_settings.node_alt, meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
+        sendPosition(0xEEEE, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
 
         if(ble)
         {
@@ -4932,7 +4949,7 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"sendtrack") == 0)
     {
-        sendPosition(0xFFFF, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, meshcom_settings.node_alt, meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
+        sendPosition(0xFFFF, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
 
         if(ble)
         {
@@ -5934,9 +5951,10 @@ void commandAction(char *umsg_text, bool ble)
         // GPS-03/F7: Ein Tippfehler darf die Hoehe nicht auf 0 klemmen -- das
         // hat frueher den Schaetzer auf 0 m geseedet UND die barometrische
         // Referenz auf 0 m nachgezogen. Unbrauchbare Eingabe wird verworfen.
-        if(iVar < 0 || iVar > 40000)
+        // ALT-QNH: negative altitudes are real (Dead Sea, below sea level); -1 clears ("not set", ALT_UNSET).
+        if(iVar < -1000 || iVar > 40000)
         {
-            printfdeb("alt out of range (0..40000 m), ignored\n");
+            printfdeb("alt out of range (-1000..40000 m, -1 = not set), ignored\n");
 
             if(ble)
             {
@@ -5948,7 +5966,10 @@ void commandAction(char *umsg_text, bool ble)
 
         nodeSetAlt(iVar);
 
-        printfdeb("set alt to %i m\n", meshcom_settings.node_alt);
+        if(altKnown(meshcom_settings.node_alt))
+            printfdeb("set alt to %i m\n", meshcom_settings.node_alt);
+        else
+            printfdeb("alt cleared (not set)\n");
 
         save_settings();
         
@@ -9019,7 +9040,8 @@ void commandAction(char *umsg_text, bool ble)
             wdoc["TOFFO"] = meshcom_settings.node_tempo_off;
             wdoc["HUM"] = meshcom_settings.node_hum;
             wdoc["PRES"] = meshcom_settings.node_press;
-            wdoc["QNH"] = meshcom_settings.node_press_asl;
+            if(meshcom_settings.node_press_asl != 0.0f)   // 0.0 = QNH unknown (no altitude): key omitted
+                wdoc["QNH"] = meshcom_settings.node_press_asl;
             wdoc["ALT"] = meshcom_settings.node_press_alt;
             wdoc["GAS"] = meshcom_settings.node_gas_res;
             wdoc["CO2"] = meshcom_settings.node_co2;
@@ -9699,8 +9721,8 @@ void commandAction(char *umsg_text, bool ble)
         {
             if(bShowPos)
             {
-                printfdeb("\n\nMeshCom %-4.4s%-1.1s\n...LAT: %.4lf %c\n...LON: %.4lf %c\n...ALT: %i\n...SAT: %i - %s - HDOP %.1f\n...RATE: %i postime..%i\n...NEXT: %i sec\n...DIST: %.0lfm\n...DIRn:  %i°\n...DIRo:  %i°\n...DATE: %04i.%02i.%02i %02i:%02i:%02i %s [%s]\n", SOURCE_VERSION, SOURCE_VERSION_SUB,
-                meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, meshcom_settings.node_alt,
+                printfdeb("\n\nMeshCom %-4.4s%-1.1s\n...LAT: %.4lf %c\n...LON: %.4lf %c\n...ALT: %s\n...SAT: %i - %s - HDOP %.1f\n...RATE: %i postime..%i\n...NEXT: %i sec\n...DIST: %.0lfm\n...DIRn:  %i°\n...DIRo:  %i°\n...DATE: %04i.%02i.%02i %02i:%02i:%02i %s [%s]\n", SOURCE_VERSION, SOURCE_VERSION_SUB,
+                meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, (altKnown(nodeAltNow()) ? String(nodeAltNow()).c_str() : "not set"),
                 (int)posinfo_satcount, (posinfo_fix?"fix":"nofix"), fposinfo_hdop, (int)posinfo_interval, meshcom_settings.node_postime, posinfoNextSeconds(millis(), (uint32_t)posinfo_timer, (uint32_t)posinfo_interval), posinfo_distance, (int)posinfo_direction, (int)posinfo_last_direction,
                 meshcom_settings.node_date_year, meshcom_settings.node_date_month, meshcom_settings.node_date_day,meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second, getTimeZone().c_str(), cTimeSource);
 
@@ -9869,7 +9891,7 @@ void sendGpsJson()
     pdoc["TYP"] = "G";
     pdoc["LAT"] = d_lat;
     pdoc["LON"] = d_lon;
-    pdoc["ALT"] = meshcom_settings.node_alt;
+    pdoc["ALT"] = nodeAltNow();   // -1 = not set (ALT_UNSET)
     pdoc["SAT"] = (int)posinfo_satcount;
     pdoc["SFIX"] = posinfo_fix;
     pdoc["HDOP"] = (int)fposinfo_hdop;

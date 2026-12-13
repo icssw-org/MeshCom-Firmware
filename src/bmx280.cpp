@@ -2,6 +2,7 @@
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
 #include "gps_functions.h"
+#include "alt_qnh.h"
 
 #if defined (ENABLE_BMX280)
 
@@ -27,11 +28,10 @@ float fHum = 0.0;
 
 float fBaseAltidude = 0;
 float fBasePress = 0;
+static bool fBaseSet = false;   // a base altitude was handed in by bmxBaseSet() (0 m is a real base)
 
 int maxValideCount=0;
 
-const float STANDARD_SEA_LEVEL_PRESSURE = 1013.25;
-const float STANDARD_ALTITUDE = 180.0; // in meters, see note
 
 //class derived from BMx280MI that implements communication via an interface other than native I2C or SPI. 
 class BMx280Wire : public BMx280MI
@@ -325,20 +325,14 @@ float getPressALTf()
 	// FLASH_STRUCT_VERSION kippen und damit die Settings der ganzen Flotte
 	// zuruecksetzen -- und ein alter Druck nach langem Stromlos-Sein waere
 	// schlimmer als gar keiner. fBaseAltidude wird ohnehin binnen eines
-	// 60s-WX-Ticks von baroBaseRelatch() (GPS-Filter-Konvergenz) oder von
-	// getPressASL() (Nodes ohne GPS) gesetzt -- hier wird nur der dazu
-	// passende Druck nachgezogen. --setpress bleibt der manuelle Override.
-	if(fBasePress == 0.0f && fBaseAltidude != 0.0f && fPress != 0.0f)
+	// 60s-WX-Ticks ueber bmxBaseSet() gesetzt -- hier wird nur der dazu
+	// passende Druck nachgezogen. Ohne Basishoehe bleibt die Hoehe 0. --setpress bleibt der manuelle Override.
+	if(fBasePress == 0.0f && fBaseSet && fPress != 0.0f)
 		fBasePress = fPress;
 
-	if(fPress == 0.0 || fBasePress == 0.0)
-		return 0.0f;
-
-	double x=(double)fPress/(double)fBasePress;
-	x=(double)-7990*log(x);
-	x = x + fBaseAltidude;
-
-	return (float)x;
+	// One meaning of /F= on every sensor: altitude anchored to the base pair (baroAltFromBase), 0.0 = no base yet.
+	const float a = baroAltFromBase(fPress, fBasePress, fBaseAltidude);
+	return isfinite(a) ? a : 0.0f;
 }
 
 int getPressALT()
@@ -348,18 +342,21 @@ int getPressALT()
 	return (int)lround(getPressALTf());
 }
 
-float getPressASL(int current_alt)
+// ALT-QNH wave 6b: the only way to set the base altitude (typed value, GPS settle, relatch). The base
+// pressure is cleared so getPressALTf() re-anchors it on the next pressure read, always together.
+void bmxBaseSet(float alt_m)
 {
-	//willbe set with --setpress
-	//fBaseAltidude = (float)meshcom_settings.node_alt;
-	//fBasePress = meshcom_settings.node_press;
-	
-	// 
-	if(fBaseAltidude == 0 && baroBaseLatchAllowed())
-		fBaseAltidude = (float)current_alt;
+	fBaseAltidude = alt_m;
+	fBasePress = 0;
+	fBaseSet = true;
+}
 
-	return fPress / powf(1 - ((0.0065 * fBaseAltidude) /
-        (fTemp + (0.0065 * STANDARD_ALTITUDE) + 273.15)), 5.257); // in hPa
+// Altitude "not set": no base, no barometric altitude (getPressALTf() returns 0.0 until bmxBaseSet() again).
+void bmxBaseClear(void)
+{
+	fBaseAltidude = 0;
+	fBasePress = 0;
+	fBaseSet = false;
 }
 
 #endif

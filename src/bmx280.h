@@ -15,7 +15,8 @@ float getPress();
 float getHum();
 int getPressALT();
 float getPressALTf();
-float getPressASL(int currect_alt);
+void bmxBaseClear(void);        // altitude "not set": forget the base (no barometric altitude until bmxBaseSet())
+void bmxBaseSet(float alt_m);   // base altitude + reset of the base pressure (re-anchored on the next read)
 
 #endif
 

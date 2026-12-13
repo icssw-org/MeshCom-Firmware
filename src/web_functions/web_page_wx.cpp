@@ -1,5 +1,7 @@
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // web GUI is reachable over Ethernet only on nRF52
 #include "web_page_common.h"
+#include "gps_functions.h"   // nodeAltNow()
+#include "alt_qnh.h"   // ALT_UNSET, altKnown()
 #include "web_page_cards.h"   // webTelemetryCard(), webAprsWxCard()
 
 /**
@@ -100,8 +102,16 @@ void sub_page_wx()
     if (wxPress)
     {
         web_client.printf("<tr><td>QFE</td><td>%.1f hPa</td></tr>\n", meshcom_settings.node_press);
-        web_client.printf("<tr><td>QNH</td><td>%.1f hPa</td></tr>\n", meshcom_settings.node_press_asl);
-        web_client.printf("<tr><td>Altitude asl</td><td>%i m</td></tr>\n", meshcom_settings.node_press_alt);
+        if (meshcom_settings.node_press_asl > 0.0f)
+            web_client.printf("<tr><td>QNH</td><td>%.1f hPa</td></tr>\n", meshcom_settings.node_press_asl);
+        else
+            web_client.print("<tr><td>QNH</td><td>not set (altitude unknown)</td></tr>\n");
+        // GPS nodes: the node altitude; nodes without GPS: the barometric altitude when a base exists, else the stored altitude
+        int altAsl = bGPSON ? nodeAltNow() : ((baroBaseKnown() && meshcom_settings.node_press_alt != 0) ? meshcom_settings.node_press_alt : nodeAltNow());
+        if (altKnown(altAsl))
+            web_client.printf("<tr><td>Altitude asl</td><td>%i m</td></tr>\n", altAsl);
+        else
+            web_client.print("<tr><td>Altitude asl</td><td>not set</td></tr>\n");
     }
     if (bBME680ON)
         web_client.printf("<tr><td>Gas</td><td>%.1f kOhm</td></tr>\n", meshcom_settings.node_gas_res);

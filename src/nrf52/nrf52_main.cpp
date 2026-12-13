@@ -77,9 +77,8 @@ Adafruit_ST7789 tft1 = Adafruit_ST7789(&SPI_TFT, PIN_TFT_CS, PIN_TFT_DC, PIN_TFT
 #include "Adafruit_LPS2X.h"
 #include "Adafruit_SHTC3.h"
 
-#if defined(ENABLE_GPS)
-#include "gps_functions.h"
-#endif
+#include "gps_functions.h"   // nodeAltNow()/nodeAltLiveSet()/baroBase*: also on the boards with ENABLE_GPS_DISABLED (RAK4631)
+#include "alt_qnh.h"
 
 #include <OneButton.h>
 #include <malloc.h>
@@ -2402,11 +2401,11 @@ void nrf52loop()
                 else
                     node_lon_c='E';
 
-                { INSTR_SECTION("pos_tx"); sendPosition(posinfo_interval, node_lat, node_lat_c, node_lon, node_lon_c, meshcom_settings.node_alt, meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl); }
+                { INSTR_SECTION("pos_tx"); sendPosition(posinfo_interval, node_lat, node_lat_c, node_lon, node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl); }
             }
             else
             {
-                { INSTR_SECTION("pos_tx"); sendPosition(posinfo_interval, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, meshcom_settings.node_alt, meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl); }
+                { INSTR_SECTION("pos_tx"); sendPosition(posinfo_interval, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl); }
             }
 
             posinfo_shot=false;
@@ -2843,9 +2842,13 @@ void nrf52loop()
                     if(!bmp3_found)
                     {
                         meshcom_settings.node_press = getPress();
-                        // WEB-UI-02: QNH first. getPressASL() latches the base altitude that getPressALT() needs;
-                        // the old order showed "Altitude asl 0 m" for one more WX tick after the latch.
-                        meshcom_settings.node_press_asl = getPressASL(meshcom_settings.node_alt);
+                        // ALT-QNH wave 6b: one QNH formula; 0.0 = unknown (no altitude). node_press_alt is the
+                        // barometric altitude against the base (bmxBaseSet, baroBaseEnsure) and stays 0 until a base exists.
+                        {
+                            const float qnh_bmx = qnhFromQfe(meshcom_settings.node_press, getTemp(), nodeAltNow());
+                            meshcom_settings.node_press_asl = isfinite(qnh_bmx) ? qnh_bmx : 0.0f;
+                        }
+                        baroBaseEnsure();   // a stored altitude anchors the base before the altitude is read
                         meshcom_settings.node_press_alt = getPressALT();
                     }
 
@@ -3166,10 +3169,16 @@ void getPRESSURE(void)
         meshcom_settings.node_press = pressure.pressure;
         meshcom_settings.node_temp = temp.temperature;
         node_temp_ok = lps22_read_ok && isfinite(temp.temperature);   // concept B.8
+        {
+            // ALT-QNH wave 6b: the LPS22 feeds node_press, so QNH is reduced the same way (0.0 = unknown)
+            const float qnh_lps = qnhFromQfe(meshcom_settings.node_press, meshcom_settings.node_temp, nodeAltNow());
+            meshcom_settings.node_press_asl = isfinite(qnh_lps) ? qnh_lps : 0.0f;
+        }
     }
     else
     {
         meshcom_settings.node_press = 0;
+        meshcom_settings.node_press_asl = 0.0f;
         meshcom_settings.node_temp = 0;
         node_temp_ok = false;   // concept B.8: the 0 is a fallback, not a reading
     }
@@ -3527,7 +3536,14 @@ unsigned int getGPS(void)
         else
             meshcom_settings.node_lon_c = 'E';
 
-        meshcom_settings.node_alt = ((meshcom_settings.node_alt * 10) + (int)tinyGPSPlus.altitude.meters()) / 11;
+        // ALT-QNH wave 6b: the EMA feeds the live altitude (nodeAltNow), the stored node_alt is only written by the
+        // store check inside nodeAltLiveSet(). A fix without a valid altitude is skipped (not a 0 m sample). The
+        // average counts as settled only after ALT_EMA_SETTLED_FIXES fixes (alt_qnh.h): until then QNH keeps the
+        // stored altitude and nothing is stored.
+        if(tinyGPSPlus.altitude.isValid())
+        {
+            nodeAltEmaFeed((int)lroundf((float)tinyGPSPlus.altitude.meters()));   // state reset by nodeSetAlt()
+        }
 
         CLK_SRC("GPS");
         MyClock.setCurrentTime(meshcom_settings.node_utcoff, tinyGPSPlus.date.year(), tinyGPSPlus.date.month(), tinyGPSPlus.date.day(), tinyGPSPlus.time.hour(), tinyGPSPlus.time.minute(), tinyGPSPlus.time.second());
@@ -3535,7 +3551,7 @@ unsigned int getGPS(void)
 
         if(iGPSDEBUG > 1)
         {
-            Serial.printf("INT: LAT:%lf%c LON:%lf%c ALT:%i (%i-%02i-%02i %02i:%02i:%02i)\n", meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, meshcom_settings.node_alt,
+            Serial.printf("INT: LAT:%lf%c LON:%lf%c ALT:%i (%i-%02i-%02i %02i:%02i:%02i)\n", meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, nodeAltNow(),
             meshcom_settings.node_date_year, meshcom_settings.node_date_month,  meshcom_settings.node_date_day,
             meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second );
         }

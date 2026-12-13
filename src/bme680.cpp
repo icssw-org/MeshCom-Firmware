@@ -1,6 +1,7 @@
 #include "configuration.h"
 #include "loop_functions_extern.h"
 #include "gps_functions.h"
+#include "alt_qnh.h"
 
 #if defined (ENABLE_BMX680)
 
@@ -27,17 +28,10 @@ Adafruit_BME680 bme;
 #define I2C_ADDRESS_BME680_2 0x77
 
 
-const float STANDARD_ALTITUDE = 180.0;
 float fBaseAltidude680 = 0;
-float fpress680 = 0;
-//float fBasePress680 = 0;  // currently not used
+float fBasePress680 = 0;   // 0 = re-anchor with the next read (bme680BaseSet)
+static bool fBaseSet680 = false;   // a base altitude was handed in by bme680BaseSet() (0 m is a real base)
 
-
-//coompensate approx. altitude from pressure
-const float COMPENSATE_ALTITUDE = -0.0; // mBar to zero ASL
-
-float getPressASL(int current_alt);
-int getPressALT680();
 
 
 void setupBME680()
@@ -156,12 +150,16 @@ void getBME680()
   meshcom_settings.node_temp = bme.temperature + meshcom_settings.node_tempi_off;
   node_temp_ok = true;   // concept B.8: endReading() succeeded above
   meshcom_settings.node_hum = bme.humidity;
-  meshcom_settings.node_press = fBasePress = bme.pressure / 100.0;
-  static int bme_alt = 0;   // previous value is kept when the reading is not plausible
-  float bme_alt_f = bme.readAltitude(SEALEVELPRESSURE_HPA + COMPENSATE_ALTITUDE);
-  if (isfinite(bme_alt_f) && bme_alt_f >= -500.0f && bme_alt_f <= 9000.0f)
-    bme_alt = (int)bme_alt_f;
-  meshcom_settings.node_press_asl = getPressASL680(meshcom_settings.node_alt);
+  meshcom_settings.node_press = bme.pressure / 100.0;
+  // ALT-QNH wave 6b: QNH from QFE, temperature and the current altitude (0 = unknown); the barometric
+  // altitude exists only against a base altitude (bme680BaseSet), else 0 and the page decides.
+  float qnh680 = qnhFromQfe(meshcom_settings.node_press, meshcom_settings.node_temp, nodeAltNow());
+  meshcom_settings.node_press_asl = isfinite(qnh680) ? qnh680 : 0.0f;
+  baroBaseEnsure();   // a stored altitude anchors the base here (no GPS needed)
+  if (fBasePress680 == 0.0f && fBaseSet680 && meshcom_settings.node_press > 0.0f)
+    fBasePress680 = meshcom_settings.node_press;
+  const float bme_altf = baroAltFromBase(meshcom_settings.node_press, fBasePress680, fBaseAltidude680);
+  int bme_alt = isfinite(bme_altf) ? (int)lroundf(bme_altf) : 0;
   meshcom_settings.node_press_alt = bme_alt;
   meshcom_settings.node_gas_res = bme.gas_resistance / 1000.0;
   // QFE not ready implemented
@@ -193,29 +191,18 @@ void getBME680()
   }
 }
 
-int getPressALT680()
+void bme680BaseSet(float alt_m)
 {
-	if(fpress680 == 0.0 || fBasePress == 0.0)
-		return 0;
-		
-	double x=(double)fpress680/(double)fBasePress;
-	x=(double)-7990*log(x);
-	x = x + fBaseAltidude;
-
-	return (int)lround(x);
+	fBaseAltidude680 = alt_m;
+	fBasePress680 = 0;
+	fBaseSet680 = true;
 }
 
-float getPressASL680(int current_alt)
+void bme680BaseClear(void)
 {
-	//willbe set withj --setpress
-	//fBaseAltidude = (float)meshcom_settings.node_alt;
-	//fBasePress = meshcom_settings.node_press;
-	//
-	if(fBaseAltidude680 == 0 && baroBaseLatchAllowed())
-		fBaseAltidude680 = (float)current_alt;
-
-	return meshcom_settings.node_press / powf(1 - ((0.0065 * fBaseAltidude680) /
-        (meshcom_settings.node_temp + (0.0065 * STANDARD_ALTITUDE) + 273.15)), 5.257); // in hPa
+	fBaseAltidude680 = 0;
+	fBasePress680 = 0;
+	fBaseSet680 = false;
 }
 
 #endif

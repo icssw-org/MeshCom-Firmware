@@ -49,8 +49,13 @@ static int buildRows(char rows[WX_ROWS_MAX][WX_ROW_LEN])
     if(env && meshcom_settings.node_press > 0.0f && n < WX_ROWS_MAX)
         snprintf(rows[n++], WX_ROW_LEN, "QFE  : %.1f hPa", meshcom_settings.node_press);
 
-    if(env && meshcom_settings.node_press_asl > 0.0f && n < WX_ROWS_MAX)
-        snprintf(rows[n++], WX_ROW_LEN, "QNH  : %.1f hPa", meshcom_settings.node_press_asl);
+    if(env && n < WX_ROWS_MAX)
+    {
+        if(meshcom_settings.node_press_asl > 0.0f)
+            snprintf(rows[n++], WX_ROW_LEN, "QNH  : %.1f hPa", meshcom_settings.node_press_asl);
+        else
+            snprintf(rows[n++], WX_ROW_LEN, "QNH  : -- hPa"); // 0 = unknown (no altitude)
+    }
 
     if(bBME680ON && meshcom_settings.node_gas_res > 0.0f && n < WX_ROWS_MAX)
         snprintf(rows[n++], WX_ROW_LEN, "GAS  : %.1f kOhm", meshcom_settings.node_gas_res);

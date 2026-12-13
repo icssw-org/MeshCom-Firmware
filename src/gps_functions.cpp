@@ -33,11 +33,18 @@
 #include "gps_filter.h"
 #include "hex_digit.h"
 #include "alt_fusion.h"
+#include "alt_qnh.h"     // ALT_UNSET, altKnown, altStoreDue (ALT-QNH wave 6)
 #include "pos_pipeline.h"
 #include "node_position.h"   // nodeSignedLat/Lon for SmartBeaconing (#1279)
 
 #if defined(ENABLE_BMX280)
 #include "bmx280.h"
+#endif
+#if defined(ENABLE_BMX680)
+#include "bme680.h"   // bme680BaseSet() (ALT-QNH wave 6)
+#endif
+#if defined(ENABLE_BMP390)
+#include "bmp390.h"   // bmp390BaseSet() (ALT-QNH wave 6b rework: /F= means the same on every sensor)
 #endif
 
 #include "printfdeb_functions.h"
@@ -82,6 +89,98 @@ void gpsPosFilterManualSet(double old_lat, char old_lat_c, double old_lon, char 
 }
 void gpsPosFilterSetEnabled(bool on)    { posPipelineSetEnabled(&s_pos, on); }
 bool gpsPosFilterEnabled(void)          { return posPipelineEnabled(&s_pos); }
+
+// ---------------------------------------------------------------------------
+// ALT-QNH wave 6: stored vs live altitude (all boards, with or without GPS).
+//
+// meshcom_settings.node_alt is the STORED altitude only (typed, or GPS-stored by altStoreDue()); ALT_UNSET (-1)
+// = not set. The GPS paths write the static live value below, never node_alt. nodeAltNow() is what every
+// consumer (QNH, /A=, WX page) reads. The Kalman filter is deliberately NOT seeded from the stored altitude at
+// boot: a node that was carried elsewhere would fight a wrong prior (the filter gate would reject the first
+// samples). Until the GPS settles, nodeAltNow() simply returns the stored value, so QNH works right after boot.
+// ---------------------------------------------------------------------------
+static int      s_altLive = ALT_UNSET;
+static bool     s_altLiveSettled = false;
+static float    s_baroBaseAlt = 0.0f;       // last altitude pushed through baroBaseRelatch()
+static bool     s_baroBaseKnown = false;
+static uint32_t s_altStoreLastMs = 0;
+static bool     s_altStoredOnce = false;
+
+#if defined(ESP32)
+void save_node_alt(void);                   // esp32_flash.cpp: the altitude key only
+#elif defined(NRF52_SERIES)
+bool save_settings(void);                   // nrf52_flash.cpp: keyed store, rewritten whole (at most hourly here)
+#endif
+
+// Persist the settled GPS altitude into node_alt when altStoreDue() says so (>5 m moved, >= 1 h apart, settled).
+// Called from nodeAltLiveSet() ONLY: every GPS path (WZ_GPS_Loop, RAK getGPS, T-Deck Pro) stores through this one place.
+static void nodeAltStoreCheck(void)
+{
+    const uint32_t now = (uint32_t)millis();
+    if(!altStoreDue(meshcom_settings.node_alt, s_altLive, s_altLiveSettled, s_altStoreLastMs, s_altStoredOnce, now))
+        return;
+
+    meshcom_settings.node_alt = s_altLive;
+    s_altStoredOnce = true;
+    s_altStoreLastMs = now;
+
+    // Boards without the Kalman relatch (RAK, T-Deck Pro): the barometer follows the stored altitude.
+    if(!s_baroBaseKnown || abs(s_altLive - (int)lroundf(s_baroBaseAlt)) > ALT_STORE_MIN_DELTA_M)
+        baroBaseRelatch((float)s_altLive);
+
+    #if defined(ESP32)
+    save_node_alt();
+    #elif defined(NRF52_SERIES)
+    save_settings();
+    #endif
+}
+
+static void nodeAltLiveApply(int alt_m, bool settled)
+{
+    if(alt_m == ALT_UNSET)
+        alt_m = 0;                          // a live -1 must never read as "not set"
+    s_altLive = alt_m;
+    s_altLiveSettled = settled;
+}
+
+void nodeAltLiveSet(int alt_m, bool settled)
+{
+    nodeAltLiveApply(alt_m, settled);
+    nodeAltStoreCheck();
+}
+
+// TRACK mode: raw per-fix altitude, shown and used live but never stored (raw noise > 5 m would write hourly).
+static inline void nodeAltLiveShow(int alt_m)
+{
+    nodeAltLiveApply(alt_m, true);
+}
+
+// Averaged GPS paths without the Kalman filter (RAK tinyGPS, T-Deck Pro): one EMA state, reset by nodeAltLiveReset()
+// so a typed altitude reseeds the average instead of being overwritten by the old one.
+static int s_altEma = ALT_UNSET;
+static int s_altEmaFixes = 0;
+
+void nodeAltEmaFeed(int sample_m)
+{
+    bool settled = false;
+    s_altEma = altEmaStep(s_altEma, meshcom_settings.node_alt, sample_m, &s_altEmaFixes, &settled);
+    nodeAltLiveSet(s_altEma, settled);
+}
+
+void nodeAltLiveReset(void)
+{
+    s_altLive = ALT_UNSET;
+    s_altLiveSettled = false;
+    s_altEma = ALT_UNSET;
+    s_altEmaFixes = 0;
+}
+
+int nodeAltNow(void)
+{
+    if(s_altLiveSettled)
+        return s_altLive;
+    return meshcom_settings.node_alt;
+}
 
 #ifdef ENABLE_GPS
 
@@ -911,6 +1010,7 @@ void WZ_GPS_Init()
   s_altLastMs = 0;
   altFusionReset(&s_altFusion);
   s_altFusionLastMs = 0;
+  s_altLiveSettled = false;   // ALT-QNH: until the filter settles, nodeAltNow() is the stored node_alt
 
   // GPS-11: new session, new position filter.
   posPipelineReset(&s_pos);
@@ -1207,7 +1307,8 @@ int WZ_GPS_Loop() {
                 altFusionReset(&s_altFusion);
                 s_altFusionLastMs = 0;
 
-                meshcom_settings.node_alt = (int)gpsData.altitude;
+                // ALT-QNH: node_alt is the stored altitude only; the live fix altitude goes to the live value.
+                nodeAltLiveShow((int)lroundf((float)gpsData.altitude));
             }
             else
             {
@@ -1251,7 +1352,13 @@ int WZ_GPS_Loop() {
                         }
                         #endif
 
-                        meshcom_settings.node_alt = (int)lroundf(altOut);
+                        nodeAltLiveSet((int)lroundf(altOut), altFilterConverged(&s_alt));
+
+                        // Settled GPS altitude moved away from the barometer base: re-anchor (base pressure and the
+                        // fusion reset with it). The decision uses the KALMAN value, never the fused output: that one
+                        // carries the barometer's own offset and would feed back into its own base.
+                        if(altRelatchDue(s_altConvergedOnce, altFilterConverged(&s_alt), s_baroBaseKnown, s_alt.x, s_baroBaseAlt))
+                            baroBaseRelatch((float)lroundf(s_alt.x));
                     }
                 }
 
@@ -1261,7 +1368,9 @@ int WZ_GPS_Loop() {
                 {
                     s_altConvergedOnce = true;
 
-                    baroBaseRelatch(s_alt.x);
+                    // A base from the stored altitude stays unless the settled GPS is > 5 m away from it.
+                    if(!s_baroBaseKnown || fabsf(s_alt.x - s_baroBaseAlt) > (float)ALT_STORE_MIN_DELTA_M)
+                        baroBaseRelatch((float)lroundf(s_alt.x));
 
                     if(iGPSDEBUG > 0)
                         printfdeb("[GPS ]...alt converged: %d m (P=%.1f)\n",
@@ -1269,14 +1378,14 @@ int WZ_GPS_Loop() {
                 }
             }
 
-            if(meshcom_settings.node_alt < 0)
-                meshcom_settings.node_alt = 0;
+            // ALT-QNH: negative altitudes are real; no clamp. The store check runs inside nodeAltLiveSet().
 
             posinfo_age = gpsData.age_ms;
 
             #ifdef ESP32
             // Without a fix the node sends the stored position, so the fix is saved
-            // (at most every 15 minutes) and survives a reboot.
+            // (at most every 15 minutes) and survives a reboot. Lat/lon only: save_position() no longer
+            // stores an altitude (ALT-QNH, altitude has its own altStoreDue() path above).
             static unsigned long lastPosSave = 0;
             if(lastPosSave == 0 || (millis() - lastPosSave) >= 15 * 60 * 1000UL)
             {
@@ -1336,6 +1445,7 @@ void WZ_GPS_AltSeed(float alt)
     s_altLastMs        = 0;
     altFusionReset(&s_altFusion);
     s_altFusionLastMs  = 0;
+    s_altLiveSettled   = false;   // typed value wins until the GPS settles on its own
 
     baroBaseRelatch(alt);
 }
@@ -1463,21 +1573,76 @@ void WZ_L76Kreset() {
 
 void baroBaseRelatch(float alt)
 {
+    s_baroBaseAlt = alt;
+    s_baroBaseKnown = true;
+
+    #if defined(ENABLE_GPS)
+    // The fusion high-pass must restart with the base: the re-anchored barometer reads exactly the new base, and
+    // against the old baroLp that step would show up in the fused output (and trigger the next relatch).
+    altFusionReset(&s_altFusion);
+    s_altFusionLastMs = 0;
+    #endif
+
+    // Both set the base altitude AND reset the base pressure (re-anchored on the next read).
     #if defined(ENABLE_BMX280)
-    fBaseAltidude = alt;
+    bmxBaseSet(alt);
     #endif
 
     #if defined(ENABLE_BMX680)
-    fBaseAltidude680 = alt;
+    bme680BaseSet(alt);
     #endif
 
-    #if !defined(ENABLE_BMX280) && !defined(ENABLE_BMX680)
+    #if defined(ENABLE_BMP390)
+    bmp390BaseSet(alt);
+    #endif
+
+    #if !defined(ENABLE_BMX280) && !defined(ENABLE_BMX680) && !defined(ENABLE_BMP390)
     (void)alt;   // kein Drucksensor an Bord
     #endif
 }
 
+// "Altitude not set": no barometric altitude may be shown or sent until a base exists again.
+void baroBaseClear(void)
+{
+    s_baroBaseKnown = false;
+    s_baroBaseAlt = 0.0f;
+    meshcom_settings.node_press_alt = 0;
+
+    #if defined(ENABLE_BMX280)
+    bmxBaseClear();
+    #endif
+    #if defined(ENABLE_BMX680)
+    bme680BaseClear();
+    #endif
+    #if defined(ENABLE_BMP390)
+    bmp390BaseClear();
+    #endif
+}
+
+bool baroBaseKnown(void)
+{
+    return s_baroBaseKnown;
+}
+
+// Called at every pressure site right before the barometric altitude is read. A node without a (settled) GPS has
+// nobody who calls baroBaseRelatch(): a stored altitude (typed or GPS-stored) anchors the base here, once.
+void baroBaseEnsure(void)
+{
+    if(s_baroBaseKnown)
+        return;
+
+    if(altKnown(nodeAltNow()) && baroBaseLatchAllowed())
+        baroBaseRelatch((float)nodeAltNow());
+}
+
 bool baroBaseLatchAllowed()
 {
+    // ALT-QNH: a known stored altitude (typed or GPS-stored) may anchor the base without waiting for convergence.
+    // This function only ALLOWS; baroBaseEnsure() does the latch at the pressure sites. The convergence flank and
+    // the altRelatchDue() check in WZ_GPS_Loop() re-anchor later.
+    if(altKnown(meshcom_settings.node_alt))
+        return true;
+
     #if defined(ENABLE_GPS)
     // In TRACK laeuft kein Schaetzer (bewegter Knoten); dort gilt wie bisher
     // der erste Wert, sonst wuerde die Referenz nie gesetzt.

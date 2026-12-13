@@ -311,7 +311,7 @@ static void aprsWxGather(AprsWxInputs *in, bool consume)
     in->temp_main = posTempReading(node_temp_ok, meshcom_settings.node_temp);
     in->temp_second = posTempReading(node_temp2_ok, meshcom_settings.node_temp2);
     in->hum = meshcom_settings.node_hum;
-    in->qnh = meshcom_settings.node_press_asl;
+    in->qnh = meshcom_settings.node_press_asl; // 0 = QNH unknown (no altitude): b omitted, no station fallback
     in->press_station = meshcom_settings.node_press;
 
     // POS-CFG-01 wave 4: wind from the reed anemometer (own window), "..." without a wind sensor

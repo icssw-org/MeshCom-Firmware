@@ -13,7 +13,8 @@
 //   qnh  pressure reduced to mean sea level in hPa (APRS /Q=)
 //   uv   UV index (APRS /S=, "lora" only, key omitted when absent)
 // The "lora" shape additionally carries pressure_alt, the barometric
-// pressure altitude in metres against 1013.25 hPa (APRS /F=). Before TLM-04
+// altitude in metres anchored to the node's base (stored/GPS altitude with the
+// base pressure, same meaning on every sensor; APRS /F=, 0 = no base). Before TLM-04
 // the /F= altitude was written under "qfe", so a relayed BME680 node showed
 // e.g. 191 "hPa" on a dashboard.
 //
@@ -47,7 +48,8 @@ static inline size_t externTeleJsonNode(char *out, size_t out_len,
     ctJson["temp2"] = temp2;
     ctJson["hum"] = hum;
     ctJson["qfe"] = qfe;
-    ctJson["qnh"] = qnh;
+    if(qnh > 0.0f) // 0 = QNH unknown: key omitted
+        ctJson["qnh"] = qnh;
     ctJson["gas"] = gas;
     ctJson["co2"] = co2;
     if(din != nullptr && din[0] != 0)
@@ -78,7 +80,8 @@ static inline size_t externTeleJsonLora(char *out, size_t out_len,
     ctJson["temp2"] = temp2;
     ctJson["hum"] = hum;
     ctJson["qfe"] = qfe;
-    ctJson["qnh"] = qnh;
+    if(qnh > 0.0f) // 0 = QNH unknown: key omitted
+        ctJson["qnh"] = qnh;
     ctJson["pressure_alt"] = pressure_alt;
     ctJson["gas"] = gas;
     ctJson["co2"] = co2;

@@ -2246,10 +2246,20 @@ void sendDisplayWX()
     snprintf(msg_text, sizeof(msg_text), "QFE  : %.1f hPa", meshcom_settings.node_press);
     sendDisplay1306(false, false, 3, dzeile[3], msg_text);
 
-    snprintf(msg_text, sizeof(msg_text), "QNH  : %.1f hPa", meshcom_settings.node_press_asl);
+    if(meshcom_settings.node_press_asl > 0.0f)
+        snprintf(msg_text, sizeof(msg_text), "QNH  : %.1f hPa", meshcom_settings.node_press_asl);
+    else
+        snprintf(msg_text, sizeof(msg_text), "QNH  : -- hPa");
     sendDisplay1306(false, false, 3, dzeile[4], msg_text);
 
-    snprintf(msg_text, sizeof(msg_text), "ALT:%5im / %5im", meshcom_settings.node_alt, meshcom_settings.node_press_alt);
+    {
+        char cgps[8] = "--", cbar[8] = "--";
+        if(altKnown(nodeAltNow()))
+            snprintf(cgps, sizeof(cgps), "%i", nodeAltNow());
+        if(baroBaseKnown() && altKnown(meshcom_settings.node_press_alt))   // no base: "--", not a fake "0m"
+            snprintf(cbar, sizeof(cbar), "%i", meshcom_settings.node_press_alt);
+        snprintf(msg_text, sizeof(msg_text), "ALT:%5sm / %5sm", cgps, cbar);
+    }
     sendDisplay1306(false, true, 3, dzeile[5], msg_text);
 
 
@@ -5755,21 +5765,14 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     {
         // POS-PARM-01 (node_posparmk): --parm set, still /B= /A= /N; no weather, no INA226 tags
         posTagBaseBatt(cbatt, sizeof(cbatt), battHardwarePresent(), global_proz);
-        posTagBaseAlt(calt, sizeof(calt), (alt > 0 && bFuss) ? conv_fuss(alt) : alt, bFuss);
+        posTagBaseAlt(calt, sizeof(calt), alt, bFuss);
         posTagBaseNcnt(cncnt, sizeof(cncnt), nbrNcntAir(nbrMatrix, uptimeMin16()), NBR_NCNT_AIR_MAX);
     }
     else
     if(posTags == POS_TAGS_INA226)
     {
         snprintf(cversion, sizeof(cversion), "%s", "/V=5");
-        if(alt > 0)
-        {
-            // auf Fuss umrechnen
-            if(bFuss)
-                snprintf(calt, sizeof(calt), "/A=%06i", conv_fuss(alt));
-            else
-                snprintf(calt, sizeof(calt), "/A=%05i", alt);
-        }
+        posTagBaseAlt(calt, sizeof(calt), alt, bFuss); // ALT_UNSET: no tag; 0 and negative are real
         // /B= immer senden wenn Batterie-Hardware vorhanden ist, auch bei 0 Prozent
         // (leerer Tag wuerde sonst "kein Akku bestueckt" bedeuten statt "leer")
         if(battHardwarePresent())
@@ -5795,14 +5798,7 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
             snprintf(cbatt, sizeof(cbatt), "/B=%03d", global_proz);
         }
 
-        if(alt > 0)
-        {
-            // auf Fuss umrechnen
-            if(bFuss)
-                snprintf(calt, sizeof(calt), "/A=%06i", conv_fuss(alt));
-            else
-                snprintf(calt, sizeof(calt), "/A=%05i", alt);
-        }
+        posTagBaseAlt(calt, sizeof(calt), alt, bFuss); // ALT_UNSET: no tag; 0 and negative are real
 
         if(press > 0)
         {
@@ -5956,7 +5952,7 @@ String buildOwnPositionPayload(bool dryRun, char *dropped, size_t droppedLen, in
     const double plon = posPrecisionRound(meshcom_settings.node_lon, meshcom_settings.node_pospre);
 
     PosTextFit fit = {false, false, -1};
-    String payload = PositionToAPRS(true, false, true, plat, meshcom_settings.node_lat_c, plon, meshcom_settings.node_lon_c, meshcom_settings.node_alt, meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl, dryRun, &fit);
+    String payload = PositionToAPRS(true, false, true, plat, meshcom_settings.node_lat_c, plon, meshcom_settings.node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl, dryRun, &fit);
 
     if(dropped != NULL && droppedLen > 0)
     {
@@ -6183,7 +6179,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
 
             mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "*");
             mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "*");
-            mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, false, true, lat, lat_c, lon, lon_c, alt, press, hum, temp, temp2, gasres, co2, qfe, qnh).c_str());
+            mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, false, true, lat, lat_c, lon, lon_c, nodeAltNow(), press, hum, temp, temp2, gasres, co2, qfe, qnh).c_str());
             
             if(aprsmsg.msg_payload[0] == 0)
                 return;
@@ -6235,7 +6231,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
         mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
         mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "*");
         mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "*");
-        mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, bsendTele, true, lat, lat_c, lon, lon_c, alt, press, hum, temp, temp2, gasres, co2, qfe, qnh).c_str());
+        mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, bsendTele, true, lat, lat_c, lon, lon_c, nodeAltNow(), press, hum, temp, temp2, gasres, co2, qfe, qnh).c_str());
         
         if(aprsmsg.msg_payload[0] == 0)
             return;
@@ -6322,7 +6318,7 @@ void sendAPPPosition(double lat, char lat_c, double lon, char lon_c, float temp2
     mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
     mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "*");
     mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "*");
-    mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, false, true, lat, lat_c, lon, lon_c, 0, 0, 0, NAN, temp2, 0, 0, 0, 0).c_str());
+    mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, false, true, lat, lat_c, lon, lon_c, ALT_UNSET, 0, 0, NAN, temp2, 0, 0, 0, 0).c_str());
     
     if(aprsmsg.msg_payload[0] == 0)
         return;
@@ -6905,8 +6901,12 @@ static bool telemetryBuildFrame(int ID, bool dryRun, char *msg_text, size_t msg_
                     else
                     if(strValue == "qnh")
                     {
-                        snprintf(cv, sizeof(cv), "%.1f", meshcom_settings.node_press_asl);
-                        strTelemetry.concat(cv);
+                        // 0 = QNH unknown (no altitude): empty slot, like the other missing values
+                        if(meshcom_settings.node_press_asl > 0.0f)
+                        {
+                            snprintf(cv, sizeof(cv), "%.1f", meshcom_settings.node_press_asl);
+                            strTelemetry.concat(cv);
+                        }
                     }
 #if defined(ENABLE_LTR390) || defined(ENABLE_WIND)
                     // WX-01 (upstream #999): window means; empty slot without a value
@@ -7305,10 +7305,7 @@ double cround4abs(double dvar)
 
 int conv_fuss(int alt_meter)
 {
-    double fuss = alt_meter * 10;
-    fuss = fuss * 3.28084;
-    int ifuss = fuss + 5;
-    return ifuss / 10;
+    return posTagFeet(alt_meter);
 }
 
 int conv_meter(int alt_fuss)

@@ -128,7 +128,7 @@ w:[['lat','Latitude (+/-)','lat',11],['lon','Longitude (+/-)','lon',11],['alt','
 function rmClrIn(c){var k;for(k in rmIn)if(k.indexOf('rm_f_'+c+'_')==0)delete rmIn[k];}
 function rmChk(k,v){var m;if(v==='')return '';
 if(k=='lat'||k=='lon'){m=k=='lat'?90:180;return(/^-?\d{1,3}(\.\d{1,6})?$/.test(v)&&Math.abs(+v)<=m)?false:(k=='lat'?'Latitude':'Longitude')+' must be -'+m+' to '+m+', decimal point, at most 6 decimals.';}
-if(k=='alt')return(/^\d{1,5}$/.test(v)&&+v<=40000)?false:'Altitude must be a whole number from 0 to 40000.';
+if(k=='alt')return(/^-?\d{1,5}$/.test(v)&&+v>=-1000&&+v<=40000)?false:'Altitude must be a whole number from -1000 to 40000 (-1 = not set).';
 if(k=='blockcall')return v.length>rmLen.args?'Too long.':/^(none|[A-Za-z0-9,-]+)$/i.test(v)?false:'Use calls separated by commas, or the word none.';
 return v.length>rmLen[k=='name'?'name':'atxt']?'Too long.':false;}
 function rmWUpd(d){var c=rmSel.call,g=!rmValidCall(c)||rmLocked(),j,w,v,r,x,s,n,t,a=[],y;
@@ -145,7 +145,7 @@ if(n=='sens')return 'Sensors read.';
 if(n=='net')return o&&o.mtu?'Network read.':'';if(n=='upd')return rmUpdOk(c,e.reply);
 if(n=='name'||n=='atxt'){o=o&&o[n=='name'?'n':'a'];if(t)return 'Done. The '+w+' is now '+(o||t)+'.';return o?'The '+w+' is '+(o=='-'?'empty':o)+'.':'';}
 if(n=='blockcall'){o=o&&o.b;if(t)return 'Done. Blocked calls are now '+(o=='-'?'none':(o||t))+'.';return o?'Blocked calls: '+(o=='-'?'none':o)+'.':'';}
-if(n=='pos'){if(t)return 'Done. Position set to '+c[1]+', '+c[2]+', '+c[3]+' m.';return q?'Position '+q.lat+', '+q.lon+', '+q.alt+' m, '+rmDefs[4].f[0][3](q.src)+'.':'';}return '';}
+if(n=='pos'){if(t)return 'Done. Position set to '+c[1]+', '+c[2]+', '+c[3]+' m.';return q?'Position '+q.lat+', '+q.lon+', '+(q.alt=='-'?'altitude not set':q.alt+' m')+', '+rmDefs[4].f[0][3](q.src)+'.':'';}return '';}
 function rmKvRows(p,r){var y=p.appendChild(rmNew('div','rmkv')),i;for(i=0;i<r.length;i++){y.appendChild(rmNew('span','font-small',r[i][0]));y.appendChild(rmNew('span','',r[i][1],r[i][2]));}}
 function rmNetView(p,o){var w={auto:'automatic',inet:'Internet',hamnet:'HAMNET'},e=o.eff;rmKvRows(p,[['MTU',o.mtu?o.mtu+' bytes':'-','rm_v_net_mtu'],['Server',o.srv||'-','rm_v_net_srv'],['Network',Object.prototype.hasOwnProperty.call(w,o.net)?w[o.net]:o.net||'-','rm_v_net_net'],['Effective uplink',e=='-'?'no IP uplink':e?(w[e]||e):'-','rm_v_net_eff']]);}
 function rmUpdOk(c,r){var m;if(c[1]=='chan'){m=/^ok chan (prod|dev)$/.exec(r);return m?'Channel set to '+(m[1]=='dev'?'DEV':'MAIN')+'. Run Check.':'';}

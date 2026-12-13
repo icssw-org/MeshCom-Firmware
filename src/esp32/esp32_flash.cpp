@@ -20,6 +20,7 @@
 #endif
 
 #include <settings_schema.h>
+#include <alt_qnh.h>   // altMigrateLegacyZero(), ALT_UNSET (ALT-QNH wave 6)
 #include <settings_store.h>
 #include <counters_store.h>
 #include <rm_nodes_store.h>
@@ -28,6 +29,7 @@
 #include <cstring>
 
 void save_settings(void);
+void save_node_alt(void);
 
 #include <Preferences.h>
 
@@ -663,6 +665,23 @@ void init_flash(void)
         loadFieldFromPreferences(d, &meshcom_settings);
     }
 
+    // ALT-QNH wave 6: a stored 0 meant "unset" before this firmware; it becomes ALT_UNSET exactly once. The marker
+    // is the NVS key "alt_mig" (Credentials namespace, outside settings_schema, so no schema row and no layout
+    // change). Only READ here; the writes happen after this handle is closed: node_alt through the conditional
+    // save_settings() below, the marker last (a crash in between just repeats the migration for a value that is
+    // already -1). A missing marker also covers a factory-fresh NVS (struct default 0 -> -1). Runs before
+    // anything reads node_alt.
+    #if !defined(MC_SAFEBOOT)
+    const bool alt_mig_pending = !preferences.getBool("alt_mig", false);
+    bool alt_changed = false;
+    if (alt_mig_pending)
+    {
+        const int migrated = altMigrateLegacyZero(meshcom_settings.node_alt, false);
+        alt_changed = (migrated != meshcom_settings.node_alt);
+        meshcom_settings.node_alt = migrated;
+    }
+    #endif
+
     // TM-32 (upstream #661/#57): Radio-Parameter auf Plausibilitaet pruefen,
     // bevor sie in radio.setOutputPower() & Co. landen. Sentinels bleiben.
     // Called at exactly this point (radio params and max_hop_text already
@@ -716,8 +735,15 @@ void init_flash(void)
     // that function's comment for why it is safe to call only after this
     // preferences.end() and does not need save_settings() at all.
     #if !defined(MC_SAFEBOOT)
-    if (settings_corrected)
+    if (settings_corrected || alt_changed)
         save_settings();
+
+    if (alt_mig_pending)
+    {
+        preferences.begin("Credentials", false);
+        preferences.putBool("alt_mig", true);
+        preferences.end();
+    }
 
     countersLoad();
     #endif
@@ -777,7 +803,22 @@ void save_settings(void)
     //Test only Serial.println("flash save...");
 }
 
-// Saves only the position (node_lat/lon/alt and the hemisphere letters).
+// ALT-QNH wave 6: persists only the altitude key (the GPS altitude store, altStoreDue(), gps_functions.cpp).
+void save_node_alt(void)
+{
+    if (g_flash_load_in_progress)
+    {
+        Serial.printf("[FLASH]...save_node_alt() REFUSED: init_flash() load still in progress -- NVS not touched\n");
+        return;
+    }
+
+    preferences.begin("Credentials", false);
+    preferences.putInt("node_alt", meshcom_settings.node_alt);
+    preferences.end();
+}
+
+// Saves only the position (node_lat/lon and the hemisphere letters). The altitude is NOT written here: node_alt
+// is the stored altitude (typed or altStoreDue()), never the live GPS value (ALT-QNH wave 6).
 void save_position(void)
 {
     if (g_flash_load_in_progress)
@@ -792,7 +833,6 @@ void save_position(void)
 
     preferences.putDouble("node_lat", meshcom_settings.node_lat);
     preferences.putDouble("node_lon", meshcom_settings.node_lon);
-    preferences.putInt("node_alt", meshcom_settings.node_alt);
 
     preferences.putChar("node_lat_c", meshcom_settings.node_lat_c);
     preferences.putChar("node_lon_c", meshcom_settings.node_lon_c);

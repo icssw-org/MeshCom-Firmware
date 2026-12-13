@@ -113,7 +113,7 @@ bool aprsWxFormatBodyWind(char *out, size_t out_len,
     return true;
 }
 
-// pressure of the selection; *is_qnh tells which one went in (b:qnh keeps today's fall back to the station value)
+// pressure of the selection; *is_qnh tells which one went in (b:qnh has no fall back to the station value: unknown QNH = b omitted)
 static float aprsWxPick(const AprsWxInputs &in, bool *is_qnh)
 {
     *is_qnh = false;
@@ -124,7 +124,9 @@ static float aprsWxPick(const AprsWxInputs &in, bool *is_qnh)
             *is_qnh = true;
             return in.qnh;
         }
-        return in.press_station;
+        if(in.mask & APRSWX_F_BSTA)
+            return in.press_station;
+        return 0.0f;
     }
     if(in.mask & APRSWX_F_BSTA)
         return in.press_station;
@@ -215,6 +217,8 @@ void aprsWxPlainText(char *out, size_t out_len, const AprsWxInputs &in)
         AWX_SEP();
         if(wxFinite(p) && p > 0.0f)
             AWX_ADD("%.1f hPa %s", (double)p, isq ? "QNH" : "station");
+        else if((in.mask & APRSWX_F_QNH) && !(in.mask & APRSWX_F_BSTA))
+            AWX_ADD("pressure: no QNH (altitude not set)");
         else
             AWX_ADD("pressure: no sensor");
     }

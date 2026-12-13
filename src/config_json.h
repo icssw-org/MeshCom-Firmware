@@ -242,7 +242,7 @@ struct CfgField
  * its setter in src/command_functions.cpp; test_settings_members'
  * test_setter_legal_values_survive_roundtrip pins the known extremes.
  * node_postime (--postime, seconds, no setter ceiling), node_alt (--setalt
- * 0..40000), node_gpsdebug (levels 0..3) and node_ptime (setter fallback
+ * -1000..40000, -1 = not set), node_gpsdebug (levels 0..3) and node_ptime (setter fallback
  * TELEMETRY_INTERVAL = 30*60) were narrower and are the cases it caught.
  *
  * Production lock (docs/production-locked-settings.md): node_ptime, node_pingtime and

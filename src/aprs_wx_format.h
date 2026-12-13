@@ -41,7 +41,7 @@ struct AprsWxInputs
 enum AprsWxBuild { AWX_OK = 0, AWX_NOPOS, AWX_NOVALUE };
 
 // Builds the body. Unselected fields are masked out; with the default list the result is byte-identical to
-// aprsWxFormatBodyWind() fed with node_temp, hum, QNH (station pressure if there is no QNH) and the wind window.
+// aprsWxFormatBodyWind() fed with node_temp, hum, QNH (b omitted while QNH is unknown) and the wind window.
 AprsWxBuild aprsWxBuildBody(char *out, size_t out_len, const AprsWxInputs &in);
 
 // Plain text of the same selection ("-0.5 °C (main sensor) · 96 % · 994.0 hPa QNH · wind: no sensor"),

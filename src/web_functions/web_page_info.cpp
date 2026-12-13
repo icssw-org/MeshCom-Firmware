@@ -1,5 +1,7 @@
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // web GUI is reachable over Ethernet only on nRF52
 #include "web_page_common.h"
+#include "gps_functions.h"   // nodeAltNow()
+#include "alt_qnh.h"   // ALT_UNSET, altKnown()
 #include "tbeam1w_pa_cap.h"   // TBEAM1W-PWR-02: T-Beam 1W power text; lost in the page split (7eee254d)
 #include "pos_precision.h"   // WEB-UI-02 D2: precision name and rounding
 #include "aprs_is_format.h"   // MCFW-WX1: aprsIsWxCall (the WX call as the reports use it)
@@ -283,7 +285,10 @@ void sub_page_info()
         const int pre = (meshcom_settings.node_pospre >= 0 && meshcom_settings.node_pospre < POSPRE_COUNT) ? meshcom_settings.node_pospre : 0;
         const double slat = nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c);
         const double slon = nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c);
-        web_client.printf("Latitude / Longitude: %.4f / %.4f, altitude %i m<br>", slat, slon, (int)meshcom_settings.node_alt);
+        if (altKnown(nodeAltNow()))
+            web_client.printf("Latitude / Longitude: %.4f / %.4f, altitude %i m<br>", slat, slon, nodeAltNow());
+        else
+            web_client.printf("Latitude / Longitude: %.4f / %.4f, altitude not set<br>", slat, slon);
         web_client.printf("Position precision: %s", posPrecisionName(pre));
         if (pre != POSPRE_EXACT)
             web_client.printf(" (goes out as %.4f / %.4f)", posPrecisionRound(slat, pre), posPrecisionRound(slon, pre));

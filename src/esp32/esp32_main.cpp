@@ -97,8 +97,9 @@ Timeout timerSerial;
   #endif
 #endif
 
+#include "gps_functions.h"
+#include "alt_qnh.h"
 #if defined(ENABLE_GPS)
-    #include "gps_functions.h"
     extern GPSData gpsData;
 #endif
 
@@ -5536,11 +5537,11 @@ void esp32loop()
                 if(posinfo_prev_lon < 0.0)
                     node_lon_c='W';
 
-                sendPosition(posinfo_interval, node_lat, node_lat_c, node_lon, node_lon_c, meshcom_settings.node_alt, meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
+                sendPosition(posinfo_interval, node_lat, node_lat_c, node_lon, node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
             }
             else
             {
-                sendPosition(posinfo_interval, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, meshcom_settings.node_alt, meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
+                sendPosition(posinfo_interval, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
             }
 
             posinfo_shot=false;
@@ -5896,9 +5897,13 @@ void esp32loop()
                     if(!bmp3_found)
                     {
                         meshcom_settings.node_press = getPress();
-                        // WEB-UI-02: QNH first. getPressASL() latches the base altitude that getPressALT() needs;
-                        // the old order showed "Altitude asl 0 m" for one more WX tick after the latch.
-                        meshcom_settings.node_press_asl = getPressASL(meshcom_settings.node_alt);
+                        // ALT-QNH wave 6b: one QNH formula; 0.0 = unknown (no altitude). node_press_alt is the
+                        // barometric altitude against the base (bmxBaseSet, baroBaseEnsure) and stays 0 until a base exists.
+                        {
+                            const float qnh_bmx = qnhFromQfe(meshcom_settings.node_press, getTemp(), nodeAltNow());
+                            meshcom_settings.node_press_asl = isfinite(qnh_bmx) ? qnh_bmx : 0.0f;
+                        }
+                        baroBaseEnsure();   // a stored altitude anchors the base before the altitude is read
                         meshcom_settings.node_press_alt = getPressALT();
                     }
 

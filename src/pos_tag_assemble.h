@@ -11,6 +11,7 @@
 #include <string.h>
 #include <math.h>
 #include "pos_tag_nan.h"
+#include "alt_qnh.h"
 
 static inline void posTagClearNan(char *tag)
 {
@@ -57,12 +58,28 @@ static inline void posTagBaseBatt(char *buf, size_t cap, bool hwPresent, int pro
         snprintf(buf, cap, "/B=%03d", proz);
 }
 
-// /A=: altitude already converted to the unit on air (feet when bFuss), only above 0
-static inline void posTagBaseAlt(char *buf, size_t cap, int altShown, bool bFuss)
+// Metres to feet, rounded half up away from zero (symmetric for negative altitudes).
+static inline int posTagFeet(int alt_m)
+{
+    const bool neg = alt_m < 0;
+    double fuss = (double)(neg ? -alt_m : alt_m) * 10;
+    fuss = fuss * 3.28084;
+    const int ifuss = (int)(fuss + 5) / 10;
+    return neg ? -ifuss : ifuss;
+}
+
+// /A=: altitude in metres (ALT_UNSET = -1 -> no tag; 0 and negative values are real). Feet on air when bFuss.
+// APRS: six digits in feet; negative is '-' plus five digits (also in metre mode, five digits).
+static inline void posTagBaseAlt(char *buf, size_t cap, int alt_m, bool bFuss)
 {
     buf[0] = 0x00;
-    if(altShown > 0)
-        snprintf(buf, cap, bFuss ? "/A=%06i" : "/A=%05i", altShown);
+    if(!altKnown(alt_m))
+        return;
+    const int v = bFuss ? posTagFeet(alt_m) : alt_m;
+    if(v < 0)
+        snprintf(buf, cap, "/A=-%05i", -v);
+    else
+        snprintf(buf, cap, bFuss ? "/A=%06i" : "/A=%05i", v);
 }
 
 // /N<count>, capped to maxCount, only above 0
