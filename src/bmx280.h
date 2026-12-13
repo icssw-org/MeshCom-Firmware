@@ -10,6 +10,7 @@ void setupBMX280(bool bNewStart);
 bool loopBMX280(void);
 
 float getTemp();
+bool getTempOk();   // concept B.8: the last getTemp() is a real reading, not the 0.0 fallback
 float getPress();
 float getHum();
 int getPressALT();

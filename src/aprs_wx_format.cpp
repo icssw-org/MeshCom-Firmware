@@ -54,7 +54,7 @@ bool aprsWxFormatBodyWind(char *out, size_t out_len,
     if(lon_c != 'E' && lon_c != 'W')
         lon_c = (lon < 0.0) ? 'W' : 'E';
 
-    const bool have_temp = wxFinite(temp_c) && (temp_c > 0.05f || temp_c < -0.05f);
+    const bool have_temp = wxFinite(temp_c);   // 0.0 C is a reading; NAN = no sensor
     const bool have_hum = wxFinite(hum) && hum > 0.0f;
     const bool have_baro = wxFinite(qnh_hpa) && qnh_hpa > 0.0f;
 

@@ -953,6 +953,8 @@ void nrf52setup()
     meshcom_settings.node_hum = 0.0;
     meshcom_settings.node_temp = 0.0;
     meshcom_settings.node_temp2 = 0.0;
+    node_temp_ok = false;    // concept B.8: 0.0 is the boot value, not a reading, until a driver delivers one
+    node_temp2_ok = false;
     meshcom_settings.node_press_alt = 0;
     meshcom_settings.node_press_asl = 0.0;
 
@@ -2830,6 +2832,7 @@ void nrf52loop()
                     if(!aht20_found && !bmp3_found)
                     {
                         meshcom_settings.node_temp = getTemp();
+                        node_temp_ok = getTempOk();   // concept B.8: a NaN read is the 0.0 fallback, not a reading
                     }
 
                     if(!aht20_found)
@@ -2860,8 +2863,11 @@ void nrf52loop()
                 if(loopAHT20())
                 {
                     meshcom_settings.node_temp = getAHT20Temp();
+                    node_temp_ok = true;   // concept B.8: loopAHT20() delivered
                     meshcom_settings.node_hum = getAHT20Hum();
                 }
+                else if(bAHT20ON && aht20_found)
+                    node_temp_ok = false;   // concept B.8: failed read, the old value is no reading
             #endif
 
             if(wx_shot)
@@ -3120,7 +3126,7 @@ void getTEMP(void)
 {
     sensors_event_t humidity, temp;
 
-    shtc3.getEvent(&humidity, &temp); // populate temp and humidity objects with fresh data
+    const bool shtc3_read_ok = shtc3.getEvent(&humidity, &temp); // populate temp and humidity objects with fresh data
 
     if(bWXDEBUG)
     {
@@ -3129,6 +3135,7 @@ void getTEMP(void)
     }
 
     meshcom_settings.node_temp2 = temp.temperature + meshcom_settings.node_tempo_off;
+    node_temp2_ok = shtc3_read_ok && isfinite(temp.temperature);   // concept B.8: a failed read is not a reading
     meshcom_settings.node_hum = humidity.relative_humidity;
 }
 
@@ -3139,7 +3146,7 @@ void getPRESSURE(void)
     sensors_event_t temp;
     sensors_event_t pressure;
     
-    g_lps22hb.getEvent(&pressure, &temp);
+    const bool lps22_read_ok = g_lps22hb.getEvent(&pressure, &temp);
 
     if(bWXDEBUG)
     {
@@ -3158,11 +3165,13 @@ void getPRESSURE(void)
     {
         meshcom_settings.node_press = pressure.pressure;
         meshcom_settings.node_temp = temp.temperature;
+        node_temp_ok = lps22_read_ok && isfinite(temp.temperature);   // concept B.8
     }
     else
     {
         meshcom_settings.node_press = 0;
         meshcom_settings.node_temp = 0;
+        node_temp_ok = false;   // concept B.8: the 0 is a fallback, not a reading
     }
 }
 

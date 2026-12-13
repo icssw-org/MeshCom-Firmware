@@ -427,6 +427,7 @@ static void handleExternTelemetry(JsonDocument &inputJson)
   if(!inputJson["temp"].isNull())
   {
     meshcom_settings.node_temp = inputJson["temp"].as<float>();
+    node_temp_ok = inputJson["temp"].is<float>();   // concept B.8: a numeric injected value is a reading (0.0 included)
     bAny = true;
   }
   if(!inputJson["hum"].isNull())
@@ -442,6 +443,7 @@ static void handleExternTelemetry(JsonDocument &inputJson)
   if(!inputJson["temp2"].isNull())
   {
     meshcom_settings.node_temp2 = inputJson["temp2"].as<float>();
+    node_temp2_ok = inputJson["temp2"].is<float>();   // concept B.8: numeric only
     bAny = true;
   }
   if(!inputJson["qnh"].isNull())

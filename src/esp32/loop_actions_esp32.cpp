@@ -227,6 +227,7 @@ void loopAction_bmp3(void)
         if(!aht20_found)
         {
             meshcom_settings.node_temp = getTemp3();
+            node_temp_ok = true;   // concept B.8: loopBMP390() delivered
         }
         meshcom_settings.node_press_asl = getPressASL3();
         meshcom_settings.node_press_alt = getAltitude3();

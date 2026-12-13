@@ -497,6 +497,8 @@ int one_start = 0;
 bool ina226_found = false;
 bool shtc3_found = false;
 bool dht_found = false;
+bool node_temp_ok = false;    // concept B.8: node_temp holds a good reading (see loop_functions_extern.h)
+bool node_temp2_ok = false;   // concept B.8: node_temp2 holds a good reading
 
 bool bGATEWAY = false;
 bool bGATEWAY_NOPOS = false;
@@ -5630,6 +5632,11 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     double lat=abs(plat);
     double lon=abs(plon);
 
+    // Concept B.8: a temperature exists when its driver stored a good reading (node_temp_ok / node_temp2_ok);
+    // 0.0 C is a reading, NAN = none (boot value, failed read, dropped-out sensor)
+    temp = posTempReading(node_temp_ok, temp);
+    temp2 = posTempReading(node_temp2_ok, temp2);
+
     // TEMP-SWAP-01: temp -> /T=, temp2 -> /O=; node_temp_swap vertauscht beide Tags
     {
         float t_slot, o_slot;
@@ -5809,17 +5816,9 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
             posTagClearNan(chum);
         }
 
-        if(temp != 0)
-        {
-            snprintf(ctemp, sizeof(ctemp), "/T=%.1f", temp);
-            posTagClearNan(ctemp);
-        }
-
-        if(temp2 != 0)
-        {
-            snprintf(ctemp2, sizeof(ctemp2), "/O=%.1f", temp2);
-            posTagClearNan(ctemp2);
-        }
+        // Concept B.8: 0.0 C is a reading; NAN (no sensor, see posTempReading above) drops the tag
+        posTagTemp(ctemp, sizeof(ctemp), 'T', temp);
+        posTagTemp(ctemp2, sizeof(ctemp2), 'O', temp2);
 
         if(qfe > 0)
         {
@@ -6323,7 +6322,7 @@ void sendAPPPosition(double lat, char lat_c, double lon, char lon_c, float temp2
     mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
     mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "*");
     mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "*");
-    mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, false, true, lat, lat_c, lon, lon_c, 0, 0, 0, 0, temp2, 0, 0, 0, 0).c_str());
+    mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, false, true, lat, lat_c, lon, lon_c, 0, 0, 0, NAN, temp2, 0, 0, 0, 0).c_str());
     
     if(aprsmsg.msg_payload[0] == 0)
         return;

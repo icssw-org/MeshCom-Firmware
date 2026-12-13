@@ -9,12 +9,23 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 #include "pos_tag_nan.h"
 
 static inline void posTagClearNan(char *tag)
 {
     if(tag != NULL && posTagIsNan(tag))
         tag[0] = 0x00;
+}
+
+// /T= or /O= (letter): a number is a reading, 0.0 C included; NAN means "no sensor" -> empty buffer.
+// Concept B.8: 0.0 never stands for "missing" (the caller passes NAN, see posTempReading in pos_temp_slots.h).
+static inline void posTagTemp(char *buf, size_t cap, char letter, float celsius)
+{
+    buf[0] = 0x00;
+    if(!isnan(celsius))
+        snprintf(buf, cap, "/%c=%.1f", letter, (double)celsius);
+    posTagClearNan(buf);
 }
 
 // Append every non-empty tag whole while it fits (terminator included); a tag that does not fit is skipped,

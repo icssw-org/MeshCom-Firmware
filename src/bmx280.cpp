@@ -21,6 +21,7 @@ uint8_t bmx_i2c_address = 0;
 unsigned long BMXTimeWait = 0;
 
 float fTemp = 0.0;
+bool fTempOk = false;   // concept B.8: fTemp is a real reading (NaN from the chip -> fallback 0.0, not ok)
 float fPress = 0.0;
 float fHum = 0.0;
 
@@ -172,6 +173,7 @@ void setupBMX280(bool bNewStart)
 	bmx_found = false;
 
 	fTemp = 0.0;
+	fTempOk = false;
 	fPress = 0.0;
 	fHum = 0.0;
 
@@ -255,9 +257,15 @@ bool loopBMX280(void)
 	//important: measurement data is read from the sensor in function hasValue() only. 
 	//make sure to call get*() functions only after hasValue() has returned true.
   	if(isnan(bmx280.getTemperature()))
+	{
 		fTemp = 0.0;
+		fTempOk = false;   // failed read: the 0.0 fallback is not a reading
+	}
 	else
+	{
   		fTemp = bmx280.getTemperature() + meshcom_settings.node_tempi_off;
+		fTempOk = true;
+	}
 
 
   	if(isnan(bmx280.getPressure()))
@@ -294,6 +302,11 @@ bool loopBMX280(void)
 float getTemp()
 {
 	return fTemp;
+}
+
+bool getTempOk()
+{
+	return fTempOk;
 }
 
 float getPress()

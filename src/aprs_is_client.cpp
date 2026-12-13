@@ -26,6 +26,7 @@
 #include "wind_counter.h"
 #endif
 #include "pos_precision.h"   // WEB-UI-02 D2
+#include "pos_temp_slots.h"   // posTempReading (concept B.8)
 
 // Whole cycle (DNS + connect + banner + login + send) must finish within this.
 #define APRSIS_TOTAL_TIMEOUT_MS 15000UL
@@ -302,11 +303,14 @@ static AprsStart aprsIsStartCycle(void)
     }
     #endif
 
+    // Concept B.8: 0.0 C is a reading once a driver stored it (node_temp_ok); boot value, failed read -> NAN -> "t..."
+    const float temp_c = posTempReading(node_temp_ok, meshcom_settings.node_temp);
+
     char body[100];
     if(!aprsWxFormatBodyWind(body, sizeof(body),
                          posPrecisionRound(meshcom_settings.node_lat, meshcom_settings.node_pospre), meshcom_settings.node_lat_c,
                          posPrecisionRound(meshcom_settings.node_lon, meshcom_settings.node_pospre), meshcom_settings.node_lon_c,
-                         meshcom_settings.node_temp, meshcom_settings.node_hum, qnh, mph_avg, mph_gust))
+                         temp_c, meshcom_settings.node_hum, qnh, mph_avg, mph_gust))
         return APS_NODATA;
 
 

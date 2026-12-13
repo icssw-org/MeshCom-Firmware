@@ -220,6 +220,11 @@ extern bool shtc3_found;
 extern bool dht_found;
 extern uint8_t dht_probe_left;   // onewire_functions.cpp: DHT-PROBE-01 first-read attempts left (0 = decided)
 extern bool dht_ok;      // onewire_functions.cpp: last DHT read gave valid T and H (SENS-03)
+// Concept B.8 (runtime, not persisted): node_temp / node_temp2 hold a good reading. Every writer of the two
+// fields sets the flag true with a good value and false with a fallback value or when its sensor drops out;
+// the position frame and the APRS-IS report send "no value" (not 0.0 C) while the flag is false.
+extern bool node_temp_ok;
+extern bool node_temp2_ok;
 
 extern bool bSHORTPATH;
 //extern bool bGPSDEBUG;

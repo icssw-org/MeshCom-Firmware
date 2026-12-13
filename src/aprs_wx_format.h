@@ -4,7 +4,7 @@
 #include <stddef.h>
 
 // Builds "DDMM.mmN/DDDMM.mmE_.../...g...tTTThHHbBBBBB".
-//  - temp_c: degrees C, sent as 3-digit Fahrenheit ("t071", "t-05"); |x| <= 0.05 counts as "no reading" -> "t..."
+//  - temp_c: degrees C, sent as 3-digit Fahrenheit ("t071", "t-05"); 0.0 is a reading ("t032"); NAN = no sensor -> "t..."
 //  - hum: percent, <= 0 -> field omitted; 100 is encoded as "h00" (APRS convention)
 //  - qnh_hpa: sea level pressure, tenths of hPa in 5 digits; <= 0 -> field omitted
 // Returns false (out emptied) if the position is 0/0 or there is no reading at all.

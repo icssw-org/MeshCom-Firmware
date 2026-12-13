@@ -154,6 +154,7 @@ void getBME680()
   }
 
   meshcom_settings.node_temp = bme.temperature + meshcom_settings.node_tempi_off;
+  node_temp_ok = true;   // concept B.8: endReading() succeeded above
   meshcom_settings.node_hum = bme.humidity;
   meshcom_settings.node_press = fBasePress = bme.pressure / 100.0;
   static int bme_alt = 0;   // previous value is kept when the reading is not plausible
