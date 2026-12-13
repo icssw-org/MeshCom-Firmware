@@ -107,21 +107,6 @@ static bool setupTelSensorBuilt(TelSensor s)
  * delivers the setup-page to be injected into the scaffold
  * Card order: concept-web-ui-cleanup-20261212.md section 3 (17 cards, "Station" open by default).
  */
-// one locked row of the Position frame card: "fixed" is text, so the state does not rest on the grey colour (BITV)
-static void posFrameRow(const char *name, const char *value, int bytes, const char *note)
-{
-    web_client.printf("<div class=\"pfrow\"><span class=\"pfst\">fixed</span><span class=\"pfn\">%s</span><span class=\"pfv\">%s%s%s</span><span class=\"pfb\">%i B</span></div>\n",
-                      name, htmlEscape(String(value)).c_str(), note[0] ? " - " : "", note, bytes);
-}
-
-// a locked row for the tag of one letter: its value (behind "X=" or "N" = skip bytes) and its byte cost, or "not in the frame" and 0 B
-static void posFrameTagRow(const char *pf, int tagsAt, bool hasFrame, const char *name, char letter, int skip, const char *note)
-{
-    char tag[48];
-    const int n = hasFrame ? webPosFrameTag(pf, tagsAt, letter, tag, sizeof(tag)) : 0;   // tags only from the offset PositionToAPRS() reports: a '/' in the name is no tag
-    posFrameRow(name, n > 0 ? tag + skip : "not in the frame", n, note);
-}
-
 // the sensor class behind a value of the position table (telemetry rules: setupTelSensorBuilt / setupTelSensorOn)
 static TelSensor setupPosValSensor(char letter)
 {
@@ -158,30 +143,8 @@ void webPositionCard()
     int tagsAt = -1;
     const String pf = buildOwnPositionPayload(true, dropped, sizeof(dropped), &tagsAt);   // same dry run as the Info page row
     const bool hasFrame = pf.length() >= 19;
-    char val[40];
-
     setupCardOpen("Position frame and Sensor Data", "What the position beacon carries: the mandatory parts and the values you choose, within the byte budget.", true, "grid3");
-    web_client.println("<div class=\"pfrows\">");
-    if (hasFrame)
-    {
-        // "%07.2lf" N/S "%c" "%08.2lf" E/W "%c": 7 + 1 + 1 + 8 + 1 + 1 = 19 bytes, the last symbol byte belongs to the symbol row
-        snprintf(val, sizeof(val), "%.8s %.9s, precision %s", pf.c_str(), pf.c_str() + 9, POSPRE_NAMES[meshcom_settings.node_pospre < POSPRE_COUNT ? meshcom_settings.node_pospre : 0]);
-        posFrameRow("Position", val, 17, "");
-        snprintf(val, sizeof(val), "table %c, symbol %c", pf.c_str()[8], pf.c_str()[18]);
-        posFrameRow("Symbol", val, 2, "");
-    }
-    else
-    {
-        posFrameRow("Position", "none (no position set)", 0, "");
-        posFrameRow("Symbol", "none", 0, "");
-    }
-    posFrameTagRow(pf.c_str(), tagsAt, hasFrame, "Battery /B=", 'B', 2, "automatic");
-    posFrameTagRow(pf.c_str(), tagsAt, hasFrame, "Altitude /A=", 'A', 2, "automatic");
-    posFrameTagRow(pf.c_str(), tagsAt, hasFrame, "Neighbours /N", 'N', 1, "automatic");
-    posFrameTagRow(pf.c_str(), tagsAt, hasFrame, "Groups /R=", 'R', 2, "from the Groups card");
-    web_client.println("<p class=\"hint\">Groups /R=: see card Groups / messaging on page <a href=\"#\" onclick=\"var b=document.querySelector('.nav_button[onclick*=messages]');if(b)loadPage('messages',b,true);return false;\">Messages</a>.</p>");
-    web_client.println("</div>");
-
+    // POSFRAME-BUILDER: the old locked-row table (position, symbol, /B /A /N /R) is gone; the builder below shows them
     setupPosInput("latitude", "Latitude (+/-)", nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c), "setlat");
     setupPosInput("longitude", "Longitude (+/-)", nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c), "setlon");
     _create_setup_textinput_element("altitude", "Altitude (meter)", altKnown(meshcom_settings.node_alt) ? String(meshcom_settings.node_alt) : String(""), "not set", "setalt", 5, false, false);
@@ -252,7 +215,7 @@ void webPositionCard()
         const int altNow = nodeAltNow();   // the altitude in use, like the Position information page
         if (nB > 0) snprintf(bsrc, sizeof(bsrc), "battery %i %%", atoi(tB + 2)); else snprintf(bsrc, sizeof(bsrc), "%s", posAbsentReason(hasFrame, telHeld && battHardwarePresent(), "no battery reading on this board (USB)"));
         if (nA > 0 && altKnown(altNow)) snprintf(asrc, sizeof(asrc), "%i m, %s", altNow, gpsOn ? "GPS" : "stored"); else snprintf(asrc, sizeof(asrc), "%s", posAbsentReason(hasFrame, telHeld && altKnown(altNow), "not set"));
-        if (nN > 0) snprintf(nsrc, sizeof(nsrc), "%i nodes heard directly", atoi(tN + 1)); else snprintf(nsrc, sizeof(nsrc), "%s", posAbsentReason(hasFrame, telHeld, classicTags == POS_TAGS_INA226 ? "not sent in the INA226 frame" : "no neighbour heard"));
+        if (nN > 0) snprintf(nsrc, sizeof(nsrc), "%i %s heard directly", atoi(tN + 1), atoi(tN + 1) == 1 ? "node" : "nodes"); else snprintf(nsrc, sizeof(nsrc), "%s", posAbsentReason(hasFrame, telHeld, classicTags == POS_TAGS_INA226 ? "not sent in the INA226 frame" : "no neighbour heard"));
         head[0] = '\0';
         if (hasFrame)
         {

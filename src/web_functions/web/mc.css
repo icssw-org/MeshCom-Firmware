@@ -176,9 +176,6 @@ input[role=switch]:disabled {background-color:var(--mcempty);}
 input[role=switch]:disabled:checked {background-color:var(--mcsw1);}
 .dim {opacity:.55;}
 /* POS-CFG-01 w5: Position frame card. Locked rows carry the word "fixed" (BITV: not colour only); tokens only. */
-.pfrows {grid-column:1/-1;display:flex;flex-direction:column;gap:4px;margin-bottom:6px;}
-.pfrow {display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;color:var(--mcmute);border-bottom:solid 1px var(--mcline);padding:2px 0;}
-.pfst {font-size:var(--fs-s);font-weight:bold;border:dashed 1px var(--mcbord);border-radius:5px;padding:0 6px;}
 .pfn {min-width:9em;}
 .pfv {flex:1 1 12em;overflow-wrap:anywhere;}
 .pfb {margin-left:auto;font-weight:bold;white-space:nowrap;}
