@@ -5855,6 +5855,7 @@ void esp32loop()
                 wx_wind_last_kmh = kmh;
                 wxMeanAdd(&wx_wind_mean, kmh);
                 wxGustAdd(&wx_wind_gust, kmh);
+                wxAprsWindAdd(&wx_aprs_wind, kmh);   // POS-CFG-01: own APRS-IS window
                 if(bWXDEBUG)
                     windDebugLog(pulses, seconds, meshcom_settings.node_wind_cal);
             }

@@ -19,9 +19,27 @@ static double aprsDm(double coord)
     return ((double)deg * 100.0) + minutes;
 }
 
+int aprsWxKmhToMph(float kmh)
+{
+    if(!(kmh >= 0.0f))
+        return -1;
+    double m = (double)kmh / 1.609344;
+    if(m > 999.0)
+        return 999;
+    return (int)lround(m);
+}
+
 bool aprsWxFormatBody(char *out, size_t out_len,
                       double lat, char lat_c, double lon, char lon_c,
                       float temp_c, float hum, float qnh_hpa)
+{
+    return aprsWxFormatBodyWind(out, out_len, lat, lat_c, lon, lon_c, temp_c, hum, qnh_hpa, -1, -1);
+}
+
+bool aprsWxFormatBodyWind(char *out, size_t out_len,
+                      double lat, char lat_c, double lon, char lon_c,
+                      float temp_c, float hum, float qnh_hpa,
+                          int mph_avg, int mph_gust)
 {
     if(out == NULL || out_len == 0)
         return false;
@@ -79,8 +97,14 @@ bool aprsWxFormatBody(char *out, size_t out_len,
         snprintf(bw, sizeof(bw), "b%05d", bi);
     }
 
-    int n = snprintf(out, out_len, "%07.2f%c/%08.2f%c_.../...g...%s%s%s",
-                     aprsDm(lat), lat_c, aprsDm(lon), lon_c, tw, hw, bw);
+    char sw[4] = "...", gw[4] = "...";
+    if(mph_avg >= 0)
+        snprintf(sw, sizeof(sw), "%03d", mph_avg > 999 ? 999 : mph_avg);
+    if(mph_gust >= 0)
+        snprintf(gw, sizeof(gw), "%03d", mph_gust > 999 ? 999 : mph_gust);
+
+    int n = snprintf(out, out_len, "%07.2f%c/%08.2f%c_.../%sg%s%s%s%s",
+                     aprsDm(lat), lat_c, aprsDm(lon), lon_c, sw, gw, tw, hw, bw);
     if(n < 0 || (size_t)n >= out_len)
     {
         out[0] = 0x00;

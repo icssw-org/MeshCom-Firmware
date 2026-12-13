@@ -265,7 +265,9 @@ bool sanitize_loaded_settings(void)
     // range repair for postime/ptime/ping*, node_autoupd 2 (auto) -> 1, mailbox announcement off.
     // Idempotent; INSTRUMENT builds keep the tuning values. Runs before the runtime flags are derived.
     {
-        const int locked = prodLockNormalise(meshcom_settings, INSTRUMENT_ENABLED != 0, true);
+        ProdLockClamps clamps;
+        const int locked = prodLockNormalise(meshcom_settings, INSTRUMENT_ENABLED != 0, true, &clamps);
+        prodLockLogClamps(clamps, [](const char *k, double o, double n) { Serial.printf("[CFG];clamp;%s;%g;%g\n", k, o, n); });
         if(locked > 0)
         {
             Serial.printf("[FLASH]...%d locked/range setting(s) normalised\n", locked);

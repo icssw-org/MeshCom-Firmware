@@ -698,6 +698,9 @@ static void tg_post_wind_on()
 {
     wxMeanReset(&wx_wind_mean);   // fresh window on switch-on (telemetry may be inactive, see TLM-03)
     wxGustReset(&wx_wind_gust);
+    #if defined(ESP32)
+    wxAprsWindReset(&wx_aprs_wind);   // POS-CFG-01 wave 4: the APRS-IS window starts fresh too
+    #endif
     gpioFnWins(PIN_FN_WIND);
     if(meshcom_settings.node_wind_pin == 0) { printfdeb("wind on, but no pin set: use --windpin <gpio>\n"); return; }
     if(!pinBoardLoadedUsable(PIN_FN_WIND, meshcom_settings.node_wind_pin)) { printfdeb("wind pin %i not allowed on this board\n", meshcom_settings.node_wind_pin); return; }

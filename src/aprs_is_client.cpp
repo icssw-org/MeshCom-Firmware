@@ -21,6 +21,10 @@
 #include "loop_functions_extern.h"
 #include "aprs_wx_format.h"
 #include "aprs_is_format.h"
+#include "wx_avg.h"
+#if defined(ENABLE_WIND)
+#include "wind_counter.h"
+#endif
 #include "pos_precision.h"   // WEB-UI-02 D2
 
 // Whole cycle (DNS + connect + banner + login + send) must finish within this.
@@ -41,6 +45,8 @@ enum AprsIsState : uint8_t
     AIS_LOGIN_WAIT,
     AIS_SEND
 };
+
+wx_aprs_wind_t wx_aprs_wind = {{0.0f, 0}, {{0.0f, 0.0f, 0.0f}, 0, 0, 0.0f, false}};   // POS-CFG-01 wave 4
 
 static AprsIsState s_state = AIS_IDLE;
 static int s_fd = -1;
@@ -275,18 +281,34 @@ static AprsStart aprsIsStartCycle(void)
 
     float qnh = meshcom_settings.node_press_asl > 0.0f ? meshcom_settings.node_press_asl : meshcom_settings.node_press;
 
-    char body[100];
-    if(!aprsWxFormatBody(body, sizeof(body),
-                         posPrecisionRound(meshcom_settings.node_lat, meshcom_settings.node_pospre), meshcom_settings.node_lat_c,
-                         posPrecisionRound(meshcom_settings.node_lon, meshcom_settings.node_pospre), meshcom_settings.node_lon_c,
-                         meshcom_settings.node_temp, meshcom_settings.node_hum, qnh))
-        return APS_NODATA;
-
     // Review finding 2 (option B): the WX call must be set, valid and differ from the node call
     // (the MeshCom server already forwards the node position under the node call).
     char call[16];
     if(!aprsIsWxCall(call, sizeof(call), meshcom_settings.node_aprswxcall, meshcom_settings.node_call))
         return APS_NOCALL;
+
+    // POS-CFG-01 wave 4: wind from the reed anemometer (own window), "..." without a wind sensor;
+    // taken only after the call check, so a missing WX call (retried every 30 s) does not discard the window
+    int mph_avg = -1, mph_gust = -1;
+    #if defined(ENABLE_WIND)
+    if(bWINDON && windActive())
+    {
+        float avg_kmh = 0.0f, gust_kmh = 0.0f;
+        if(wxAprsWindTake(&wx_aprs_wind, &avg_kmh, &gust_kmh))
+        {
+            mph_avg = aprsWxKmhToMph(avg_kmh);
+            mph_gust = aprsWxKmhToMph(gust_kmh);
+        }
+    }
+    #endif
+
+    char body[100];
+    if(!aprsWxFormatBodyWind(body, sizeof(body),
+                         posPrecisionRound(meshcom_settings.node_lat, meshcom_settings.node_pospre), meshcom_settings.node_lat_c,
+                         posPrecisionRound(meshcom_settings.node_lon, meshcom_settings.node_pospre), meshcom_settings.node_lon_c,
+                         meshcom_settings.node_temp, meshcom_settings.node_hum, qnh, mph_avg, mph_gust))
+        return APS_NODATA;
+
 
     char line[180];
     if(!aprsIsFormatWxLine(line, sizeof(line), call, body))

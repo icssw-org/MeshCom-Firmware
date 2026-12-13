@@ -50,6 +50,25 @@ static inline bool wxGustGet(const wx_gust_t *g, float *out)
     return true;
 }
 
+// POS-CFG-01 wave 4: APRS-IS weather window, independent of the telemetry window above.
+// Fed with the same 1 s samples, read and reset only by the APRS-IS weather send.
+typedef struct { wx_mean_t mean; wx_gust_t gust; } wx_aprs_wind_t;
+static inline void wxAprsWindReset(wx_aprs_wind_t *w) { wxMeanReset(&w->mean); wxGustReset(&w->gust); }
+static inline void wxAprsWindAdd(wx_aprs_wind_t *w, float kmh) { wxMeanAdd(&w->mean, kmh); wxGustAdd(&w->gust, kmh); }
+// Reads the window (km/h) and resets it. false = no mean (no wind data). *gust_kmh = -1 if < 3 samples.
+static inline bool wxAprsWindTake(wx_aprs_wind_t *w, float *avg_kmh, float *gust_kmh)
+{
+    float a = 0.0f, g = 0.0f;
+    bool have = wxMeanGet(&w->mean, &a);
+    bool hg = wxGustGet(&w->gust, &g);
+    wxAprsWindReset(w);
+    if (!have) return false;
+    *avg_kmh = a;
+    *gust_kmh = hg ? g : -1.0f;
+    return true;
+}
+extern wx_aprs_wind_t wx_aprs_wind;   // defined in aprs_is_client.cpp
+
 // pulses over `seconds` -> km/h; seconds <= 0 -> 0.
 static inline float windKmh(uint32_t pulses, float seconds, float cal_kmh_per_hz)
 {

@@ -432,7 +432,9 @@ void sanitize_loaded_settings(void)
 	// Production lock (docs/production-locked-settings.md): fixed values for the locked settings and
 	// range repair. nRF52 has no auto update, node_autoupd stays as stored (hasAutoUpdate = false).
 	{
-		const int locked = prodLockNormalise(meshcom_settings, INSTRUMENT_ENABLED != 0, false);
+		ProdLockClamps clamps;
+		const int locked = prodLockNormalise(meshcom_settings, INSTRUMENT_ENABLED != 0, false, &clamps);
+		prodLockLogClamps(clamps, [](const char *k, double o, double n) { Serial.printf("[CFG];clamp;%s;%g;%g\n", k, o, n); });
 		if(locked > 0)
 		{
 			Serial.printf("[FLASH]...%d locked/range setting(s) normalised\n", locked);

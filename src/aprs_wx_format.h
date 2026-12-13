@@ -11,3 +11,12 @@
 bool aprsWxFormatBody(char *out, size_t out_len,
                       double lat, char lat_c, double lon, char lon_c,
                       float temp_c, float hum, float qnh_hpa);
+
+// km/h -> integer mph for the APRS "SSS"/"GGG" fields; negative/NaN -> -1 (no value), clamped to 999.
+int aprsWxKmhToMph(float kmh);
+
+// Same, with wind: mph_avg / mph_gust < 0 -> "..." (no value). Direction is always "...".
+bool aprsWxFormatBodyWind(char *out, size_t out_len,
+                          double lat, char lat_c, double lon, char lon_c,
+                          float temp_c, float hum, float qnh_hpa,
+                          int mph_avg, int mph_gust);
