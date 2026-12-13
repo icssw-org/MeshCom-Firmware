@@ -3,7 +3,7 @@
 //
 // EXTUDP-STATUS-01 (S5, D1): the switch "transmit INA226" (node_inatx).
 //   parmSet            a set --parm switches every automatic tag off: NONE (wins over the rest)
-//   ina226On && tx     /V=5 /A /B /U /I: today's INA226 frame
+//   ina226On && tx     /A /B /U /I: today's INA226 frame
 //   parmSet && parmKeep  POS-PARM-01 (node_posparmk): BASE = /B /A /N only, no weather and no INA226 tags
 //   everything else    the weather tags (also INA226 on with tx off: INA226 stays local)
 #pragma once

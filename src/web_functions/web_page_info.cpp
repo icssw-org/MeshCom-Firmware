@@ -4,6 +4,7 @@
 #include "alt_qnh.h"   // ALT_UNSET, altKnown()
 #include "tbeam1w_pa_cap.h"   // TBEAM1W-PWR-02: T-Beam 1W power text; lost in the page split (7eee254d)
 #include "pos_precision.h"   // WEB-UI-02 D2: precision name and rounding
+#include "pos_values.h"   // POSFRAME-BUILDER: posValsToKw
 #include "aprs_is_format.h"   // MCFW-WX1: aprsIsWxCall (the WX call as the reports use it)
 #include <fw_schedule.h>   // install plan defaults (FWSCHED_*)
 
@@ -359,6 +360,12 @@ void sub_page_info()
         infoOnOff("UV index tag (/S=)", meshcom_settings.node_uvtag, uvNote);
     }
     infoOnOff("Keep battery, altitude, neighbours", meshcom_settings.node_posparmk);   // POS-PARM-01 --posparmkeep
+    {   // POSFRAME-BUILDER --posvalues
+        char pvkw[POS_VALS_KW_MAX];
+        const bool pvuse = posValsInUse(meshcom_settings.node_posvals);   // the one rule; a corrupt value is the classic frame
+        posValsToKw(pvuse ? meshcom_settings.node_posvals : "", pvkw, sizeof(pvkw));   // "-" reads "none" like the console
+        infoText("Position values", !pvuse ? "classic frame" : (pvkw[0] ? pvkw : "none"));
+    }
     web_client.print("</td></tr>\n");
     {   // D5: what the next telemetry beacon would carry
         char tf[200];

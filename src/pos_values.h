@@ -328,6 +328,55 @@ static inline bool posValsLettersValid(const char *letters)
     return true;
 }
 
+// The one rule for "the builder frame is in use": node_posvals is non-empty ("-" = mandatory parts only counts) and
+// holds valid letters. "" = classic frame; a corrupt stored value also falls back to the classic frame.
+static inline bool posValsInUse(const char *letters)
+{
+    return letters != NULL && letters[0] != 0 && posValsLettersValid(letters);
+}
+
+// Edit a stored list (the --ina226 tx / --uvtag aliases): on = append the letters missing from cur, in the given order;
+// off = remove them from cur. The result is "-" when no letter is left. Nothing is refused here (the byte budget is the
+// caller's). Returns false (out "") when out/cap is unusable or the result would not fit cap.
+static inline bool posValsEdit(const char *cur, const char *letters, bool on, char *out, size_t cap)
+{
+    if(out == NULL || cap < 2)
+        return false;
+    out[0] = 0;
+    if(cur == NULL)
+        cur = "";
+    if(letters == NULL)
+        letters = "";
+    size_t n = 0;
+    for(size_t i = 0; cur[i] != 0 && i < 16; i++)
+    {
+        if(cur[i] == '-' || (!on && strchr(letters, cur[i]) != NULL))
+            continue;
+        if(n + 1 >= cap)
+        {
+            out[0] = 0;
+            return false;
+        }
+        out[n++] = cur[i];
+    }
+    if(on)
+        for(size_t i = 0; letters[i] != 0; i++)
+        {
+            if(memchr(out, letters[i], n) != NULL)
+                continue;
+            if(n + 1 >= cap)
+            {
+                out[0] = 0;
+                return false;
+            }
+            out[n++] = letters[i];
+        }
+    if(n == 0)
+        out[n++] = '-';
+    out[n] = 0;
+    return true;
+}
+
 struct PosBudget
 {
     int now;            // text + mandatory tags at their longest + selected values' current tag lengths + grc (+ tele)

@@ -52,6 +52,7 @@
 #endif
 #include "gw_servers.h"   // GWU: gwCodes(), gwSelectNet() for --setnet / --gateway srv
 #include "pos_precision.h"  // WEB-UI-02 D2: --posprec
+#include "pos_values.h"     // POSFRAME-BUILDER: --posvalues, value table and byte budget
 #include "radio_units.h"   // RF-01..RF-03 unit conversions
 #include "web_functions/web_auth.h" // WEB-AUTH-01: webAuthReset()
 #include "extudp_functions.h"
@@ -1153,6 +1154,42 @@ static void cmdRefuse(const char *fmt, ...)
     cmdRefusePhone(buf);
 }
 
+// POSFRAME-BUILDER D10: the old on/off switches edit the builder list. add = letters to append (on) or remove (off);
+// only called while posValsInUse(node_posvals). Over budget: told, the list stays as it is, false.
+static bool posValsAlias(const char *add, bool on)
+{
+    char nw[16];
+    if(!posValsEdit(meshcom_settings.node_posvals, add, on, nw, sizeof(nw)))
+        return false;
+    if(on)
+    {
+        size_t a = 0, nl = 0, g = 0;
+        bool t = false;
+        posBudgetInputs(&a, &nl, &g, &t);
+        const PosBudget b = posBudgetCheck(nw, a, nl, g, t, NULL);
+        if(b.over > 0)
+        {
+            char why[120];
+            posBudgetReason(why, sizeof(why), b);
+            cmdRefuse("posvalues: %s, ignored\n", why);
+            return false;
+        }
+    }
+    memcpy(meshcom_settings.node_posvals, nw, strlen(nw) + 1);
+    return true;
+}
+
+// POSFRAME-BUILDER: the values the budget left out of the frame the node would send now, as keywords ("" = none).
+// A fresh dry build refreshes the record first, so it never shows an older frame (a phone position does not write it).
+static void posValsLeftOutKw(char *out, size_t cap)
+{
+    char dropped[16];
+    buildOwnPositionPayload(true, dropped, sizeof(dropped));
+    out[0] = 0;
+    if(posValsDroppedLast()[0] != 0)
+        posValsToKw(posValsDroppedLast(), out, cap);
+}
+
 /**
  * D2-07: one wording for "that argument was not a number", used by every setter.
  *
@@ -2010,7 +2047,7 @@ void commandAction(char *umsg_text, bool ble)
                 defined(SX1262_V3) || defined(USING_SX1262) || defined(BOARD_RAK4630)
             printdeb("--setboostedgain on/off boosted RX gain\n");
             #endif
-            printdeb("--sendpos               send position now\n--sendtrack             send track/APRS beacon now\n--sendhey               send HEY beacon now\n--sendtele              send telemetry now\n--posshot               one-shot position now\n--postime 300..86400    position interval s (0 = default)\n");
+            printdeb("--sendpos               send position now\n--sendtrack             send track/APRS beacon now\n--sendhey               send HEY beacon now\n--sendtele              send telemetry now\n--posshot               one-shot position now\n--postime 300..86400    position interval s (0 = default)\n--posvalues <list>      position frame values in send order: press,hum,temp,onewire,baroalt,qnh,gasres,co2,vbus,vcurrent,uvindex,digital; none = mandatory parts only, off = classic frame\n");
             delay(100);
 
             printdeb("\n== Neighbour matrix ==\n--nbrreset              clear matrix\n--nbrcheck              consistency check\n--nbrrelay off/count/on relay decision: off / log only / active\n--nbrsym on/off         assume symmetric links\n");
@@ -5170,6 +5207,8 @@ void commandAction(char *umsg_text, bool ble)
     // POS-CFG-01 wave 3: --uvtag on|off = the UV index goes into the position frame as /S= (node_uvtag).
     if(commandCheck(msg_text+2, (char*)"uvtag on") == 0)
     {
+        if(posValsInUse(meshcom_settings.node_posvals) && !posValsAlias("S", true))
+            return;
         meshcom_settings.node_uvtag = true;
         save_settings();
         printdeb("--uvtag on\n");
@@ -5180,6 +5219,8 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"uvtag off") == 0)
     {
+        if(posValsInUse(meshcom_settings.node_posvals) && !posValsAlias("S", false))
+            return;
         meshcom_settings.node_uvtag = false;
         save_settings();
         printdeb("--uvtag off\n");
@@ -5194,6 +5235,8 @@ void commandAction(char *umsg_text, bool ble)
         meshcom_settings.node_posparmk = true;
         save_settings();
         printdeb("--posparmkeep on\n");
+        if(posValsInUse(meshcom_settings.node_posvals))
+            printdeb("posparmkeep: no effect on the builder frame, mandatory parts are always sent\n");
         if(ble)
             bSensSetting = true;
         return;
@@ -5204,6 +5247,8 @@ void commandAction(char *umsg_text, bool ble)
         meshcom_settings.node_posparmk = false;
         save_settings();
         printdeb("--posparmkeep off\n");
+        if(posValsInUse(meshcom_settings.node_posvals))
+            printdeb("posparmkeep: no effect on the builder frame, mandatory parts are always sent\n");
         if(ble)
             bSensSetting = true;
         return;
@@ -5214,6 +5259,8 @@ void commandAction(char *umsg_text, bool ble)
     // A plain bool setting, not a bit of the toggle table's flag words, so it is a rung of its own.
     if(commandCheck(msg_text+2, (char*)"ina226 tx on") == 0)
     {
+        if(posValsInUse(meshcom_settings.node_posvals) && !posValsAlias("UI", true))
+            return;
         meshcom_settings.node_inatx = true;
         save_settings();
         printdeb("--ina226 tx on\n");
@@ -5224,6 +5271,8 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"ina226 tx off") == 0)
     {
+        if(posValsInUse(meshcom_settings.node_posvals) && !posValsAlias("UI", false))
+            return;
         meshcom_settings.node_inatx = false;
         save_settings();
         printdeb("--ina226 tx off\n");
@@ -5233,6 +5282,75 @@ void commandAction(char *umsg_text, bool ble)
     }
     else
     #endif
+    // POSFRAME-BUILDER: --posvalues <list>|none|off = the values of the position frame, in send order; alone it shows them.
+    if(commandCheck(msg_text+2, (char*)"posvalues") == 0)
+    {
+        const char *_pva = msg_text + 11;
+        while(*_pva == ' ')
+            _pva++;
+
+        char kw[POS_VALS_KW_MAX];
+        size_t a = 0, nl = 0, g = 0;
+        bool t = false;
+        posBudgetInputs(&a, &nl, &g, &t);
+
+        if(*_pva == 0)
+        {
+            const bool builder = posValsInUse(meshcom_settings.node_posvals);
+            posValsToKw(meshcom_settings.node_posvals, kw, sizeof(kw));
+            if(builder)
+            {
+                const PosBudget b = posBudgetCheck(meshcom_settings.node_posvals, a, nl, g, t, NULL);
+                printfdeb("--posvalues %s (up to %d of %d bytes)\n", kw[0] ? kw : "none", b.maxTotal, POS_TEXT_BUDGET);
+            }
+            else
+                printfdeb("--posvalues off (classic frame)\n");
+            if(builder)
+            {
+                char left[POS_VALS_KW_MAX];
+                posValsLeftOutKw(left, sizeof(left));
+                if(left[0] != 0)
+                    printfdeb("left out of the frame now: %s\n", left);
+            }
+            return;
+        }
+
+        char letters[16];
+        char perr[48];
+        if(!posValsParse(_pva, letters, sizeof(letters), perr, sizeof(perr)))
+        {
+            cmdRefuse("posvalues: %s, ignored\n", perr);
+            return;
+        }
+
+        if(letters[0] == 0)
+        {
+            meshcom_settings.node_posvals[0] = 0;
+            save_settings();
+            printdeb("posvalues: off (classic frame)\n");
+            if(ble)
+                bSensSetting = true;
+            return;
+        }
+
+        const PosBudget b = posBudgetCheck(letters, a, nl, g, t, NULL);
+        if(b.over > 0)
+        {
+            char why[120];
+            posBudgetReason(why, sizeof(why), b);
+            cmdRefuse("posvalues: %s, ignored\n", why);
+            return;
+        }
+
+        memcpy(meshcom_settings.node_posvals, letters, strlen(letters) + 1);
+        save_settings();
+        posValsToKw(letters, kw, sizeof(kw));
+        printfdeb("posvalues: %s (letters %s, up to %d of %d bytes)\n", kw[0] ? kw : "none", letters, b.maxTotal, POS_TEXT_BUDGET);
+        if(ble)
+            bSensSetting = true;
+        return;
+    }
+    else
     // WEB-UI-02 D2: --posprec exact|0.01|0.1|1|10 rounds the own position (pos_precision.h); alone it prints the current step.
     if(commandCheck(msg_text+2, (char*)"posprec") == 0)
     {
@@ -9014,6 +9132,15 @@ void commandAction(char *umsg_text, bool ble)
 
             printfdeb("PARM:   %s\nUNIT:   %s\nFORMAT: %s\nEQNS:   %s\nVALUES: %s\nPTIME:  %i\n\n", meshcom_settings.node_parm, meshcom_settings.node_unit, meshcom_settings.node_format, meshcom_settings.node_eqns, meshcom_settings.node_values, meshcom_settings.node_parm_time);
             printfdeb("POSPARMKEEP: %s\n", meshcom_settings.node_posparmk ? "on" : "off");   // --posparmkeep
+            {   // --posvalues
+                char pvkw[POS_VALS_KW_MAX], pvleft[POS_VALS_KW_MAX];
+                const bool pvuse = posValsInUse(meshcom_settings.node_posvals);
+                posValsToKw(pvuse ? meshcom_settings.node_posvals : "", pvkw, sizeof(pvkw));   // "off" / "none" / list
+                pvleft[0] = 0;
+                if(pvuse)
+                    posValsLeftOutKw(pvleft, sizeof(pvleft));
+                printfdeb("POSVALUES: %s%s%s%s\n", pvkw, pvleft[0] ? " (left out: " : "", pvleft, pvleft[0] ? ")" : "");
+            }
             printfdeb("UVTAG: %s%s\n\n", meshcom_settings.node_uvtag ? "on" : "off",   // --uvtag
 #if defined(ENABLE_LTR390)
                       ""

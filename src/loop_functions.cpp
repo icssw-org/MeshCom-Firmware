@@ -72,6 +72,7 @@
 #endif
 #include "mcp17_bits.h"
 #include "pos_tag_nan.h"
+#include "pos_builder.h"   // POSFRAME-BUILDER W2a: user-selected frame assembly
 #include "pos_tag_assemble.h"   // POS-NAN-01 / POS-PARM-01: tag block helpers
 #include "pos_uv_tag.h"   // POS-CFG-01 w3: /S= UV index tag and its validity
 #include "test_inject.h"   // POS-NAN-01 bench hook test_inject_temp()
@@ -5636,6 +5637,153 @@ unsigned int sendInjectedPosition(const char *srcCall, const char *posData)
     return aprsmsg.msg_id;
 }
 
+// POSFRAME-BUILDER W2a: pieces shared by PositionToAPRS(), posBudgetInputs() and posValuesNow().
+// Comment after the same wire sanitising the beacon applies (CHR-02): strip APRS structure separators, truncate on a
+// UTF-8 boundary at APRS_ATXT_WIRE_MAX bytes, the cap decodeAPRSPOS() applies on receive -- otherwise a receiver's
+// byte-counting parser can inherit a split multi-byte sequence.
+static void posAtxtField(char *dst, size_t cap)
+{
+    dst[0] = 0;
+    if(strcmp(meshcom_settings.node_atxt, "none") != 0 && meshcom_settings.node_atxt[0] != 0x00)
+    {
+        char catxt_src[sizeof(meshcom_settings.node_atxt)];
+        charset_wire_field(meshcom_settings.node_atxt, catxt_src, sizeof(catxt_src), APRS_ATXT_WIRE_MAX, nullptr);
+
+        snprintf(dst, cap, "%s", catxt_src);
+    }
+}
+
+static void posNameField(char *dst, size_t cap)
+{
+    dst[0] = 0;
+    if(strcmp(meshcom_settings.node_name, "none") != 0 && meshcom_settings.node_name[0] != 0x00)
+        snprintf(dst, cap, "#%s", meshcom_settings.node_name);
+}
+
+// "/R=232;2321;" group-call tag for the MeshCom server, "" without a group
+static void posGrcTag(char *dst, size_t cap)
+{
+    dst[0] = 0;
+    String strGRC="";
+
+    char cGC[8];
+    for(int igrc=0;igrc<6;igrc++)
+    {
+        if(meshcom_settings.node_gcb[igrc] > 0 && meshcom_settings.node_gcb[igrc] < 100000)
+        {
+            snprintf(cGC, sizeof(cGC), "%i;", meshcom_settings.node_gcb[igrc]);
+            strGRC.concat(cGC);
+        }
+    }
+
+    if(strGRC.length() > 0)
+    {
+        snprintf(dst, cap, "/R=%s", strGRC.c_str());
+    }
+}
+
+// Readings of the builder frame in posValueAt() order. tmain/tsec are the UNSWAPPED readings (posValTag applies
+// node_temp_swap itself); a value whose sensor is off or stale is NAN (no tag). QNH is never suppressed here (D8).
+static void posBuilderVals(float *v, float press, float hum, float tmain, float tsec, float gasres, float co2, int qfe, float qnh)
+{
+    for(size_t i = 0; i < posValueCount(); i++)
+    {
+        float x = NAN;
+        switch(posValueAt(i)->letter)
+        {
+            case 'P': x = press; break;
+            case 'H': x = hum; break;
+            case 'T': x = tmain; break;
+            case 'O': x = tsec; break;
+            case 'F': x = (float)qfe; break;
+            case 'Q': x = qnh; break;
+            case 'G': x = bBME680ON ? gasres : NAN; break;
+            case 'C': x = bMCU811ON ? co2 : NAN; break;
+            case 'U': x = bINA226ON ? meshcom_settings.node_vbus : NAN; break;
+            case 'I': x = bINA226ON ? meshcom_settings.node_vcurrent : NAN; break;
+#if defined(ENABLE_LTR390)
+            case 'S': x = (bUVON && ltr390_found && posUvValid(&wx_uv_state, (uint32_t)millis())) ? wx_uv_last : NAN; break;
+#endif
+            default: break;   // 'D' has its bits, not a value
+        }
+        v[i] = x;
+    }
+}
+
+// The record of the values the budget left out of the last frame (letters, selection order). Written by the own
+// position frames only: buildOwnPositionPayload() and the sendPosition() beacon paths. sendAPPPosition() builds a
+// frame of the phone's values (no readings) and sets posValsNoRecord around its call, so it never writes it
+// (sendAPPPosition() currently has no caller; the fence is for a future one). The console reads the record only
+// right after a fresh dry build (--info, bare --posvalues).
+static char posValsDropped[16] = {0};
+static bool posValsNoRecord = false;
+
+const char *posValsDroppedLast(void)
+{
+    return posValsDropped;
+}
+
+void posBudgetInputs(size_t *atxtLen, size_t *nameLen, size_t *grcLen, bool *teleOn)
+{
+    char b[50];
+    char g[50];
+    if(atxtLen != NULL)
+    {
+        posAtxtField(b, sizeof(b));
+        *atxtLen = strlen(b);
+    }
+    if(nameLen != NULL)
+    {
+        posNameField(b, sizeof(b));
+        *nameLen = strlen(b);
+    }
+    if(grcLen != NULL)
+    {
+        posGrcTag(g, sizeof(g));
+        *grcLen = strlen(g);
+    }
+    // Never reserved: /Y=1 goes out only with the manual --sendtele frame (bSsendTele, 0xEEEE), not with the periodic
+    // beacon, and --parm alone adds no tag to the builder frame. A --sendtele frame that overflows drops values from
+    // the end (pos_builder.h). The parameter stays for the callers' signature.
+    if(teleOn != NULL)
+        *teleOn = false;
+}
+
+size_t posValuesNow(PosValueNow *out, size_t max)
+{
+    float v[16];
+    float t = posTempReading(node_temp_ok, test_inject_temp(meshcom_settings.node_temp));
+    float t2 = posTempReading(node_temp2_ok, meshcom_settings.node_temp2);
+    posBuilderVals(v, meshcom_settings.node_press, meshcom_settings.node_hum, t, t2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
+
+    size_t n = 0;
+    for(size_t i = 0; i < posValueCount() && n < max && i < 16; i++)
+    {
+        const char l = posValueAt(i)->letter;
+        PosValueNow e;
+        e.letter = l;
+        e.tag[0] = 0;
+        if(l == 'D')
+        {
+            e.present = bMCP23017;
+            if(bMCP23017)
+            {
+                char cbits[MCP17_BITS_LEN + 1];
+                mcp17PortABits(meshcom_settings.node_mcp17in, meshcom_settings.node_mcp17io, cbits);
+                posValTagDigital(e.tag, sizeof(e.tag), cbits);
+            }
+        }
+        else
+        {
+            e.present = posValPresent(l, v[i]);
+            if(e.present)
+                posValTag(e.tag, sizeof(e.tag), l, v[i], meshcom_settings.node_temp_swap != 0);
+        }
+        out[n++] = e;
+    }
+    return n;
+}
+
 String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, char lat_c, double plon, char lon_c, int alt,  float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh, bool dryRun, PosTextFit *fitOut)
 {
     temp = test_inject_temp(temp);   // POS-NAN-01 bench hook (INSTRUMENT only): forced NaN temperature
@@ -5647,7 +5795,13 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     temp = posTempReading(node_temp_ok, temp);
     temp2 = posTempReading(node_temp2_ok, temp2);
 
+    // POSFRAME-BUILDER W2a: node_posvals set -> builder frame; its temperatures stay unswapped (posValTag swaps)
+    const bool useBuilder = posValsInUse(meshcom_settings.node_posvals);
+    const float tempRaw = temp;
+    const float temp2Raw = temp2;
+
     // TEMP-SWAP-01: temp -> /T=, temp2 -> /O=; node_temp_swap vertauscht beide Tags
+    if(!useBuilder)
     {
         float t_slot, o_slot;
         posTempSlots(meshcom_settings.node_temp_swap != 0, temp, temp2, &t_slot, &o_slot);
@@ -5659,6 +5813,8 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     if(lat >= 0.0 && lat <= 2.0 && lon >= 0.0 && lon <= 2.0)
     {
         printfdeb("[APRS] Error PositionToAPRS\n");
+        if(!posValsNoRecord)
+            posValsDropped[0] = 0;   // no frame, nothing left out
         return "";
     }
 
@@ -5692,8 +5848,6 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     if(lat_c != 'N' && lat_c != 'S')
         lat_c = 'N';
 
-    char cversion[5]={0};
-
     char catxt[50]={0};
     char cname[50]={0};
     char cbatt[15]={0};
@@ -5710,11 +5864,6 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     char cgrc[50]={0};
     char cncnt[5]={0};
 
-    char csfpegel[15]={0};
-    char csfpegel2[15]={0};
-    char csftemp[15]={0};
-    char csfbatt[15]={0};
-
     char cinaU[15]={0};
     char cinaI[15]={0};
 
@@ -5722,22 +5871,8 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
 
     char ctele[15]={0};
 
-    if(strcmp(meshcom_settings.node_atxt, "none") != 0 && meshcom_settings.node_atxt[0] != 0x00)
-    {
-        // CHR-02: strip APRS structure separators and truncate on a UTF-8
-        // boundary at APRS_ATXT_WIRE_MAX bytes, the cap decodeAPRSPOS()
-        // applies on receive -- otherwise a receiver's byte-counting parser
-        // can inherit a split multi-byte sequence.
-        char catxt_src[sizeof(meshcom_settings.node_atxt)];
-        charset_wire_field(meshcom_settings.node_atxt, catxt_src, sizeof(catxt_src), APRS_ATXT_WIRE_MAX, nullptr);
-
-        snprintf(catxt,  sizeof(catxt), "%s", catxt_src);
-    }
-
-    if(strcmp(meshcom_settings.node_name, "none") != 0 && meshcom_settings.node_name[0] != 0x00)
-    {
-        snprintf(cname,  sizeof(cname), "#%s", meshcom_settings.node_name);
-    }
+    posAtxtField(catxt, sizeof(catxt));
+    posNameField(cname, sizeof(cname));
 
     if(bSsendTele)
     {
@@ -5754,8 +5889,8 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
 
     // EXTUDP-STATUS-01 S5/D1: tag family via posTagSet(); INA226 on with "transmit INA226" off
     // keeps the INA226 local and sends the weather tags
-    const PosTagSet posTags = posTagSet(strlen(meshcom_settings.node_parm) != 0 && strcmp(meshcom_settings.node_parm, "none") != 0,
-                                        bINA226ON, meshcom_settings.node_inatx, meshcom_settings.node_posparmk);
+    // builder frame (node_posvals set): no tag family, the selection decides
+    const PosTagSet posTags = useBuilder ? POS_TAGS_NONE : posTagSet(strlen(meshcom_settings.node_parm) != 0 && strcmp(meshcom_settings.node_parm, "none") != 0, bINA226ON, meshcom_settings.node_inatx, meshcom_settings.node_posparmk);
     if(posTags == POS_TAGS_NONE)
     {
         // keine automatischen Werte
@@ -5771,7 +5906,6 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     else
     if(posTags == POS_TAGS_INA226)
     {
-        snprintf(cversion, sizeof(cversion), "%s", "/V=5");
         posTagBaseAlt(calt, sizeof(calt), alt, bFuss); // ALT_UNSET: no tag; 0 and negative are real
         // /B= immer senden wenn Batterie-Hardware vorhanden ist, auch bei 0 Prozent
         // (leerer Tag wuerde sonst "kein Akku bestueckt" bedeuten statt "leer")
@@ -5830,16 +5964,12 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
 
         if(gasres > 0 && bBME680ON)
         {
-            snprintf(cversion, sizeof(cversion), "%s", "/V=3");
-
             snprintf(cgasres, sizeof(cgasres), "/G=%.1f", gasres);
             posTagClearNan(cgasres);
         }
 
         if(co2 > 0 && bMCU811ON)
         {
-            snprintf(cversion, sizeof(cversion),  "%s", "/V=2");
-
             snprintf(cco2, sizeof(cco2), "/C=%.0f", co2);
             posTagClearNan(cco2);
         }
@@ -5878,36 +6008,45 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
 
     /////////////////////////////////////////////////////////////////
     // send Group-Call settings zu MesCom-Server
-    String strGRC="";
-
-    char cGC[8];
-    for(int igrc=0;igrc<6;igrc++)
-    {
-        if(meshcom_settings.node_gcb[igrc] > 0 && meshcom_settings.node_gcb[igrc] < 100000)
-        {
-            snprintf(cGC, sizeof(cGC), "%i;", meshcom_settings.node_gcb[igrc]);
-            strGRC.concat(cGC);
-        }
-    }
-
-    if(strGRC.length() > 0)
-    {
-        snprintf(cgrc, sizeof(cgrc), "/R=%s", strGRC.c_str());
-    }
+    posGrcTag(cgrc, sizeof(cgrc));
     //
     /////////////////////////////////////////////////////////////////
 
     //strcpy(strconcat, catxt);
     //strcat(strconcat, cname);
 
-    char strconcat[100]={0};
-    // POS-NAN-01: a tag is appended only when it fits whole, else skipped (order kept); never cut mid-value.
+    char strconcat[POS_TEXT_BUDGET + 1]={0};
+    char dropTmp[sizeof(posValsDropped)] = {0};
+    if(useBuilder)
     {
-        const char *const posTagList[] = {cbatt, calt, cncnt, cpress, chum, ctemp, ctemp2, cqfe, cqnh, cgasres, cco2,
-                                          cgrc, csfpegel, csfpegel2, csftemp, csfbatt, cversion, cinaU, cinaI, cdigital, ctele,
-                                          cuv};   // cuv last: /S= is the first to give way when the budget is short
-        posTagsAssemble(strconcat, sizeof(strconcat), posTagList, (int)(sizeof(posTagList) / sizeof(posTagList[0])));
+        // POSFRAME-BUILDER W2a: batt, alt, ncnt, the selected values in selection order, grc, tele; values give way from
+        // the last selected backwards when comment + name + tags exceed the budget (pos_builder.h).
+        char cbatt_b[15]={0}, calt_b[15]={0}, cncnt_b[5]={0};
+        posTagBaseBatt(cbatt_b, sizeof(cbatt_b), battHardwarePresent(), global_proz);
+        posTagBaseAlt(calt_b, sizeof(calt_b), alt, bFuss);
+        posTagBaseNcnt(cncnt_b, sizeof(cncnt_b), nbrNcntAir(nbrMatrix, uptimeMin16()), NBR_NCNT_AIR_MAX);
+
+        float bvals[16];
+        posBuilderVals(bvals, press, hum, tempRaw, temp2Raw, gasres, co2, qfe, qnh);
+
+        char cbitsAir[MCP17_BITS_LEN + 1] = {0};
+        if(bMCP23017)
+            mcp17PortABits(meshcom_settings.node_mcp17in, meshcom_settings.node_mcp17io, cbitsAir);
+
+        PosBuilderIn bin = {meshcom_settings.node_posvals, bvals, cbitsAir, meshcom_settings.node_temp_swap != 0,
+                            cbatt_b, calt_b, cncnt_b, cgrc, ctele, strlen(catxt) + strlen(cname)};
+        posBuilderAssemble(strconcat, sizeof(strconcat), bin, dropTmp, sizeof(dropTmp));
     }
+    else
+    {
+    // POS-NAN-01: a tag is appended only when it fits whole, else skipped (order kept); never cut mid-value.
+        const char *const posTagList[] = {cbatt, calt, cncnt, cpress, chum, ctemp, ctemp2, cqfe, cqnh, cgasres, cco2,
+                                          cgrc, cinaU, cinaI, cdigital, ctele,
+                                          cuv};   // cuv last: /S= is the first to give way when the budget is short
+        posTagsAssemble(strconcat, 100, posTagList, (int)(sizeof(posTagList) / sizeof(posTagList[0])));   // 99 bytes + NUL, as always
+    }
+    if(!posValsNoRecord)
+        memcpy(posValsDropped, dropTmp, sizeof(posValsDropped));
 
     // Tags + Kommentar + Name sind auf POS_TEXT_BUDGET Bytes begrenzt: zuerst entfaellt
     // der Kommentar, dann der Name (pos_text_budget.h). APRS-TXT-03: nicht mehr still,
@@ -5946,7 +6085,10 @@ String buildOwnPositionPayload(bool dryRun, char *dropped, size_t droppedLen, in
         dropped[0] = 0x00;
 
     if(meshcom_settings.node_lat == 0.0 && meshcom_settings.node_lon == 0.0)
+    {
+        posValsDropped[0] = 0;   // no position, no frame, nothing left out
         return "";
+    }
 
     const double plat = posPrecisionRound(meshcom_settings.node_lat, meshcom_settings.node_pospre);
     const double plon = posPrecisionRound(meshcom_settings.node_lon, meshcom_settings.node_pospre);
@@ -6318,7 +6460,9 @@ void sendAPPPosition(double lat, char lat_c, double lon, char lon_c, float temp2
     mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
     mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "*");
     mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "*");
+    posValsNoRecord = true;   // the phone's frame is not the node's own: it must not overwrite the "left out" record
     mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, false, true, lat, lat_c, lon, lon_c, ALT_UNSET, 0, 0, NAN, temp2, 0, 0, 0, 0).c_str());
+    posValsNoRecord = false;
     
     if(aprsmsg.msg_payload[0] == 0)
         return;

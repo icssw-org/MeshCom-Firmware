@@ -149,6 +149,20 @@ int sendMessage(char *msg_text, int len, const char *src_override = nullptr,
 unsigned int sendInjectedPosition(const char *srcCall, const char *posData);
 String PositionToAPRS(bool bConvPos, bool bWeather, bool bFuss, double lat, char lat_c, double lon, char lon_c, int alt, float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh, bool dryRun = false, PosTextFit *fitOut = NULL);
 String buildOwnPositionPayload(bool dryRun, char *dropped, size_t droppedLen, int *tagsAt = NULL);   // tagsAt (POS-CFG-01 w5): offset of the tag block in the payload, -1 = none
+
+// POSFRAME-BUILDER (wave 2 contract, implemented in loop_functions.cpp by wave 2a, used by the console and the web):
+// the lengths the position budget counts at their current value: comment after wire sanitising, "#name" (0 without
+// a name), and the whole "/R=...;" groups tag. teleOn is always false: /Y=1 comes only with the manual --sendtele,
+// and a frame that then overflows drops its last selected value like any other overflow (no reservation).
+void posBudgetInputs(size_t *atxtLen, size_t *nameLen, size_t *grcLen, bool *teleOn);
+// One entry per optional value of the table in pos_values.h, in table order: letter, whether a reading exists now,
+// and the tag it would send now ("" without a reading; temperature swap applied). Returns the number written.
+struct PosValueNow { char letter; bool present; char tag[16]; };
+size_t posValuesNow(PosValueNow *out, size_t max);
+// Letters of the selected values the last built frame left out because the budget was exceeded ("" = none).
+// Written only by buildOwnPositionPayload() and the sendPosition() beacon paths, never by sendAPPPosition() (which
+// currently has no caller); the console reads it right after a fresh dry build.
+const char *posValsDroppedLast(void);
 bool telemetryPreview(char *out, size_t outLen);
 void sendPosition(unsigned long intervall, double lat, char lat_c, double lon, char lon_c, int alt, float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh);
 // Time of the last position TX of any kind (sendPosition(): periodic, track, instant) -- spacing
