@@ -2,6 +2,8 @@
 #include "web_page_common.h"
 #include "tbeam1w_pa_cap.h"   // TBEAM1W-PWR-02: T-Beam 1W power text; lost in the page split (7eee254d)
 #include "pos_precision.h"   // WEB-UI-02 D2: POSPRE_NAMES for the position precision select
+#include "web_page_cards.h"   // webTelemetryCard(), webAprsWxCard()
+#include "aprs_wx_fields.h"   // aprsWxFieldsMaskOrDefault(): the effective APRS-IS field list for data-fields
 #include "web_pos_frame.h"   // POS-CFG-01 w5: webPosFrameTag(), the tag block of the position payload
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -238,6 +240,99 @@ void webTempCard()
         _create_setup_textinput_element("tempoffa", lbl, String(meshcom_settings.node_tempo_off), "0.0", "tempoffsetoutdoor", 6, false, false);
     }
     setupCardClose();
+}
+
+// Telemetry over LoRa (TELE-WEB-02, moved from Settings to the WX page 2026-12-13): the script is the TELE-JS block of
+// mc.js (telInit() after the fragment is in). One setvalue('telemetry', 'values|parm|unit|ptime'); the node validates again (telApplyAll).
+void webTelemetryCard()
+{
+    setupCardOpen("Telemetry over LoRa", "Sends the chosen sensor values as APRS telemetry over LoRa (group 100001). Gateways pass them to the MeshCom server, which forwards them to APRS-IS under the node call; aprs.fi shows them as telemetry graphs. With telemetry on, the position beacon carries no weather tags.", false, nullptr);
+    web_client.printf("<div id=\"telcard\" data-values=\"%s\" data-parm=\"%s\" data-unit=\"%s\" data-ptime=\"%i\">\n",
+                      htmlEscape(String(meshcom_settings.node_values)).c_str(), htmlEscape(String(meshcom_settings.node_parm)).c_str(),
+                      htmlEscape(String(meshcom_settings.node_unit)).c_str(), (int)meshcom_settings.node_parm_time);
+    if (memcmp(meshcom_settings.node_values, "T:", 2) == 0)
+        web_client.println("<p class=\"hint\">The stored VALUES is a leftover of the SOFTSER app and is not sent; build the channels below and press the check mark.</p>");
+    web_client.println("<p class=\"hint\">Available values: click or press Enter on a value to add it to the first free channel, or drag it onto a channel. A value already in a channel is greyed out.</p>");
+    web_client.println("<div id=\"telpool\">");
+    for (size_t i = 0; i < sizeof(TEL_KEYWORD_INFO) / sizeof(TEL_KEYWORD_INFO[0]); i++)
+    {
+        const TelKeywordInfo &ki = TEL_KEYWORD_INFO[i];
+        if (!setupTelSensorBuilt(ki.sensor))
+            continue;
+        web_client.printf("<span class=\"telchip\" data-kw=\"%s\" data-label=\"%s\" data-unit=\"%s\"%s></span>\n", ki.kw, ki.label, ki.unit, setupTelSensorOn(ki.sensor) ? "" : " data-off=\"1\"");
+    }
+    web_client.println("</div>");
+    web_client.println("<div id=\"telrows\"></div>");
+    web_client.println("<div class=\"telbar\"><label for=\"telptime\">Interval (min, 5-120):</label>"
+                       "<input id=\"telptime\" type=\"number\" min=\"5\" max=\"120\" step=\"1\">"
+                       "<button type=\"button\" id=\"teloff\">Telemetry off</button>"
+                       "<button type=\"button\" id=\"telsave\" aria-label=\"Save telemetry settings\"><i class=\"btncheckmark\"></i></button></div>");
+    web_client.println("<pre id=\"telprev\"></pre>");
+    web_client.println("<div id=\"telstat\" role=\"status\" aria-live=\"polite\"></div>");
+    web_client.println("<p class=\"hint\">PARM and UNIT: up to 13 entries (5 values + 8 bits), VALUES: 5 slots, a gap stays an empty slot; max 49 bytes per list; sent every interval once all three are set.</p>");
+    web_client.println("</div>");
+    web_client.println("</div>");
+}
+
+// Weather to APRS-IS over Wi-Fi (MCFW-WX1, ESP32: the reports go out over Wi-Fi), moved from Settings to the WX page 2026-12-13.
+// Writes go through the console commands (--aprswx, --aprswxint, --aprswxcall, --aprsis server|port|pass, --aprswxfields);
+// the passcode is write-only. The configurator and the preview are the APRSWX-JS block of mc.js (awxInit()); chip
+// availability uses the telemetry rules (setupTelSensorBuilt / setupTelSensorOn).
+void webAprsWxCard()
+{
+    #if defined(ESP32)
+    // the wx chips: kw = word of --aprswxfields, "wind"/"gust" need the wind sensor driver, the rest the ENV sensors; the second
+    // temperature is the 1-Wire / SHT21 sensor (webTempSecondName() is empty when none of them is switched on)
+    struct AwxChip { const char *kw; const char *label; TelSensor sensor; };
+    static const AwxChip chips[] = {
+        {"wind",       "wind",          TEL_SENS_WIND},
+        {"gust",       "gust",          TEL_SENS_WIND},
+        {"t:main",     "temp main",     TEL_SENS_ENV},
+        {"t:second",   "temp second",   TEL_SENS_ONEWIRE},
+        {"hum",        "hum",           TEL_SENS_ENV},
+        {"b:qnh",      "press QNH",     TEL_SENS_ENV},
+        {"b:station",  "press station", TEL_SENS_ENV},
+    };
+    setupCardOpen("Weather to APRS-IS over Wi-Fi", "Sends this node's weather data directly to APRS-IS over Wi-Fi, independent of LoRa. aprs.fi shows it as a weather station under the WX call. Every report carries the node position (rounded to the position precision) and the values chosen below. Needs a WX call that differs from the node call, an APRS-IS passcode and Wi-Fi.", false, "grid2");
+    _create_setup_switch_element("aprswx", "Weather reports", "send a weather report to APRS-IS", meshcom_settings.node_aprswx != 0);
+    web_client.println("</div>");   // end of the switch grid; the configurator and the preview are not grid rows
+    web_client.println("<p id=\"awx_missing\" role=\"status\" style=\"color:var(--mcred);font-weight:bold\" hidden></p>");
+    // data-fields = the list the node actually uses (canonical; an invalid stored value falls back to the default exactly like
+    // the report builder, aprsWxFieldsMaskOrDefault): the configurator starts from it, never from raw NVS text; the preview may fail
+    char awxEff[48];
+    aprsWxFieldsToString(aprsWxFieldsMaskOrDefault(meshcom_settings.node_aprswxfld), awxEff, sizeof(awxEff));
+    web_client.printf("<div id=\"awxcard\" data-fields=\"%s\">\n", htmlEscape(String(awxEff)).c_str());
+    web_client.println("<div id=\"awxpool\">");
+    for (size_t i = 0; i < sizeof(chips) / sizeof(chips[0]); i++)
+    {
+        const AwxChip &c = chips[i];
+        if (!setupTelSensorBuilt(c.sensor))
+            continue;
+        const bool on = (c.sensor == TEL_SENS_ONEWIRE) ? (setupTelSensorOn(c.sensor) || webTempSecondName().length() > 0) : setupTelSensorOn(c.sensor);
+        web_client.printf("<span class=\"telchip\" data-kw=\"%s\" data-label=\"%s\"%s></span>\n", c.kw, c.label, on ? "" : " data-off=\"1\"");
+    }
+    web_client.println("</div>");
+    web_client.println("<div id=\"awxrows\"></div>");
+    web_client.println("<div class=\"telbar\"><button type=\"button\" id=\"awxsave\" aria-label=\"Save weather report fields\"><i class=\"btncheckmark\"></i></button></div>");
+    web_client.println("<pre id=\"awxcmd\" style=\"font-family:monospace;white-space:pre-wrap;overflow-wrap:anywhere\"></pre>");
+    web_client.println("<div id=\"awxstat\" role=\"status\" aria-live=\"polite\"></div>");
+    web_client.println("<pre id=\"awxline\" style=\"font-family:monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:6px;border:solid 1px var(--mcline);border-radius:5px\"></pre>");
+    web_client.println("<div id=\"awxtext\"></div>");
+    web_client.println("<div id=\"awxlast\"></div>");
+    web_client.println("</div>");
+    web_client.println("<div class=\"grid grid3\">");
+    _create_setup_textinput_element("aprswxint", "Interval (min, 5-1440)", String(meshcom_settings.node_aprswxint), "10", "aprswxint", 4, false, false);
+    _create_setup_textinput_element("aprswxcall", "WX call (CALL-SSID)", String(meshcom_settings.node_aprswxcall), "not set", "aprswxcall", 9, false, false);
+    _create_setup_textinput_element("aprsisserver", "Server", String(meshcom_settings.node_aprsisserver), "euro.aprs2.net", "aprsisserver", 39, false, false);
+    _create_setup_textinput_element("aprsisport", "Port", String(meshcom_settings.node_aprsisport), "14580", "aprsisport", 5, false, false);
+    _create_setup_textinput_element("aprsispass", "Passcode", "", meshcom_settings.node_aprsispass[0] ? "set" : "not set", "aprsispass", 15, true, false);
+    web_client.println("<p class=\"hint\">Never shown, only whether it is set.</p>");   // belongs to the Passcode field above
+    web_client.println("<label for=\"aprswx_send\">Weather report:</label>");   // field column of the grid3 above, not the check column
+    // awxSendNow() (APRSWX-JS block of mc.js) reads the callfunction answer: a refusal comes with "why" and lands in #awx_sendst; then the preview is refreshed
+    web_client.println("<button type=\"button\" id=\"aprswx_send\" onclick=\"awxSendNow()\">Send weather report now</button><span></span>");
+    web_client.println("<p id=\"awx_sendst\" class=\"hint\" role=\"status\" style=\"color:var(--mcred);font-weight:bold\"></p>");
+    setupCardClose();
+    #endif
 }
 
 // WEB-UI-02 (operator 2026-12-12): the analog input settings live on the Pins page, next to the pin assignment.
@@ -650,51 +745,7 @@ void sub_page_setup()
 
     // 11. APRS: name, comment and symbol are in the Position frame card (webPositionCard(), POS-CFG-01 w5)
 
-    // 11b. APRS-IS weather (MCFW-WX1, ESP32: the reports go out over Wi-Fi). Writes go through the console commands
-    // (--aprswx, --aprswxint, --aprswxcall, --aprsis server|port|pass); the passcode is write-only.
-    #if defined(ESP32)
-    setupCardOpen("APRS-IS weather", "Open this to send the weather values to APRS-IS over Wi-Fi.", false, "grid2");
-    _create_setup_switch_element("aprswx", "Weather reports", "send a weather report to APRS-IS", meshcom_settings.node_aprswx != 0);
-    setupGrid("grid3");
-    _create_setup_textinput_element("aprswxint", "Interval (min, 5-1440)", String(meshcom_settings.node_aprswxint), "10", "aprswxint", 4, false, false);
-    _create_setup_textinput_element("aprswxcall", "WX call (CALL-SSID)", String(meshcom_settings.node_aprswxcall), "not set", "aprswxcall", 9, false, false);
-    _create_setup_textinput_element("aprsisserver", "Server", String(meshcom_settings.node_aprsisserver), "euro.aprs2.net", "aprsisserver", 39, false, false);
-    _create_setup_textinput_element("aprsisport", "Port", String(meshcom_settings.node_aprsisport), "14580", "aprsisport", 5, false, false);
-    _create_setup_textinput_element("aprsispass", "Passcode", "", meshcom_settings.node_aprsispass[0] ? "set" : "not set", "aprsispass", 15, true, false);
-    web_client.println("<label for=\"aprswx_send\">Weather report:</label>");   // field column of the grid3 above, not the check column
-    web_client.println("<button type=\"button\" id=\"aprswx_send\" onclick=\"callfunction('sendaprswx','')\">Send weather report now</button><span></span>");
-    web_client.println("<p class=\"hint\">Needs a WX call that differs from the node call. The passcode is never shown, only whether it is set.</p>");
-    setupCardClose();
-    #endif
-
-    // 12. Telemetry (TELE-WEB-02): the script is the TELE-JS block of mc.js (telInit() after the fragment is in).
-    // One setvalue('telemetry', 'values|parm|unit|ptime'); the node validates again (telApplyAll).
-    setupCardOpen("Telemetry (APRS PARM / UNIT)", "Send sensor values as APRS telemetry frames. With telemetry on, the position beacon carries no weather tags, which frees room for the APRS name and comment.", false, nullptr);
-    web_client.printf("<div id=\"telcard\" data-values=\"%s\" data-parm=\"%s\" data-unit=\"%s\" data-ptime=\"%i\">\n",
-                      htmlEscape(String(meshcom_settings.node_values)).c_str(), htmlEscape(String(meshcom_settings.node_parm)).c_str(),
-                      htmlEscape(String(meshcom_settings.node_unit)).c_str(), (int)meshcom_settings.node_parm_time);
-    if (memcmp(meshcom_settings.node_values, "T:", 2) == 0)
-        web_client.println("<p class=\"hint\">The stored VALUES is a leftover of the SOFTSER app and is not sent; build the channels below and press the check mark.</p>");
-    web_client.println("<p class=\"hint\">Available values: click or press Enter on a value to add it to the first free channel, or drag it onto a channel. A value already in a channel is greyed out.</p>");
-    web_client.println("<div id=\"telpool\">");
-    for (size_t i = 0; i < sizeof(TEL_KEYWORD_INFO) / sizeof(TEL_KEYWORD_INFO[0]); i++)
-    {
-        const TelKeywordInfo &ki = TEL_KEYWORD_INFO[i];
-        if (!setupTelSensorBuilt(ki.sensor))
-            continue;
-        web_client.printf("<span class=\"telchip\" data-kw=\"%s\" data-label=\"%s\" data-unit=\"%s\"%s></span>\n", ki.kw, ki.label, ki.unit, setupTelSensorOn(ki.sensor) ? "" : " data-off=\"1\"");
-    }
-    web_client.println("</div>");
-    web_client.println("<div id=\"telrows\"></div>");
-    web_client.println("<div class=\"telbar\"><label for=\"telptime\">Interval (min, 5-120):</label>"
-                       "<input id=\"telptime\" type=\"number\" min=\"5\" max=\"120\" step=\"1\">"
-                       "<button type=\"button\" id=\"teloff\">Telemetry off</button>"
-                       "<button type=\"button\" id=\"telsave\" aria-label=\"Save telemetry settings\"><i class=\"btncheckmark\"></i></button></div>");
-    web_client.println("<pre id=\"telprev\"></pre>");
-    web_client.println("<div id=\"telstat\" role=\"status\" aria-live=\"polite\"></div>");
-    web_client.println("<p class=\"hint\">PARM and UNIT: up to 13 entries (5 values + 8 bits), VALUES: 5 slots, a gap stays an empty slot; max 49 bytes per list; sent every interval once all three are set.</p>");
-    web_client.println("</div>");
-    web_client.println("</div>");
+    // 11b. APRS-IS weather and 12. Telemetry: on the WX page (webAprsWxCard(), webTelemetryCard(), operator 2026-12-13)
 
     // 13. Sensors: switches and sensor settings only; every GPIO number is on the Pins page.
     setupCardOpen("Sensors", "Open this for sensors and their calibration.", false, "grid2");

@@ -1,5 +1,6 @@
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // web GUI is reachable over Ethernet only on nRF52
 #include "web_page_common.h"
+#include "web_page_cards.h"   // webTelemetryCard(), webAprsWxCard()
 
 /**
  * one sensor row of the WX table, in the order of the setup Sensors card: only an enabled sensor gets a row, its value is
@@ -111,6 +112,8 @@ void sub_page_wx()
     #endif
     web_client.println("</table>");
     webTempCard();   // WEB-UI-02: swap and offsets next to the temperatures
+    webTelemetryCard();   // operator 2026-12-13: moved here from Settings
+    webAprsWxCard();      // ESP32 only (empty elsewhere)
     web_client.println("</div>");
     web_client.println(); // The HTTP response ends with another blank line
 }

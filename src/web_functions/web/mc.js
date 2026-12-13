@@ -6,8 +6,9 @@ cpage="info";csender=undefined;
 setInterval(autorefresh,30000);
 // This function will be called in intervalls - can be used to auto-refresh content depending on what page is loaded
 // WEB-UI-02: the WX and Position pages carry settings cards; a reload would wipe what the user is typing.
-// mcEditing(): a field of the page has the focus, or a text field holds a value that differs from the rendered one.
-function mcEditing(){var c=document.getElementById('content_inner');if(!c)return false;var a=document.activeElement;if(a&&c.contains(a)&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))return true;var f=c.querySelectorAll('.cardlayout input[type=text],.cardlayout input:not([type])');for(var i=0;i<f.length;i++){if(f[i].value!==f[i].defaultValue)return true;}return false;}
+// mcEditing(): a field of the page has the focus, or a text / number / password field holds a value that differs from the rendered one,
+// or the Telemetry / APRS-IS weather configurator holds an unsaved change (telDirty / awxDirty, reset by telInit() / awxInit() and after the save).
+function mcEditing(){var c=document.getElementById('content_inner');if(!c)return false;var a=document.activeElement;if(a&&c.contains(a)&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))return true;if((typeof telDirty!='undefined'&&telDirty&&c.querySelector('#telcard'))||(typeof awxDirty!='undefined'&&awxDirty&&c.querySelector('#awxcard')))return true;var f=c.querySelectorAll('.cardlayout input[type=text],.cardlayout input:not([type]),.cardlayout input[type=number],.cardlayout input[type=password]');for(var i=0;i<f.length;i++){if(f[i].value!==f[i].defaultValue)return true;}return false;}
 function autorefresh() {if(cpage=='messages')updateMessages();if(cpage=='wx'&&!mcEditing())loadPage('wx',csender,false);if(cpage=='position'&&!mcEditing())loadPage('position',csender,false);if(cpage=='mheard')loadPage('mheard',csender,false);if(cpage=='path')loadPage('path',csender,false);if(cpage=='rxlog')loadPage('rxlog',csender,false);};
 // this function is used to send a message from the browser via node to the mesh
 //
@@ -98,7 +99,7 @@ function mcRenderHistory(){var panel=document.getElementById('messages_panel');i
 // this function sends a parameter:value request to the backend
 // TRK-01: bei Erfolg (returncode==0, die Seite wird hier NICHT neu geladen) den Warnhinweis
 // "<id>_warn" live ein-/ausblenden -- generisch ueber param, damit kuenftige Switches denselben Mechanismus erben
-function setvalue(param,value,refresh) {fetch("/setparam/?"+param+"="+encodeURIComponent(value)).then(function(response){return response.json();}).then(function(jsonResponse){if(jsonResponse['returncode']==1)alert(jsonResponse['why']?"Value could not be set: "+jsonResponse['why']:"Value could not be set.");if(jsonResponse['returncode']==2)alert("Parameter unknown to node.");if(jsonResponse['returncode']==0){var w=document.getElementById(param+"_warn");if(w)w.style.display=(value=="on")?"":"none";}if(jsonResponse['returncode']>0){loadPage(cpage,csender,false)}if(refresh)loadPage(cpage,csender,false);});}
+function setvalue(param,value,refresh) {fetch("/setparam/?"+param+"="+encodeURIComponent(value)).then(function(response){return response.json();}).then(function(jsonResponse){if(jsonResponse['returncode']==1)alert(jsonResponse['why']?"Value could not be set: "+jsonResponse['why']:"Value could not be set.");if(jsonResponse['returncode']==2)alert("Parameter unknown to node.");if(jsonResponse['returncode']==0){var w=document.getElementById(param+"_warn");if(w)w.style.display=(value=="on")?"":"none";var f=document.getElementById(param);if(f&&f.tagName=="INPUT"&&f.type!="checkbox"){if(f.type=="password"){f.value="";if(typeof jsonResponse.returnValue=="string")f.placeholder=jsonResponse.returnValue;}else f.defaultValue=f.value;}}if(jsonResponse['returncode']>0){loadPage(cpage,csender,false)}if(refresh)loadPage(cpage,csender,false);});}
 // this function invokes a function call to the backend passing the function name and an optional parameter (e.g. sendpos)
 function callfunction(functionname,functionparameter){fetch("/callfunction/?"+functionname+"="+functionparameter).then(function(response){return response.json();}).then(function (jsonResponse) {/*Nothing todo yet.*/})}
 // OTA-BTN-01: "Reboot into OTA Updater" follows the node into Safeboot (status line #ota_st, no alert).
@@ -139,7 +140,7 @@ function mcCardKey(c){var l=c.querySelector('.cardlabel');return (typeof cpage!=
 function mcCardsGet(){try{var o=JSON.parse(localStorage.getItem('mcCards')||'{}');return (o&&typeof o==='object')?o:{};}catch(e){return {};}}
 function mcCardExp(c){var t=c.querySelector('.cardtoggle');if(t)t.setAttribute('aria-expanded',c.classList.contains('cardopen')?'true':'false');}
 function togglecard(element){var c=element.parentElement;c.classList.toggle("cardopen");mcCardExp(c);var o=mcCardsGet(),k=mcCardKey(c);if(c.classList.contains('cardopen'))o[k]=1;else delete o[k];try{localStorage.setItem('mcCards',JSON.stringify(o));}catch(e){}}
-function mcCardsApply(){if(typeof posFrameInit=='function')posFrameInit();var o=mcCardsGet(),cs=document.querySelectorAll('#content_layer .collapsablecard');for(var i=0;i<cs.length;i++){if(o[mcCardKey(cs[i])])cs[i].classList.add('cardopen');mcCardExp(cs[i]);}}
+function mcCardsApply(){if(typeof posFrameInit=='function')posFrameInit();var o=mcCardsGet(),cs=document.querySelectorAll('#content_layer .collapsablecard');for(var i=0;i<cs.length;i++){if(o[mcCardKey(cs[i])])cs[i].classList.add('cardopen');mcCardExp(cs[i]);}if(typeof awxInit=='function')awxInit();}
 // CARDS-JS-END
 // Password cards of the Settings page (External Interfaces and Web login password), one parametric set for both: prefix 'ra' (node password, /rmpasswd) and 'wp' (web login password, /rmwebpwd).
 // Ids <p>_pw, <p>_pw2 (repeat), <p>_clr, <p>_msg. Password only in the POST body, never in a URL. Clear needs a second tap within 4 s.
@@ -555,7 +556,7 @@ function specLeave(){specAuto.on=false;specAuto.entry=true;}
 // #telrows, #telptime, #teloff, #telsave, #telprev, #telstat. telInit() runs from loadPage() after the fragment is in.
 // Save = ONE setvalue('telemetry','values|parm|unit|ptime'); the node validates again and the refusal reason is shown by setvalue().
 // TELE-JS-BEGIN
-var telS=[],telD=null;
+var telS=[],telD=null,telDirty=false;
 function telQ(i){return document.getElementById(i);}
 function telE(s){return String(s).replace(/[&<>"]/g,function(c){return '&#'+c.charCodeAt(0)+';';});}
 function telB(s){return encodeURIComponent(s).replace(/%../g,'x').length;}
@@ -581,19 +582,19 @@ if(!s)h+='<span>empty (tap a value above)</span>';
 else h+='<span>'+telE(s.k)+(s.x?' (unsupported)':'')+'</span> <input data-f="l" maxlength="7" aria-label="Channel '+n+' label (PARM)" value="'+telE(s.l)+'"> <input data-f="u" maxlength="7" aria-label="Channel '+n+' unit (UNIT)" value="'+telE(s.u)+'">'
 +' <button type="button" data-a="up" aria-label="Move channel '+n+' up"'+(i?'':' disabled')+'>&#8593;</button><button type="button" data-a="down" aria-label="Move channel '+n+' down"'+(i<4?'':' disabled')+'>&#8595;</button><button type="button" data-a="rm" aria-label="Remove '+telE(s.k)+' from channel '+n+'">&#10005;</button>';
 h+='</div>';}
-telQ('telrows').innerHTML=h;
+telQ('telrows').innerHTML=h;telDirty=true;
 for(i=0;i<c.length;i++){var u=telU(c[i].dataset.kw);c[i].draggable=!u;c[i].classList.toggle('teldis',!!u);c[i].setAttribute('aria-disabled',u?'true':'false');}
 telPrev();telSay('');}
 function telAct(i,a){var j=a=='up'?i-1:a=='down'?i+1:i,t;if(j<0||j>4)return;if(a=='rm')telS[i]=null;else{t=telS[i];telS[i]=telS[j];telS[j]=t;}
 telR();var r=telQ('telrows').querySelector('[data-i="'+j+'"]'),b=r&&(r.querySelector('[data-a="'+a+'"]:not([disabled])')||r.querySelector('button:not([disabled])'))||document.querySelector('#telpool .telchip:not(.teldis)');if(b)b.focus();}
 function telDrop(i){var d=telD,t;telD=null;if(!d)return;if(d.k){if(telU(d.k))return;telAdd(i,d.k);}else{t=telS[i];telS[i]=telS[d.i];telS[d.i]=t;}telR();}
 function telSave(){var L=telL(),p=telP(L);if(p.length){telSay('Not set: '+p.join('; ')+'.',1);return;}
-telSay('Sending ...');setvalue('telemetry',(L.n?L.v+'|'+L.p+'|'+L.u:'none|none|none')+'|'+telQ('telptime').value,true);}
+telSay('Sending ...');telDirty=false;setvalue('telemetry',(L.n?L.v+'|'+L.p+'|'+L.u:'none|none|none')+'|'+telQ('telptime').value,true);}
 function telInit(){var c=telQ('telcard'),d,v,pl,ul,i,k,x,ch=document.querySelectorAll('#telpool .telchip');if(!c||c.dataset.ti)return;c.dataset.ti=1;d=c.dataset;telS=[null,null,null,null,null];
 v=(d.values||'').trim();pl=d.parm&&d.parm!='none'?d.parm.split(','):[];ul=d.unit&&d.unit!='none'?d.unit.split(','):[];
 if(v&&v!='none'&&v.indexOf('T:')!=0){v=v.split(',');for(i=0;i<5&&i<v.length;i++){k=v[i].trim();if(!k)continue;x=telC(k);
 telS[i]={k:k,x:!x,l:pl[i]!==undefined?pl[i].trim():x?x.dataset.label:'',u:ul[i]!==undefined?ul[i].trim():x?x.dataset.unit:''};}}
-telQ('telptime').value=d.ptime||15;
+var tp=telQ('telptime');tp.value=d.ptime||15;tp.defaultValue=tp.value;
 for(i=0;i<ch.length;i++)(function(e){var k=e.dataset.kw;e.textContent=k+' '+e.dataset.unit+(e.dataset.off?' (sensor off)':'');e.tabIndex=0;e.setAttribute('role','button');e.setAttribute('aria-label',k+', '+e.dataset.unit+(e.dataset.off?', sensor off':'')+', press Enter to add');
 e.addEventListener('dragstart',function(ev){telD={k:k};if(ev.dataTransfer)ev.dataTransfer.setData('text/plain',k);});
 e.addEventListener('keydown',function(ev){if(ev.key=='Enter'||ev.key==' '){ev.preventDefault();telFree(k);}});
@@ -605,12 +606,68 @@ ro.addEventListener('dragover',function(ev){ev.preventDefault();});
 ro.addEventListener('dragstart',function(ev){var r=ev.target.closest&&ev.target.closest('.telrow');if(ev.target.tagName=='INPUT'){ev.preventDefault();return;}if(r&&telS[+r.dataset.i]){telD={i:+r.dataset.i};if(ev.dataTransfer)ev.dataTransfer.setData('text/plain',telS[telD.i].k);}});
 ro.addEventListener('drop',function(ev){var r=ev.target.closest&&ev.target.closest('.telrow');ev.preventDefault();if(r)telDrop(+r.dataset.i);});
 ro.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('button'),r=b&&b.closest('.telrow');if(r)telAct(+r.dataset.i,b.dataset.a);});
-ro.addEventListener('input',function(ev){var t=ev.target,r=t.closest('.telrow');if(r&&t.dataset.f){telS[+r.dataset.i][t.dataset.f]=t.value;telPrev();}});
-telQ('telptime').addEventListener('input',telPrev);
+ro.addEventListener('input',function(ev){var t=ev.target,r=t.closest('.telrow');if(r&&t.dataset.f){telS[+r.dataset.i][t.dataset.f]=t.value;telDirty=true;telPrev();}});
+telQ('telptime').addEventListener('input',function(){telDirty=true;telPrev();});
 telQ('teloff').addEventListener('click',function(){telS=[null,null,null,null,null];telR();telSay('Channels cleared; press the check mark to switch telemetry off.');});
 telQ('telsave').addEventListener('click',telSave);
-telR();}
+telR();telDirty=false;}
 // TELE-JS-END
+// APRSWX-WEB: configurator + preview of the card "Weather to APRS-IS over Wi-Fi" (WX page, ESP32). Server markup: #awxcard[data-fields = stored list],
+// #awxpool .telchip[data-kw|label|off], #awxrows, #awxsave, #awxcmd, #awxstat, #awxline, #awxtext, #awxlast; outside #awxcard: #awx_missing, #awx_sendst.
+// The list comes from data-fields (never from defaults); without one the preview seeds it, and until then #awxsave is disabled.
+// Words of --aprswxfields: wind,gust,t:main,t:second,hum,b:qnh,b:station. Save = ONE setvalue('aprswxfields',list,false) (the node refuses with
+// a reason, setvalue() shows it; the status line follows the preview after the save). The preview is fetched when the card is open (init or toggle). GET /aprswxpreview (JSON on,fields,line,text,missing,last{t,result}); textContent only.
+// APRSWX-JS-BEGIN
+var awxS={wind:'',gust:'',temp:'',hum:'',press:''},awxD=null,awxK=0,awxDirty=false;   // awxK: the stored field list is known (data-fields or a preview), else the save stays off
+var AWX_ROWS=[['wdir','Wind direction',0],['wind','Wind',['wind']],['gust','Gust',['gust']],['temp','Temperature',['t:main','t:second']],['rain','Rain',0],['hum','Humidity',['hum']],['press','Pressure',['b:qnh','b:station']],['lum','Luminosity',0]];
+var AWX_LBL={'wind':'wind','gust':'gust','t:main':'temp main','t:second':'temp second','hum':'hum','b:qnh':'press QNH','b:station':'press station'};
+function awxQ(i){return document.getElementById(i);}
+function awxRow(k){for(var i=0;i<AWX_ROWS.length;i++){if(AWX_ROWS[i][2]&&AWX_ROWS[i][2].indexOf(k)>=0)return AWX_ROWS[i][0];}return '';}
+function awxSay(t,e){var s=awxQ('awxstat');if(!s)return;s.textContent=t;s.classList.toggle('telerr',!!e);}
+function awxList(){var r=[],i,v;['wind','gust','temp','hum','press'].forEach(function(k){v=awxS[k];if(v)r.push(v);});return r;}
+function awxSet(l){var i,k,r;awxS={wind:'',gust:'',temp:'',hum:'',press:''};l=String(l||'').split(',');for(i=0;i<l.length;i++){k=l[i].trim();r=awxRow(k);if(r&&!(r=='gust'&&!awxS.wind))awxS[r]=k;}if(!awxS.wind)awxS.gust='';}
+function awxHave(r){var i;if(!r[2])return 0;for(i=0;i<r[2].length;i++)if(document.querySelector('#awxpool .telchip[data-kw="'+r[2][i]+'"]'))return 1;return 0;}
+function awxR(){var h='',i,r,v,c=document.querySelectorAll('#awxpool .telchip'),sel=awxList();
+for(i=0;i<AWX_ROWS.length;i++){r=AWX_ROWS[i];v=awxS[r[0]];
+h+='<div class="telrow" data-r="'+r[0]+'"><b>'+r[1]+'</b> ';
+if(!v&&!awxHave(r))h+='<span class="awxgrey" style="color:var(--mcmute)">no sensor</span>';
+else if(!v)h+='<span>empty (tap a value above)</span>';
+else h+='<span>'+AWX_LBL[v]+'</span> <button type="button" data-a="rm" aria-label="Remove '+AWX_LBL[v]+' from '+r[1]+'">&#10005;</button>';
+h+='</div>';}
+awxQ('awxrows').innerHTML=h;
+for(i=0;i<c.length;i++){v=sel.indexOf(c[i].dataset.kw)>=0;c[i].classList.toggle('teldis',v);c[i].setAttribute('aria-pressed',v?'true':'false');}
+awxQ('awxcmd').textContent='--aprswxfields '+sel.join(',');awxQ('awxsave').disabled=!awxK;}
+function awxPlace(k){var r=awxRow(k);if(!r)return;if(r=='gust'&&!awxS.wind){awxSay('gust needs wind; place wind first.',1);return;}awxS[r]=k;awxDirty=true;awxR();awxSay('');}
+function awxRm(r){awxS[r]='';awxDirty=true;if(r=='wind')awxS.gust='';awxR();awxSay('');}
+function awxFocus(){var b=document.querySelector('#awxpool .telchip:not(.teldis)')||awxQ('awxsave');if(b&&b.focus)b.focus();}
+function awxDrop(r){var d=awxD;awxD=null;if(!d)return;if(awxRow(d)!=r){awxSay(AWX_LBL[d]+' does not fit this row.',1);return;}awxPlace(d);}
+function awxSave(){var l=awxList(),v;if(!awxK)return;if(!awxS.temp&&!awxS.hum&&!awxS.press){awxSay('Choose at least one of temperature, humidity, pressure.',1);return;}
+v=l.join(',');awxSay('Sending ...');awxDirty=false;setvalue('aprswxfields',v,false);setTimeout(function(){awxPrev(v);},600);}
+function awxNone(){var m=awxQ('awx_missing');awxQ('awxline').textContent='Preview not available.';awxQ('awxtext').textContent='';awxQ('awxlast').textContent='';if(m){m.textContent='';m.hidden=true;}}
+function awxNorm(l){return String(l||'').split(',').map(function(x){return x.trim();}).join(',');}
+function awxShow(j,sent){var l=awxQ('awxline'),m=awxQ('awx_missing'),la=j.last,f=typeof j.fields=='string'?j.fields:'';if(!awxK&&f){if(!awxDirty)awxSet(f);awxK=1;awxR();}
+if(j.line){l.textContent=String(j.line);awxQ('awxtext').textContent=String(j.text||'');}else{l.textContent=String(j.text||'No report possible.');awxQ('awxtext').textContent='';}
+awxQ('awxlast').textContent=la&&la.t?'Last attempt: '+la.t+' '+(la.result||''):'Last attempt: none';
+if(m){m.textContent=j.missing?'Not sent: '+j.missing:'';m.hidden=!j.missing;}
+if(sent!==undefined)awxSay(awxNorm(f)==sent?'Saved.':'Sent; the node has not confirmed the new list yet.');}
+function awxPrev(sent){if(!awxQ('awxcard'))return;fetch('/aprswxpreview').then(function(r){return r.json();}).then(function(j){if(!j||typeof j!='object')throw 0;if(awxQ('awxcard'))awxShow(j,sent);}).catch(function(){if(!awxQ('awxcard'))return;awxNone();if(sent!==undefined)awxSay('Sent; preview not available.');});}
+function awxPrevSoon(){setTimeout(function(){awxPrev();},1500);}
+// "Send weather report now": the node answers {"sendaprswx":"ok"} or, refusing, 422 {"sendaprswx":"failed","why":"..."}; the reason lands in #awx_sendst.
+function awxSendNow(){var s=awxQ('awx_sendst');if(s)s.textContent='';fetch('/callfunction/?sendaprswx=').then(function(r){return r.json();}).then(function(j){if(s)s.textContent=j&&j.sendaprswx=='failed'?(j.why?'Not sent: '+j.why:'The weather report could not be started.'):'';},function(){if(s)s.textContent='No answer from the node.';}).then(awxPrevSoon);}
+function awxInit(){var c=awxQ('awxcard'),ch=document.querySelectorAll('#awxpool .telchip'),i,t,ro;if(!c||c.dataset.ai)return;c.dataset.ai=1;awxDirty=false;awxSet(c.dataset.fields);awxK=awxList().length?1:0;
+for(i=0;i<ch.length;i++)(function(e){var k=e.dataset.kw;e.textContent=AWX_LBL[k]+(e.dataset.off?' (sensor off)':'');e.tabIndex=0;e.setAttribute('role','button');e.setAttribute('aria-label',AWX_LBL[k]+(e.dataset.off?', sensor off':'')+', press Enter to place');
+e.draggable=true;e.addEventListener('dragstart',function(ev){awxD=k;if(ev.dataTransfer)ev.dataTransfer.setData('text/plain',k);});
+e.addEventListener('keydown',function(ev){if(ev.key=='Enter'||ev.key==' '){ev.preventDefault();awxPlace(k);}});
+e.addEventListener('click',function(){awxPlace(k);});})(ch[i]);
+ro=awxQ('awxrows');
+ro.addEventListener('dragover',function(ev){ev.preventDefault();});
+ro.addEventListener('drop',function(ev){var r=ev.target.closest&&ev.target.closest('.telrow');ev.preventDefault();if(r)awxDrop(r.dataset.r);});
+ro.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('button'),r=b&&b.closest('.telrow');if(r){awxRm(r.dataset.r);awxFocus();}});
+awxQ('awxsave').addEventListener('click',awxSave);
+t=c.closest&&c.closest('.collapsablecard');t=t&&t.querySelector('.cardtoggle');if(t)t.addEventListener('click',function(){awxPrev();});
+var sw=awxQ('aprswx');if(sw)sw.addEventListener('change',awxPrevSoon);
+awxR();if(c.closest&&c.closest('.cardopen'))awxPrev();}
+// APRSWX-JS-END
 // POS-CFG-01 w5: air time of the "Position frame" card (Semtech SX127x datasheet 4.1.1.7, explicit header, CRC on).
 // Server markup: #pfcard[data-sf|bw (Hz)|cr (4/x: 5..8)|pre|ovh (header + trailer bytes)|plen (payload bytes)|int (s)], #pfair.
 // posFrameInit() runs from mcCardsApply(), i.e. after every page load and autorefresh.
