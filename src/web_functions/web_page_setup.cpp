@@ -27,9 +27,7 @@ static void setupCardOpen(const char *title, const char *hint, bool open, const 
         web_client.printf("<div class=\"grid %s\">\n", gridClass);
 }
 
-#if defined(ESP32)
-void webSymbolPickerButton(char symTable, char symCode);   // web_functions.cpp (SYMPICK: the sprite tags live where web_assets.h is included)
-#endif
+void webSymbolPickerButton(char symTable, char symCode);   // web_functions.cpp (SYMPICK: the sprite tag lives where web_assets.h is included)
 
 static void setupGrid(const char *gridClass)   // close the open grid, start the next one inside the same card
 {
@@ -178,15 +176,10 @@ void webPositionCard()
         setupSelButton("posprec", "posprec", "Position precision");
     }
     // moved from the APRS card (one place per setting)
-    #if defined(ESP32)
-    // SYMPICK: picker button + dialog (mc.js block SYMPICK-JS); a pick saves symid, then symcd. The RAK keeps the two text fields (flash).
+    // SYMPICK: picker button + dialog (mc.js block SYMPICK-JS); a pick saves symid, then symcd. All boards: 32 tiles + names.
     web_client.println("<label for=\"symbtn\">Symbol:</label>");
     webSymbolPickerButton(meshcom_settings.node_symid, meshcom_settings.node_symcd);
     web_client.println("<span></span>");
-    #else
-    _create_setup_textinput_element("pfsymtab", "Symbol table", String(meshcom_settings.node_symid), "/", "symid", 1, false, false);
-    _create_setup_textinput_element("pfsymcode", "Symbol", String(meshcom_settings.node_symcd), "-", "symcd", 1, false, false);
-    #endif
     _create_setup_textinput_element("pfcomment", "APRS Comment", String(meshcom_settings.node_atxt), "aprstext", "atxt", 25, false, false);
     _create_setup_textinput_element("pfname", "Operator Name", String(meshcom_settings.node_name), "aprsname", "setname", 25, false, false);
     web_client.println("<p class=\"hint\">Comment and name count toward the frame budget in the builder below; shorten them when the frame is too long.</p>");

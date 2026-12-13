@@ -610,7 +610,7 @@ telR();var r=telQ('telrows').querySelector('[data-i="'+j+'"]'),b=r&&(r.querySele
 function telDrop(i){var d=telD,t;telD=null;if(!d)return;if(d.k){if(telU(d.k))return;telAdd(i,d.k);}else{t=telS[i];telS[i]=telS[d.i];telS[d.i]=t;}telR();}
 function telSave(){var L=telL(),p=telP(L);if(p.length){telSay('Not set: '+p.join('; ')+'.',1);return;}
 telSay('Sending ...');telDirty=false;setvalue('telemetry',(L.n?L.v+'|'+L.p+'|'+L.u:'none|none|none')+'|'+telQ('telptime').value,true);}
-function telInit(){var c=telQ('telcard'),d,v,pl,ul,i,k,x,ch=document.querySelectorAll('#telpool .telchip');if(typeof posbInit=='function')posbInit();if(!c||c.dataset.ti)return;c.dataset.ti=1;d=c.dataset;telS=[null,null,null,null,null];
+function telInit(){if(typeof sympDraw=='function')sympDraw();var c=telQ('telcard'),d,v,pl,ul,i,k,x,ch=document.querySelectorAll('#telpool .telchip');if(typeof posbInit=='function')posbInit();if(!c||c.dataset.ti)return;c.dataset.ti=1;d=c.dataset;telS=[null,null,null,null,null];
 v=(d.values||'').trim();pl=d.parm&&d.parm!='none'?d.parm.split(','):[];ul=d.unit&&d.unit!='none'?d.unit.split(','):[];
 if(v&&v!='none'&&v.indexOf('T:')!=0){v=v.split(',');for(i=0;i<5&&i<v.length;i++){k=v[i].trim();if(!k)continue;x=telC(k);
 telS[i]={k:k,x:!x,l:pl[i]!==undefined?pl[i].trim():x?x.dataset.label:'',u:ul[i]!==undefined?ul[i].trim():x?x.dataset.unit:''};}}
@@ -812,37 +812,43 @@ mcDlg('Turn on Via?','Not recommended. Do not turn this on unless you fully unde
 [['Cancel','',back],['Turn Via on anyway','dlgdanger',function(){sw.checked=true;setvalue('via','on',false);back();}]],1);}
 // VIAWARN-JS-END
 // SYMPICK-JS-BEGIN
-// Position page: APRS symbol picker (ESP32 only; the RAK keeps two text fields). Markup: button#symbtn[data-t table, data-c code,
-// data-s0/data-s1 URL of the primary/secondary sprite]. Sprite: 384x144, 16 columns x 6 rows of 24 px, index = charcode - 33.
-// Overlay symbols are the secondary sprite with the overlay character (the symbol table) drawn on top. A pick saves symid, then
-// symcd (the existing setters); the dialog is a div role=dialog appended to the body, Escape or Close removes it. Tiles are native buttons: Enter and Space click them.
-var sympB=null,sympTb='pri',sympO='A',sympD=null,sympBody=null;
-function sympPos(ch){var i=ch.charCodeAt(0)-33;return(-(i%16)*24)+'px '+(-Math.floor(i/16)*24)+'px';}
+// Position page: APRS symbol picker, all boards (operator 2026-12-13: about 8 KB of flash). Markup: button#symbtn[data-t table,
+// data-c code, data-s URL of aprs-sym-top.png]. The sprite holds only the 32 most-used symbols (SYMTOP, mcsym.js, MeshMap census),
+// 8 tiles of 24 px per row; every symbol has its name (SYMN0 / table, SYMN1 \ table and overlays, index = code - 33). An overlay
+// (table 0-9 A-Z) is the alternate tile with the overlay character on top. Tabs: Most used (tiles), Primary, Alternate, Overlay
+// (named lists); a search box filters both tables by name. A pick saves symid, then symcd. Tiles and rows are native buttons.
+var sympB=null,sympTb='top',sympO='A',sympD=null,sympBody=null,sympQ='';
 function sympEl(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e;}
-function sympPaint(e,t,c){var o;e.style.backgroundImage='url('+(t=='/'?sympB.dataset.s0:sympB.dataset.s1)+')';e.style.backgroundPosition=sympPos(c);if(t!='/'&&t!='\\'){o=sympEl('span','symov',t);e.appendChild(o);}}
-function sympDraw(){var b=document.getElementById('symbtn'),t,c,i;if(!b)return;sympB=b;t=b.dataset.t;c=b.dataset.c;b.textContent='';i=sympEl('span','symtile');sympPaint(i,t,c);b.appendChild(i);b.appendChild(sympEl('span','symcode',t+c));b.setAttribute('aria-label','APRS symbol: table '+t+' symbol '+c+'. Change symbol');}
-function sympTab(n){sympTb=n;sympRender(1);}
+function sympIdx(t,c){var b=t=='/'?'/':'\\',s=typeof SYMTOP=='string'?SYMTOP:'',i;for(i=0;i+1<s.length;i+=2)if(s.charAt(i)==b&&s.charAt(i+1)==c)return i/2;return -1;}
+function sympName(t,c){var n=t=='/'?(typeof SYMN0!='undefined'?SYMN0:null):(typeof SYMN1!='undefined'?SYMN1:null),i=c.charCodeAt(0)-33;return n&&n[i]?n[i]:'';}
+function sympLabel(t,c){var n=sympName(t,c);return(n?n+', ':'')+'table '+t+' symbol '+c;}
+function sympTile(t,c){var i=sympIdx(t,c),b=sympB||document.getElementById('symbtn'),e;if(i<0||!b)return null;e=sympEl('span','symtile');e.style.backgroundImage='url('+b.dataset.s+')';e.style.backgroundPosition=(-(i%8)*24)+'px '+(-Math.floor(i/8)*24)+'px';if(t!='/'&&t!='\\')e.appendChild(sympEl('span','symov',t));return e;}
+function sympDraw(){var b=document.getElementById('symbtn'),t,c,i,n;if(!b)return;sympB=b;t=b.dataset.t;c=b.dataset.c;b.textContent='';i=sympTile(t,c);if(i)b.appendChild(i);b.appendChild(sympEl('span','symcode',t+c));n=sympName(t,c);if(n)b.appendChild(sympEl('span','symname',n));b.setAttribute('aria-label','APRS symbol: '+sympLabel(t,c)+'. Change symbol');}
+function sympTab(n){sympTb=n;sympQ='';sympRender(1);}
 function sympOv(ch){var f;sympO=ch;sympRender(0);f=sympBody&&sympBody.querySelector?sympBody.querySelector('.symovb[data-ov="'+ch+'"]'):null;if(!f&&sympBody)f=(function q(e){var i,r;if(e.dataset&&e.dataset.ov==ch)return e;for(i=0;e.children&&i<e.children.length;i++){r=q(e.children[i]);if(r)return r;}return null;})(sympBody);if(f&&f.focus)f.focus();}
-function sympRender(ft){var b=sympBody,ct=sympB.dataset.t,cc=sympB.dataset.c,tabs,names,keys,i,k,r,g,t,x,ch,tb;if(!b)return;b.textContent='';
-tabs=sympEl('div','symtabs');names=['Primary (/)','Secondary (\\)','Overlay (0-9 A-Z)'];keys=['pri','sec','ov'];
-for(i=0;i<3;i++){x=sympEl('button','symtab',names[i]);x.setAttribute('type','button');x.dataset.tab=keys[i];x.setAttribute('aria-pressed',sympTb==keys[i]?'true':'false');(function(key){x.addEventListener('click',function(){sympTab(key);});})(keys[i]);if(ft&&sympTb==keys[i])tb=x;tabs.appendChild(x);}
+function sympRow(t,k,ct,cc){var x=sympEl('button','symrow'+(t==ct&&k==cc?' symsel':'')),i=sympTile(t,k),n=sympName(t,k);x.setAttribute('type','button');x.dataset.code=k;x.dataset.tab=t;x.setAttribute('aria-label',sympLabel(t,k));if(t==ct&&k==cc)x.setAttribute('aria-current','true');
+x.appendChild(i||sympEl('span','symtile symnone'));x.appendChild(sympEl('span','symcode',t+k));x.appendChild(sympEl('span','symname',n||'(no name)'));
+if(k=='~'){x.setAttribute('disabled','disabled');x.setAttribute('title','The node does not accept this code');}else x.addEventListener('click',function(){sympPick(t,k);});return x;}
+function sympRender(ft){var b=sympBody,ct=sympB.dataset.t,cc=sympB.dataset.c,tabs,names,keys,i,k,r,g,t,x,ch,tb,q,lo,s;if(!b)return;b.textContent='';
+q=sympEl('input','symq');q.setAttribute('type','search');q.setAttribute('id','symq');q.setAttribute('aria-label','Search symbol by name');q.setAttribute('placeholder','Search by name');q.value=sympQ;
+q.addEventListener('input',function(){sympQ=q.value;sympRender(0);var n=document.getElementById?document.getElementById('symq'):null;if(n&&n.focus){n.focus();if(n.setSelectionRange)n.setSelectionRange(n.value.length,n.value.length);}});b.appendChild(q);
+tabs=sympEl('div','symtabs');names=['Most used','Primary (/)','Alternate (\\)','Overlay (0-9 A-Z)'];keys=['top','pri','sec','ov'];
+for(i=0;i<4;i++){x=sympEl('button','symtab',names[i]);x.setAttribute('type','button');x.dataset.tab=keys[i];x.setAttribute('aria-pressed',!sympQ&&sympTb==keys[i]?'true':'false');(function(key){x.addEventListener('click',function(){sympTab(key);});})(keys[i]);if(ft&&sympTb==keys[i])tb=x;tabs.appendChild(x);}
 b.appendChild(tabs);
-if(sympTb=='ov'){r=sympEl('div','symovrow');for(i=0;i<36;i++){ch=String.fromCharCode(i<10?48+i:55+i);x=sympEl('button','symovb',ch);x.setAttribute('type','button');x.dataset.ov=ch;x.setAttribute('aria-pressed',sympO==ch?'true':'false');x.setAttribute('aria-label','overlay '+ch);(function(v){x.addEventListener('click',function(){sympOv(v);});})(ch);r.appendChild(x);}b.appendChild(r);}
-t=sympTb=='pri'?'/':sympTb=='sec'?'\\':sympO;g=sympEl('div','symgrid');
-for(i=33;i<=126;i++){k=String.fromCharCode(i);x=sympEl('button','symt'+(t==ct&&k==cc?' symsel':''));x.setAttribute('type','button');x.dataset.code=k;x.setAttribute('aria-label','table '+t+' symbol '+k);if(t==ct&&k==cc)x.setAttribute('aria-current','true');
-sympPaint(x,t,k);
-if(i>125){x.setAttribute('disabled','disabled');x.setAttribute('title','The node does not accept this code');}
-else(function(a,c){x.addEventListener('click',function(){sympPick(a,c);});})(t,k);
-g.appendChild(x);}
-b.appendChild(g);
-b.appendChild(sympEl('p','symcred','Symbols: aprs-symbols by Heikki Hannikainen OH7LZB and contributors (github.com/hessu/aprs-symbols), CC BY-SA 2.0.'));
+if(sympQ){lo=sympQ.toLowerCase();g=sympEl('div','symlist');for(r=0;r<2;r++)for(t=r?'\\':'/',i=33;i<=125;i++){k=String.fromCharCode(i);if(sympName(t,k).toLowerCase().indexOf(lo)>=0)g.appendChild(sympRow(t,k,ct,cc));}
+if(!g.children.length)g.appendChild(sympEl('p','symnone','No symbol name contains "'+sympQ+'".'));b.appendChild(g);}
+else if(sympTb=='top'){g=sympEl('div','symgrid');s=typeof SYMTOP=='string'?SYMTOP:'';for(i=0;i+1<s.length;i+=2){t=s.charAt(i);k=s.charAt(i+1);x=sympEl('button','symt'+(t==ct&&k==cc?' symsel':''));x.setAttribute('type','button');x.dataset.code=k;x.dataset.tab=t;x.setAttribute('aria-label',sympLabel(t,k));x.setAttribute('title',sympName(t,k)||t+k);if(t==ct&&k==cc)x.setAttribute('aria-current','true');x.appendChild(sympTile(t,k));(function(a,c){x.addEventListener('click',function(){sympPick(a,c);});})(t,k);g.appendChild(x);}
+b.appendChild(g);b.appendChild(sympEl('p','symhint','The 32 symbols most used on the MeshCom map. Every other symbol: Primary, Alternate, Overlay or the search.'));}
+else{if(sympTb=='ov'){r=sympEl('div','symovrow');for(i=0;i<36;i++){ch=String.fromCharCode(i<10?48+i:55+i);x=sympEl('button','symovb',ch);x.setAttribute('type','button');x.dataset.ov=ch;x.setAttribute('aria-pressed',sympO==ch?'true':'false');x.setAttribute('aria-label','overlay '+ch);(function(v){x.addEventListener('click',function(){sympOv(v);});})(ch);r.appendChild(x);}b.appendChild(r);}
+t=sympTb=='pri'?'/':sympTb=='sec'?'\\':sympO;g=sympEl('div','symlist');for(i=33;i<=126;i++)g.appendChild(sympRow(t,String.fromCharCode(i),ct,cc));b.appendChild(g);}
+b.appendChild(sympEl('p','symcred','Symbols: aprs-symbols by Heikki Hannikainen OH7LZB and contributors (github.com/hessu/aprs-symbols), CC BY-SA 2.0. Names: aprs-symbol-index (github.com/hessu/aprs-symbol-index), CC BY-SA 4.0.'));
 if(tb)tb.focus();}
-function sympOpen(){var b=document.getElementById('symbtn'),t,h,c,w,x;if(!b)return;sympClose(1);sympB=b;t=b.dataset.t;sympTb=t=='/'?'pri':t=='\\'?'sec':'ov';if(sympTb=='ov')sympO=t;
+function sympOpen(){var b=document.getElementById('symbtn'),t,h,c,w,x;if(!b)return;sympClose(1);sympB=b;t=b.dataset.t;sympQ='';sympTb=sympIdx(t,b.dataset.c)>=0&&(t=='/'||t=='\\')?'top':t=='/'?'pri':t=='\\'?'sec':'ov';if(sympTb=='ov')sympO=t;
 w=sympEl('div','symback');sympD=sympEl('div','symdlg');sympD.setAttribute('role','dialog');sympD.setAttribute('aria-modal','true');sympD.setAttribute('aria-labelledby','symttl');
 h=sympEl('div','symhead');x=sympEl('h2','','Select APRS Symbol');x.setAttribute('id','symttl');h.appendChild(x);
 c=sympEl('button','symclose','Close');c.setAttribute('type','button');c.dataset.close='1';c.addEventListener('click',function(){sympClose();});h.appendChild(c);
 sympD.appendChild(h);sympBody=sympEl('div','symbody');sympD.appendChild(sympBody);
-sympD.addEventListener('keydown',function(e){var f,i;if(e.key=='Escape'){e.preventDefault();sympClose();}else if(e.key=='Tab'&&sympD.querySelectorAll){f=sympD.querySelectorAll('button:not([disabled])');if(f.length){i=f[e.shiftKey?0:f.length-1];if(document.activeElement==i){e.preventDefault();f[e.shiftKey?f.length-1:0].focus();}}}});
+sympD.addEventListener('keydown',function(e){var f,i;if(e.key=='Escape'){e.preventDefault();sympClose();}else if(e.key=='Tab'&&sympD.querySelectorAll){f=sympD.querySelectorAll('button:not([disabled]),input');if(f.length){i=f[e.shiftKey?0:f.length-1];if(document.activeElement==i){e.preventDefault();f[e.shiftKey?f.length-1:0].focus();}}}});
 w.appendChild(sympD);w.dataset.back='1';document.body.appendChild(w);sympD.parent=w;sympRender(1);c.focus();}
 function sympClose(q){var w=sympD&&sympD.parent;if(w)w.remove();sympD=null;sympBody=null;if(!q&&sympB&&sympB.focus)sympB.focus();}
 function sympPick(t,c){var b=sympB,pc,ps,m;sympClose();setvalue('symid',t,false,function(r){if(r&&r.returncode==0){b.dataset.t=t;sympDraw();}if(r&&r.returncode==0)setvalue('symcd',c,false,function(r2){if(r2&&r2.returncode==0){b.dataset.t=t;b.dataset.c=c;sympDraw();pc=document.getElementById('poscard');ps=pc&&pc.dataset.pos;m=ps&&/^(\d{4}\.\d\d[NS])(.)(\d{5}\.\d\d[EW])(.)$/.exec(ps);if(m){pc.dataset.pos=m[1]+t+m[3]+c;if(typeof posbR=='function')posbR();}}});});}

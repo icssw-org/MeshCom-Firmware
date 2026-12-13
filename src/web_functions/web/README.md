@@ -2,13 +2,13 @@
 
 The CSS and JavaScript of the node's web GUI live here as plain files:
 
-| File                               | Content                                  | Boards (with web GUI) |
-| ---------------------------------- | ---------------------------------------- | --------------------- |
-| `mc.css`                           | styles of every page                     | all                   |
-| `mc.js`                            | shared page logic                        | all                   |
-| `mcau.js`                          | Auto Update card                         | ESP32 only            |
-| `mcrm.js`                          | Remote management page                   | all                   |
-| `aprs-sym-0.png`, `aprs-sym-1.png` | APRS symbol sprites (primary, secondary) | ESP32 only            |
+| File                           | Content                                                  | Boards (with web GUI) |
+| ------------------------------ | -------------------------------------------------------- | --------------------- |
+| `mc.css`                       | styles of every page                                     | all                   |
+| `mc.js`                        | shared page logic                                        | all                   |
+| `mcau.js`                      | Auto Update card                                         | ESP32 only            |
+| `mcrm.js`                      | Remote management page                                   | all                   |
+| `aprs-sym-top.png`, `mcsym.js` | APRS symbol picker: 32 most-used tiles, all symbol names | all boards            |
 
 The firmware does not read these files. It serves gzip copies that are compiled into
 `src/web_functions/web_assets.h`.
@@ -41,11 +41,15 @@ each file with gzip and writes the cache tag (`?v=`) from a hash of the stripped
 
 ## APRS symbol sprites
 
-`aprs-sym-0.png` (primary table `/`) and `aprs-sym-1.png` (secondary table `\`) are the symbol picker's tiles:
-384x144 px, 16 columns x 6 rows of 24 px, tile index = character code - 33, row-major. They are served from flash
-as raw `image/png` (ESP32 only; the RAK4631 keeps two text fields) with a `?v=` cache tag, byte arrays in
-`web_assets.h`.
+`aprs-sym-top.png` holds the 32 symbol images used most on the MeshCom map: 192x96 px, 8 tiles of 24 px per row, in
+the order of `tools/aprs-symbols/top-symbols.txt`. `mcsym.js` carries the same 32 pairs (`SYMTOP`) and the name of every
+symbol of both tables (`SYMN0`, `SYMN1`, index = character code - 33); `gen_web_assets.py` appends it to `mc.js`. A
+symbol outside the 32 shows as its code and name. Both files and `../web_sym_top.h` are generated: edit the inputs in
+`tools/aprs-symbols/` and run `uv run --with pillow --with zopfli python3 tools/build_sym_assets.py`. Flash cost on every
+board is about 8 KB; `tools/tests/test_sym_assets.py` caps it at 10 KB.
 
-- Source: aprs-symbols by Heikki Hannikainen OH7LZB and contributors, <https://github.com/hessu/aprs-symbols>.
-- Licence: treated as CC BY-SA 2.0. The picker shows the credit line under the symbol grid.
-- Derived with `magick aprs-symbols-24-N@2x.png -resize 50% -strip -colors 128 PNG8:aprs-sym-N.png`.
+- Choice of the 32: MeshMap census 2026-12-13 (2,065 nodes, 2,029 with a symbol); they cover 98.0 % of the nodes.
+- Images: aprs-symbols by Heikki Hannikainen OH7LZB and contributors, <https://github.com/hessu/aprs-symbols>, treated
+  as CC BY-SA 2.0. The full sheets are kept as tool input in `tools/aprs-symbols/`.
+- Names: aprs-symbol-index by OH7LZB, <https://github.com/hessu/aprs-symbol-index>, CC BY-SA 4.0 (`symbols.csv`).
+- The picker shows both credit lines under the symbols.

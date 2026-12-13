@@ -7,6 +7,7 @@
 #include "alt_qnh.h"         // ALT-QNH: altKnown()
 #include "web_page_common.h"
 #include "web_page_cards.h"    // webTelemetryCard() (Position page, POSFRAME-BUILDER D15)
+#include "web_sym_top.h"      // WEB_SYM_TOP: the 32 symbol pairs of aprs-sym-top.png (tools/build_sym_assets.py)
 #include "web_assets.h"        // gzip blobs of the GUI's CSS/JS (tools/gen_web_assets.py); include here only
 // RM GUI W1c: set per request in work_webpage() (webGuardCorsAllowed). No CORS headers are emitted any more
 // (the GUI is same-origin and there is no documented cross-origin consumer); kept for the request plumbing.
@@ -485,21 +486,14 @@ static bool deliver_web_asset(const String &req)
         blob = web_mc_au_js_gz;
         len = sizeof(web_mc_au_js_gz);
     }
-    else if (req.startsWith("GET /aprs-sym-0.png")) // SYMPICK: sprites of the symbol picker, raw PNG
-    {
-        blob = web_aprs_sym_0_png;
-        len = sizeof(web_aprs_sym_0_png);
-        type = "image/png";
-        raw = true;
-    }
-    else if (req.startsWith("GET /aprs-sym-1.png"))
-    {
-        blob = web_aprs_sym_1_png;
-        len = sizeof(web_aprs_sym_1_png);
-        type = "image/png";
-        raw = true;
-    }
 #endif
+    else if (req.startsWith("GET /aprs-sym-top.png")) // SYMPICK: the 32 most-used symbol tiles, raw PNG (all boards)
+    {
+        blob = web_aprs_sym_top_png;
+        len = sizeof(web_aprs_sym_top_png);
+        type = "image/png";
+        raw = true;
+    }
     else
         return false;
 
@@ -508,27 +502,32 @@ static bool deliver_web_asset(const String &req)
     return true;
 }
 
-#if defined(ESP32)
 /**
- * SYMPICK: the button of the APRS symbol picker on the Position page (mc.js block SYMPICK-JS draws the dialog). The sprite
- * URLs carry the content tags of web_assets.h, so this function lives here. Tile position: index = charcode - 33 in a
- * 16 x 6 sprite of 24 px tiles; a table that is neither / nor \\ is an overlay: secondary sprite plus the table character on top.
+ * SYMPICK: the button of the APRS symbol picker on the Position page (mc.js block SYMPICK-JS draws the dialog and puts the
+ * symbol name into the label). aprs-sym-top.png holds only the 32 most-used symbols (WEB_SYM_TOP, tools/build_sym_assets.py),
+ * 8 tiles of 24 px per row; an overlay (table neither / nor \\) uses the alternate-table tile with the overlay character on
+ * top. Any other symbol shows as its two characters. All boards (about 8 KB with the names in mc.js).
  */
 void webSymbolPickerButton(char symTable, char symCode)
 {
-    const int idx = (symCode >= 33 && symCode <= 126) ? symCode - 33 : 0;
+    const char base = (symTable == '/') ? '/' : '\\';
+    const char *top = WEB_SYM_TOP;
+    int idx = -1;
+    for (int i = 0; top[i] && top[i + 1]; i += 2)
+        if (top[i] == base && top[i + 1] == symCode) { idx = i / 2; break; }
     const String t = htmlEscape(String(symTable));
     const String c = htmlEscape(String(symCode));
-    const bool overlay = symTable != '/' && symTable != '\\';
-    web_client.printf("<button type=\"button\" id=\"symbtn\" onclick=\"sympOpen()\" data-t=\"%s\" data-c=\"%s\" data-s0=\"/aprs-sym-0.png?v=" WEB_APRS_SYM_0_TAG "\" data-s1=\"/aprs-sym-1.png?v=" WEB_APRS_SYM_1_TAG "\" aria-label=\"APRS symbol: table %s symbol %s. Change symbol\">",
+    web_client.printf("<button type=\"button\" id=\"symbtn\" onclick=\"sympOpen()\" data-t=\"%s\" data-c=\"%s\" data-s=\"/aprs-sym-top.png?v=" WEB_APRS_SYM_TOP_TAG "\" aria-label=\"APRS symbol: table %s symbol %s. Change symbol\">",
                       t.c_str(), c.c_str(), t.c_str(), c.c_str());
-    web_client.printf("<span class=\"symtile\" style=\"background-image:url(/aprs-sym-%c.png?v=%s);background-position:%dpx %dpx\">", symTable == '/' ? '0' : '1',
-                      symTable == '/' ? WEB_APRS_SYM_0_TAG : WEB_APRS_SYM_1_TAG, -(idx % 16) * 24, -(idx / 16) * 24);
-    if (overlay)
-        web_client.printf("<span class=\"symov\">%s</span>", t.c_str());
-    web_client.printf("</span><span class=\"symcode\">%s%s</span></button>\n", t.c_str(), c.c_str());
+    if (idx >= 0)
+    {
+        web_client.printf("<span class=\"symtile\" style=\"background-image:url(/aprs-sym-top.png?v=" WEB_APRS_SYM_TOP_TAG ");background-position:%dpx %dpx\">", -(idx % 8) * 24, -(idx / 8) * 24);
+        if (symTable != '/' && symTable != '\\')
+            web_client.printf("<span class=\"symov\">%s</span>", t.c_str());
+        web_client.print("</span>");
+    }
+    web_client.printf("<span class=\"symcode\">%s%s</span></button>\n", t.c_str(), c.c_str());
 }
-#endif
 
 #if INSTRUMENT_ENABLED && (defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS))
 // First request: switch the shadow on and force a redraw, 503 until the frame is there. Afterwards
