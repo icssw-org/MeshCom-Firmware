@@ -3173,6 +3173,12 @@ void getPRESSURE(void)
     {
         meshcom_settings.node_press = pressure.pressure;
         meshcom_settings.node_temp = temp.temperature + meshcom_settings.node_tempi_off;
+        node_temp_ok = lps22_read_ok && isfinite(temp.temperature);   // concept B.8
+        {
+            // ALT-QNH wave 6b: the LPS22 feeds node_press, so QNH is reduced the same way (0.0 = unknown)
+            const float qnh_lps = qnhFromQfe(meshcom_settings.node_press, meshcom_settings.node_temp, nodeAltNow());
+            meshcom_settings.node_press_asl = isfinite(qnh_lps) ? qnh_lps : 0.0f;
+        }
     }
     else
     {
