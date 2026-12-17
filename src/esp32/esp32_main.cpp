@@ -5619,6 +5619,7 @@ void esp32loop()
     // unabhaengig vom Trickle-Intervall oben und nie unterdrueckt -- siehe
     // nbrReportTick() in loop_functions.cpp fuer Zeitplan und die feste Auto-Regel.
     nbrReportTick();
+    gwAnnounceTick();   // GWUP-01: HG only while the server answers
 
     // --nbrdebug (24-h-Dauertest der Nachbarschaftsmatrix): 15-Minuten-Takt fuer
     // nbrLogSnapshot(). Nur im Loop, NICHT im Timer-Task -- laesst sich hier nicht

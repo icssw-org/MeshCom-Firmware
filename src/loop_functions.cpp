@@ -26,6 +26,8 @@
 #include "posinfo_next.h"   // POSINFO-NEXT-01: clamped NEXT countdown
 #include "hey_policy.h"     // F6: gateway keeps its HG alive through trickle suppression
 #include "nbr_views.h"
+#include "nbr_report_policy.h"   // HN-RELAY-01: nbrReportShouldSend()
+#include "gw_announce.h"   // GWUP-01: gateway announces "H" while its server is gone
 #include "command_functions.h"
 #include "ble_phone_drain.h"   // BLE-N1/N2: blePhonePush(), g_blePhoneStats
 
@@ -6591,7 +6593,9 @@ static bool hey_own_have = false;
 // is not suppressed once its own last HEY is >= TRICKLE_IMAX_S old (hey_policy.h).
 bool heyTrickleSuppress(int consistent)
 {
-    return heyShouldSuppress(consistent, TRICKLE_K, bGATEWAY,
+    // GWUP-01: the exemption keeps an announced "HG" alive; a gateway without
+    // server announces "H" and is suppressed like any node.
+    return heyShouldSuppress(consistent, TRICKLE_K, gwAnnouncedGateway(),
                              heySinceLastOwn((uint32_t)millis(), hey_own_last_ms, hey_own_have),
                              (uint32_t)TRICKLE_IMAX_S * 1000UL);
 }
@@ -6599,12 +6603,42 @@ bool heyTrickleSuppress(int consistent)
 // F6: --gateway on/off changed the HG/H flag other nodes learn from our HEY.
 // Restart the trickle at Imin and announce the new state now; sendHeyShot()
 // applies the 30 s floor of the FL-02 path.
-void heyGatewayChanged()
+bool heyGatewayChanged()
 {
     trickle_interval_ms = TRICKLE_IMIN_S * 1000UL;
     trickle_consistent_count = 0;
     heyinfo_timer = millis();
-    sendHeyShot();
+    return sendHeyShot();   // false: held by the 30 s floor (GWUP-01 retries it)
+}
+
+// GWUP-01 (HB9VQQ proposal 3, operator 2026-12-17): the HEY says "HG" only while
+// the MeshCom server answers (gwLinkServerAlive(), 65 s). A change goes out at once
+// through heyGatewayChanged(); gw_announce.h keeps at least 5 min between two
+// changes. bGATEWAY itself stays set, so the node keeps reconnecting.
+static GwAnnounce s_gw_announce = { false, false, 0 };
+static bool s_gw_announce_pending = false;   // change announced, HEY shot still held
+
+bool gwAnnouncedGateway()
+{
+    return s_gw_announce.announced_gw;
+}
+
+void gwAnnounceTick()
+{
+    const uint32_t now = millis();
+    const bool alive = gwLinkServerAlive(bGATEWAY, meshcom_settings.node_hasIPaddress, now);
+    if(gwAnnounceUpdate(s_gw_announce, bGATEWAY, alive, now))
+    {
+        Serial.printf("[GW];announce;%s\n", s_gw_announce.announced_gw ? "HG" : "H");
+        s_gw_announce_pending = !heyGatewayChanged();
+    }
+    else if(s_gw_announce_pending)
+    {
+        // The change came within 30 s of the last own HEY (e.g. right after
+        // --gateway on): send the shot as soon as the floor allows, do not
+        // leave it to the trickle, which a busy neighbourhood may suppress.
+        s_gw_announce_pending = !sendHeyShot();
+    }
 }
 
 // Send Hey-Message
@@ -6630,7 +6664,7 @@ void sendHey()
     
     mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
     
-    if(bGATEWAY)
+    if(gwAnnouncedGateway())   // GWUP-01: not bGATEWAY, the server must answer
         mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "HG");
     else
         mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "H");
@@ -6761,24 +6795,33 @@ void sendNbrReport()
 
 // Takt fuer sendNbrReport() (Stufe 3): laeuft UNABHAENGIG vom Trickle-
 // Intervall und wird NIE unterdrueckt -- der Zeitpunkt der naechsten Pruefung
-// ruckt immer weiter, auch wenn nicht gesendet wird (Mesh-Relay/Gateway), damit
-// ein spaeterer Wechsel nicht sofort einen aufgestauten Bericht nachholt. Nur
-// der SEND-Entscheid haengt an Relay-/Gateway-Betrieb (siehe unten).
+// ruckt immer weiter, auch wenn nicht gesendet wird (nur noch mit
+// NBR_REPORT_FROM_RELAYS 0), damit ein spaeterer Wechsel nicht sofort einen
+// aufgestauten Bericht nachholt. Der SEND-Entscheid steht in
+// nbrReportShouldSend() (nbr_report_policy.h).
 static unsigned long nbrreport_timer = 0;
-static unsigned long nbrreport_due_ms = (unsigned long)NBR_REPORT_FIRST_S * 1000UL;
+static unsigned long nbrreport_due_ms = 0;
+static bool nbrreport_armed = false;
 
 void nbrReportTick()
 {
+    // Erster Aufruf: Faelligkeit NBR_REPORT_FIRST_S + 0..NBR_REPORT_JITTER_S s. Ein
+    // statischer Initialisierer kann random() nicht rufen; ohne Versatz senden nach
+    // Stromausfall oder OTA-Welle alle Knoten bei genau 5 min.
+    if(!nbrreport_armed)
+    {
+        nbrreport_due_ms = (unsigned long)NBR_REPORT_FIRST_S * 1000UL
+                            + (unsigned long)random(0, (long)(NBR_REPORT_JITTER_S * 1000L) + 1);
+        nbrreport_timer = millis();
+        nbrreport_armed = true;
+    }
+
     if((uint32_t)(millis() - nbrreport_timer) < nbrreport_due_ms)
         return;
 
-    // Fest "auto" (Option --nbrreport entfernt, BL-01): nur senden, wenn weder
-    // Mesh-Relay noch Gateway-Betrieb an sind -- ein Gateway hoert die
-    // eigentliche Information laengst aus dem Server, ein Mesh-Relay flutet
-    // ohnehin schon.
-    bool bSend = (!bMESH && !bGATEWAY);
-
-    if(bSend)
+    // HN-RELAY-01 (2026-12-17): jeder Knoten sendet, auch Mesh-Relay und Gateway
+    // (Rollback: NBR_REPORT_FROM_RELAYS 0 = alte BL-01-Regel).
+    if(nbrReportShouldSend(bMESH, bGATEWAY))
         sendNbrReport();
 
     nbrreport_due_ms = (unsigned long)NBR_REPORT_INTERVAL_S * 1000UL

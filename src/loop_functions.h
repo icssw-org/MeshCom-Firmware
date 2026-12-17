@@ -181,19 +181,24 @@ bool sendHeyShot();
 bool heyTrickleSuppress(int consistent);
 // F6: --gateway on/off -- reset the trickle to Imin and announce the new state
 // with a HEY at once (sendHeyShot(), 30 s floor).
-void heyGatewayChanged();
+bool heyGatewayChanged();   // false = the shot was held by the 30 s floor
 // HN-Bericht (Nachbarschaftsmatrix Stufe 3): periodischer, von
 // sendHey() unabhaengiger Bericht "wen ich direkt hoere" an Ziel "HN",
 // max_hop 0. Der Aufrufer (nbrReportTick()) entscheidet den Takt; diese
 // Funktion sendet immer, wenn gerufen.
 void sendNbrReport();
 // Eigener Takt fuer sendNbrReport(), UNABHAENGIG vom Trickle-Intervall und nie
-// unterdrueckt: erster Bericht NBR_REPORT_FIRST_S nach dem Start, danach alle
-// NBR_REPORT_INTERVAL_S + 0..NBR_REPORT_JITTER_S s Zufallsversatz. Fest auf
-// "auto" (BL-01, 2026-11-07): sendet nur, wenn weder bMESH noch bGATEWAY
-// gesetzt ist. Von esp32loop()/nrf52loop() je einmal pro Durchlauf gerufen,
+// unterdrueckt: erster Bericht NBR_REPORT_FIRST_S + 0..NBR_REPORT_JITTER_S s nach dem
+// Start, danach alle NBR_REPORT_INTERVAL_S (15 min) + 0..NBR_REPORT_JITTER_S s. HN-RELAY-01
+// (2026-12-17): sendet jeder Knoten, auch Mesh-Relay/Gateway (Rollback
+// NBR_REPORT_FROM_RELAYS 0 = BL-01: nur ohne bMESH/bGATEWAY, nbr_report_policy.h). Von esp32loop()/nrf52loop() je einmal pro Durchlauf gerufen,
 // gleiche Stelle wie der Trickle-HEY-Block.
 void nbrReportTick();
+// GWUP-01: gateway announcement follows the server liveness (gw_announce.h).
+// gwAnnounceTick() runs once per loop pass next to nbrReportTick(); sendHey()
+// sends "HG" only while gwAnnouncedGateway() is true.
+void gwAnnounceTick();
+bool gwAnnouncedGateway();
 void sendTelemetry(int ID);
 
 unsigned int setSMartBeaconing(double flat, double flon);

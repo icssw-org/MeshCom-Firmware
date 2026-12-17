@@ -1735,7 +1735,7 @@ static void nbrISymFlush(NbrSymSink &s)
 // --- Relay-Entscheidung, innerer Teil ----------------------------------------------
 
 static NbrNeed nbrIRelayNeed(const NbrMatrix &m, const uint64_t *words, int ntok, uint16_t now_min, bool sym,
-                             NbrSymSink &sink, bool gw_has_frame)
+                             NbrSymSink &sink, bool gw_has_frame, bool gw_served)
 {
     NbrNeed r;
     r.need = nbrMaskNone();
@@ -1776,9 +1776,12 @@ static NbrNeed nbrIRelayNeed(const NbrMatrix &m, const uint64_t *words, int ntok
 
     NbrMask dep = nbrMaskOr(c.direct, nbrIHeardMeMask(m, now_min));
     nbrMaskClear(dep, 0);
-    for (int x = nbrMaskNext(dep, -1); x >= 0; x = nbrMaskNext(dep, x))
-        if (nbrIGwHeld(m, x, now_min))
-            nbrMaskClear(dep, x);
+    // gw_served=false (Frame nur per Funk, Gruppe 9): der Server liefert ihn
+    // keinem Gateway, ein Nachbar-Gateway bleibt also in dep (G9-01).
+    if (gw_served)
+        for (int x = nbrMaskNext(dep, -1); x >= 0; x = nbrMaskNext(dep, x))
+            if (nbrIGwHeld(m, x, now_min))
+                nbrMaskClear(dep, x);
     if (nbrMaskEmpty(dep))
         return r;
     r.known = true;
@@ -2928,7 +2931,7 @@ NbrMask nbrHearersMask(const NbrMatrix &m, int row, uint16_t now_min)
 }
 
 static NbrNeed nbrNeedImpl(const NbrMatrix &m, const char *path, uint16_t now_min, bool sym, uint32_t msg_id,
-                           bool gw_has_frame)
+                           bool gw_has_frame, bool gw_served = true)
 {
     char tokens[8][NBR_CALL_LEN];
     int ntok = nbrTokenizePath(path, tokens, 8);
@@ -2946,7 +2949,7 @@ static NbrNeed nbrNeedImpl(const NbrMatrix &m, const char *path, uint16_t now_mi
     NbrSymSink sink;
     NBR_LOCK();
     nbrISymBegin(sink, m, tokens, now_min, msg_id);
-    NbrNeed r = nbrIRelayNeed(m, words, ntok, now_min, sym, sink, gw_has_frame);
+    NbrNeed r = nbrIRelayNeed(m, words, ntok, now_min, sym, sink, gw_has_frame, gw_served);
     NBR_UNLOCK();
     nbrISymFlush(sink);
     return r;
@@ -2955,6 +2958,11 @@ static NbrNeed nbrNeedImpl(const NbrMatrix &m, const char *path, uint16_t now_mi
 NbrNeed nbrRelayNeed(const NbrMatrix &m, const char *path, uint16_t now_min, bool sym, uint32_t msg_id)
 {
     return nbrNeedImpl(m, path, now_min, sym, msg_id, false);
+}
+
+NbrNeed nbrRelayNeedRadioOnly(const NbrMatrix &m, const char *path, uint16_t now_min, bool sym, uint32_t msg_id)
+{
+    return nbrNeedImpl(m, path, now_min, sym, msg_id, false, false);
 }
 
 NbrNeed nbrServerNeed(const NbrMatrix &m, const char *path, uint16_t now_min, bool sym, uint32_t msg_id)
