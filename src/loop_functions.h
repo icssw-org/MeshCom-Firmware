@@ -177,8 +177,9 @@ unsigned int SendAckMessage(String dest_call, unsigned int iAckId, const char *s
 void sendHey();
 bool sendHeyShot();
 // F6 (hey_policy.h): true = skip this trickle HEY. Non-gateways: consistent >= k
-// as before; a gateway is never suppressed once its last own HEY is >= Imax old.
-bool heyTrickleSuppress(int consistent);
+// as before; a gateway is not suppressed when its next decision would come
+// later than Imax after its last own HEY (G9-HN W6).
+bool heyTrickleSuppress(int consistent, uint32_t interval_ms, uint32_t extra_ms);
 // F6: --gateway on/off -- reset the trickle to Imin and announce the new state
 // with a HEY at once (sendHeyShot(), 30 s floor).
 bool heyGatewayChanged();   // false = the shot was held by the 30 s floor

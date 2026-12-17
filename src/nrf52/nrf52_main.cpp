@@ -2448,7 +2448,7 @@ void nrf52loop()
         trickle_last_neighbor_count = current_neighbors;
 
         // Trickle suppression; F6: a gateway keeps sending at least one HG per Imax.
-        if(heyTrickleSuppress(trickle_consistent_count))
+        if(heyTrickleSuppress(trickle_consistent_count, trickle_interval_ms, 0))
         {
             if(bDisplayInfo)
                 Serial.printf("[MC-TRICKLE] SUPPRESS consistent=%d interval=%lums\n",

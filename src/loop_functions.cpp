@@ -6590,14 +6590,17 @@ static uint32_t hey_own_last_ms = 0;
 static bool hey_own_have = false;
 
 // F6: trickle suppression decision for esp32_main.cpp / nrf52_main.cpp. A gateway
-// is not suppressed once its own last HEY is >= TRICKLE_IMAX_S old (hey_policy.h).
-bool heyTrickleSuppress(int consistent)
+// is not suppressed when its next decision would come later than TRICKLE_IMAX_S
+// after its last own HEY (hey_policy.h, G9-HN W6). interval_ms: the interval
+// this decision ran on (after a topology reset); extra_ms: ENABLE_SOFTSER extra.
+bool heyTrickleSuppress(int consistent, uint32_t interval_ms, uint32_t extra_ms)
 {
+    const uint32_t imax_ms = (uint32_t)TRICKLE_IMAX_S * 1000UL;
     // GWUP-01: the exemption keeps an announced "HG" alive; a gateway without
     // server announces "H" and is suppressed like any node.
     return heyShouldSuppress(consistent, TRICKLE_K, gwAnnouncedGateway(),
                              heySinceLastOwn((uint32_t)millis(), hey_own_last_ms, hey_own_have),
-                             (uint32_t)TRICKLE_IMAX_S * 1000UL);
+                             heyNextDecisionMs(interval_ms, imax_ms, extra_ms), imax_ms);
 }
 
 // F6: --gateway on/off changed the HG/H flag other nodes learn from our HEY.

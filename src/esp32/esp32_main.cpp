@@ -5594,7 +5594,7 @@ void esp32loop()
 
         // Trickle suppression: skip HEY if enough consistent HEYs heard
         // F6: a gateway keeps sending at least one HG per Imax (hey_policy.h).
-        if(heyTrickleSuppress(trickle_consistent_count))
+        if(heyTrickleSuppress(trickle_consistent_count, trickle_interval_ms, extra_hey_time))
         {
             if(bLORADEBUG)
                 printfdeb("[MC-TRICKLE] SUPPRESS consistent=%d>=k=%d interval=%lums neighbors=%d\n",
