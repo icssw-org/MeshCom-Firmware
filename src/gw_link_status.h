@@ -26,6 +26,10 @@ void gwLinkSetDest(const char *path, const char *host);
 // A server frame was received at now_ms (millis()).
 void gwLinkNoteRx(uint32_t now_ms);
 
+// Number of server frames received since boot (counts every gwLinkNoteRx(), survives
+// gwLinkSetDest()). The NAT-reconnect timer (gw_port_rotate.h) re-arms when it changes.
+uint32_t gwLinkRxCount();
+
 // Value text after the "Server: " label, NUL-terminated, truncated to len.
 //   gateway off            -> "off"
 //   no IP address          -> "<Path>, no IP address"   (or "no IP address" when no path yet)

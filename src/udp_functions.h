@@ -50,6 +50,7 @@ bool udpEndRaw_esp32();
 void startMeshComUDP();
 void sendMeshComHeartbeat();
 void resetMeshComUDP();
+void udpReopenOnNewPort();   // NAT reconnect: reopen the UDP socket on a new local port (gateway_service_esp32.cpp)
 
 #if defined(ESP32)
 // TM-45: getMeshComUDP() (and the NTP-reply harvest it does as a side

@@ -68,6 +68,13 @@ class NrfETH {
 
     void startFIXUDP();
 
+    // NAT reconnect (gw_port_rotate.h): local port of the server socket and of the time client
+    // (they share one socket). 1337 after every boot, the value NtpAsync always rebound it to.
+    uint16_t local_port = 1337;
+
+    // Reopen the shared UDP socket on `port` (caller holds bSPI_ETH_Active). Logs [GW];port;..
+    void reopenUDP(uint16_t port);
+
     // ETH-05: static node -> startFIXUDP(), else startUDP()
     void startServerLink();
 

@@ -1087,11 +1087,11 @@ void NrfETH::startUDP()
 
     nrfPublishServerLink(srv_path);
 
-    Udp.begin(LOCAL_PORT); // Start UDP.
+    Udp.begin(local_port); // Start UDP.
 
     DEBUG_MSG("UDP_ETH", "UDP init successful!");
 
-    timeClient.begin();
+    timeClient.begin(local_port);   // same port as the server socket (NAT reconnect)
     timeClient.setUpdateInterval(3600000);   // the 15-min caller drives it; this is the safety net
 
     btimeClient = true;
@@ -1148,6 +1148,22 @@ String NrfETH::udpGetDateClient()
   return getDateTime(timeClient.getEpochTime());
 }
 
+// NAT reconnect: new local port for the shared server/NTP socket. Udp.begin() closes the old
+// socket first. A failed bind keeps the old port and falls back to the usual server link restart.
+void NrfETH::reopenUDP(uint16_t port)
+{
+  { EthStall st("udp_stop"); Udp.stop(); }
+  if(Udp.begin(port))
+  {
+    local_port = port;
+    if(btimeClient)
+      timeClient.begin(port);   // the time client shares the socket; do not let it rebind to 1337
+    Serial.printf("[GW];port;%u;ms;%lu\n", (unsigned)port, (unsigned long)millis());
+    return;
+  }
+  startServerLink();
+}
+
 void NrfETH::startServerLink()
 {
   if(ethIsStaticConfigured())
@@ -1173,12 +1189,12 @@ void NrfETH::startFIXUDP()
 
   nrfPublishServerLink(srv_path);
 
-  Udp.begin(LOCAL_PORT); // Start UDP.
+  Udp.begin(local_port); // Start UDP.
 
   printdeb("[UDP_ETH]...UDP init successful - Port:");
-  printlndeb(LOCAL_PORT);
+  printlndeb(local_port);
 
-  timeClient.begin();
+  timeClient.begin(local_port);   // same port as the server socket (NAT reconnect)
   timeClient.setUpdateInterval(3600000);   // the 15-min caller drives it; this is the safety net
 
   btimeClient = true;

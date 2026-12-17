@@ -31,6 +31,7 @@
 #include "setlog_lines.h"
 #include "wifi_start_gate.h"
 #include "gw_link_status.h"
+#include "gw_port_rotate.h"
 #include <settings_sanitize.h>   // wifi_power_idf_arg()
 
 #if defined(ENABLE_MSGSTORE)
@@ -99,6 +100,9 @@ bool hasIPaddress = false;
 extern bool hasExternIPaddress;
 
 WiFiUDP Udp;
+// NAT reconnect: current local port. LOCAL_PORT after every boot; udpReopenOnNewPort() moves it,
+// and every re-bind (startMeshComUDP(), too-many-zeros recovery) keeps it.
+static uint16_t s_localPort = LOCAL_PORT;
 
 NtpAsync timeClient(Udp);   // TM-35: non-blocking, reply harvested in getMeshComUDP()
 
@@ -141,10 +145,29 @@ void udpCountTx(bool ok)
     s_udpTxFail++;
 }
 
+// NAT reconnect (gw_port_rotate.h): a router that kept its old NAT entry never forwards the server's
+// replies to the new public address while the old 4-tuple stays alive. Reopen on a new local port.
+void udpReopenOnNewPort()
+{
+  for(int i = 0; i < 3; i++)
+  {
+    const uint16_t p = gwPortPick(esp_random(), s_localPort);
+    Udp.stop();
+    if(Udp.begin(p))
+    {
+      s_localPort = p;
+      Serial.printf("[GW];port;%u;ms;%lu\n", (unsigned)p, (unsigned long)millis());
+      sendMeshComHeartbeat();
+      return;
+    }
+  }
+  resetMeshComUDP();   // no port could be opened: the existing full recovery
+}
+
 void udpPrintStat()
 {
   Serial.printf("[UDPSTAT];bind;%u;ip;%s;dest;%s;rx;%lu;rx_last_ms;%lu;rx_from;%s;%u;rx_len;%u;tx;%lu;tx_fail;%lu;tx_last_ms;%lu\n",
-                (unsigned)LOCAL_PORT,
+                (unsigned)s_localPort,
                 s_node_ip.c_str(),
                 s_node_hostip.c_str(),
                 (unsigned long)s_udpRxCount,
@@ -253,7 +276,7 @@ void getMeshComUDP()
         {
           Udp.stop();
           err_cnt_udp_tx = 0;
-          if(Udp.begin(LOCAL_PORT))
+          if(Udp.begin(s_localPort))
             printlndeb("[WIFI-DBG] too-many-zeros: UDP socket re-armed, WiFi kept");
           else
             resetMeshComUDP();   // bind failed: the old recovery is all that is left
@@ -1324,19 +1347,19 @@ void startMeshComUDP()
   // no gateway activity
   if(!bWIFIAP)
   {
-    Udp.begin(LOCAL_PORT);
+    Udp.begin(s_localPort);
 
     if(strcmp(s_node_ip.c_str(), "0.0.0.0") == 0)
     {
       hasIPaddress=false;
-      printfdeb("[WIFI]..not connected for UDP port %d\n",  LOCAL_PORT);
+      printfdeb("[WIFI]..not connected for UDP port %d\n",  s_localPort);
     }
     else
     {
       hasIPaddress=true;
       ifalseping=5;
 
-      printfdeb("[WIFI]...now listening at IP %s, UDP port %d\n",  s_node_ip.c_str(), LOCAL_PORT);
+      printfdeb("[WIFI]...now listening at IP %s, UDP port %d\n",  s_node_ip.c_str(), s_localPort);
     }
 
     meshcom_settings.node_hasIPaddress = hasIPaddress;

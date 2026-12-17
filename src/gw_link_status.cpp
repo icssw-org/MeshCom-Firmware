@@ -18,6 +18,8 @@ static uint32_t last_rx = 0;
 // GWUP-01: last server frame from ANY destination; gwLinkSetDest() keeps it.
 static bool have_rx_any = false;
 static uint32_t last_rx_any = 0;
+// NAT reconnect: frames received since boot, never reset by gwLinkSetDest().
+static uint32_t rx_count = 0;
 
 static void copyStr(char *dst, size_t dstlen, const char *src)
 {
@@ -46,6 +48,12 @@ void gwLinkNoteRx(uint32_t now_ms)
     have_rx = true;
     last_rx_any = now_ms;
     have_rx_any = true;
+    rx_count++;
+}
+
+uint32_t gwLinkRxCount()
+{
+    return rx_count;
 }
 
 static const char *pathLabel()
@@ -134,5 +142,6 @@ void gwLinkResetForTest()
     last_rx = 0;
     have_rx_any = false;
     last_rx_any = 0;
+    rx_count = 0;
 }
 #endif
