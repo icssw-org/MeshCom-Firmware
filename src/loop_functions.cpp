@@ -6612,7 +6612,7 @@ bool heyGatewayChanged()
 }
 
 // GWUP-01 (HB9VQQ proposal 3, operator 2026-12-17): the HEY says "HG" only while
-// the MeshCom server answers (gwLinkServerAlive(), 65 s). A change goes out at once
+// the MeshCom server answers (gwLinkAnnounceAlive(), 65 s). A change goes out at once
 // through heyGatewayChanged(); gw_announce.h keeps at least 5 min between two
 // changes. bGATEWAY itself stays set, so the node keeps reconnecting.
 static GwAnnounce s_gw_announce = { false, false, 0 };
@@ -6626,7 +6626,8 @@ bool gwAnnouncedGateway()
 void gwAnnounceTick()
 {
     const uint32_t now = millis();
-    const bool alive = gwLinkServerAlive(bGATEWAY, meshcom_settings.node_hasIPaddress, now);
+    // 65 s without any server frame; a reconnect alone does not count (gw_link_status.h)
+    const bool alive = gwLinkAnnounceAlive(bGATEWAY, now);
     if(gwAnnounceUpdate(s_gw_announce, bGATEWAY, alive, now))
     {
         Serial.printf("[GW];announce;%s\n", s_gw_announce.announced_gw ? "HG" : "H");

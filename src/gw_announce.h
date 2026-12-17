@@ -2,7 +2,7 @@
 //
 // A node with --gateway on (bGATEWAY stays set; it keeps reconnecting) announces
 // itself in its HEY as gateway ("HG") only while the MeshCom server answers
-// (gwLinkServerAlive(), src/gw_link_status.h). When the server stops answering
+// (gwLinkAnnounceAlive(), src/gw_link_status.h; a reconnect alone does not count). When the server stops answering
 // it announces "H" instead, and "HG" again once it answers.
 //
 // Contract of gwAnnounceUpdate():
