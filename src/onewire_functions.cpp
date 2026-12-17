@@ -47,6 +47,7 @@ void init_onewire_dht()
         return;
 
     meshcom_settings.node_temp = 0;
+    node_temp_ok = false;   // concept B.8: the 0 is not a reading
     meshcom_settings.node_hum = 0;
     
     #ifdef BOARD_TBEAM
@@ -126,10 +127,12 @@ bool loop_onewire_dht()
             Serial.println(F("Error reading temperature (DHT)!"));
 
         read_ok = false;
+        node_temp_ok = false;   // concept B.8: the DHT delivered nothing, the old node_temp is stale
     }
     else
     {
         meshcom_settings.node_temp = event.temperature;
+        node_temp_ok = true;    // concept B.8
 
         if(bWXDEBUG)
         {
@@ -240,6 +243,7 @@ bool loop_onewire_ds18()
     {
         ds18_found = false;
         meshcom_settings.node_temp2 = 0;
+        node_temp2_ok = false;   // concept B.8
         return false;
     }
 
@@ -253,6 +257,7 @@ bool loop_onewire_ds18()
             }
             ds.reset_search();
             ds18_found = false;
+            node_temp2_ok = false;   // concept B.8: dropout
             return false;
         }
 
@@ -271,6 +276,7 @@ bool loop_onewire_ds18()
             Serial.println("OneWire CRC is not valid!");
             one_found=false;
             ds18_found = false;
+            node_temp2_ok = false;   // concept B.8: dropout
             return false;
         }
 
@@ -302,6 +308,7 @@ bool loop_onewire_ds18()
                     Serial.println("Device is not a DS18x20 family device.");
                 one_found=false;
                 ds18_found = false;
+                node_temp2_ok = false;   // concept B.8: dropout
                 return false;
         } 
 
@@ -393,11 +400,13 @@ bool loop_onewire_ds18()
         }
 
         meshcom_settings.node_temp2 = celsius;
+        node_temp2_ok = true;    // concept B.8
         ds18_found = true;
     }
     else
     {
         ds18_found = false;
+        node_temp2_ok = false;   // concept B.8: dropout, the old node_temp2 is stale
         if(bWXDEBUG)
         {
             Serial.println("Temperature (DS18) = CRC ERROR");

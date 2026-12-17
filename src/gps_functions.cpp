@@ -33,11 +33,18 @@
 #include "gps_filter.h"
 #include "hex_digit.h"
 #include "alt_fusion.h"
+#include "alt_qnh.h"     // ALT_UNSET, altKnown, altStoreDue (ALT-QNH wave 6)
 #include "pos_pipeline.h"
 #include "node_position.h"   // nodeSignedLat/Lon for SmartBeaconing (#1279)
 
 #if defined(ENABLE_BMX280)
 #include "bmx280.h"
+#endif
+#if defined(ENABLE_BMX680)
+#include "bme680.h"   // bme680BaseSet() (ALT-QNH wave 6)
+#endif
+#if defined(ENABLE_BMP390)
+#include "bmp390.h"   // bmp390BaseSet() (ALT-QNH wave 6b rework: /F= means the same on every sensor)
 #endif
 
 #include "printfdeb_functions.h"
@@ -82,6 +89,98 @@ void gpsPosFilterManualSet(double old_lat, char old_lat_c, double old_lon, char 
 }
 void gpsPosFilterSetEnabled(bool on)    { posPipelineSetEnabled(&s_pos, on); }
 bool gpsPosFilterEnabled(void)          { return posPipelineEnabled(&s_pos); }
+
+// ---------------------------------------------------------------------------
+// ALT-QNH wave 6: stored vs live altitude (all boards, with or without GPS).
+//
+// meshcom_settings.node_alt is the STORED altitude only (typed, or GPS-stored by altStoreDue()); ALT_UNSET (-1)
+// = not set. The GPS paths write the static live value below, never node_alt. nodeAltNow() is what every
+// consumer (QNH, /A=, WX page) reads. The Kalman filter is deliberately NOT seeded from the stored altitude at
+// boot: a node that was carried elsewhere would fight a wrong prior (the filter gate would reject the first
+// samples). Until the GPS settles, nodeAltNow() simply returns the stored value, so QNH works right after boot.
+// ---------------------------------------------------------------------------
+static int      s_altLive = ALT_UNSET;
+static bool     s_altLiveSettled = false;
+static float    s_baroBaseAlt = 0.0f;       // last altitude pushed through baroBaseRelatch()
+static bool     s_baroBaseKnown = false;
+static uint32_t s_altStoreLastMs = 0;
+static bool     s_altStoredOnce = false;
+
+#if defined(ESP32)
+void save_node_alt(void);                   // esp32_flash.cpp: the altitude key only
+#elif defined(NRF52_SERIES)
+bool save_settings(void);                   // nrf52_flash.cpp: keyed store, rewritten whole (at most hourly here)
+#endif
+
+// Persist the settled GPS altitude into node_alt when altStoreDue() says so (>5 m moved, >= 1 h apart, settled).
+// Called from nodeAltLiveSet() ONLY: every GPS path (WZ_GPS_Loop, RAK getGPS, T-Deck Pro) stores through this one place.
+static void nodeAltStoreCheck(void)
+{
+    const uint32_t now = (uint32_t)millis();
+    if(!altStoreDue(meshcom_settings.node_alt, s_altLive, s_altLiveSettled, s_altStoreLastMs, s_altStoredOnce, now))
+        return;
+
+    meshcom_settings.node_alt = s_altLive;
+    s_altStoredOnce = true;
+    s_altStoreLastMs = now;
+
+    // Boards without the Kalman relatch (RAK, T-Deck Pro): the barometer follows the stored altitude.
+    if(!s_baroBaseKnown || abs(s_altLive - (int)lroundf(s_baroBaseAlt)) > ALT_STORE_MIN_DELTA_M)
+        baroBaseRelatch((float)s_altLive);
+
+    #if defined(ESP32)
+    save_node_alt();
+    #elif defined(NRF52_SERIES)
+    save_settings();
+    #endif
+}
+
+static void nodeAltLiveApply(int alt_m, bool settled)
+{
+    if(alt_m == ALT_UNSET)
+        alt_m = 0;                          // a live -1 must never read as "not set"
+    s_altLive = alt_m;
+    s_altLiveSettled = settled;
+}
+
+void nodeAltLiveSet(int alt_m, bool settled)
+{
+    nodeAltLiveApply(alt_m, settled);
+    nodeAltStoreCheck();
+}
+
+// TRACK mode: raw per-fix altitude, shown and used live but never stored (raw noise > 5 m would write hourly).
+static inline void nodeAltLiveShow(int alt_m)
+{
+    nodeAltLiveApply(alt_m, true);
+}
+
+// Averaged GPS paths without the Kalman filter (RAK tinyGPS, T-Deck Pro): one EMA state, reset by nodeAltLiveReset()
+// so a typed altitude reseeds the average instead of being overwritten by the old one.
+static int s_altEma = ALT_UNSET;
+static int s_altEmaFixes = 0;
+
+void nodeAltEmaFeed(int sample_m)
+{
+    bool settled = false;
+    s_altEma = altEmaStep(s_altEma, meshcom_settings.node_alt, sample_m, &s_altEmaFixes, &settled);
+    nodeAltLiveSet(s_altEma, settled);
+}
+
+void nodeAltLiveReset(void)
+{
+    s_altLive = ALT_UNSET;
+    s_altLiveSettled = false;
+    s_altEma = ALT_UNSET;
+    s_altEmaFixes = 0;
+}
+
+int nodeAltNow(void)
+{
+    if(s_altLiveSettled)
+        return s_altLive;
+    return meshcom_settings.node_alt;
+}
 
 #ifdef ENABLE_GPS
 
@@ -814,76 +913,170 @@ bool GPSprobe() {
 }
 
 
+#endif // ENABLE_GPS (the power switching below is compiled on every board)
+
+// GPS power switching, generic. Each variant describes in its configuration.h how its GPS is switched off
+// (any subset of the following):
+//   GPS_POWER_PIN + GPS_POWER_ON   dedicated enable switch; GPS_POWER_ON is the level for "on"
+//   GPS_STANDBY_PIN                LOW = standby, released (INPUT) = run (L76K WAKEUP); never driven HIGH
+//   GPS_POWER_PMU 1                GPS rail on the PMU, chosen by chip model in pmuGpsRail()
+// optional extras: GPS_WAKE_PIN (HIGH = run, LOW when off), GPS_RESET_PIN / RST_GPS (active LOW reset pulse of
+// GPS_RESET_MS), GPS_POWER_SETTLE_MS (warm-up after power on, default 100), GPS_POWER_CYCLE_MS (opt-in: off-pulse
+// before power on, WZ_GPS_Reset() only; T-Beam 1W 200 ms). GPS_TX_PIN and the reset pin are released (INPUT) while
+// off so the unpowered module is not fed through its clamp diodes.
+//
+// No define, deliberately (a GPS that cannot be cut cleanly stays on):
+//   RAK4631          WB_IO2 also powers Ethernet and the whole WisBlock
+//   T-Echo           standby pin unconfirmed; VEXT also powers the display
+//   T-Beam Supreme   ALDO4 may be shared with the M.2 slot
+//   T-Deck, T-Deck Plus, Wireless Tracker   rail shared (LoRa, keyboard, TFT)
+//   T-Deck Pro       the UI manages BOARD_GPS_EN
+//   Heltec V3 and UART-only boards   no switch
+//   Vision Master    GPS_SWITCH is handled in the main loop
+#if defined(GPS_POWER_PMU)
+    #include "esp32/esp32_pmu.h"
+#endif
+#if defined(GPS_POWER_PIN) && !defined(GPS_POWER_ON)
+    #error "GPS_POWER_PIN needs GPS_POWER_ON (level for on)"
+#endif
+#if !defined(GPS_POWER_SETTLE_MS)
+    #define GPS_POWER_SETTLE_MS 100
+#endif
+#if !defined(GPS_RESET_MS)
+    #define GPS_RESET_MS 100
+#endif
+#if defined(GPS_RESET_PIN)
+    #define GPS_RESET_LINE GPS_RESET_PIN
+#elif defined(RST_GPS)
+    #define GPS_RESET_LINE RST_GPS
+#endif
+
 void WZ_GPS_Deactivate() {
 
-    #if defined(BOARD_TBEAM_1W)
-        #if defined(HAS_GPS) && defined(GPS_EN_PIN)
-            pinMode(GPS_EN_PIN, OUTPUT);
-            digitalWrite(GPS_EN_PIN, LOW);
-        #endif /*GPS_EN_PIN*/
+    const char *how = "none";
+
+    // Every power cut: close the nRF52 UART (FakeTec opens Serial1 at boot, T114 in WZ_GPS_Init()), so its TX line
+    // does not feed the dead module. Serial1.end() only on an open port: on a closed one it hangs, because
+    // Uart::end() of the Adafruit nRF52 core waits for events that a disabled UART never sends (see
+    // nrf52_sleep.cpp). A later WZ_GPS_Reset() / WZ_GPS_Init() opens the port again.
+    #if defined(NRF52_SERIES) && (defined(GPS_STANDBY_PIN) || defined(GPS_POWER_PIN) || defined(GPS_POWER_PMU))
+    if (Serial1) Serial1.end();
     #endif
 
-    #if defined(BOARD_HELTEC_V4) && defined(HV4_GPS_EN_PIN)
-        gpio_hold_dis((gpio_num_t) HV4_GPS_EN_PIN);
-        pinMode(HV4_GPS_EN_PIN, OUTPUT);
-        digitalWrite(HV4_GPS_EN_PIN, !HV4_GPS_EN_ACTIVE);   // GNSS off
-        pinMode(HV4_GPS_WAKE_PIN, OUTPUT);
-        digitalWrite(HV4_GPS_WAKE_PIN, LOW);
-        // Release the lines into the unpowered kit (UART TX idles HIGH, reset is HIGH),
-        // so it is not fed through its IO clamp diodes. GPSSerial.end() is not used: on a
-        // UART that was never begun it takes a NULL mutex. A later WZ_GPS_Init re-attaches TX.
-        pinMode(GPS_TX_PIN, INPUT);
-        pinMode(HV4_GPS_RST_PIN, INPUT);
+    #if defined(GPS_STANDBY_PIN)
+        // L76K standby through its WAKEUP pin (Heltec T114, as Meshtastic does), supply stays on.
+        // Quectel L76K Hardware Design V1.0: standby 3.3.3; module alone about 20 uA instead of about
+        // 29 mA tracking (table 2). Datasheet URL and pin define: variants/heltec_t114/configuration.h.
+        pinMode(GPS_STANDBY_PIN, OUTPUT);
+        digitalWrite(GPS_STANDBY_PIN, LOW);
+        how = "standby";
     #endif
+
+    #if defined(GPS_POWER_PIN)
+        #if defined(ARDUINO_ARCH_ESP32)
+        gpio_hold_dis((gpio_num_t) GPS_POWER_PIN);   // a deep-sleep hold may still sit on the enable pad
+        #endif
+        pinMode(GPS_POWER_PIN, OUTPUT);
+        digitalWrite(GPS_POWER_PIN, !GPS_POWER_ON);
+        how = "pin";
+        #if defined(GPS_WAKE_PIN)
+        pinMode(GPS_WAKE_PIN, OUTPUT);
+        digitalWrite(GPS_WAKE_PIN, LOW);
+        #endif
+        #if defined(GPS_RESET_PIN)
+        pinMode(GPS_RESET_PIN, INPUT);   // reset idles HIGH: release it into the unpowered module
+        #endif
+    #endif
+
+    #if defined(GPS_POWER_PMU)
+        pmuGpsRail(false);
+        if (how[0] == 'n') how = "pmu";
+    #endif
+
+    // Release the UART TX line into the unpowered module (it idles HIGH), so the module is not fed through its
+    // IO clamp diodes: on every power cut, pin or PMU rail (T-Beam: GPIO12 with GPSSerial open). GPSSerial.end()
+    // is not used: on a UART that was never begun it takes a NULL mutex. A later WZ_GPS_Init() re-attaches TX.
+    #if defined(GPS_TX_PIN) && !defined(NRF52_SERIES) && (defined(GPS_POWER_PIN) || defined(GPS_POWER_PMU))
+        pinMode(GPS_TX_PIN, INPUT);
+    #endif
+
+    Serial.printf("[GPS];power;off;%s\n", how);
 }
 
 void WZ_GPS_Reset() {
 
-    #if defined(BOARD_TBEAM_1W)
-        #if defined(HAS_GPS) && defined(GPS_EN_PIN)
-            pinMode(GPS_EN_PIN, OUTPUT);
-            digitalWrite(GPS_EN_PIN, LOW);
-            delay(200);
-            digitalWrite(GPS_EN_PIN, HIGH);
-            delay(100);
-        #endif /*GPS_EN_PIN*/
-    #endif
-
-    #if defined(BOARD_HELTEC_V4) && defined(HV4_GPS_EN_PIN)
     if(!bGPSON)
     {
-        // GPS switched off (e.g. `--gps reset` while off): keep the kit unpowered
+        // GPS switched off (e.g. `--gps reset` while off): keep it off
         WZ_GPS_Deactivate();
+        return;
     }
-    else
-    {
-        // Heltec V4 (GPSV4-01): a deep-sleep hold may still sit on the enable pad
-        gpio_hold_dis((gpio_num_t) HV4_GPS_EN_PIN);
-        pinMode(HV4_GPS_EN_PIN, OUTPUT);
-        digitalWrite(HV4_GPS_EN_PIN, HV4_GPS_EN_ACTIVE);   // GNSS on (active LOW)
-        pinMode(HV4_GPS_WAKE_PIN, OUTPUT);
-        digitalWrite(HV4_GPS_WAKE_PIN, HIGH);
-        delay(1000);   // power-up warm-up, as Meshtastic
-        pinMode(HV4_GPS_RST_PIN, OUTPUT);
-        digitalWrite(HV4_GPS_RST_PIN, LOW);
-        delay(150);
-        digitalWrite(HV4_GPS_RST_PIN, HIGH);
-    }
+
+    #if defined(GPS_POWER_PIN)
+        #if defined(ARDUINO_ARCH_ESP32)
+        gpio_hold_dis((gpio_num_t) GPS_POWER_PIN);
+        #endif
+        pinMode(GPS_POWER_PIN, OUTPUT);
+        #if defined(GPS_POWER_CYCLE_MS)
+        // opt-in off-pulse before power on (T-Beam 1W: 200 ms); without it the pin goes straight to "on"
+        digitalWrite(GPS_POWER_PIN, !GPS_POWER_ON);
+        delay(GPS_POWER_CYCLE_MS);
+        #endif
+        digitalWrite(GPS_POWER_PIN, GPS_POWER_ON);
+        #if defined(GPS_WAKE_PIN)
+        pinMode(GPS_WAKE_PIN, OUTPUT);
+        digitalWrite(GPS_WAKE_PIN, HIGH);
+        #endif
+        delay(GPS_POWER_SETTLE_MS);
     #endif
 
-    #if defined(USE_HELTEC_T114) or defined(BOARD_T_ECHO)
-        // Enable GPS
+    #if defined(GPS_POWER_PMU)
+        pmuGpsRail(true);
+        delay(GPS_POWER_SETTLE_MS);   // module boot after a real rail cut, before detectBaudrate() starts
+    #endif
+
+    #if defined(PIN_VEXT_CTL) && defined(RST_GPS)
+        // Enable the shared VEXT rail (GPS and TFT, T114 / T-Echo); never cut by --gps off
         pinMode(PIN_VEXT_CTL, OUTPUT);
         digitalWrite(PIN_VEXT_CTL, VEXT_ENABLE);
         delay(10);
+    #endif
 
-        pinMode(RST_GPS, OUTPUT);
-        digitalWrite(RST_GPS, LOW);
+    #if defined(GPS_STANDBY_PIN)
+        // wake the L76K from standby (WZ_GPS_Deactivate()): release the pin, the module pulls it up
+        pinMode(GPS_STANDBY_PIN, INPUT);
+    #endif
+
+    #if defined(GPS_RESET_LINE)
+        pinMode(GPS_RESET_LINE, OUTPUT);
+        digitalWrite(GPS_RESET_LINE, LOW);
+        delay(GPS_RESET_MS);
+        digitalWrite(GPS_RESET_LINE, HIGH);
+    #endif
+
+    // nRF52 without ENABLE_GPS (FakeTec): WZ_GPS_Init() is not compiled, so nobody else re-opens the UART that
+    // WZ_GPS_Deactivate() closed. The module comes back at its default 9600 baud; GPSprobe() (nrf52_main.cpp)
+    // repeats the boot-time module setup. ENABLE_GPS builds (T114) re-open in WZ_GPS_Init().
+    #if defined(NRF52_SERIES) && !defined(ENABLE_GPS) && defined(GPS_POWER_PIN) && defined(ENABLE_RAK_GPS)
+    if (!Serial1)
+    {
+        extern bool GPSprobe();
+        Serial1.begin(9600);
+        Serial1.setTimeout(500);
         delay(100);
-        digitalWrite(RST_GPS, HIGH);
+        GPSprobe();
+    }
     #endif
 }
 
+// Boot with GPS off: the module would run unmanaged otherwise. Called once by the platform mains after the
+// settings are loaded and the PMU / GPS probe is done.
+void gpsBootApplyPower() {
+    if(!bGPSON)
+        WZ_GPS_Deactivate();
+}
+
+#ifdef ENABLE_GPS
 
 /**
  * @brief automatische Baudrate Erkennung, L76K | UBLOX Erkennung, jeweils Parameter bei jedem Start setzen:
@@ -911,6 +1104,7 @@ void WZ_GPS_Init()
   s_altLastMs = 0;
   altFusionReset(&s_altFusion);
   s_altFusionLastMs = 0;
+  s_altLiveSettled = false;   // ALT-QNH: until the filter settles, nodeAltNow() is the stored node_alt
 
   // GPS-11: new session, new position filter.
   posPipelineReset(&s_pos);
@@ -1207,7 +1401,8 @@ int WZ_GPS_Loop() {
                 altFusionReset(&s_altFusion);
                 s_altFusionLastMs = 0;
 
-                meshcom_settings.node_alt = (int)gpsData.altitude;
+                // ALT-QNH: node_alt is the stored altitude only; the live fix altitude goes to the live value.
+                nodeAltLiveShow((int)lroundf((float)gpsData.altitude));
             }
             else
             {
@@ -1251,7 +1446,13 @@ int WZ_GPS_Loop() {
                         }
                         #endif
 
-                        meshcom_settings.node_alt = (int)lroundf(altOut);
+                        nodeAltLiveSet((int)lroundf(altOut), altFilterConverged(&s_alt));
+
+                        // Settled GPS altitude moved away from the barometer base: re-anchor (base pressure and the
+                        // fusion reset with it). The decision uses the KALMAN value, never the fused output: that one
+                        // carries the barometer's own offset and would feed back into its own base.
+                        if(altRelatchDue(s_altConvergedOnce, altFilterConverged(&s_alt), s_baroBaseKnown, s_alt.x, s_baroBaseAlt))
+                            baroBaseRelatch((float)lroundf(s_alt.x));
                     }
                 }
 
@@ -1261,7 +1462,9 @@ int WZ_GPS_Loop() {
                 {
                     s_altConvergedOnce = true;
 
-                    baroBaseRelatch(s_alt.x);
+                    // A base from the stored altitude stays unless the settled GPS is > 5 m away from it.
+                    if(!s_baroBaseKnown || fabsf(s_alt.x - s_baroBaseAlt) > (float)ALT_STORE_MIN_DELTA_M)
+                        baroBaseRelatch((float)lroundf(s_alt.x));
 
                     if(iGPSDEBUG > 0)
                         printfdeb("[GPS ]...alt converged: %d m (P=%.1f)\n",
@@ -1269,14 +1472,14 @@ int WZ_GPS_Loop() {
                 }
             }
 
-            if(meshcom_settings.node_alt < 0)
-                meshcom_settings.node_alt = 0;
+            // ALT-QNH: negative altitudes are real; no clamp. The store check runs inside nodeAltLiveSet().
 
             posinfo_age = gpsData.age_ms;
 
             #ifdef ESP32
             // Without a fix the node sends the stored position, so the fix is saved
-            // (at most every 15 minutes) and survives a reboot.
+            // (at most every 15 minutes) and survives a reboot. Lat/lon only: save_position() no longer
+            // stores an altitude (ALT-QNH, altitude has its own altStoreDue() path above).
             static unsigned long lastPosSave = 0;
             if(lastPosSave == 0 || (millis() - lastPosSave) >= 15 * 60 * 1000UL)
             {
@@ -1336,6 +1539,7 @@ void WZ_GPS_AltSeed(float alt)
     s_altLastMs        = 0;
     altFusionReset(&s_altFusion);
     s_altFusionLastMs  = 0;
+    s_altLiveSettled   = false;   // typed value wins until the GPS settles on its own
 
     baroBaseRelatch(alt);
 }
@@ -1463,21 +1667,76 @@ void WZ_L76Kreset() {
 
 void baroBaseRelatch(float alt)
 {
+    s_baroBaseAlt = alt;
+    s_baroBaseKnown = true;
+
+    #if defined(ENABLE_GPS)
+    // The fusion high-pass must restart with the base: the re-anchored barometer reads exactly the new base, and
+    // against the old baroLp that step would show up in the fused output (and trigger the next relatch).
+    altFusionReset(&s_altFusion);
+    s_altFusionLastMs = 0;
+    #endif
+
+    // Both set the base altitude AND reset the base pressure (re-anchored on the next read).
     #if defined(ENABLE_BMX280)
-    fBaseAltidude = alt;
+    bmxBaseSet(alt);
     #endif
 
     #if defined(ENABLE_BMX680)
-    fBaseAltidude680 = alt;
+    bme680BaseSet(alt);
     #endif
 
-    #if !defined(ENABLE_BMX280) && !defined(ENABLE_BMX680)
+    #if defined(ENABLE_BMP390)
+    bmp390BaseSet(alt);
+    #endif
+
+    #if !defined(ENABLE_BMX280) && !defined(ENABLE_BMX680) && !defined(ENABLE_BMP390)
     (void)alt;   // kein Drucksensor an Bord
     #endif
 }
 
+// "Altitude not set": no barometric altitude may be shown or sent until a base exists again.
+void baroBaseClear(void)
+{
+    s_baroBaseKnown = false;
+    s_baroBaseAlt = 0.0f;
+    meshcom_settings.node_press_alt = 0;
+
+    #if defined(ENABLE_BMX280)
+    bmxBaseClear();
+    #endif
+    #if defined(ENABLE_BMX680)
+    bme680BaseClear();
+    #endif
+    #if defined(ENABLE_BMP390)
+    bmp390BaseClear();
+    #endif
+}
+
+bool baroBaseKnown(void)
+{
+    return s_baroBaseKnown;
+}
+
+// Called at every pressure site right before the barometric altitude is read. A node without a (settled) GPS has
+// nobody who calls baroBaseRelatch(): a stored altitude (typed or GPS-stored) anchors the base here, once.
+void baroBaseEnsure(void)
+{
+    if(s_baroBaseKnown)
+        return;
+
+    if(altKnown(nodeAltNow()) && baroBaseLatchAllowed())
+        baroBaseRelatch((float)nodeAltNow());
+}
+
 bool baroBaseLatchAllowed()
 {
+    // ALT-QNH: a known stored altitude (typed or GPS-stored) may anchor the base without waiting for convergence.
+    // This function only ALLOWS; baroBaseEnsure() does the latch at the pressure sites. The convergence flank and
+    // the altRelatchDue() check in WZ_GPS_Loop() re-anchor later.
+    if(altKnown(meshcom_settings.node_alt))
+        return true;
+
     #if defined(ENABLE_GPS)
     // In TRACK laeuft kein Schaetzer (bewegter Knoten); dort gilt wie bisher
     // der erste Wert, sonst wuerde die Referenz nie gesetzt.
@@ -1488,8 +1747,11 @@ bool baroBaseLatchAllowed()
     // und meldet QFE als QNH -- vor dem Patch hat dort der gespeicherte
     // node_alt gelatcht. Der erste getPressASL()-Aufruf faellt ausserdem auf
     // t~60 s, also vor TTFF. Die Konvergenzflanke latcht spaeter nach.
-    if(bGPSON && gpsDetected && !bDisplayTrack && WZ_GPS_HasFix())
-        return WZ_GPS_AltConverged();
+    // Der Schaetzer s_alt wird nur bei sats > 5 && hdop < 6 gespeist; bei
+    // schwachem Fix (WZ_GPS_HasFix() ohne diese Guete) bleibt er ungeseedet und
+    // konvergiert nie. Dann darf nicht zurueckgehalten werden (QNH == QFE).
+    return baroLatchAllowed(bGPSON && gpsDetected && WZ_GPS_HasFix(),
+                            bDisplayTrack, s_alt.init, altFilterConverged(&s_alt));
     #endif
 
     return true;

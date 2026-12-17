@@ -115,6 +115,7 @@ struct aprsPosition
     float temp2;
     int qfe;
     float qnh;
+    float uv;       // /S= UV index, -1 when the frame has no /S=
     float gasres;
     float co2;
     int ncnt;

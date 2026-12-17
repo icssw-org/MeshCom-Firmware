@@ -26,6 +26,10 @@ definitions for LilyGo T-BEAM 1W Board OE3WAS
 #define GPS_TX_PIN                  (6)
 #define GPS_PPS_PIN                 (7)
 #define GPS_EN_PIN                  (16)
+// GPS power switch (generic WZ_GPS_Deactivate()/WZ_GPS_Reset()): enable pin, HIGH = on
+#define GPS_POWER_PIN               GPS_EN_PIN
+#define GPS_POWER_ON                HIGH
+#define GPS_POWER_CYCLE_MS          200   // opt-in: 200 ms off-pulse before power on in WZ_GPS_Reset() (the 1W's previous behaviour)
 
 #define BOARD_LED                   18
 #define LED_ON                      HIGH

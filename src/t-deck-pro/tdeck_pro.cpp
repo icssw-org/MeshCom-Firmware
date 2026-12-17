@@ -22,6 +22,7 @@
 #include "peripheral.h"
 
 #include "loop_functions.h"
+#include "gps_functions.h"   // nodeAltLiveSet() (ALT-QNH wave 6)
 #include "loop_functions_extern.h"
 #include "lora_setchip.h"
 #include <configuration.h>
@@ -688,8 +689,11 @@ unsigned int tdeck_get_gps()
             meshcom_settings.node_lon_c = 'E';
         }
 
-        if(alt > 0)
-            meshcom_settings.node_alt = (int)(alt + 0.5);
+        // ALT-QNH wave 6: live GPS value, node_alt stays the stored altitude (written by the store check in
+        // nodeAltLiveSet). peri_gps.cpp hands over no altitude validity (negative or missing altitude arrives as 0):
+        // a fix without altitude must not become a settled 0 m, so 0 is skipped as before (the old guard was alt > 0).
+        if(alt != 0.0)
+            nodeAltEmaFeed((int)lroundf((float)alt));   // averaged + settled after 10 fixes, like the RAK path
 
         posinfo_satcount = vsat;
         fposinfo_hdop = hdop;

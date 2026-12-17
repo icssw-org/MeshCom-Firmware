@@ -13,6 +13,7 @@
 #include "gw_servers.h"
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
+#include "gps_functions.h"   // ALT-QNH: nodeAltNow()
 #include "nbr_matrix.h"
 #include "nbr_views.h"
 #include "node_position.h"
@@ -92,7 +93,7 @@ static int execPos(char *res, size_t n)
     RmPosIn in;
     in.lat = signedLat();
     in.lon = signedLon();
-    in.alt = (int)meshcom_settings.node_alt;
+    in.alt = nodeAltNow();   // ALT-QNH: settled GPS, else the stored altitude (-1 = not set)
     // GPS on: posinfo_fix (src/loop_functions_extern.h:444) says whether the receiver has a fix.
     in.src = bGPSON ? (posinfo_fix ? RM_POS_GPS : RM_POS_NOFIX) : RM_POS_SET;
     char body[RM_FMT_BODY_MAX + 1];

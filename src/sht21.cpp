@@ -74,6 +74,7 @@ bool loopSHT21()
     if(!sht.readSample())
     {
         Serial.printf("[INIT]...SHT21 readSample error\n");
+        return false;   // concept B.8: no fresh value, the caller clears node_temp2_ok
     }
     else
     {

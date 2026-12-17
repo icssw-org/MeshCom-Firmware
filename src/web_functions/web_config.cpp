@@ -172,7 +172,9 @@ void sub_config_upload(long content_length)
 #else
         const bool hasAu = true;
 #endif
-        const int locked = prodLockNormalise(meshcom_settings, INSTRUMENT_ENABLED != 0, hasAu);
+        ProdLockClamps clamps;
+        const int locked = prodLockNormalise(meshcom_settings, INSTRUMENT_ENABLED != 0, hasAu, &clamps);
+        prodLockLogClamps(clamps, [](const char *k, double o, double n) { Serial.printf("[CFG];clamp;%s;%g;%g\n", k, o, n); });
         if(locked > 0)
             Serial.printf("[CONFIG];import;normalised;%d\n", locked);
     }

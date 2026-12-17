@@ -15,8 +15,9 @@
 /// @param confirmationText A brief text hat is displayed for a confirmation.
 
 void uic_button(CommonWebClient* target, char onClickHandler[], char buttonCaption[], char confirmationText[]){
-    target->printf("<button onclick=\"if(confirm('%s'))", confirmationText);
-    target->printf("%s\">", onClickHandler);
+    // the page's own dialog (mc.js mcConfirm), red: the only callers change WiFi and IP settings
+    target->printf("<button onclick=\"mcConfirm('Change network setting?','%s','Set',function(){", confirmationText);
+    target->printf("%s},1)\">", onClickHandler);
     target->printf("%s</button>\n", buttonCaption);
 }
 

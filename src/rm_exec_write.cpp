@@ -111,14 +111,14 @@ int writePos(const RmCmd &c, char *res, size_t n)
         return fail(res, n, "err gps");
 
     // The one position setter shared with --setlat/--setlon/--setalt and the BLE frames (command_functions.cpp);
-    // the 0..40000 alt range is already enforced by rmPosParse. One flash write instead of three.
+    // the -1000..40000 alt range is already enforced by rmPosParse (-1 clears the altitude: "not set"). One flash write instead of three.
     if (!nodeSetPosition(p.lat, p.lon, p.alt, true))
         return fail(res, n, "err range");
 
     RmPosIn in;
     in.lat = nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c);
     in.lon = nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c);
-    in.alt = meshcom_settings.node_alt;
+    in.alt = nodeAltNow();   // ALT-QNH: settled GPS, else the stored altitude (-1 = not set)
     in.src = RM_POS_SET;
 
     if (!sameAt5(in.lat, p.lat) || !sameAt5(in.lon, p.lon) || in.alt != p.alt)

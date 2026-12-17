@@ -37,8 +37,8 @@
 //  atxt    a=MeshCom Garten                                             a APRS comment, last field, as
 //                                                                       is; `a=-` when empty. Max 39.
 //  pos     48.40812 11.73812 492 gps                                    lat lon signed degrees, 5
-//                                                                       decimals; alt metres (integer);
-//                                                                       src gps | nofix | set
+//                                                                       decimals; alt metres (integer,
+//                                                                       `-` = not set); src gps | nofix | set
 //  sens    t=21.4 h=45 p=1013.2 t2=-                                    t temp degC 1 dec; h humidity %
 //                                                                       integer; p pressure hPa 1 dec;
 //                                                                       t2 second temp degC 1 dec; `-`
@@ -102,6 +102,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "alt_qnh.h"    // ALT_UNSET / altKnown (host-pure)
 #include "rm_commands.h" // RM_NAME_MAX / RM_ATXT_MAX
 
 #define RM_FMT_BODY_MAX 105 // 140 - 4 - 10 - 1 - 1 - 16 - 3 ("ok ")
@@ -218,6 +219,14 @@ inline void rmfFixed(RmFmtBuf &b, double v, uint8_t dec)
 }
 
 // Sensor value: absent / non-finite -> '-'.
+inline void rmfOptInt(RmFmtBuf &b, bool has, int v, int32_t lo, int32_t hi)
+{
+    if (!has)
+        rmfCh(b, '-');
+    else
+        rmfI(b, v, lo, hi);
+}
+
 inline void rmfOptFixed(RmFmtBuf &b, bool has, float v, double lo, double hi, uint8_t dec)
 {
     if (!has || !rmFmtFiniteF(v))
@@ -459,7 +468,7 @@ struct RmPosIn
 {
     double lat; // signed degrees, clamped +-90
     double lon; // signed degrees, clamped +-180
-    int alt;    // metres, clamped -999..99999
+    int alt;    // metres, clamped -1000..99999; ALT_UNSET (-1) = not set, reported as "-" (absent)
     RmPosSrc src;
 };
 
@@ -473,7 +482,7 @@ inline size_t rmFmtPos(char *out, size_t n, const RmPosIn &in)
     rmfCh(b, ' ');
     rmfFixed(b, rmfClampD(in.lon, -180.0, 180.0), 5);
     rmfCh(b, ' ');
-    rmfI(b, in.alt, -999, 99999);
+    rmfOptInt(b, altKnown(in.alt), in.alt, -1000, 99999); // ALT_UNSET: "-", never a fake "-1" metres
     rmfCh(b, ' ');
     rmfStr(b, in.src == RM_POS_GPS ? "gps" : (in.src == RM_POS_SET ? "set" : "nofix"));
     return rmfEmit(out, n, b);
@@ -666,14 +675,6 @@ struct RmMhDirectIn
     uint8_t nb;   // h= neighbours it hears
     uint16_t ageMin;
 };
-
-inline void rmfOptInt(RmFmtBuf &b, bool has, int v, int32_t lo, int32_t hi)
-{
-    if (!has)
-        rmfCh(b, '-');
-    else
-        rmfI(b, v, lo, hi);
-}
 
 inline size_t rmFmtMhDirect(char *out, size_t n, const RmMhDirectIn &in)
 {

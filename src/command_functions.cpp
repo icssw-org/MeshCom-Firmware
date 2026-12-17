@@ -4,9 +4,10 @@
 #include "posinfo_next.h"   // POSINFO-NEXT-01: clamped NEXT countdown
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 #include "clock_valid.h"   // LIVE-HAZ-01: build-year clock validity
-#include "auto_reboot.h"   // #1395: announce-once auto-reboot plan
+#include "auto_reboot.h"   // P-0423: announce-once auto-reboot plan
 #include "num_parse.h"     // LIVE-HAZ-01 W7: mcDtValid
 #include "netmode_label.h" // RAK-NETMODE-01: --info NETWORK label
+#include "telemetry_parm.h" // TELE-WEB-01: --parm/--unit/--values validation
 #include "capture_functions.h"
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
@@ -50,6 +51,8 @@
 #include <esp32/esp32_main.h>   // TD-30: esp32SetBleEnabled / esp32SetWifiEnabled
 #endif
 #include "gw_servers.h"   // GWU: gwCodes(), gwSelectNet() for --setnet / --gateway srv
+#include "pos_precision.h"  // WEB-UI-02 D2: --posprec
+#include "pos_values.h"     // POSFRAME-BUILDER: --posvalues, value table and byte budget
 #include "radio_units.h"   // RF-01..RF-03 unit conversions
 #include "web_functions/web_auth.h" // WEB-AUTH-01: webAuthReset()
 #include "extudp_functions.h"
@@ -148,6 +151,7 @@ extern void rxSilenceGetStats(uint32_t *silences, uint32_t *longest_s, uint32_t 
 
 // GPS
 #include "gps_functions.h"
+#include "alt_qnh.h"   // ALT_UNSET, altKnown (ALT-QNH wave 6)
 
 #include "INA226.h"
 //TEST #include "compress_functions.h"
@@ -286,12 +290,31 @@ const char *applinkOnRefusal(void)
     return "AppLink not available on this board";
 #else
     if(!applinkPasswordSet())
-        return "AppLink needs a password: set it first (Remote Admin, Password, or --passwd)";
+        return "AppLink needs a password: set it first (Settings, External Interfaces, or --passwd)";
 #if defined(NRF52_SERIES)
     if(bEXTUDP)
         return "RAK: --extudp off first (4 Ethernet sockets)";
 #endif
     return NULL;
+#endif
+}
+
+// APPLINK-STATE-01 (fork issue #4): the AppLink state as the web Info shows it. A cleared password keeps the
+// "on" setting (contract state nopw, it resumes once a password is set), so "on" alone read as running.
+const char *applinkStateLabel(void)
+{
+#if !defined(HAS_APPLINK)
+    return "off";
+#else
+    if(!bAPPLINK)
+        return "off";
+    if(!applinkPasswordSet())
+        return "on, stopped: no password";
+#if defined(NRF52_SERIES)
+    if(bEXTUDP)
+        return "on, stopped: ext UDP on";
+#endif
+    return "on";
 #endif
 }
 
@@ -309,25 +332,6 @@ static void sendApplinkJson(void)
     sendBleJsonRegister(aldoc);
 }
 #endif
-
-// The AppLink state as the web Info shows it. A cleared password keeps the "on" setting (contract state nopw,
-// it resumes once a password is set), so "on" alone read as running.
-const char *applinkStateLabel(void)
-{
-#if !defined(HAS_APPLINK)
-    return "off";
-#else
-    if(!bAPPLINK)
-        return "off";
-    if(!applinkPasswordSet())
-        return "on, stopped: no password";
-#if defined(NRF52_SERIES)
-    if(bEXTUDP)
-        return "on, stopped: ext UDP on";
-#endif
-    return "on";
-#endif
-}
 
 // Both the case-insensitive compare and the matching rule now live in
 // src/command_match.h so that native_command_match can test them; this file
@@ -373,23 +377,38 @@ static_assert(MAXHOP_TEXT_MAX < MAX_HOP_LIMIT,
 // one copy of the sequence. Safeboot applies a staged update if it finds an FWS2 record,
 // otherwise it starts the OTA web page. Declared in esp32/fw_update_net.h. Returns false, without
 // restarting, if there is no Safeboot partition or it cannot be made the boot partition.
+static const char *s_auSafebootWhy = "";   // OTA-BTN-01: reason of the last refusal
+const char *auSafebootRefuseWhy(void) { return s_auSafebootWhy; }
+void auSafebootRefuseReset(void) { s_auSafebootWhy = ""; }
+
 bool auRebootToSafeboot(void)
 {
+    s_auSafebootWhy = "";
     // AU-16: refuse before any display, otadata or NVS write; callers check fwNetBootloaderQio() to
     // tell this from "no safeboot partition". No override.
     if(!fwNetBootloaderQio())
     {
+        s_auSafebootWhy = "dio";
         Serial.printf("[ERR];safeboot;bootloader_dio;renew with the web flasher\n");
         return false;
     }
     const esp_partition_t* partition = esp_partition_find_first(esp_partition_type_t::ESP_PARTITION_TYPE_APP, esp_partition_subtype_t::ESP_PARTITION_SUBTYPE_APP_FACTORY, "safeboot");
     if (!partition)
+    {
+        s_auSafebootWhy = "nopart";
+        Serial.printf("[ERR];safeboot;nopart\n");
         return false;
+    }
 
     // AU-08 R1: a boot partition that did not take must not be followed by a restart: the node
     // would reboot into the app again and, with a staged record, hand over again at every boot.
     if (esp_ota_set_boot_partition(partition) != ESP_OK)
+    {
+        s_auSafebootWhy = "bootset";
+        Serial.printf("[ERR];safeboot;bootset\n");
         return false;
+    }
+
     // The display comes after the boot switch and nothing blocks. On e-paper boards startDisplay() runs a full plus
     // a fast panel refresh (several seconds, busy wait with yield() only); the old order (display, a blocking 2 s
     // wait, then the switch) let the 5 s loop watchdog abort the node before the switch, so it came back in the
@@ -654,11 +673,21 @@ static void tg_post_board_led_flash() { meshcom_settings.node_sset4 &= ~BOARD_LE
 static void tg_post_board_led_steady() { meshcom_settings.node_sset4 |= BOARD_LED_STEADY_BIT; }
 #endif
 #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
-static void tg_post_gps_on() { gpsInitDone = false; init_loop_function(); }
+static void tg_post_gps_on()
+{
+    gpsInitDone = false;
+    init_loop_function();
+    // bGPSON is already true here (TG_FLAG_TRUE sets the flag before a TG_POST_FIRST post). ENABLE_GPS builds
+    // re-power through WZ_GPS_Init() (gpsInitDone=false); the others (FakeTec, RAK4631) never compile it, so a
+    // GPS cut by `--gps off` would stay dead until reboot: power it back on here, as the variant describes it.
+    #if !defined(ENABLE_GPS)
+    WZ_GPS_Reset();
+    #endif
+}
 #endif
 #if defined(ENABLE_LTR390)
-static void tg_post_uv_on() { wxMeanReset(&wx_uv_mean); ltr390_found = ltr390Begin(); }   // fresh window on switch-on
-static void tg_post_uv_off() { ltr390End(); ltr390_found = false; }
+static void tg_post_uv_on() { wxMeanReset(&wx_uv_mean); posUvInvalidate(&wx_uv_state); ltr390_found = ltr390Begin(); }   // fresh window on switch-on; no /S= before the first new reading
+static void tg_post_uv_off() { ltr390End(); ltr390_found = false; posUvInvalidate(&wx_uv_state); }
 #endif
 // GPIO-01: every setter that assigns one of the four pins asks the policy. Prints one line and returns true
 // when the pin is refused; the caller restores the old value. 0 = board default / off always passes, 99 is the
@@ -684,6 +713,9 @@ static void tg_post_wind_on()
 {
     wxMeanReset(&wx_wind_mean);   // fresh window on switch-on (telemetry may be inactive, see TLM-03)
     wxGustReset(&wx_wind_gust);
+    #if defined(ESP32)
+    wxAprsWindReset(&wx_aprs_wind);   // POS-CFG-01 wave 4: the APRS-IS window starts fresh too
+    #endif
     gpioFnWins(PIN_FN_WIND);
     if(meshcom_settings.node_wind_pin == 0) { printfdeb("wind on, but no pin set: use --windpin <gpio>\n"); return; }
     if(!pinBoardLoadedUsable(PIN_FN_WIND, meshcom_settings.node_wind_pin)) { printfdeb("wind pin %i not allowed on this board\n", meshcom_settings.node_wind_pin); return; }
@@ -692,15 +724,12 @@ static void tg_post_wind_on()
 static void tg_post_wind_off() { windEnd(); }
 #endif
 #if defined(ESP32)
-// Review findings 3/4: say at "--aprswx on" what would make every cycle fail, instead of logging
-// fail:login or skip:noip every interval.
+// Finding 3/4 became WEBUI-EXT-APRSWX B.7: "--aprswx on" is refused up front (aprsWxRefuseNow()) when the passcode,
+// the Wi-Fi name or the WX call is missing, so this hook only re-arms the timer. A node that already had aprswx on
+// and lacks something gets the warning once per boot from aprsWxLoop().
 static void tg_post_aprswx_on()
 {
     aprsWxRearm();
-    if(meshcom_settings.node_aprsispass[0] == 0x00)
-        printfdeb("[APRS-IS] warning: no passcode set (--aprsis pass N): login as -1, the server drops every report\n");
-    if(!wifiAprsWxWantsStart(true, bWIFIAP, meshcom_settings.node_ssid))
-        printfdeb("[APRS-IS] warning: no Wi-Fi SSID or AP mode: Wi-Fi is not started for aprswx (--setssid, --wifiap off)\n");
 }
 static void tg_post_aprswx_off() { aprsIsAbort(); }
 #endif
@@ -910,6 +939,13 @@ void nodePasswdApply(const char *pw)
         if(bAPPLINK)
             printfdeb("...AppLink stopped: no password\n");
         printfdeb("...net console password cleared (open access)\n");
+        // D6: KISS auth without a password is never on; clear it here, the save below persists it
+        if(bKISSAUTH || (meshcom_settings.node_sset4 & 0x0080))
+        {
+            bKISSAUTH = false;
+            meshcom_settings.node_sset4 &= ~0x0080;
+            printfdeb("...KISS auth off: no password\n");
+        }
         meshcom_settings.node_rm = 0;
         Serial.printf("[RM];off;passwd_cleared\n");
     }
@@ -1131,6 +1167,42 @@ static void cmdRefuse(const char *fmt, ...)
     cmdRefusePhone(buf);
 }
 
+// POSFRAME-BUILDER D10: the old on/off switches edit the builder list. add = letters to append (on) or remove (off);
+// only called while posValsInUse(node_posvals). Over budget: told, the list stays as it is, false.
+static bool posValsAlias(const char *add, bool on)
+{
+    char nw[16];
+    if(!posValsEdit(meshcom_settings.node_posvals, add, on, nw, sizeof(nw)))
+        return false;
+    if(on)
+    {
+        size_t a = 0, nl = 0, g = 0;
+        bool t = false;
+        posBudgetInputs(&a, &nl, &g, &t);
+        const PosBudget b = posBudgetCheck(nw, a, nl, g, t, NULL);
+        if(b.over > 0)
+        {
+            char why[120];
+            posBudgetReason(why, sizeof(why), b);
+            cmdRefuse("posvalues: %s, ignored\n", why);
+            return false;
+        }
+    }
+    memcpy(meshcom_settings.node_posvals, nw, strlen(nw) + 1);
+    return true;
+}
+
+// POSFRAME-BUILDER: the values the budget left out of the frame the node would send now, as keywords ("" = none).
+// A fresh dry build refreshes the record first, so it never shows an older frame (a phone position does not write it).
+static void posValsLeftOutKw(char *out, size_t cap)
+{
+    char dropped[16];
+    buildOwnPositionPayload(true, dropped, sizeof(dropped));
+    out[0] = 0;
+    if(posValsDroppedLast()[0] != 0)
+        posValsToKw(posValsDroppedLast(), out, cap);
+}
+
 /**
  * D2-07: one wording for "that argument was not a number", used by every setter.
  *
@@ -1176,10 +1248,21 @@ bool nodeSetLon(double lon)
     return true;
 }
 
-// The altitude filter / barometer reference follow the new value (GPS-03/F7). The caller range-checks.
+// The one writer of a TYPED altitude (web, --setalt, BLE phone frame, T-Deck setup, RM pos). It stores the value,
+// the altitude filter / barometer reference follow it at once (GPS-03/F7, ALT-QNH wave 6: the barometer base pressure
+// is reset together with the base altitude). ALT_UNSET (-1) clears: "not set", nothing is seeded and the barometer
+// bases are forgotten on every sensor, so no barometric altitude is shown or sent. The caller range-checks.
+// The config import (config_json.cpp) does NOT use this: it writes node_alt straight into the settings.
 void nodeSetAlt(int alt)
 {
     meshcom_settings.node_alt = alt;
+    nodeAltLiveReset();   // the typed value wins and reseeds the GPS average until the GPS settles again
+
+    if(!altKnown(alt))
+    {
+        baroBaseClear();
+        return;
+    }
 
 #ifdef ENABLE_GPS
     WZ_GPS_AltSeed((float)alt);
@@ -1215,7 +1298,7 @@ static void cmdPosRange(const char *label, const char *range, const char *msg_te
     }
 }
 
-// #1395: arm the console auto-reboot (rebootAuto deadline, last arm wins) and tell the real delay once per command line.
+// P-0423: arm the console auto-reboot (rebootAuto deadline, last arm wins) and tell the real delay once per command line.
 static void armAutoReboot(uint32_t delay_ms, bool announce)
 {
     static uint32_t s_announcedAt = 0;   // deadline of the last announced arm
@@ -1382,10 +1465,10 @@ void commandAction(char *umsg_text, bool ble)
     // MCFW-WX1 (review finding 2, option B): the WX call must be set and differ from the node call. Refuse before the row saves.
     if(commandMatches(msg_text+2, "aprswx on"))
     {
-        char wxc[16];
-        if(!aprsIsWxCall(wxc, sizeof(wxc), meshcom_settings.node_aprswxcall, meshcom_settings.node_call))
+        const char *awWhy = aprsWxRefuseNow();
+        if(awWhy != NULL)
         {
-            printfdeb("\n--aprswx refused: set a separate WX call first (--aprswxcall CALL-SSID, not the node call)\n");
+            printfdeb("\n--aprswx refused: %s\n", awWhy);
             return;
         }
     }
@@ -1977,7 +2060,7 @@ void commandAction(char *umsg_text, bool ble)
                 defined(SX1262_V3) || defined(USING_SX1262) || defined(BOARD_RAK4630)
             printdeb("--setboostedgain on/off boosted RX gain\n");
             #endif
-            printdeb("--sendpos               send position now\n--sendtrack             send track/APRS beacon now\n--sendhey               send HEY beacon now\n--sendtele              send telemetry now\n--posshot               one-shot position now\n--postime 300..86400    position interval s (0 = default)\n");
+            printdeb("--sendpos               send position now\n--sendtrack             send track/APRS beacon now\n--sendhey               send HEY beacon now\n--sendtele              send telemetry now\n--posshot               one-shot position now\n--postime 300..86400    position interval s (0 = default)\n--posvalues <list>      position frame values in send order: press,hum,temp,onewire,baroalt,qnh,gasres,co2,vbus,vcurrent,uvindex,digital; none = mandatory parts only, off = classic frame\n");
             delay(100);
 
             printdeb("\n== Neighbour matrix ==\n--nbrreset              clear matrix\n--nbrcheck              consistency check\n--nbrrelay off/count/on relay decision: off / log only / active\n--nbrsym on/off         assume symmetric links\n");
@@ -2014,7 +2097,7 @@ void commandAction(char *umsg_text, bool ble)
                 printdeb("--gateway lab <host[:port]>  lab server (instrumentation), reboots; --gateway srv OE restores\n");
                 #endif
             }
-            printdeb("--setudpcall <call>     UDP callsign\n--setnet auto/inet/hamnet  gateway network (auto: Hamnet if own IP is 44.x)\n--setnet                show network mode\n--sethamnet on/off      deprecated alias of --setnet hamnet/inet\n--setinet on/off        deprecated alias of --setnet inet/hamnet\n--extudp on/off         external UDP\n--extudpip a.b.c.d/none external UDP peer\n--nopmother on/off      no foreign DMs to EXTUDP peer\n--webserver on/off      web server\n--webpwd <pwd>/none     web password\n--webtimer 0            reset web session timer\n");
+            printdeb("--setudpcall <call>     UDP callsign\n--setnet auto/inet/hamnet  gateway network (auto: Hamnet if own IP is 44.x)\n--setnet                show network mode\n--sethamnet on/off      deprecated alias of --setnet hamnet/inet\n--setinet on/off        deprecated alias of --setnet inet/hamnet\n--extudp on/off         external UDP\n--extudpip a.b.c.d/none external UDP peer\n--nopmother on/off      foreign DMs reach no output (ext UDP, KISS)\n--posprec exact|0.01|0.1|1|10  own position rounded to this step (arc minutes)\n--webserver on/off      web server\n--webpwd <pwd>/none     web password\n--webtimer 0            reset web session timer\n");
             #ifndef DISABLE_NET_CONSOLE
             printdeb("--netconsole on/off     console on TCP 2323\n");
             #endif
@@ -2055,7 +2138,7 @@ void commandAction(char *umsg_text, bool ble)
             #endif
             printdeb("--windpin 99            anemometer GPIO (ESP32)\n--windcal 2.4           km/h per Hz (ESP32)\n");
             #if defined(ESP32)
-            printdeb("--aprswx on/off         APRS-IS weather over Wi-Fi (--aprswx = status)\n--aprswxint 10          minutes between reports (5..1440)\n--aprswxcall X          WX call-SSID, required, not the node call (- = clear)\n--aprsis server H|port P|pass N   APRS-IS server/port/passcode\n--sendaprswx            send one report now\n");
+            printdeb("--aprswx on/off         APRS-IS weather over Wi-Fi (--aprswx = status)\n--aprswxint 10          minutes between reports (5..1440)\n--aprswxcall X          WX call-SSID, required, not the node call (- = clear)\n--aprswxfields LIST     report values: wind,gust,t:main|t:second,hum,b:qnh|b:station (no argument = show)\n--aprsis server H|port P|pass N   APRS-IS server/port/passcode\n--sendaprswx            send one report now\n");
             #endif
             printdeb("--gpiocontrol on/off    free GPIO control master (ESP32)\n--gpio list            free GPIOs and levels\n--gpio 13 on/off/in/release  drive, read, free a pin\n");
             printdeb("--tempswap on/off       main sensor as outdoor /O=\n");
@@ -2079,7 +2162,7 @@ void commandAction(char *umsg_text, bool ble)
             printdeb("--setio a0-b7 in/out    MCP IO pin mode\n--setio clear           clear MCP IO config\n--setout a0-b7 on/off   MCP output\n");
             delay(100);
 
-            printdeb("\n== Telemetry ==\n--parm tm1,..,tm5       value names (unused: blank)\n--unit tm1,..,tm5       units (unused: blank)\n--format 1,1,1,1,1      decimals (unused: 0)\n--eqns 0,1,0,...        equations, 15 values\n--values press,hum,temp,onewire,co2  value sources\n--ptime 5..120          telemetry interval min\n");
+            printdeb("\n== Telemetry ==\n--parm tm1,..,tm5       value names (unused: blank)\n--unit tm1,..,tm5       units (unused: blank)\n--format 1,1,1,1,1      decimals (unused: 0)\n--eqns 0,1,0,...        equations, 15 values\n--values press,hum,temp,onewire,co2  value sources\n--ptime 5..120          telemetry interval min\n--posparmkeep on/off   with --parm set: position frame keeps battery, altitude, neighbours\n--uvtag on/off         UV index /S= in the position frame (LTR390; default off)\n");
             delay(100);
 
             printdeb("\n== Display ==\n--display on/off        display\n--nomsgall on/off       hide '*' messages\n--contrast 1-255        OLED contrast\n--msgwake on/off        message wakes an off display\n");
@@ -2831,9 +2914,7 @@ void commandAction(char *umsg_text, bool ble)
         
         init_loop_function();
 
-        #if not defined(BOARD_RAK4630) && not defined(BOARD_HELTEC_T114) && not defined(BOARD_T_ECHO)
-        WZ_GPS_Deactivate();    // GPS Enable off
-        #endif
+        WZ_GPS_Deactivate();    // GPS off, as the variant's configuration.h describes (no-op log on boards without a switch)
         
         meshcom_settings.node_sset &= ~0x0040;
 
@@ -2887,9 +2968,7 @@ void commandAction(char *umsg_text, bool ble)
     #ifndef BOARD_T_DECK_PRO
     if(commandCheck(msg_text+2, (char*)"gps reset") == 0)
     {
-        #if not defined(BOARD_RAK4630) && not defined(BOARD_HELTEC_T114) && not defined(BOARD_T_ECHO)
-        WZ_GPS_Reset();    // GPS Reset
-        #endif
+        WZ_GPS_Reset();    // GPS power cycle / reset pulse as the variant describes it
 
         gpsInitDone = false;
 
@@ -3334,6 +3413,43 @@ void commandAction(char *umsg_text, bool ble)
         return;
     }
     else
+    if(commandCheck(msg_text+2, (char*)"aprswxfields") == 0)
+    {
+        // WEBUI-EXT-APRSWX B.5: which values go into the report; no argument shows the state
+        const char *arg = msg_text+14;
+        while(*arg == ' ') arg++;
+        if(arg[0] == 0x00)
+        {
+            char cur[APRSWX_FIELDS_BUF];
+            aprsWxFieldsToString(aprsWxFieldsMaskOrDefault(meshcom_settings.node_aprswxfld), cur, sizeof(cur));
+            printfdeb("\naprswxfields:%s\n", cur);
+            return;
+        }
+        size_t n = strlen(arg);
+        while(n > 0 && arg[n-1] == ' ') n--;
+        char list[64];
+        if(n >= sizeof(list))
+        {
+            cmdRefuse("aprswxfields refused: %s\n", APRSWX_WHY_LONG);
+            return;
+        }
+        memcpy(list, arg, n);
+        list[n] = 0x00;
+
+        uint8_t fmask = 0;
+        char canon[APRSWX_FIELDS_BUF];
+        const char *fwhy = NULL;
+        if(!aprsWxFieldsParse(list, &fmask, canon, sizeof(canon), &fwhy))
+        {
+            cmdRefuse("aprswxfields refused: %s\n", fwhy);
+            return;
+        }
+        snprintf(meshcom_settings.node_aprswxfld, sizeof(meshcom_settings.node_aprswxfld), "%s", canon);
+        printfdeb("\naprswxfields:%s\n", canon);
+        bReturn = true;
+        save_settings();
+    }
+    else
     if(commandCheck(msg_text+2, (char*)"aprswxint ") == 0)
     {
         int newInt = meshcom_settings.node_aprswxint;
@@ -3463,6 +3579,12 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"sendaprswx") == 0)
     {
+        const char *awWhy = aprsWxRefuseNow();
+        if(awWhy != NULL)
+        {
+            printfdeb("--sendaprswx refused: %s\n", awWhy);
+            return;
+        }
         if(aprsWxSendNow())
             printfdeb("aprswx: sending\n");
         return;
@@ -3473,7 +3595,7 @@ void commandAction(char *umsg_text, bool ble)
     if(commandMatches(msg_text+2, "aprswx on") || commandMatches(msg_text+2, "aprswx off") || commandMatches(msg_text+2, "aprswx")
        || commandMatches(msg_text+2, "sendaprswx") || commandMatches(msg_text+2, "aprsis server ")
        || commandMatches(msg_text+2, "aprsis port ") || commandMatches(msg_text+2, "aprsis pass ")
-       || commandMatches(msg_text+2, "aprswxint ") || commandMatches(msg_text+2, "aprswxcall "))
+       || commandMatches(msg_text+2, "aprswxint ") || commandMatches(msg_text+2, "aprswxcall ") || commandMatches(msg_text+2, "aprswxfields"))
     {
         printfdeb("aprswx not supported on this board\n");
         return;
@@ -3654,10 +3776,15 @@ void commandAction(char *umsg_text, bool ble)
         // GPS-04/F9: nicht direkt schreiben -- baroBaseRelatch() zieht JEDE
         // vorhandene Basishoehe nach (BMx280 und BME680), der direkte Griff
         // auf fBaseAltidude liess die des BME680 stehen.
-        baroBaseRelatch((float)meshcom_settings.node_alt);
-        fBasePress = meshcom_settings.node_press;
-
-        printfdeb("\nBase Press set to: %.1f at %.1f m\n", fBasePress, fBaseAltidude);
+        // ALT-QNH wave 6: re-anchors on the current altitude; the base pressure is reset inside the relatch
+        // (bmxBaseSet/bme680BaseSet) and re-anchored on the next read.
+        if(altKnown(nodeAltNow()))
+        {
+            baroBaseRelatch((float)nodeAltNow());
+            printfdeb("\nBase altitude re-anchored at %i m, base pressure follows on the next reading\n", nodeAltNow());
+        }
+        else
+            printfdeb("\nAltitude not set, base not changed (set it with --setalt)\n");
 
         if(ble)
         {
@@ -3917,13 +4044,18 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"kiss auth on") == 0)
     {
+        // D6: without a node password the auth would not be enforced; refuse instead of a silent "on"
+        if(meshcom_settings.node_passwd[0] == 0x00 || meshcom_settings.node_passwd[0] == ' ')
+        {
+            cmdRefuse("kiss auth on: set the node password first (--passwd)\n");
+            return;
+        }
         bKISSAUTH = true;
         meshcom_settings.node_sset4 |= 0x0080;
         save_settings();
         if(ble)
             sendNodeSetting();
-        bool hasPw = (meshcom_settings.node_passwd[0] != 0x00 && meshcom_settings.node_passwd[0] != ' ');
-        printfdeb("...KISS/TCP auth on%s\n", hasPw ? "" : " (WARNING: --passwd not set — not enforced)");
+        printfdeb("...KISS/TCP auth on\n");
         return;
     }
     else
@@ -4839,7 +4971,7 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"sendpos") == 0)
     {
-        sendPosition(0x9999, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, meshcom_settings.node_alt, meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
+        sendPosition(0x9999, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
 
         if(ble)
         {
@@ -4851,7 +4983,7 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"sendtele") == 0)
     {
-        sendPosition(0xEEEE, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, meshcom_settings.node_alt, meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
+        sendPosition(0xEEEE, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
 
         if(ble)
         {
@@ -4863,7 +4995,7 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"sendtrack") == 0)
     {
-        sendPosition(0xFFFF, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, meshcom_settings.node_alt, meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
+        sendPosition(0xFFFF, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
 
         if(ble)
         {
@@ -5081,11 +5213,63 @@ void commandAction(char *umsg_text, bool ble)
         return;
     }
     else
+    // POS-CFG-01 wave 3: --uvtag on|off = the UV index goes into the position frame as /S= (node_uvtag).
+    if(commandCheck(msg_text+2, (char*)"uvtag on") == 0)
+    {
+        if(posValsInUse(meshcom_settings.node_posvals) && !posValsAlias("S", true))
+            return;
+        meshcom_settings.node_uvtag = true;
+        save_settings();
+        printdeb("--uvtag on\n");
+        if(ble)
+            bSensSetting = true;
+        return;
+    }
+    else
+    if(commandCheck(msg_text+2, (char*)"uvtag off") == 0)
+    {
+        if(posValsInUse(meshcom_settings.node_posvals) && !posValsAlias("S", false))
+            return;
+        meshcom_settings.node_uvtag = false;
+        save_settings();
+        printdeb("--uvtag off\n");
+        if(ble)
+            bSensSetting = true;
+        return;
+    }
+    else
+    // POS-PARM-01: --posparmkeep on|off = with --parm set the position frame keeps /B= /A= /N (node_posparmk).
+    if(commandCheck(msg_text+2, (char*)"posparmkeep on") == 0)
+    {
+        meshcom_settings.node_posparmk = true;
+        save_settings();
+        printdeb("--posparmkeep on\n");
+        if(posValsInUse(meshcom_settings.node_posvals))
+            printdeb("posparmkeep: no effect on the builder frame, mandatory parts are always sent\n");
+        if(ble)
+            bSensSetting = true;
+        return;
+    }
+    else
+    if(commandCheck(msg_text+2, (char*)"posparmkeep off") == 0)
+    {
+        meshcom_settings.node_posparmk = false;
+        save_settings();
+        printdeb("--posparmkeep off\n");
+        if(posValsInUse(meshcom_settings.node_posvals))
+            printdeb("posparmkeep: no effect on the builder frame, mandatory parts are always sent\n");
+        if(ble)
+            bSensSetting = true;
+        return;
+    }
+    else
     #if defined(ENABLE_INA226)
     // EXTUDP-STATUS-01 (decision 17 D2): --ina226 tx on|off = the INA226 values go into the position frame (node_inatx).
     // A plain bool setting, not a bit of the toggle table's flag words, so it is a rung of its own.
     if(commandCheck(msg_text+2, (char*)"ina226 tx on") == 0)
     {
+        if(posValsInUse(meshcom_settings.node_posvals) && !posValsAlias("UI", true))
+            return;
         meshcom_settings.node_inatx = true;
         save_settings();
         printdeb("--ina226 tx on\n");
@@ -5096,6 +5280,8 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"ina226 tx off") == 0)
     {
+        if(posValsInUse(meshcom_settings.node_posvals) && !posValsAlias("UI", false))
+            return;
         meshcom_settings.node_inatx = false;
         save_settings();
         printdeb("--ina226 tx off\n");
@@ -5105,6 +5291,102 @@ void commandAction(char *umsg_text, bool ble)
     }
     else
     #endif
+    // POSFRAME-BUILDER: --posvalues <list>|none|off = the values of the position frame, in send order; alone it shows them.
+    if(commandCheck(msg_text+2, (char*)"posvalues") == 0)
+    {
+        const char *_pva = msg_text + 11;
+        while(*_pva == ' ')
+            _pva++;
+
+        char kw[POS_VALS_KW_MAX];
+        size_t a = 0, nl = 0, g = 0;
+        bool t = false;
+        posBudgetInputs(&a, &nl, &g, &t);
+
+        if(*_pva == 0)
+        {
+            const bool builder = posValsInUse(meshcom_settings.node_posvals);
+            posValsToKw(meshcom_settings.node_posvals, kw, sizeof(kw));
+            if(builder)
+            {
+                const PosBudget b = posBudgetCheck(meshcom_settings.node_posvals, a, nl, g, t, NULL);
+                printfdeb("--posvalues %s (up to %d of %d bytes)\n", kw[0] ? kw : "none", b.maxTotal, POS_TEXT_BUDGET);
+            }
+            else
+                printfdeb("--posvalues off (classic frame)\n");
+            if(builder)
+            {
+                char left[POS_VALS_KW_MAX];
+                posValsLeftOutKw(left, sizeof(left));
+                if(left[0] != 0)
+                    printfdeb("left out of the frame now: %s\n", left);
+            }
+            return;
+        }
+
+        char letters[16];
+        char perr[48];
+        if(!posValsParse(_pva, letters, sizeof(letters), perr, sizeof(perr)))
+        {
+            cmdRefuse("posvalues: %s, ignored\n", perr);
+            return;
+        }
+
+        if(letters[0] == 0)
+        {
+            meshcom_settings.node_posvals[0] = 0;
+            save_settings();
+            printdeb("posvalues: off (classic frame)\n");
+            if(ble)
+                bSensSetting = true;
+            return;
+        }
+
+        const PosBudget b = posBudgetCheck(letters, a, nl, g, t, NULL);
+        if(b.over > 0)
+        {
+            char why[120];
+            posBudgetReason(why, sizeof(why), b);
+            cmdRefuse("posvalues: %s, ignored\n", why);
+            return;
+        }
+
+        memcpy(meshcom_settings.node_posvals, letters, strlen(letters) + 1);
+        save_settings();
+        posValsToKw(letters, kw, sizeof(kw));
+        printfdeb("posvalues: %s (letters %s, up to %d of %d bytes)\n", kw[0] ? kw : "none", letters, b.maxTotal, POS_TEXT_BUDGET);
+        if(ble)
+            bSensSetting = true;
+        return;
+    }
+    else
+    // WEB-UI-02 D2: --posprec exact|0.01|0.1|1|10 rounds the own position (pos_precision.h); alone it prints the current step.
+    if(commandCheck(msg_text+2, (char*)"posprec") == 0)
+    {
+        const char *_ppa = msg_text + 9;
+        while(*_ppa == ' ')
+            _ppa++;
+
+        if(*_ppa == 0)
+        {
+            const int cur = (meshcom_settings.node_pospre >= 0 && meshcom_settings.node_pospre < POSPRE_COUNT) ? meshcom_settings.node_pospre : 0;
+            printfdeb("--posprec %s\n", POSPRE_NAMES[cur]);
+            return;
+        }
+
+        int ppv = 0;
+        if(!posPrecisionParse(_ppa, &ppv))
+        {
+            cmdRefuse("posprec <%s>: use exact|0.01|0.1|1|10\n", _ppa);
+            return;
+        }
+
+        meshcom_settings.node_pospre = ppv;
+        save_settings();
+        printfdeb("--posprec %s\n", POSPRE_NAMES[ppv]);
+        return;
+    }
+    else
     // RELAY-NOISE-HOLD-01 (decision 20 P8): --relaynoise on|off, default on; the state is in --info (RELAYNOISE).
     if(commandCheck(msg_text+2, (char*)"relaynoise on") == 0)
     {
@@ -5796,9 +6078,10 @@ void commandAction(char *umsg_text, bool ble)
         // GPS-03/F7: Ein Tippfehler darf die Hoehe nicht auf 0 klemmen -- das
         // hat frueher den Schaetzer auf 0 m geseedet UND die barometrische
         // Referenz auf 0 m nachgezogen. Unbrauchbare Eingabe wird verworfen.
-        if(iVar < 0 || iVar > 40000)
+        // ALT-QNH: negative altitudes are real (Dead Sea, below sea level); -1 clears ("not set", ALT_UNSET).
+        if(iVar < -1000 || iVar > 40000)
         {
-            printfdeb("alt out of range (0..40000 m), ignored\n");
+            printfdeb("alt out of range (-1000..40000 m, -1 = not set), ignored\n");
 
             if(ble)
             {
@@ -5810,7 +6093,10 @@ void commandAction(char *umsg_text, bool ble)
 
         nodeSetAlt(iVar);
 
-        printfdeb("set alt to %i m\n", meshcom_settings.node_alt);
+        if(altKnown(meshcom_settings.node_alt))
+            printfdeb("set alt to %i m\n", meshcom_settings.node_alt);
+        else
+            printfdeb("alt cleared (not set)\n");
 
         save_settings();
         
@@ -6936,10 +7222,10 @@ void commandAction(char *umsg_text, bool ble)
         // lora_setchip.cpp's guard band. radioBwStoredToKhz() normalizes
         // first, same as that site.
         float bw_khz = radioBwStoredToKhz(LORA_BANDWIDTH, radioUnitsIndexed());
-        float dec_bandwith = (bw_khz/2.0)/1000.0;
-        if(!((fVar >= (430.0 + dec_bandwith) && fVar <= (439.000 - dec_bandwith)) || (fVar >= (869.4 + dec_bandwith) && fVar <= (869.65 - dec_bandwith))))
+        // float vs double bounds refused 869.525 @ 250 kHz and 869.5875 @ 125 kHz: radioFreqInBand() has a 40 Hz tolerance
+        if(!radioFreqInBand((double)fVar, bw_khz))
         {
-            printfdeb("txfrequency %.3f MHz not within Band\n", fVar);
+            cmdRefuse("txfrequency %.4f MHz not within Band (guard %.4f MHz each side)\n", fVar, (bw_khz/2.0)/1000.0);
         }
         else
         {
@@ -7087,9 +7373,9 @@ void commandAction(char *umsg_text, bool ble)
 
         if(!bArgOk) { cmdArgNotNumber("specstart", msg_text+12); return; }
 
-        if(!((fVar >= 430.0 && fVar <= (439.000)) || (fVar >= 869.4 && fVar <= 869.65)))
+        if(!radioFreqInBand((double)fVar, 0.0f))
         {
-            printfdeb("Start-Frequency %.3f MHz not within Band\n", fVar);
+            cmdRefuse("Start-Frequency %.3f MHz not within Band\n", fVar);
         }
         else
         {
@@ -7109,9 +7395,9 @@ void commandAction(char *umsg_text, bool ble)
 
         if(!bArgOk) { cmdArgNotNumber("specend", msg_text+10); return; }
 
-        if(!((fVar >= 430.0 && fVar <= 439.000) || (fVar >= 869.4 && fVar <= 869.65)))
+        if(!radioFreqInBand((double)fVar, 0.0f))
         {
-            printfdeb("End-Frequency %.3f MHz not within Band\n", fVar);
+            cmdRefuse("End-Frequency %.3f MHz not within Band\n", fVar);
         }
         else
         {
@@ -8730,31 +9016,32 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"parm ") == 0)
     {
-        // max. 50 char
-        msg_text[57]=0x00;
+        // TELE-WEB-01: validate the raw argument before anything is cut; a refusal keeps the old value
+        const char *why = NULL;
+
+        if(!telLabelListOk(msg_text+7, &why))
+        {
+            cmdRefuse("parm: %s\n", why);
+            return;
+        }
 
         snprintf(meshcom_settings.node_parm, sizeof(meshcom_settings.node_parm), "%s", msg_text+7);
 
-        String strCheck = meshcom_settings.node_parm;
-
-        if(count_char(strCheck, ',') > 4)
-        {
-            printfdeb("PARM wrong format");
-
-            snprintf(meshcom_settings.node_parm, sizeof(meshcom_settings.node_parm), "%s", "none");
-        }
-        else
-        {
-            save_settings();
-        }
+        save_settings();
 
         bReturn = true;
     }
     else
     if(commandCheck(msg_text+2, (char*)"unit ") == 0)
     {
-        // max. 50 char
-        msg_text[57]=0x00;
+        // TELE-WEB-01: validate the raw argument before anything is cut; a refusal keeps the old value
+        const char *why = NULL;
+
+        if(!telLabelListOk(msg_text+7, &why))
+        {
+            cmdRefuse("unit: %s\n", why);
+            return;
+        }
 
         snprintf(meshcom_settings.node_unit, sizeof(meshcom_settings.node_unit), "%s", msg_text+7);
 
@@ -8789,8 +9076,19 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"values ") == 0)
     {
-        // max. 50 char
-        msg_text[59]=0x00;
+        // TELE-WEB-01: validate the raw argument before anything is cut; a refusal keeps the old value
+#if defined(ENABLE_LTR390) || defined(ENABLE_WIND)
+        const bool bWxBuilt = true;
+#else
+        const bool bWxBuilt = false;
+#endif
+        const char *why = NULL;
+
+        if(!telValuesListOk(msg_text+9, bWxBuilt, &why))
+        {
+            cmdRefuse("values: %s\n", why);
+            return;
+        }
 
         snprintf(meshcom_settings.node_values, sizeof(meshcom_settings.node_values), "%s", msg_text+9);
 
@@ -8842,6 +9140,23 @@ void commandAction(char *umsg_text, bool ble)
             printfdeb("\n\nMeshCom %-4.4s%-1.1s\n", SOURCE_VERSION, SOURCE_VERSION_SUB);
 
             printfdeb("PARM:   %s\nUNIT:   %s\nFORMAT: %s\nEQNS:   %s\nVALUES: %s\nPTIME:  %i\n\n", meshcom_settings.node_parm, meshcom_settings.node_unit, meshcom_settings.node_format, meshcom_settings.node_eqns, meshcom_settings.node_values, meshcom_settings.node_parm_time);
+            printfdeb("POSPARMKEEP: %s\n", meshcom_settings.node_posparmk ? "on" : "off");   // --posparmkeep
+            {   // --posvalues
+                char pvkw[POS_VALS_KW_MAX], pvleft[POS_VALS_KW_MAX];
+                const bool pvuse = posValsInUse(meshcom_settings.node_posvals);
+                posValsToKw(pvuse ? meshcom_settings.node_posvals : "", pvkw, sizeof(pvkw));   // "off" / "none" / list
+                pvleft[0] = 0;
+                if(pvuse)
+                    posValsLeftOutKw(pvleft, sizeof(pvleft));
+                printfdeb("POSVALUES: %s%s%s%s\n", pvkw, pvleft[0] ? " (left out: " : "", pvleft, pvleft[0] ? ")" : "");
+            }
+            printfdeb("UVTAG: %s%s\n\n", meshcom_settings.node_uvtag ? "on" : "off",   // --uvtag
+#if defined(ENABLE_LTR390)
+                      ""
+#else
+                      " (no UV sensor in this build)"
+#endif
+                      );
         }
 
         return;
@@ -8861,7 +9176,8 @@ void commandAction(char *umsg_text, bool ble)
             wdoc["TOFFO"] = meshcom_settings.node_tempo_off;
             wdoc["HUM"] = meshcom_settings.node_hum;
             wdoc["PRES"] = meshcom_settings.node_press;
-            wdoc["QNH"] = meshcom_settings.node_press_asl;
+            if(meshcom_settings.node_press_asl != 0.0f)   // 0.0 = QNH unknown (no altitude): key omitted
+                wdoc["QNH"] = meshcom_settings.node_press_asl;
             wdoc["ALT"] = meshcom_settings.node_press_alt;
             wdoc["GAS"] = meshcom_settings.node_gas_res;
             wdoc["CO2"] = meshcom_settings.node_co2;
@@ -9201,7 +9517,7 @@ void commandAction(char *umsg_text, bool ble)
                 (meshcom_settings.node_keyboardlock?"on":"off"));
             #endif
 
-            printfdeb("...EXTUDP %s ...EXT IP %s ...NOPMOTHER %s\n", (bEXTUDP?"on":"off"), meshcom_settings.node_extern,
+            printfdeb("...EXTUDP %s ...EXT IP %s ...NOPMOTHER %s (foreign DMs reach no output: ext UDP, KISS)\n", (bEXTUDP?"on":"off"), meshcom_settings.node_extern,
                     ((meshcom_settings.node_sset3 & 0x8000)?"on":"off"));
 
             printfdeb("...BTCODE %06i\n", meshcom_settings.bt_code);
@@ -9309,6 +9625,7 @@ void commandAction(char *umsg_text, bool ble)
             // CS-01: max_hop_text ist persistent und ueber --maxhop setzbar,
             // max_hop_pos bleibt der Compile-Default.
             printfdeb("...MAXHOP text %i / pos %i\n", meshcom_settings.max_hop_text, meshcom_settings.max_hop_pos);
+            printfdeb("...POSPRE %s\n", POSPRE_NAMES[(meshcom_settings.node_pospre >= 0 && meshcom_settings.node_pospre < POSPRE_COUNT) ? meshcom_settings.node_pospre : 0]);
 
 #if defined(ENABLE_MSGSTORE)
             // Store node (mailbox), stage 3 + stage 4 notice --
@@ -9540,8 +9857,8 @@ void commandAction(char *umsg_text, bool ble)
         {
             if(bShowPos)
             {
-                printfdeb("\n\nMeshCom %-4.4s%-1.1s\n...LAT: %.4lf %c\n...LON: %.4lf %c\n...ALT: %i\n...SAT: %i - %s - HDOP %.1f\n...RATE: %i postime..%i\n...NEXT: %i sec\n...DIST: %.0lfm\n...DIRn:  %i°\n...DIRo:  %i°\n...DATE: %04i.%02i.%02i %02i:%02i:%02i %s [%s]\n", SOURCE_VERSION, SOURCE_VERSION_SUB,
-                meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, meshcom_settings.node_alt,
+                printfdeb("\n\nMeshCom %-4.4s%-1.1s\n...LAT: %.4lf %c\n...LON: %.4lf %c\n...ALT: %s\n...SAT: %i - %s - HDOP %.1f\n...RATE: %i postime..%i\n...NEXT: %i sec\n...DIST: %.0lfm\n...DIRn:  %i°\n...DIRo:  %i°\n...DATE: %04i.%02i.%02i %02i:%02i:%02i %s [%s]\n", SOURCE_VERSION, SOURCE_VERSION_SUB,
+                meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, (altKnown(nodeAltNow()) ? String(nodeAltNow()).c_str() : "not set"),
                 (int)posinfo_satcount, (posinfo_fix?"fix":"nofix"), fposinfo_hdop, (int)posinfo_interval, meshcom_settings.node_postime, posinfoNextSeconds(millis(), (uint32_t)posinfo_timer, (uint32_t)posinfo_interval), posinfo_distance, (int)posinfo_direction, (int)posinfo_last_direction,
                 meshcom_settings.node_date_year, meshcom_settings.node_date_month, meshcom_settings.node_date_day,meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second, getTimeZone().c_str(), cTimeSource);
 
@@ -9710,7 +10027,7 @@ void sendGpsJson()
     pdoc["TYP"] = "G";
     pdoc["LAT"] = d_lat;
     pdoc["LON"] = d_lon;
-    pdoc["ALT"] = meshcom_settings.node_alt;
+    pdoc["ALT"] = nodeAltNow();   // -1 = not set (ALT_UNSET)
     pdoc["SAT"] = (int)posinfo_satcount;
     pdoc["SFIX"] = posinfo_fix;
     pdoc["HDOP"] = (int)fposinfo_hdop;
@@ -9869,6 +10186,7 @@ void sendNodeSetting()
     #if defined(BOARD_HELTEC_T114) || (defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS))
     nsetdoc2["BEEP"] = meshcom_settings.node_beep;
     #endif
+    nsetdoc2["POSPRE"] = meshcom_settings.node_pospre;   // WEB-UI-02 D2: enum value, 0 = exact (SN is full, so SN2)
 
     sendBleJsonRegister(nsetdoc2); // JSN-01
 }

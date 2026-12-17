@@ -620,6 +620,7 @@ static void vBlankRow(NbrMatrix &m, int i)
     m.row[i].lon16 = 0x7FFF;
     m.row[i].ext = 0xFF;
     m.call[i] = 0;
+    m.rpt_snr[i] = 0;   // TRUNC-VETO: a reused row never inherits a truncated report
     m.gw_min[i] = 0;
 }
 
@@ -657,6 +658,7 @@ bool nbrLoad(NbrMatrix &m, const uint8_t *buf, size_t len, uint32_t now_epoch, u
         // anderen Rufzeichen als die bisherigen, also alles unbekannt, bis der
         // naechste Rahmen der Station ihn neu setzt.
         memset(m.fw, 0, sizeof(m.fw));
+        memset(m.rpt_snr, 0, sizeof(m.rpt_snr));   // TRUNC-VETO: not in the image, rows may change call
         // Zeilen: zu alte fallen weg (Zeile 0 nie); Berichtsminute ebenso.
         m.row[0].flags |= NBR_FLAG_USED;
         for (int i = 0; i < NBR_MAX_ROWS; i++)

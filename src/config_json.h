@@ -242,7 +242,7 @@ struct CfgField
  * its setter in src/command_functions.cpp; test_settings_members'
  * test_setter_legal_values_survive_roundtrip pins the known extremes.
  * node_postime (--postime, seconds, no setter ceiling), node_alt (--setalt
- * 0..40000), node_gpsdebug (levels 0..3) and node_ptime (setter fallback
+ * -1000..40000, -1 = not set), node_gpsdebug (levels 0..3) and node_ptime (setter fallback
  * TELEMETRY_INTERVAL = 30*60) were narrower and are the cases it caught.
  *
  * Production lock (docs/production-locked-settings.md): node_ptime, node_pingtime and
@@ -371,7 +371,15 @@ struct CfgField
     X("node_autime",   CFG_INT,  node_autime,           0.0, 1439.0,        CFG_NOESC)        \
     /* EXTUDP-STATUS-01 / RELAY-ORDER-01: both default true, an older file without the keys keeps the node's value. */ \
     X("node_inatx",    CFG_BOOL, node_inatx,            CFG_NORANGE,        CFG_NOESC)        \
+    /* POS-PARM-01: --posparmkeep; an older file without the key keeps the node's value (default off). */ \
+    X("node_posparmk", CFG_BOOL, node_posparmk,         CFG_NORANGE,        CFG_NOESC)        \
+    /* POS-CFG-01 wave 3: --uvtag; an older file without the key keeps the node's value (default off). */ \
+    X("node_uvtag",    CFG_BOOL, node_uvtag,            CFG_NORANGE,        CFG_NOESC)        \
+    /* POSFRAME-BUILDER: selected position-frame values (letters in send order); an older file without the key keeps the node's value. */ \
+    X("node_posvals",  CFG_STR,  node_posvals,          CFG_NORANGE,        CFG_NOESC)        \
     X("node_relaynoise", CFG_BOOL, node_relaynoise,     CFG_NORANGE,        CFG_NOESC)        \
+    /* WEB-UI-02 D2: position precision step 0..4 (POSPRE_*); an older file without the key keeps the node's value. */ \
+    X("node_pospre",   CFG_INT,  node_pospre,           0.0, 4.0,           CFG_NOESC)        \
     CFG_FIELD_LIST_PLATFORM(X)
 
 /* Platform-only persisted fields.
@@ -390,7 +398,9 @@ struct CfgField
         X("node_spend",   CFG_FLT, node_specend,           400.0, 960.0,    CFG_NOESC)        \
         X("node_spstep",  CFG_FLT, node_specstep,          0.01, 2.0,       CFG_NOESC)        \
         X("node_spsamp",  CFG_INT, node_specsamples,       500.0, 2048.0,   CFG_NOESC)        \
-        X("node_bfakt",   CFG_FLT, node_analog_batt_faktor, CFG_NORANGE,    CFG_NOESC)
+        X("node_bfakt",   CFG_FLT, node_analog_batt_faktor, CFG_NORANGE,    CFG_NOESC)        \
+        /* WEBUI-EXT-APRSWX B.5: APRS-IS weather field list; an unusable imported value falls back to the default at use */ \
+        X("node_aprswxfld", CFG_STR, node_aprswxfld,       CFG_NORANGE,    CFG_NOESC)
 #else
     #define CFG_FIELD_LIST_PLATFORM(X)
 #endif

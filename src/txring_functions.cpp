@@ -937,6 +937,11 @@ static int addTxRingEntryCore(const uint8_t* frame, uint16_t len,
     // ringBuffer[slot][2..] = frame, so frame[k] = ringBuffer[slot][k+2].
     prio = classifyFrame(frame, len, classify_status,
                          txRingSourceIsOwnBeacon(source));
+    // HN-RELAY-01 (2026-12-17): the own HN report ("nbr_report", an '@' frame to "HN")
+    // is BACKGROUND, not the own-HEY prio 2: every node sends it now, so it must never
+    // get ahead of a relay. The label is the discriminator (see txRingSourceIsOwnBeacon()).
+    if(source != NULL && strcmp(source, "nbr_report") == 0)
+        prio = MSG_PRIO_BACKGROUND;
     // KISS-RATE-01 W2: a KISS-injected frame gets the KISS class, except an ACK (stays prio 1)
     if(txRingSourceIsKiss(source) && !txRingFrameIsAck(frame, len))
         prio = MSG_PRIO_KISS;

@@ -37,3 +37,11 @@ int radioCrDenomToStored(int denom, bool indexed);
 
 float radioFreqStoredToMhz(float stored, bool indexed);
 float radioFreqMhzToStored(float mhz, bool indexed);
+
+// True when `mhz` lies inside one of the two permitted bands (430..439 MHz,
+// 869.4..869.65 MHz) with half the bandwidth kept clear at each edge
+// (bw_khz = 0 gives the plain band check, used by specstart/specend).
+// The argument arrives as a float parsed from the console; comparing that
+// float with double bounds refused 869.525 @ 250 kHz (float 869.525 is above
+// the double edge by ~1e-5). A 40 Hz tolerance absorbs the float rounding.
+bool radioFreqInBand(double mhz, float bw_khz);

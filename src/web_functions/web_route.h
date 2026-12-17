@@ -69,6 +69,7 @@ enum WebRoute : uint8_t
     WR_PIN_ASSIGN,
     WR_GPIO_STATUS,
     WR_AU_STATUS,
+    WR_APRSWX_PREVIEW,
     WR_SCREEN_RGB565,
     WR_SCREEN_OLED,
     WR_CALLFUNCTION,
@@ -130,7 +131,7 @@ struct WebRouteDef
     uint8_t flags;
 };
 
-#define WEB_ROUTE_ROWS_FULL 43
+#define WEB_ROUTE_ROWS_FULL 44
 #ifdef WEB_ROUTE_PROOF
 #define WEB_ROUTE_ROWS 6 // proof tier: the first six rows
 #else
@@ -162,6 +163,7 @@ inline const WebRouteDef *webRouteRows(uint8_t *n)
         {"/pinassign",    NULL,         NULL,         WRM_GET,  WR_PIN_ASSIGN,     0},                                  // :1345
         {"/gpiostatus",   NULL,         NULL,         WRM_GET,  WR_GPIO_STATUS,    0},                                  // :1349
         {"/austatus",     NULL,         NULL,         WRM_GET,  WR_AU_STATUS,      0},                                  // :1371 (ESP32 only)
+        {"/aprswxpreview", NULL,        NULL,         WRM_GET,  WR_APRSWX_PREVIEW, 0},                                  // WEBUI-EXT-APRSWX B.6 (ESP32 only)
         {"/screen.rgb565", NULL,        NULL,         WRM_GET,  WR_SCREEN_RGB565,  0},                                  // :1403 (T-Deck INSTRUMENT only)
         {"/screen.oled",  NULL,         NULL,         WRM_GET,  WR_SCREEN_OLED,    0},                                  // :1409 (OLED_SHOT_WEB only)
         {"/callfunction/", NULL,        NULL,         WRM_GET,  WR_CALLFUNCTION,   WRF_STATE},                          // :1377 indexOf("/callfunction/")
@@ -294,6 +296,7 @@ inline bool webRouteBuiltFor(uint8_t route, bool esp32, bool msgstore, bool oled
     {
     case WR_ASSET_AUJS: // GET /mcau.js
     case WR_AU_STATUS:  // GET /austatus
+    case WR_APRSWX_PREVIEW: // GET /aprswxpreview
         return esp32;
     case WR_PAGE_MAILBOX: // GET /?page=mailbox
         return msgstore;
@@ -311,6 +314,7 @@ inline bool webRouteBuiltFor(uint8_t route, bool esp32, bool msgstore, bool oled
 // webRouteDecide in web_functions.cpp computes the mask from EXACTLY the conditions the router switch puts around its
 // cases, after every include (test_web_route reads web_functions.cpp and checks the lines):
 //   WR_AU_STATUS      switch   #if defined(ESP32)
+//   WR_APRSWX_PREVIEW switch   #if defined(ESP32)
 //   WR_ASSET_AUJS     asset    #if defined(ESP32)                (deliver_web_asset, served before the router)
 //   WR_SCREEN_RGB565  switch   #if INSTRUMENT_ENABLED && (defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS))
 //   WR_SCREEN_OLED    switch   #if OLED_SHOT_WEB

@@ -10,6 +10,9 @@
 #include "instrument.h"
 #include "udp_hold.h"
 #include "udp_functions.h"   // udpHoldEnsure()
+#include "gw_port_rotate.h"
+#include "gw_link_status.h"   // gwLinkRxCount()
+#include "gw_reg_runtime.h"   // gwRegBlocked()
 
 // C4 carve-out of the gateway service block out of nrf52_main.cpp; see
 // gateway_service.h for why it is carved but not unified. Moved unchanged.
@@ -20,8 +23,27 @@ extern unsigned long iReceiveTimeOutTime;
 void sendUDP(void);
 void startRadioReceive(void);
 
+void sendHeartbeat(void);   // nrf52_main.cpp: KEEP to the server
+
 void gatewayService_nrf52(void)
 {
+// NAT reconnect: 3 min without a server frame -> reopen the shared socket on a new local port.
+// Runs on every pass, also without an IP address (eligible=false), so the timer starts again at
+// link-up. Ethernet and radio share one SPI bus: hold the guard like the receive path does.
+{
+    static GwPortRotate s_rot = {};
+    const bool linkUp = bGATEWAY && neth.hasIPaddress;
+    const bool eligible = linkUp && (uint32_t)neth.udp_dest_addr != 0 && !gwRegBlocked();
+    if(gwPortRotateTick(s_rot, eligible, gwLinkRxCount(), millis()))
+    {
+        bSPI_ETH_Active = true;
+        neth.reopenUDP(gwPortPick((uint32_t)random(0x7fffffff), neth.local_port));
+        sendHeartbeat();   // the server learns the new port now, not at the next 30 s KEEP (as ESP32)
+        bSPI_ETH_Active = false;
+        if(bPendingRadioRx) { bPendingRadioRx = false; startRadioReceive(); }
+    }
+}
+
 // get UDP & send UDP message from ringBufferOut if there is one to tx
 if(bGATEWAY)
 {

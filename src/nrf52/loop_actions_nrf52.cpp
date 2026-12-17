@@ -24,6 +24,8 @@
 #endif
 #if defined(ENABLE_BMP390)
 #include "bmp390.h"
+#include "gps_functions.h"
+#include "alt_qnh.h"
 #endif
 #if defined(ENABLE_MC811)
 #include "mcu811.h"
@@ -117,9 +119,16 @@ void loopAction_bmp3(void)
         if(!aht20_found)
         {
             meshcom_settings.node_temp = getTemp3();
+            node_temp_ok = true;   // concept B.8: loopBMP390() delivered
         }
-        meshcom_settings.node_press_asl = getPressASL3();
-        meshcom_settings.node_press_alt = getAltitude3();
+        // ALT-QNH wave 6b: one QNH formula (0.0 = unknown). /F= is the barometric altitude against the base
+        // (bmp390BaseSet via baroBaseRelatch), the same meaning as on BMx280/BME680; 0 until a base exists.
+        {
+            const float qnh_bmp3 = qnhFromQfe((float)getPress3(), (float)getTemp3(), nodeAltNow());
+            meshcom_settings.node_press_asl = isfinite(qnh_bmp3) ? qnh_bmp3 : 0.0f;
+        }
+        baroBaseEnsure();   // a stored altitude anchors the base before the altitude is read
+        meshcom_settings.node_press_alt = getPressALT3();
     }
 }
 #endif

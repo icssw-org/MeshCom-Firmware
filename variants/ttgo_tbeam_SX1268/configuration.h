@@ -80,6 +80,8 @@ definitions for TBEAM 1268
 #define I2C_SCL    SCL_PIN
 
 #define GPS_RX_PIN 34
+// GPS rail on the AXP192 / AXP2101 PMU (generic WZ_GPS_Deactivate(), pmuGpsRail())
+#define GPS_POWER_PMU 1
 #define GPS_TX_PIN 12
 
 // bei TBEAM bitte auf SOFTCHECK lassen .. Interrupt routine benötigt zu viel vom IRAM
