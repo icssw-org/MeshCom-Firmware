@@ -129,12 +129,12 @@ bool loop_onewire_dht()
     }
     else
     {
-        meshcom_settings.node_temp = event.temperature;
+        meshcom_settings.node_temp = event.temperature + meshcom_settings.node_tempi_off;
 
         if(bWXDEBUG)
         {
             Serial.print(F("Temperature (DHT) = "));
-            Serial.print(event.temperature);
+            Serial.print(meshcom_settings.node_temp);   // corrected, like the other drivers
             Serial.println(F("°C"));
         }
     }

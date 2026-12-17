@@ -3155,7 +3155,7 @@ void getPRESSURE(void)
     if(bLPS33)
     {
         meshcom_settings.node_press = pressure.pressure;
-        meshcom_settings.node_temp = temp.temperature;
+        meshcom_settings.node_temp = temp.temperature + meshcom_settings.node_tempi_off;
     }
     else
     {
