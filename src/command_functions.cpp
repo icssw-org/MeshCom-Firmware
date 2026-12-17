@@ -190,6 +190,9 @@ extern TinyGPSPlus gps;
 #if defined(HAS_TFT_114)
 #include <t-deck/tdeck_palette.h>
 #include "t114_gps_page.h"
+#include "t114_pos_list.h"
+#include "t114_dm_list.h"
+#include "t114_wx_page.h"
 #endif
 
 // libs for T-Deck view refresh
@@ -7608,7 +7611,7 @@ void commandAction(char *umsg_text, bool ble)
     #if defined(HAS_TFT_114)
     // T114-DARK-01 (D1): --theme auto|dark|light on the T114. Same parser as the T-Deck (tdeck_theme_parse,
     // exact lower case); auto = light (no light sensor). Stored as node_sset2 0x2000 (set = dark), applied
-    // live: the GPS page is redrawn, a clock/status page on the next draw.
+    // live: an open button page is redrawn, a clock/status page on the next draw.
     if(commandCheck(msg_text+2, (char*)"theme ") == 0)
     {
         char arg[16];
@@ -7631,11 +7634,20 @@ void commandAction(char *umsg_text, bool ble)
         else
             meshcom_settings.node_sset2 &= ~0x2000;
         save_settings();
-        if(t114GpsPageActive())
-            t114GpsPageRedraw();
-        else
-            if(!bDisplayIsOff && iDisplayType != 0)
+        // redraw what is on screen; an off display is redrawn by the click that wakes it
+        if(!bDisplayIsOff)
+        {
+            if(t114GpsPageActive())
+                t114GpsPageRedraw();
+            else if(t114PosPageActive())
+                t114PosPageRedraw();
+            else if(t114DmPageActive())
+                t114DmPageRedraw();
+            else if(t114WxPageActive())
+                t114WxPageRedraw();
+            else if(iDisplayType != 0)
                 sendDisplayHead(false);
+        }
         // auto = light on the T114 (no light sensor): echo what is applied, the same word a later bare --theme prints
         printfdeb("[TFT];theme;%s;dark;%d\n", (t == THEME_AUTO) ? "auto (light)" : tdeck_theme_name((uint8_t)t), bDisplayDark ? 1 : 0);
         return;

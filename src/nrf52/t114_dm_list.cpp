@@ -12,13 +12,12 @@
 #include "loop_functions_extern.h"
 #include "text_fold.h"
 #include "t114_dm_list.h"
+#include "t114_theme.h"
 
 extern Adafruit_ST7789 tft1;   // nrf52_main.cpp
 extern bool bSetDisplay;       // loop_functions.cpp, not in a header
 
-#define C_WHITE  0xFFFF
-#define C_BLACK  0x0000
-#define C_RED    0xF800
+#define PAL (t114Palette(bDisplayDark))
 
 #define DM_MAX   6
 #define DM_TEXT  200
@@ -129,21 +128,21 @@ static void formatAge(uint32_t heardMs, char *out, size_t len)
 static void drawHeader(DmEntry *e)
 {
     char buf[24];
-    tft1.fillRect(0, 0, tft1.width(), 30, C_RED);
+    tft1.fillRect(0, 0, tft1.width(), 30, PAL.header);
     snprintf(buf, sizeof(buf), "DM %d/%d", g_pos, g_pos + t114DmUnread());
-    putText(4, 6, 2, C_WHITE, C_RED, buf);
+    putText(4, 6, 2, PAL.headerText, PAL.header, buf);
 
     char age[12];
     formatAge(e->heardMs, age, sizeof(age));
     snprintf(buf, sizeof(buf), "%8s", age);
-    putText(tft1.width() - 4 - 8 * 12, 6, 2, C_WHITE, C_RED, buf);   // size 2: 12 px per character
+    putText(tft1.width() - 4 - 8 * 12, 6, 2, PAL.headerText, PAL.header, buf);   // size 2: 12 px per character
 }
 
 static void drawBody(DmEntry *e)
 {
     char buf[48];
     snprintf(buf, sizeof(buf), "%-19s", e->from);
-    putText(4, 36, 2, C_BLACK, C_WHITE, buf);
+    putText(4, 36, 2, PAL.bodyText, PAL.body, buf);
 
     // text: size 2 (19 characters per line, 4 lines) up to 76 characters, else size 1 (38 per line, 9 lines)
     size_t len = strlen(e->text);
@@ -178,7 +177,7 @@ static void drawBody(DmEntry *e)
         }
         pos += take;
 
-        putText(4, y0 + line * dy, size, C_BLACK, C_WHITE, row);
+        putText(4, y0 + line * dy, size, PAL.bodyText, PAL.body, row);
     }
 }
 
@@ -195,7 +194,7 @@ void t114DmPageRedraw()
         return;
 
     bSetDisplay = true;
-    tft1.fillScreen(C_WHITE);
+    tft1.fillScreen(PAL.body);
     drawHeader(&g_dm[g_cur]);
     drawBody(&g_dm[g_cur]);
     bSetDisplay = false;

@@ -15,14 +15,12 @@
 #include "aprs_functions.h"
 #include "node_position.h"
 #include "t114_pos_list.h"
+#include "t114_theme.h"
 
 extern Adafruit_ST7789 tft1;   // nrf52_main.cpp
 extern bool bSetDisplay;       // loop_functions.cpp, not in a header
 
-#define C_WHITE  0xFFFF
-#define C_BLACK  0x0000
-#define C_RED    0xF800
-#define C_GRAY   0x8410
+#define PAL (t114Palette(bDisplayDark))
 
 #define POS_LIST_MAX 8
 
@@ -178,14 +176,14 @@ static void putText(int16_t x, int16_t y, uint8_t size, uint16_t fg, uint16_t bg
 static void drawHeader(PosEntry *e)
 {
     char buf[24];
-    tft1.fillRect(0, 0, tft1.width(), 30, C_RED);
+    tft1.fillRect(0, 0, tft1.width(), 30, PAL.header);
     snprintf(buf, sizeof(buf), "POS %d/%d", g_idx + 1, t114PosListCount());
-    putText(4, 6, 2, C_WHITE, C_RED, buf);
+    putText(4, 6, 2, PAL.headerText, PAL.header, buf);
 
     char age[12];
     formatAge(e->heardMs, age, sizeof(age));
     snprintf(buf, sizeof(buf), "%8s", age);
-    putText(tft1.width() - 4 - 8 * 12, 6, 2, C_WHITE, C_RED, buf);   // size 2: 12 px per character
+    putText(tft1.width() - 4 - 8 * 12, 6, 2, PAL.headerText, PAL.header, buf);   // size 2: 12 px per character
 }
 
 static void drawBody(PosEntry *e)
@@ -199,22 +197,22 @@ static void drawBody(PosEntry *e)
     t114PosFormatDist(dist_m, ownKnown, cd, sizeof(cd));
 
     snprintf(buf, sizeof(buf), "%-20s", e->call);
-    putText(4, 36, 2, C_BLACK, C_WHITE, buf);
+    putText(4, 36, 2, PAL.bodyText, PAL.body, buf);
 
     snprintf(buf, sizeof(buf), "%7.4f%c %8.4f%c ", fabs(e->lat), e->lat < 0 ? 'S' : 'N', fabs(e->lon), e->lon < 0 ? 'W' : 'E');
-    putText(4, 56, 2, C_BLACK, C_WHITE, buf);
+    putText(4, 56, 2, PAL.bodyText, PAL.body, buf);
 
     if(ownKnown)
         snprintf(buf, sizeof(buf), "%-6s %3d %-2s       ", cd, (int)(dir + 0.5) % 360, compass(dir));
     else
         snprintf(buf, sizeof(buf), "%-20s", "--");
-    putText(4, 76, 2, C_BLACK, C_WHITE, buf);
+    putText(4, 76, 2, PAL.bodyText, PAL.body, buf);
 
     if(e->bat > 0)
         snprintf(buf, sizeof(buf), "ALT %4dm B%3d%%    ", e->alt, e->bat);
     else
         snprintf(buf, sizeof(buf), "ALT %4dm          ", e->alt);
-    putText(4, 96, 2, C_BLACK, C_WHITE, buf);
+    putText(4, 96, 2, PAL.bodyText, PAL.body, buf);
 
     char wx[24];
     t114PosFormatWx(e->temp, e->hum, e->press, wx, sizeof(wx));
@@ -222,7 +220,7 @@ static void drawBody(PosEntry *e)
         snprintf(buf, sizeof(buf), "%-20s", wx);
     else
         snprintf(buf, sizeof(buf), "RSSI %-15d", (int)e->rssi);
-    putText(4, 116, 2, C_BLACK, C_WHITE, buf);
+    putText(4, 116, 2, PAL.bodyText, PAL.body, buf);
 }
 
 // ------------------------------------------------------------------ page control
@@ -239,7 +237,7 @@ void t114PosPageRedraw()
         return;
 
     bSetDisplay = true;
-    tft1.fillScreen(C_WHITE);
+    tft1.fillScreen(PAL.body);
     drawHeader(e);
     drawBody(e);
     bSetDisplay = false;
