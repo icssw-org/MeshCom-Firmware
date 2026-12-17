@@ -54,7 +54,7 @@ bool gwLinkServerAlive(bool gateway, bool hasIp, uint32_t now_ms);
 // (gwLinkSetDest(), e.g. WiFi reconnect, UDP restart, server switch) does not
 // forget that stamp, and a lost IP address only counts once the frames stop:
 // the announcement changes to "H" after 65 s of server silence, never on the
-// reconnect itself (bench 2026-12-17: an immediate "H", held 5 min by the flap
+// reconnect itself (measured 17.12.2026: an immediate "H", held 5 min by the flap
 // guard, while the server answered within milliseconds). The stamp is dropped
 // once older than 65 s (millis() wrap) and while the gateway is off, so
 // --gateway on announces "HG" only after a frame of the new connection.

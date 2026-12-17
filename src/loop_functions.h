@@ -178,7 +178,7 @@ void sendHey();
 bool sendHeyShot();
 // F6 (hey_policy.h): true = skip this trickle HEY. Non-gateways: consistent >= k
 // as before; a gateway is not suppressed when its next decision would come
-// later than Imax after its last own HEY (G9-HN W6).
+// later than Imax after its last own HEY.
 bool heyTrickleSuppress(int consistent, uint32_t interval_ms, uint32_t extra_ms);
 // F6: --gateway on/off -- reset the trickle to Imin and announce the new state
 // with a HEY at once (sendHeyShot(), 30 s floor).

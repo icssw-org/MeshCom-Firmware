@@ -2288,8 +2288,8 @@ void esp32setup()
        setChargeLedOn(!!bCHARGE_LED); // Initialize the charge indicator LED after boot and setupPMU()
     #endif
 
-    // W8: GPS off at boot -> switch it off once, as the variant describes (after setupPMU(): a PMU GPS rail
-    // needs the PMU). Replaces the Heltec V4 loop latch (GPSV4-01).
+    // GPS off at boot -> switch it off once, as the variant describes (after setupPMU(): a PMU GPS rail
+    // needs the PMU). Replaces the former Heltec V4 latch in the loop.
     gpsBootApplyPower();
 
     #if defined(ENABLE_BMX280)
@@ -4953,7 +4953,7 @@ void esp32loop()
         #if defined(GPS_SWITCH)
             digitalWrite(GPS_SWITCH, LOW);
         #endif
-        // GPS off at boot is switched off once in esp32setup() (gpsBootApplyPower(), W8); --gps off does it itself.
+        // GPS off at boot is switched off once in esp32setup() (gpsBootApplyPower()); --gps off does it itself.
     }
     #endif
 

@@ -6591,7 +6591,7 @@ static bool hey_own_have = false;
 
 // F6: trickle suppression decision for esp32_main.cpp / nrf52_main.cpp. A gateway
 // is not suppressed when its next decision would come later than TRICKLE_IMAX_S
-// after its last own HEY (hey_policy.h, G9-HN W6). interval_ms: the interval
+// after its last own HEY (hey_policy.h). interval_ms: the interval
 // this decision ran on (after a topology reset); extra_ms: ENABLE_SOFTSER extra.
 bool heyTrickleSuppress(int consistent, uint32_t interval_ms, uint32_t extra_ms)
 {

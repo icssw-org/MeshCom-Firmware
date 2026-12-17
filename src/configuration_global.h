@@ -548,7 +548,7 @@ static inline bool flashLayoutCompatible(int stored)
 
 // Trickle-HEY (RFC 6206 adaptiert)
 #define TRICKLE_IMIN_S        30      // Schnellstes HEY-Intervall (30s nach Topologieaenderung)
-#define TRICKLE_IMAX_S        (30*60) // Langsamstes HEY-Intervall (30min, halbe Netzlast; W1-B 2026-12-17, vorher 15min)
+#define TRICKLE_IMAX_S        (30*60) // Langsamstes HEY-Intervall (30min, halbe Netzlast; vorher 15min)
 #define TRICKLE_K             2       // Redundanzschwelle: eigenen HEY unterdruecken wenn >=k konsistente gehoert
 
 // MeshCom-5-Topologie (docs/meshcom5-topologie/, docs/meshcom5-campaign.md): alle

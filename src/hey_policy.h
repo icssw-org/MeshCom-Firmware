@@ -9,10 +9,11 @@
 // would come later than Imax after its last own HEY. Non-gateways keep the
 // plain RFC 6206 rule.
 //
-// G9-HN W6 (bench 17.12.2026): the first version only asked "is my last HEY
+// Why the next decision counts: a check of "is my last HEY already Imax old?"
+// alone is not enough. Measured 17.12.2026: the first version only asked "is my last HEY
 // already Imax old?". After a topology change the ramp decisions (60 ... 960 s)
 // all came too early, the doubling then put the next one a whole Imax after
-// the last suppressed one, and DK5EN-90 stayed silent for 58 min. Receivers
+// the last suppressed one, and a test gateway stayed silent for 58 min. Receivers
 // with older firmware (45 min hold) dropped its gateway flag.
 //
 // ENABLE_SOFTSER builds (t_deck, vision-master-e290) wait 10 min longer
