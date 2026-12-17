@@ -80,7 +80,7 @@ static_assert(sizeof(NbrMatrix::echo_id) + sizeof(NbrMatrix::echo_first) +
               "Echo-Tabelle: 4 x (msg_id, zwei Masken, Minute)");
 static_assert(sizeof(NbrMatrix) <=
                   8u * NBR_MAX_ROWS + 12u * NBR_MAX_ROWS + 16u * NBR_MASK_WORDS * NBR_MAX_ROWS + 6u * NBR_MAX_EDGES +
-                      13u * NBR_EXT_SLOTS + NBR_MAX_ROWS + 2u * NBR_MAX_ROWS +
+                      13u * NBR_EXT_SLOTS + NBR_MAX_ROWS + NBR_MAX_ROWS + 2u * NBR_MAX_ROWS +
                       (12u + 8u * NBR_MASK_WORDS) * NBR_HZ_ENTRIES + 10u +
                       4u * (4u + 16u * NBR_MASK_WORDS + 2u) + 4u + 16u,
               "NbrMatrix: Fuellung ueber 16 Byte (Feldreihenfolge pruefen)");
@@ -571,6 +571,7 @@ static void nbrIRowBlank(NbrMatrix &m, int idx)
     m.row[idx].lon16 = (int16_t)NBR_POS_UNKNOWN;
     m.row[idx].ext = 0xFF;
     m.gw_min[idx] = 0;
+    m.rpt_snr[idx] = 0;
     m.fw[idx] = 0;
 }
 
@@ -1569,6 +1570,17 @@ static bool nbrIHearsSym(const NbrMatrix &m, int x, int mrow, uint16_t now_min, 
         return false;
     *snr_used = snr;
     if (nbrPrivRptValid(m.row[x], now_min))
+    {
+        *vetoed = true;
+        return false;
+    }
+    // TRUNC-VETO: ein abgeschnittener Bericht von X listet die staerksten
+    // Nachbarn. Haette X M mit mindestens dem schwaechsten gelisteten SNR
+    // gehoert (Symmetrie: M hat X mit snr gehoert, snr >= Schwelle), stuende M
+    // im Bericht. Fehlt M, hoert X M nicht. Darunter kein Beleg, Annahme bleibt.
+    // Bei gleichem SNR bricht nbrBuildReport() nach Rufzeichen ab: X kann M bei exakt
+    // dem schwaechsten SNR weglassen. ">=" ist Betreiberentscheid (2026-12-17), konservativ.
+    if (nbrPrivRptTruncValid(m.row[x], m.rpt_snr[x], now_min) && (int)snr + 128 >= (int)m.rpt_snr[x])
     {
         *vetoed = true;
         return false;
@@ -2789,10 +2801,19 @@ int nbrNoteReport(NbrMatrix &m, const char *sender, const char *payload, uint16_
             applied++;
         }
         ev_at[k] = lg.n;
-        if (truncated)
-            m.row[s].flags &= (uint8_t)~NBR_FLAG_RPT;
-        else
+        m.row[s].flags &= (uint8_t)~NBR_FLAG_RPT;
+        m.rpt_snr[s] = 0;
+        if (!truncated)
             m.row[s].flags |= NBR_FLAG_RPT;
+        else if (k > 0)
+        {
+            // TRUNC-VETO: schwaechster gelisteter SNR (nicht auf die Sortierung verlassen)
+            int8_t w = entries[0].snr;
+            for (int i = 1; i < k; i++)
+                if (entries[i].snr < w)
+                    w = entries[i].snr;
+            m.rpt_snr[s] = (uint8_t)((int)w + 128); // w ist auf -127..127 geklemmt
+        }
         m.row[s].rpt_min = now_min;
     }
     NBR_UNLOCK();
