@@ -78,6 +78,8 @@ definitions for T-Beam
 
 // GPS on Board
 #define GPS_RX_PIN 34   // Serial Pin RX
+// GPS rail on the AXP192 / AXP2101 PMU (generic WZ_GPS_Deactivate(), pmuGpsRail())
+#define GPS_POWER_PMU 1
 #define GPS_TX_PIN 12   // Serial Pin TX
 
 // bei TBEAM bitte auf SOFTCHECK lassen .. Interrupt routine benötigt zu viel vom IRAM

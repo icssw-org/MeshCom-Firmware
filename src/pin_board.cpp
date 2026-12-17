@@ -368,6 +368,13 @@ constexpr int kSoft[] = {
     #if defined(GPS_PPS_PIN)
     WX_RES(GPS_PPS_PIN)
     #endif
+    // generic GPS power switching (variant configuration.h), driven by WZ_GPS_Deactivate()/WZ_GPS_Reset()
+    #if defined(GPS_POWER_PIN)
+    WX_RES(GPS_POWER_PIN)
+    #endif
+    #if defined(GPS_STANDBY_PIN)
+    WX_RES(GPS_STANDBY_PIN)   // T114 L76K standby (WAKE_UP)
+    #endif
     #if defined(HV4_GPS_EN_PIN)
     WX_RES(HV4_GPS_EN_PIN)
     #endif
@@ -435,6 +442,15 @@ static_assert((kSoftMask & (1ULL << 17)) == 0, "RAK4631: pin 17 (WB_IO1) is rese
 static_assert((kHardMask & ((1ULL << 17) | (1ULL << 19) | (1ULL << 20) | (1ULL << 22) | (1ULL << 23) | (1ULL << 24) | (1ULL << 25))) ==
                   ((1ULL << 17) | (1ULL << 19) | (1ULL << 20) | (1ULL << 22) | (1ULL << 23) | (1ULL << 24) | (1ULL << 25)),
               "T114: SX1262 pins (17, 19, 20, 22-25) are not reserved HARD");
+#endif
+// Regression check: the T114 GPS standby pin must not be assignable to a user function.
+#if defined(BOARD_HELTEC_T114)
+static_assert((kSoftMask & (1ULL << GPS_STANDBY_PIN)) != 0, "T114: L76K standby pin is not reserved SOFT");
+#endif
+#if defined(BOARD_FAKETEC_V4)
+// The GPS power gate: variants/faketec_v4/configuration.h (GPS_POWER_PIN, literal: variant.h is not visible there)
+// and variants/faketec_v4/variant.h (GPS_EN_PIN, used by the boot pulse in nrf52_main.cpp) must name the same pin.
+static_assert(GPS_POWER_PIN == GPS_EN_PIN, "FakeTec: GPS_POWER_PIN (configuration.h) differs from GPS_EN_PIN (variant.h)");
 #endif
 #if defined(BOARD_FAKETEC_V4)
 static_assert((kHardMask & ((1ULL << 2) | (1ULL << 9) | (1ULL << 10) | (1ULL << 13) | (1ULL << 17) | (1ULL << 24) | (1ULL << 29) | (1ULL << 43) | (1ULL << 45) | (1ULL << 47))) ==

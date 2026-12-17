@@ -673,7 +673,17 @@ static void tg_post_board_led_flash() { meshcom_settings.node_sset4 &= ~BOARD_LE
 static void tg_post_board_led_steady() { meshcom_settings.node_sset4 |= BOARD_LED_STEADY_BIT; }
 #endif
 #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
-static void tg_post_gps_on() { gpsInitDone = false; init_loop_function(); }
+static void tg_post_gps_on()
+{
+    gpsInitDone = false;
+    init_loop_function();
+    // bGPSON is already true here (TG_FLAG_TRUE sets the flag before a TG_POST_FIRST post). ENABLE_GPS builds
+    // re-power through WZ_GPS_Init() (gpsInitDone=false); the others (FakeTec, RAK4631) never compile it, so a
+    // GPS cut by `--gps off` would stay dead until reboot: power it back on here, as the variant describes it.
+    #if !defined(ENABLE_GPS)
+    WZ_GPS_Reset();
+    #endif
+}
 #endif
 #if defined(ENABLE_LTR390)
 static void tg_post_uv_on() { wxMeanReset(&wx_uv_mean); posUvInvalidate(&wx_uv_state); ltr390_found = ltr390Begin(); }   // fresh window on switch-on; no /S= before the first new reading
@@ -2904,9 +2914,7 @@ void commandAction(char *umsg_text, bool ble)
         
         init_loop_function();
 
-        #if not defined(BOARD_RAK4630) && not defined(BOARD_HELTEC_T114) && not defined(BOARD_T_ECHO)
-        WZ_GPS_Deactivate();    // GPS Enable off
-        #endif
+        WZ_GPS_Deactivate();    // GPS off, as the variant's configuration.h describes (no-op log on boards without a switch)
         
         meshcom_settings.node_sset &= ~0x0040;
 
@@ -2960,9 +2968,7 @@ void commandAction(char *umsg_text, bool ble)
     #ifndef BOARD_T_DECK_PRO
     if(commandCheck(msg_text+2, (char*)"gps reset") == 0)
     {
-        #if not defined(BOARD_RAK4630) && not defined(BOARD_HELTEC_T114) && not defined(BOARD_T_ECHO)
-        WZ_GPS_Reset();    // GPS Reset
-        #endif
+        WZ_GPS_Reset();    // GPS power cycle / reset pulse as the variant describes it
 
         gpsInitDone = false;
 

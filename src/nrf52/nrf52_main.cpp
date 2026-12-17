@@ -1082,6 +1082,10 @@ void nrf52setup()
         #endif
     }
 
+    // W8: GPS off at boot -> switch it off once, as the variant describes (after the GPS probe above,
+    // which needs the module powered; T114 L76K standby from upstream #1406).
+    gpsBootApplyPower();
+
     posinfo_fix = false;
     posinfo_satcount = 0;
     fposinfo_hdop = 0.0;

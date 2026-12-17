@@ -6,6 +6,9 @@
 
 void setupPMU();
 
+// GPS rail on/off (GPS_POWER_PMU boards): AXP192 LDO3 / AXP2101 ALDO3 by chip model. No-op when PMU is NULL.
+void pmuGpsRail(bool on);
+
 // Disable the LoRa and GPS power rails ahead of --deepsleep. No-op on boards
 // without an AXP192/AXP2101 PMU (PMU stays NULL) and a no-op if setupPMU()
 // never found a chip. Leaves the ESP32-feeding rail, the OLED rail and every

@@ -384,6 +384,34 @@ void pmuSleepRails()
     #endif
 }
 
+// GPS rail on/off for GPS_POWER_PMU boards (generic WZ_GPS_Deactivate()/WZ_GPS_Reset()). The rail follows the
+// chip that answered: AXP192 LDO3, AXP2101 ALDO3 (generic T-Beam, same rails as setupPMU() and pmuSleepRails()).
+// No-op without a PMU. T-Beam Supreme (BOARD_TBEAM_V3, GPS on ALDO4, possibly shared with the m.2 slot) is left alone.
+void pmuGpsRail(bool on)
+{
+    #if defined(XPOWERS_CHIP_AXP192) || defined(XPOWERS_CHIP_AXP2101)
+    if (PMU == NULL)
+        return;
+
+    if (PMU->getChipModel() == XPOWERS_AXP192)
+    {
+        if (on) { PMU->setPowerChannelVoltage(XPOWERS_LDO3, 3300); PMU->enablePowerOutput(XPOWERS_LDO3); }
+        else    PMU->disablePowerOutput(XPOWERS_LDO3);
+        Serial.printf("[GPS];rail;LDO3;%d\n", PMU->isPowerChannelEnable(XPOWERS_LDO3) ? 1 : 0);   // read back from the PMU
+    }
+    #if !defined(BOARD_TBEAM_V3)
+    else if (PMU->getChipModel() == XPOWERS_AXP2101)
+    {
+        if (on) { PMU->setPowerChannelVoltage(XPOWERS_ALDO3, 3300); PMU->enablePowerOutput(XPOWERS_ALDO3); }
+        else    PMU->disablePowerOutput(XPOWERS_ALDO3);
+        Serial.printf("[GPS];rail;ALDO3;%d\n", PMU->isPowerChannelEnable(XPOWERS_ALDO3) ? 1 : 0);   // read back from the PMU
+    }
+    #endif
+    #else
+    (void)on;
+    #endif
+}
+
 #if defined(XPOWERS_CHIP_AXP192) || defined(XPOWERS_CHIP_AXP2101)
 
 static ChargeLedOverride chargeLedOv;   // the one override instance (LED-02)

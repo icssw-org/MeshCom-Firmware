@@ -97,6 +97,14 @@
 #define HV4_GPS_WAKE_PIN 40
 #define HV4_GPS_RST_PIN 42
 #define HV4_GPS_PPS_PIN 41
+// GPS power switch (generic WZ_GPS_Deactivate()/WZ_GPS_Reset()): enable pin, active LOW; wake HIGH = run;
+// TX and reset are released while off; 1 s warm-up and a 150 ms reset pulse after power on, as Meshtastic
+#define GPS_POWER_PIN HV4_GPS_EN_PIN
+#define GPS_POWER_ON HV4_GPS_EN_ACTIVE
+#define GPS_WAKE_PIN HV4_GPS_WAKE_PIN
+#define GPS_RESET_PIN HV4_GPS_RST_PIN
+#define GPS_RESET_MS 150
+#define GPS_POWER_SETTLE_MS 1000
 
 // White user LED, GPIO35, active HIGH, as on V3: `--board led` heartbeat (off by default) and RM
 // "led on|flash|off"; REMOTE_LED_PIN derives from BOARD_LED. V4R8 has its LED on GPIO46 (GPIO35 is

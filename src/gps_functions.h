@@ -27,8 +27,6 @@ struct GPSData {
 extern GPSData gpsData;
 extern bool    gpsDetected;
 
-void WZ_GPS_Deactivate();
-void WZ_GPS_Reset();
 void WZ_GPS_Init();
 int WZ_GPS_Loop();
 bool L76Kprobe();
@@ -87,5 +85,10 @@ void nodeAltLiveSet(int alt_m, bool settled);
 // ALT_EMA_SETTLED_FIXES fixes. nodeAltLiveReset(): typed altitude: drop the live value and the average.
 void nodeAltEmaFeed(int sample_m);
 void nodeAltLiveReset(void);
+
+// GPS power switching: generic, on every board (a board without a switch only logs [GPS];power;off;none)
+void WZ_GPS_Deactivate();
+void WZ_GPS_Reset();
+void gpsBootApplyPower();   // once at boot: WZ_GPS_Deactivate() when GPS is off
 
 #endif

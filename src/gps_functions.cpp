@@ -913,76 +913,170 @@ bool GPSprobe() {
 }
 
 
+#endif // ENABLE_GPS (the power switching below is compiled on every board)
+
+// GPS power switching, generic. Each variant describes in its configuration.h how its GPS is switched off
+// (any subset of the following):
+//   GPS_POWER_PIN + GPS_POWER_ON   dedicated enable switch; GPS_POWER_ON is the level for "on"
+//   GPS_STANDBY_PIN                LOW = standby, released (INPUT) = run (L76K WAKEUP); never driven HIGH
+//   GPS_POWER_PMU 1                GPS rail on the PMU, chosen by chip model in pmuGpsRail()
+// optional extras: GPS_WAKE_PIN (HIGH = run, LOW when off), GPS_RESET_PIN / RST_GPS (active LOW reset pulse of
+// GPS_RESET_MS), GPS_POWER_SETTLE_MS (warm-up after power on, default 100), GPS_POWER_CYCLE_MS (opt-in: off-pulse
+// before power on, WZ_GPS_Reset() only; T-Beam 1W 200 ms). GPS_TX_PIN and the reset pin are released (INPUT) while
+// off so the unpowered module is not fed through its clamp diodes.
+//
+// No define, deliberately (a GPS that cannot be cut cleanly stays on):
+//   RAK4631          WB_IO2 also powers Ethernet and the whole WisBlock
+//   T-Echo           standby pin unconfirmed; VEXT also powers the display
+//   T-Beam Supreme   ALDO4 may be shared with the M.2 slot
+//   T-Deck, T-Deck Plus, Wireless Tracker   rail shared (LoRa, keyboard, TFT)
+//   T-Deck Pro       the UI manages BOARD_GPS_EN
+//   Heltec V3 and UART-only boards   no switch
+//   Vision Master    GPS_SWITCH is handled in the main loop
+#if defined(GPS_POWER_PMU)
+    #include "esp32/esp32_pmu.h"
+#endif
+#if defined(GPS_POWER_PIN) && !defined(GPS_POWER_ON)
+    #error "GPS_POWER_PIN needs GPS_POWER_ON (level for on)"
+#endif
+#if !defined(GPS_POWER_SETTLE_MS)
+    #define GPS_POWER_SETTLE_MS 100
+#endif
+#if !defined(GPS_RESET_MS)
+    #define GPS_RESET_MS 100
+#endif
+#if defined(GPS_RESET_PIN)
+    #define GPS_RESET_LINE GPS_RESET_PIN
+#elif defined(RST_GPS)
+    #define GPS_RESET_LINE RST_GPS
+#endif
+
 void WZ_GPS_Deactivate() {
 
-    #if defined(BOARD_TBEAM_1W)
-        #if defined(HAS_GPS) && defined(GPS_EN_PIN)
-            pinMode(GPS_EN_PIN, OUTPUT);
-            digitalWrite(GPS_EN_PIN, LOW);
-        #endif /*GPS_EN_PIN*/
+    const char *how = "none";
+
+    // Every power cut: close the nRF52 UART (FakeTec opens Serial1 at boot, T114 in WZ_GPS_Init()), so its TX line
+    // does not feed the dead module. Serial1.end() only on an open port: on a closed one it hangs, because
+    // Uart::end() of the Adafruit nRF52 core waits for events that a disabled UART never sends (see
+    // nrf52_sleep.cpp). A later WZ_GPS_Reset() / WZ_GPS_Init() opens the port again.
+    #if defined(NRF52_SERIES) && (defined(GPS_STANDBY_PIN) || defined(GPS_POWER_PIN) || defined(GPS_POWER_PMU))
+    if (Serial1) Serial1.end();
     #endif
 
-    #if defined(BOARD_HELTEC_V4) && defined(HV4_GPS_EN_PIN)
-        gpio_hold_dis((gpio_num_t) HV4_GPS_EN_PIN);
-        pinMode(HV4_GPS_EN_PIN, OUTPUT);
-        digitalWrite(HV4_GPS_EN_PIN, !HV4_GPS_EN_ACTIVE);   // GNSS off
-        pinMode(HV4_GPS_WAKE_PIN, OUTPUT);
-        digitalWrite(HV4_GPS_WAKE_PIN, LOW);
-        // Release the lines into the unpowered kit (UART TX idles HIGH, reset is HIGH),
-        // so it is not fed through its IO clamp diodes. GPSSerial.end() is not used: on a
-        // UART that was never begun it takes a NULL mutex. A later WZ_GPS_Init re-attaches TX.
-        pinMode(GPS_TX_PIN, INPUT);
-        pinMode(HV4_GPS_RST_PIN, INPUT);
+    #if defined(GPS_STANDBY_PIN)
+        // L76K standby through its WAKEUP pin (Heltec T114, as Meshtastic does), supply stays on.
+        // Quectel L76K Hardware Design V1.0: standby 3.3.3; module alone about 20 uA instead of about
+        // 29 mA tracking (table 2). Datasheet URL and pin define: variants/heltec_t114/configuration.h.
+        pinMode(GPS_STANDBY_PIN, OUTPUT);
+        digitalWrite(GPS_STANDBY_PIN, LOW);
+        how = "standby";
     #endif
+
+    #if defined(GPS_POWER_PIN)
+        #if defined(ARDUINO_ARCH_ESP32)
+        gpio_hold_dis((gpio_num_t) GPS_POWER_PIN);   // a deep-sleep hold may still sit on the enable pad
+        #endif
+        pinMode(GPS_POWER_PIN, OUTPUT);
+        digitalWrite(GPS_POWER_PIN, !GPS_POWER_ON);
+        how = "pin";
+        #if defined(GPS_WAKE_PIN)
+        pinMode(GPS_WAKE_PIN, OUTPUT);
+        digitalWrite(GPS_WAKE_PIN, LOW);
+        #endif
+        #if defined(GPS_RESET_PIN)
+        pinMode(GPS_RESET_PIN, INPUT);   // reset idles HIGH: release it into the unpowered module
+        #endif
+    #endif
+
+    #if defined(GPS_POWER_PMU)
+        pmuGpsRail(false);
+        if (how[0] == 'n') how = "pmu";
+    #endif
+
+    // Release the UART TX line into the unpowered module (it idles HIGH), so the module is not fed through its
+    // IO clamp diodes: on every power cut, pin or PMU rail (T-Beam: GPIO12 with GPSSerial open). GPSSerial.end()
+    // is not used: on a UART that was never begun it takes a NULL mutex. A later WZ_GPS_Init() re-attaches TX.
+    #if defined(GPS_TX_PIN) && !defined(NRF52_SERIES) && (defined(GPS_POWER_PIN) || defined(GPS_POWER_PMU))
+        pinMode(GPS_TX_PIN, INPUT);
+    #endif
+
+    Serial.printf("[GPS];power;off;%s\n", how);
 }
 
 void WZ_GPS_Reset() {
 
-    #if defined(BOARD_TBEAM_1W)
-        #if defined(HAS_GPS) && defined(GPS_EN_PIN)
-            pinMode(GPS_EN_PIN, OUTPUT);
-            digitalWrite(GPS_EN_PIN, LOW);
-            delay(200);
-            digitalWrite(GPS_EN_PIN, HIGH);
-            delay(100);
-        #endif /*GPS_EN_PIN*/
-    #endif
-
-    #if defined(BOARD_HELTEC_V4) && defined(HV4_GPS_EN_PIN)
     if(!bGPSON)
     {
-        // GPS switched off (e.g. `--gps reset` while off): keep the kit unpowered
+        // GPS switched off (e.g. `--gps reset` while off): keep it off
         WZ_GPS_Deactivate();
+        return;
     }
-    else
-    {
-        // Heltec V4 (GPSV4-01): a deep-sleep hold may still sit on the enable pad
-        gpio_hold_dis((gpio_num_t) HV4_GPS_EN_PIN);
-        pinMode(HV4_GPS_EN_PIN, OUTPUT);
-        digitalWrite(HV4_GPS_EN_PIN, HV4_GPS_EN_ACTIVE);   // GNSS on (active LOW)
-        pinMode(HV4_GPS_WAKE_PIN, OUTPUT);
-        digitalWrite(HV4_GPS_WAKE_PIN, HIGH);
-        delay(1000);   // power-up warm-up, as Meshtastic
-        pinMode(HV4_GPS_RST_PIN, OUTPUT);
-        digitalWrite(HV4_GPS_RST_PIN, LOW);
-        delay(150);
-        digitalWrite(HV4_GPS_RST_PIN, HIGH);
-    }
+
+    #if defined(GPS_POWER_PIN)
+        #if defined(ARDUINO_ARCH_ESP32)
+        gpio_hold_dis((gpio_num_t) GPS_POWER_PIN);
+        #endif
+        pinMode(GPS_POWER_PIN, OUTPUT);
+        #if defined(GPS_POWER_CYCLE_MS)
+        // opt-in off-pulse before power on (T-Beam 1W: 200 ms); without it the pin goes straight to "on"
+        digitalWrite(GPS_POWER_PIN, !GPS_POWER_ON);
+        delay(GPS_POWER_CYCLE_MS);
+        #endif
+        digitalWrite(GPS_POWER_PIN, GPS_POWER_ON);
+        #if defined(GPS_WAKE_PIN)
+        pinMode(GPS_WAKE_PIN, OUTPUT);
+        digitalWrite(GPS_WAKE_PIN, HIGH);
+        #endif
+        delay(GPS_POWER_SETTLE_MS);
     #endif
 
-    #if defined(USE_HELTEC_T114) or defined(BOARD_T_ECHO)
-        // Enable GPS
+    #if defined(GPS_POWER_PMU)
+        pmuGpsRail(true);
+        delay(GPS_POWER_SETTLE_MS);   // module boot after a real rail cut, before detectBaudrate() starts
+    #endif
+
+    #if defined(PIN_VEXT_CTL) && defined(RST_GPS)
+        // Enable the shared VEXT rail (GPS and TFT, T114 / T-Echo); never cut by --gps off
         pinMode(PIN_VEXT_CTL, OUTPUT);
         digitalWrite(PIN_VEXT_CTL, VEXT_ENABLE);
         delay(10);
+    #endif
 
-        pinMode(RST_GPS, OUTPUT);
-        digitalWrite(RST_GPS, LOW);
+    #if defined(GPS_STANDBY_PIN)
+        // wake the L76K from standby (WZ_GPS_Deactivate()): release the pin, the module pulls it up
+        pinMode(GPS_STANDBY_PIN, INPUT);
+    #endif
+
+    #if defined(GPS_RESET_LINE)
+        pinMode(GPS_RESET_LINE, OUTPUT);
+        digitalWrite(GPS_RESET_LINE, LOW);
+        delay(GPS_RESET_MS);
+        digitalWrite(GPS_RESET_LINE, HIGH);
+    #endif
+
+    // nRF52 without ENABLE_GPS (FakeTec): WZ_GPS_Init() is not compiled, so nobody else re-opens the UART that
+    // WZ_GPS_Deactivate() closed. The module comes back at its default 9600 baud; GPSprobe() (nrf52_main.cpp)
+    // repeats the boot-time module setup. ENABLE_GPS builds (T114) re-open in WZ_GPS_Init().
+    #if defined(NRF52_SERIES) && !defined(ENABLE_GPS) && defined(GPS_POWER_PIN) && defined(ENABLE_RAK_GPS)
+    if (!Serial1)
+    {
+        extern bool GPSprobe();
+        Serial1.begin(9600);
+        Serial1.setTimeout(500);
         delay(100);
-        digitalWrite(RST_GPS, HIGH);
+        GPSprobe();
+    }
     #endif
 }
 
+// Boot with GPS off: the module would run unmanaged otherwise. Called once by the platform mains after the
+// settings are loaded and the PMU / GPS probe is done.
+void gpsBootApplyPower() {
+    if(!bGPSON)
+        WZ_GPS_Deactivate();
+}
+
+#ifdef ENABLE_GPS
 
 /**
  * @brief automatische Baudrate Erkennung, L76K | UBLOX Erkennung, jeweils Parameter bei jedem Start setzen:

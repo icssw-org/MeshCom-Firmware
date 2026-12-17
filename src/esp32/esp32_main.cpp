@@ -2288,6 +2288,10 @@ void esp32setup()
        setChargeLedOn(!!bCHARGE_LED); // Initialize the charge indicator LED after boot and setupPMU()
     #endif
 
+    // W8: GPS off at boot -> switch it off once, as the variant describes (after setupPMU(): a PMU GPS rail
+    // needs the PMU). Replaces the Heltec V4 loop latch (GPSV4-01).
+    gpsBootApplyPower();
+
     #if defined(ENABLE_BMX280)
         setupBMX280(true);
     #endif
@@ -4949,16 +4953,7 @@ void esp32loop()
         #if defined(GPS_SWITCH)
             digitalWrite(GPS_SWITCH, LOW);
         #endif
-        #if defined(BOARD_HELTEC_V4)
-            // GPSV4-01: GPS off -> GNSS enable driven inactive once, not left floating. This branch runs every
-            // loop pass, so a latch keeps it to one call per boot (a later --gps off deactivates by itself).
-            static bool s_hv4GpsOffApplied = false;
-            if(!s_hv4GpsOffApplied)
-            {
-                WZ_GPS_Deactivate();
-                s_hv4GpsOffApplied = true;
-            }
-        #endif
+        // GPS off at boot is switched off once in esp32setup() (gpsBootApplyPower(), W8); --gps off does it itself.
     }
     #endif
 
