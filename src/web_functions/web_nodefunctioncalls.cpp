@@ -5,6 +5,9 @@ This file contains all web-based remotely callable functions
 #include "web_nodefunctioncalls.h"
 #include "num_parse.h"   // mcTrimSpan / mcParseInt: strict slot number of mboxpurge / mboxdeliver (B5)
 #include <command_functions.h>
+#if defined(ESP32)
+#include "aprs_is_client.h" // WEBUI-EXT-APRSWX B.7: aprsWxRefuseNow()
+#endif
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
 #include <batt_functions.h> // QA-AU-09: battHardwarePresent
@@ -92,7 +95,29 @@ void webFunctionCall(funCallStruct* functionData) {
     }
     #ifdef ESP32
     if(functionData->functionName.compareTo("otaupdate")==0) {
+                // OTA-BTN-01: commandAction() returns only when auRebootToSafeboot() refused (a success restarts the node
+                // and the request gets no answer). Report the reason: {"otaupdate":"failed","why":"dio|nopart|bootset"}.
+                auSafebootRefuseReset();
                 commandAction((char*)"--ota-update", bPhoneReady);
+                functionData->returnCode = WF_RETURNCODE_FAIL;
+                functionData->why = auSafebootRefuseWhy();
+                return;
+    }
+    #endif
+    #ifdef ESP32
+    // MCFW-WX1 / WEB-UI-02: "Send weather report now" of the APRS-IS weather card, through the console command
+    // (it refuses without a WX call and says why on the console; the card shows the state on the Info page).
+    if(functionData->functionName.compareTo("sendaprswx")==0) {
+        // WEBUI-EXT-APRSWX B.7: the same refusal as the console, with its reason in "why"
+        const char *awWhy = aprsWxRefuseNow();
+        if(awWhy != NULL) {
+            functionData->returnCode = WF_RETURNCODE_FAIL;
+            functionData->why = awWhy;
+            return;
+        }
+        commandAction((char*)"--sendaprswx", bPhoneReady);
+        functionData->returnCode = WF_RETURNCODE_OKAY;
+        return;
     }
     #endif
     #ifdef ESP32

@@ -18,13 +18,14 @@ struct PosTextFit
 {
     bool atxt_dropped;
     bool name_dropped;
+    int tagsAt;   // POS-CFG-01 w5: offset where the tag block starts in the returned payload, -1 = no tags / not set (set by PositionToAPRS only)
 };
 
 // atxt / name are the beacon's comment and "#name" buffers; a dropped text is
 // cleared in place. Empty texts are never reported as dropped.
 static inline PosTextFit posTextFit(size_t tags_len, char *atxt, char *name, size_t budget)
 {
-    PosTextFit f = {false, false};
+    PosTextFit f = {false, false, -1};
 
     if(tags_len + strlen(atxt) + strlen(name) > budget && atxt[0] != 0x00)
     {
@@ -79,7 +80,7 @@ struct PosTextDropState
 
 inline PosTextDropState &posTextDropState()
 {
-    static PosTextDropState st = {{false, false}, 0};
+    static PosTextDropState st = {{false, false, -1}, 0};
     return st;
 }
 

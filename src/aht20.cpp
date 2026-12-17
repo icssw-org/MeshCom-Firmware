@@ -76,7 +76,8 @@ bool loopAHT20()
 
     sensors_event_t humidity, temp;
     
-    aht.getEvent(&humidity, &temp);// populate temp and humidity objects with fresh data
+    if(!aht.getEvent(&humidity, &temp))   // populate temp and humidity objects with fresh data
+        return false;   // concept B.8: failed read, temp is not valid; the caller clears node_temp_ok
 
     fAHT20Temp = temp.temperature + meshcom_settings.node_tempi_off;
     fAHT20Hum = humidity.relative_humidity;

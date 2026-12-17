@@ -37,6 +37,7 @@
 #define PRODLOCK_PTIME_MIN       5      /* minutes */
 #define PRODLOCK_PTIME_MAX       120
 #define PRODLOCK_PTIME_DEFAULT   15     /* meshcom_settings.h node_parm_time */
+/* --aprswxint (5..1440 min) is bounded by its schema row (settings_schema.h node_aprswxint), the one source. */
 
 #define PRODLOCK_SPEC_START      432.0f
 #define PRODLOCK_SPEC_END        434.0f
@@ -137,6 +138,39 @@ inline const char *prodLockRefuses(const char *cmd, bool instrument)
     return nullptr;
 }
 
+/* One clamped field: prodLockNormalise fills it for the caller's per-field log line. */
+struct ProdLockClamp
+{
+    const char *key;     /* setting name as the commands know it */
+    double oldv;
+    double newv;
+};
+
+struct ProdLockClamps
+{
+    static const int MAX = 16;   // 15 setter sites can fire; add() drops beyond
+    ProdLockClamp e[MAX];
+    int count = 0;
+    void add(const char *key, double o, double n)
+    {
+        if (count < MAX)
+        {
+            e[count].key = key;
+            e[count].oldv = o;
+            e[count].newv = n;
+            ++count;
+        }
+    }
+};
+
+/* Caller log helper: one "[CFG];clamp;<key>;<old>;<new>" line per entry; `print(key, old, new)` prints it. */
+template <class P>
+inline void prodLockLogClamps(const ProdLockClamps &c, P print)
+{
+    for (int i = 0; i < c.count; ++i)
+        print(c.e[i].key, c.e[i].oldv, c.e[i].newv);
+}
+
 /**
  * Normalise the settings struct. Idempotent; returns the number of changed
  * fields. `S` is meshcom_settings (or a host stand-in with the same member
@@ -148,48 +182,51 @@ inline const char *prodLockRefuses(const char *cmd, bool instrument)
  * > 86400 -> 86400, node_parm_time into 5..120 (0 -> 15), node_pingmax > 5 -> 5,
  * node_pingtime 1..29 or > 300 -> 60. max_hop_pos is RAM-only and not counted.
  * Production only (!instrument): the locked fixed values.
+ * `clamps` (optional) receives one entry per changed field (key, old, new).
  */
 template <class S>
-inline int prodLockNormalise(S &s, bool instrument, bool hasAutoUpdate = true)
+inline int prodLockNormalise(S &s, bool instrument, bool hasAutoUpdate = true, ProdLockClamps *clamps = nullptr)
 {
     int n = 0;
-    auto setI = [&n](int &f, int v) { if (f != v) { f = v; ++n; } };
-    auto setF = [&n](float &f, float v) { if (f != v) { f = v; ++n; } };
+    auto setI = [&n, clamps](const char *key, int &f, int v)
+    { if (f != v) { if (clamps) clamps->add(key, f, v); f = v; ++n; } };
+    auto setF = [&n, clamps](const char *key, float &f, float v)
+    { if (f != v) { if (clamps) clamps->add(key, f, v); f = v; ++n; } };
 
     if (hasAutoUpdate && s.node_autoupd == 2)
-        setI(s.node_autoupd, 1);
+        setI("autoupd", s.node_autoupd, 1);
 
 #if !defined(MC_AU_DEV_CHANNEL)
     /* no dev update channel in this build (fw_update.h FW_HAS_DEV_CHANNEL): a stored or imported dev is prod */
     if (s.node_updchan != 0)
-        setI(s.node_updchan, 0);
+        setI("updchan", s.node_updchan, 0);
 #endif
 
-    setI(s.node_postime, prodClampPostime(s.node_postime));
+    setI("postime", s.node_postime, prodClampPostime(s.node_postime));
 
-    setI(s.node_parm_time, s.node_parm_time == 0 ? PRODLOCK_PTIME_DEFAULT : prodClampPtime(s.node_parm_time));
+    setI("ptime", s.node_parm_time, s.node_parm_time == 0 ? PRODLOCK_PTIME_DEFAULT : prodClampPtime(s.node_parm_time));
 
     if (s.node_pingmax > PRODLOCK_PING_MAX)
-        setI(s.node_pingmax, PRODLOCK_PING_MAX);
+        setI("pingmax", s.node_pingmax, PRODLOCK_PING_MAX);
     if (s.node_pingmax < 0)
-        setI(s.node_pingmax, 0);
+        setI("pingmax", s.node_pingmax, 0);
 
     if (s.node_pingtime != 0 && !prodLockPingtimeValid(s.node_pingtime))
-        setI(s.node_pingtime, PRODLOCK_PING_INTERVAL);
+        setI("pingtime", s.node_pingtime, PRODLOCK_PING_INTERVAL);
 
     if (instrument)
         return n;
 
-    setI(s.node_sset, s.node_sset & ~PRODLOCK_SSET_MASK_SHORTPATH);
-    setI(s.node_sset4, (s.node_sset4 & ~PRODLOCK_SSET4_MASK_NBR) | PRODLOCK_SSET4_SET_NBR);
+    setI("sset", s.node_sset, s.node_sset & ~PRODLOCK_SSET_MASK_SHORTPATH);
+    setI("sset4", s.node_sset4, (s.node_sset4 & ~PRODLOCK_SSET4_MASK_NBR) | PRODLOCK_SSET4_SET_NBR);
     /* node_pingmax: 0 and 5 are equivalent (effective fallback PING_MAX), 0 stays, > 5 was repaired above */
-    setI(s.node_pingtime, s.node_pingcall[0] ? PRODLOCK_PING_INTERVAL : 0);
-    setF(s.node_specstart, PRODLOCK_SPEC_START);
-    setF(s.node_specend, PRODLOCK_SPEC_END);
-    setF(s.node_specstep, PRODLOCK_SPEC_STEP);
-    setI(s.node_specsamples, PRODLOCK_SPEC_SAMPLES);
+    setI("pingtime", s.node_pingtime, s.node_pingcall[0] ? PRODLOCK_PING_INTERVAL : 0);
+    setF("specstart", s.node_specstart, PRODLOCK_SPEC_START);
+    setF("specend", s.node_specend, PRODLOCK_SPEC_END);
+    setF("specstep", s.node_specstep, PRODLOCK_SPEC_STEP);
+    setI("specsamples", s.node_specsamples, PRODLOCK_SPEC_SAMPLES);
     s.max_hop_pos = PRODLOCK_MAX_HOP_POS;   /* RAM only (boot sets it anyway): not counted, never triggers a save */
-    setI(s.node_stor, 0);
+    setI("stor", s.node_stor, 0);
 
     return n;
 }

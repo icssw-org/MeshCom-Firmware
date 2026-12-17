@@ -10,11 +10,13 @@ void setupBMX280(bool bNewStart);
 bool loopBMX280(void);
 
 float getTemp();
+bool getTempOk();   // concept B.8: the last getTemp() is a real reading, not the 0.0 fallback
 float getPress();
 float getHum();
 int getPressALT();
 float getPressALTf();
-float getPressASL(int currect_alt);
+void bmxBaseClear(void);        // altitude "not set": forget the base (no barometric altitude until bmxBaseSet())
+void bmxBaseSet(float alt_m);   // base altitude + reset of the base pressure (re-anchored on the next read)
 
 #endif
 

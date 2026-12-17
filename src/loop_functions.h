@@ -6,6 +6,7 @@
 #include "display_pages_cfg.h"   // HAS_LONG_PAGE_TEXT
 #include <debugconf.h>
 #include <aprs_functions.h>
+#include "pos_text_budget.h"   // PosTextFit (PositionToAPRS out parameter)
 
 #ifdef ESP32
     #include <esp32/esp32_flash.h>
@@ -146,7 +147,23 @@ int sendMessage(char *msg_text, int len, const char *src_override = nullptr,
 // (and without any timestamp). The caller has already verified srcCall.
 // Returns the assigned msg_id, or 0 on a bad argument.
 unsigned int sendInjectedPosition(const char *srcCall, const char *posData);
-String PositionToAPRS(bool bConvPos, bool bWeather, bool bFuss, double lat, char lat_c, double lon, char lon_c, int alt, float press, float hum, float temp, float temp2, float gasres, int qfe, float qnh);
+String PositionToAPRS(bool bConvPos, bool bWeather, bool bFuss, double lat, char lat_c, double lon, char lon_c, int alt, float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh, bool dryRun = false, PosTextFit *fitOut = NULL);
+String buildOwnPositionPayload(bool dryRun, char *dropped, size_t droppedLen, int *tagsAt = NULL);   // tagsAt (POS-CFG-01 w5): offset of the tag block in the payload, -1 = none
+
+// POSFRAME-BUILDER (wave 2 contract, implemented in loop_functions.cpp by wave 2a, used by the console and the web):
+// the lengths the position budget counts at their current value: comment after wire sanitising, "#name" (0 without
+// a name), and the whole "/R=...;" groups tag. teleOn is always false: /Y=1 comes only with the manual --sendtele,
+// and a frame that then overflows drops its last selected value like any other overflow (no reservation).
+void posBudgetInputs(size_t *atxtLen, size_t *nameLen, size_t *grcLen, bool *teleOn);
+// One entry per optional value of the table in pos_values.h, in table order: letter, whether a reading exists now,
+// and the tag it would send now ("" without a reading; temperature swap applied). Returns the number written.
+struct PosValueNow { char letter; bool present; char tag[16]; };
+size_t posValuesNow(PosValueNow *out, size_t max);
+// Letters of the selected values the last built frame left out because the budget was exceeded ("" = none).
+// Written only by buildOwnPositionPayload() and the sendPosition() beacon paths, never by sendAPPPosition() (which
+// currently has no caller); the console reads it right after a fresh dry build.
+const char *posValsDroppedLast(void);
+bool telemetryPreview(char *out, size_t outLen);
 void sendPosition(unsigned long intervall, double lat, char lat_c, double lon, char lon_c, int alt, float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh);
 // Time of the last position TX of any kind (sendPosition(): periodic, track, instant) -- spacing
 // for automatic beacons in the main loops (POSINFO_AUTO_MIN_MS, beacon_rate.h / posinfo_timer.h).
@@ -160,23 +177,29 @@ unsigned int SendAckMessage(String dest_call, unsigned int iAckId, const char *s
 void sendHey();
 bool sendHeyShot();
 // F6 (hey_policy.h): true = skip this trickle HEY. Non-gateways: consistent >= k
-// as before; a gateway is never suppressed once its last own HEY is >= Imax old.
-bool heyTrickleSuppress(int consistent);
+// as before; a gateway is not suppressed when its next decision would come
+// later than Imax after its last own HEY.
+bool heyTrickleSuppress(int consistent, uint32_t interval_ms, uint32_t extra_ms);
 // F6: --gateway on/off -- reset the trickle to Imin and announce the new state
 // with a HEY at once (sendHeyShot(), 30 s floor).
-void heyGatewayChanged();
+bool heyGatewayChanged();   // false = the shot was held by the 30 s floor
 // HN-Bericht (Nachbarschaftsmatrix Stufe 3): periodischer, von
 // sendHey() unabhaengiger Bericht "wen ich direkt hoere" an Ziel "HN",
 // max_hop 0. Der Aufrufer (nbrReportTick()) entscheidet den Takt; diese
 // Funktion sendet immer, wenn gerufen.
 void sendNbrReport();
 // Eigener Takt fuer sendNbrReport(), UNABHAENGIG vom Trickle-Intervall und nie
-// unterdrueckt: erster Bericht NBR_REPORT_FIRST_S nach dem Start, danach alle
-// NBR_REPORT_INTERVAL_S + 0..NBR_REPORT_JITTER_S s Zufallsversatz. Fest auf
-// "auto" (BL-01, 2026-11-07): sendet nur, wenn weder bMESH noch bGATEWAY
-// gesetzt ist. Von esp32loop()/nrf52loop() je einmal pro Durchlauf gerufen,
+// unterdrueckt: erster Bericht NBR_REPORT_FIRST_S + 0..NBR_REPORT_JITTER_S s nach dem
+// Start, danach alle NBR_REPORT_INTERVAL_S (15 min) + 0..NBR_REPORT_JITTER_S s. HN-RELAY-01
+// (2026-12-17): sendet jeder Knoten, auch Mesh-Relay/Gateway (Rollback
+// NBR_REPORT_FROM_RELAYS 0 = BL-01: nur ohne bMESH/bGATEWAY, nbr_report_policy.h). Von esp32loop()/nrf52loop() je einmal pro Durchlauf gerufen,
 // gleiche Stelle wie der Trickle-HEY-Block.
 void nbrReportTick();
+// GWUP-01: gateway announcement follows the server liveness (gw_announce.h).
+// gwAnnounceTick() runs once per loop pass next to nbrReportTick(); sendHey()
+// sends "HG" only while gwAnnouncedGateway() is true.
+void gwAnnounceTick();
+bool gwAnnouncedGateway();
 void sendTelemetry(int ID);
 
 unsigned int setSMartBeaconing(double flat, double flon);

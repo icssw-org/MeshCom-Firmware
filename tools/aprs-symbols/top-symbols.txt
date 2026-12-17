@@ -1,0 +1,37 @@
+# The 32 APRS symbol images the web picker ships (tools/build_sym_assets.py cuts them into
+# src/web_functions/web/aprs-sym-top.png). Chosen by use: MeshMap (meshmap.oevsv.at /api/all), 2026-12-13,
+# 2,065 nodes, 2,029 with a symbol, 85 pairs, 67 distinct images (overlays drawn on the alternate image).
+# These 32 cover 98.0 % of the nodes. Refresh: count again and rewrite this list in order of use.
+# <table><code> <nodes>
+/# 984
+/- 395
+/& 97
+/[ 89
+\# 71
+/> 69
+\& 40
+/r 32
+/? 20
+\- 20
+\L 19
+/b 19
+\n 17
+/_ 16
+/v 13
+/y 12
+\W 12
+/S 6
+// 6
+\a 6
+/n 5
+\o 5
+/( 5
+/$ 5
+/^ 4
+/E 4
+/R 3
+/+ 3
+/L 3
+/u 3
+/< 3
+/4 2

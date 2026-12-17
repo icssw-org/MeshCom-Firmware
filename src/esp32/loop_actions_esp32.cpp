@@ -26,6 +26,8 @@
 #endif
 #if defined(ENABLE_BMP390)
 #include "bmp390.h"
+#include "gps_functions.h"
+#include "alt_qnh.h"
 #endif
 #if defined(ENABLE_MC811)
 #include "mcu811.h"
@@ -227,9 +229,16 @@ void loopAction_bmp3(void)
         if(!aht20_found)
         {
             meshcom_settings.node_temp = getTemp3();
+            node_temp_ok = true;   // concept B.8: loopBMP390() delivered
         }
-        meshcom_settings.node_press_asl = getPressASL3();
-        meshcom_settings.node_press_alt = getAltitude3();
+        // ALT-QNH wave 6b: one QNH formula (0.0 = unknown). /F= is the barometric altitude against the base
+        // (bmp390BaseSet via baroBaseRelatch), the same meaning as on BMx280/BME680; 0 until a base exists.
+        {
+            const float qnh_bmp3 = qnhFromQfe((float)getPress3(), (float)getTemp3(), nodeAltNow());
+            meshcom_settings.node_press_asl = isfinite(qnh_bmp3) ? qnh_bmp3 : 0.0f;
+        }
+        baroBaseEnsure();   // a stored altitude anchors the base before the altitude is read
+        meshcom_settings.node_press_alt = getPressALT3();
     }
 }
 #endif
@@ -369,11 +378,16 @@ void loopAction_battCheck(void)
                 // Fresh seed when a cell is plugged in later.
                 battEmaInit(&s_pmuEma, BATT_EMA_TAU_MS_DEFAULT);
 
-                global_batt = (float)PMU->getVbusVoltage();
-                global_proz=100.0;
+                // No cell: report "not measurable" like every other board without one (0 mV, 0 %, probe NONE):
+                // no /B= tag on air, "USB" on display and web. Before, the 5 V USB rail went out as battery
+                // voltage with 100 % (T-Beam, 2026-12-12).
+                global_batt = 0;
+                global_proz = 0;
+                battProbeState = BATT_PROBE_NONE;
             }
             else
             {
+                battProbeState = BATT_PROBE_ACTIVE_HIGH;   // a cell plugged in later: /B= is sent again
                 global_batt = battEmaUpdate(&s_pmuEma, pmu_mv, now);
                 global_proz = (int)battPercent(global_batt, meshcom_settings.node_maxv * 1000.0f);
 

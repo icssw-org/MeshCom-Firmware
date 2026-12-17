@@ -8,6 +8,7 @@
 
 void save_settings(void);
 void save_position(void);
+void save_node_alt(void);   // ALT-QNH: persist only node_alt (GPS altitude store, altStoreDue)
 // Get LoRa parameter
 void init_flash(void);
 // LoRa parameter zurück setzen

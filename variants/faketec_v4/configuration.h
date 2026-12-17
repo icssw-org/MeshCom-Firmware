@@ -23,6 +23,12 @@ definitions for FakeTec v4 (nRF52840 + SX1262 HT-RA62)
 #define ENABLE_RAK_GPS
 #define ENABLE_GPS_DISABLED
 
+// GPS power switch (generic WZ_GPS_Deactivate()/WZ_GPS_Reset()): P0.24 (GPS_EN_PIN in variant.h,
+// MOSFET gate), HIGH = on, as the boot pulse in variant.cpp
+#define GPS_POWER_PIN 24
+#define GPS_POWER_ON HIGH
+#define GPS_POWER_SETTLE_MS 1000   // same warm-up as the boot pulse in nrf52_main.cpp before the probe
+
 // Parametry LoRa
 #define LORA_APRS_BANDWIDTH 0
 #define LORA_APRS_SPREADING_FACTOR 12

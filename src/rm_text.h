@@ -130,10 +130,16 @@ inline bool rmPosScanCoord(const char **p, double *val)
     return true;
 }
 
-// Scans the alt token: 1-5 digits, integer. Advances *p.
+// Scans the alt token: optional '-', then 1-5 digits, integer. Advances *p. -1 is the "clear" value (ALT_UNSET).
 inline bool rmPosScanAlt(const char **p, int *val)
 {
     const char *s = *p;
+    bool neg = false;
+    if (*s == '-')
+    {
+        neg = true;
+        s++;
+    }
     int nd = 0;
     int v = 0;
     while (*s >= '0' && *s <= '9' && nd < 6)
@@ -144,7 +150,7 @@ inline bool rmPosScanAlt(const char **p, int *val)
     }
     if (nd < 1 || nd > 5)
         return false;
-    *val = v;
+    *val = neg ? -v : v;
     *p = s;
     return true;
 }
@@ -166,7 +172,7 @@ inline bool rmPosScan(const char *args, RmPosArg *out, bool ranged)
     p++;
     if (!rmPosScanAlt(&p, &alt) || *p != '\0')
         return false;
-    if (ranged && (lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0 || alt < 0 || alt > 40000))
+    if (ranged && (lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0 || alt < -1000 || alt > 40000))
         return false;
     if (out != nullptr)
     {

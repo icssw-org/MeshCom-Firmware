@@ -84,7 +84,7 @@
 #endif
 // Gateway-Flag eines FREMDEN Rufzeichens (NBR_FLAG_GW auf seiner Zeile): er
 // verfaellt so viele Minuten nach dem letzten HEY an "HG" dieses Absenders,
-// im nbrSweep() (Minutentakt). 45 = 3 x TRICKLE_IMAX_S (15 min): ein Gateway
+// im nbrSweep() (Minutentakt). 90 = 3 x TRICKLE_IMAX_S (30 min): ein Gateway
 // sendet mindestens alle TRICKLE_IMAX_S ein HG, drei verpasste HG in Folge
 // heissen "nicht mehr da". Ein HEY an "H" loescht das Flag sofort (siehe
 // NbrGwHint). Zeile 0 (ich) verfaellt nie: sie folgt bGATEWAY, der Aufrufer
@@ -95,7 +95,7 @@
 // einem HEY an "H" stehen, wie vor F6): nur fuer die Kompat-Wiedergabe gegen
 // die dichte Referenz (test/test_nbr_replay), nie fuer eine Firmware.
 #ifndef NBR_GW_HOLD_MIN
-#define NBR_GW_HOLD_MIN 45
+#define NBR_GW_HOLD_MIN 90
 #endif
 // Deckel fuer NCNT auf der Luft (nbrNcntAir() in nbr_views.h).
 #ifndef NBR_NCNT_AIR_MAX
@@ -253,6 +253,11 @@ struct NbrEdge
 //   gw_min[r]     Minute (mod 256) des letzten HEY an "HG" von Zeile r; nur
 //                 gelesen, solange NBR_FLAG_GW auf Zeile r > 0 steht (Verfall
 //                 nach NBR_GW_HOLD_MIN im nbrSweep()). NBR_MAX_ROWS Byte.
+//   rpt_snr[r]    schwaechster SNR, den der letzte abgeschnittene HN-Bericht von
+//                 Zeile r auflistet, um 128 verschoben (SNR -127..127 -> 1..255,
+//                 0 = kein abgeschnittener Bericht; TRUNC-VETO). rpt_min traegt
+//                 seine Minute. NBR_MAX_ROWS Byte, nicht im Abbild: nach einem
+//                 Neustart steht dort 0, also kein Veto aus einem Altbericht.
 //   fw[r]         Firmware-Stand des Absenders von Zeile r (nbrNoteFw()):
 //                 Bit 0-7 msg_source_fw_version (40 = 4.40), Bit 8-12
 //                 Buchstabe 'a'..'z' -> 1..26; 0 = unbekannt. 2 B je Zeile.
@@ -272,6 +277,7 @@ struct NbrMatrix
     uint8_t  hz_meta[NBR_HZ_ENTRIES][4];
     uint8_t  ext[NBR_EXT_SLOTS][13];
     uint8_t  gw_min[NBR_MAX_ROWS];
+    uint8_t  rpt_snr[NBR_MAX_ROWS]; // schwaechster SNR im letzten abgeschnittenen Bericht, +128 (0 = keiner)
     uint32_t boot_epoch;
     uint32_t echo_id[4];
     uint64_t hz_call[NBR_HZ_ENTRIES];
@@ -679,9 +685,12 @@ int nbrBuildReport(const NbrMatrix &m, uint16_t now_min, int heard_count, char *
 //
 // Traegt auf der Absender-Zeile NBR_FLAG_RPT (gesetzt bei einem
 // VOLLSTAENDIGEN Bericht, geloescht bei einem abgeschnittenen '+') und
-// rpt_min = now_min -- ein abgeschnittener Bericht wendet seine Eintraege
-// trotzdem an, taugt aber NICHT als Symmetrie-Veto (siehe nbrHearsSym() in
-// nbr_matrix.cpp und NBR_REPORT_VALID_MIN oben).
+// rpt_min = now_min -- ein abgeschnittener Bericht wendet seine Eintraege an
+// und setzt rpt_snr = schwaechster gelisteter SNR (+128), NBR_FLAG_RPT bleibt
+// aus. Er ist
+// nur ein bedingtes Symmetrie-Veto (TRUNC-VETO, siehe nbrIHearsSym() in
+// nbr_matrix.cpp und NBR_REPORT_VALID_MIN oben). Ein neuerer Bericht ersetzt
+// den Zustand des aelteren (vollstaendig loescht rpt_snr, abgeschnitten loescht RPT).
 //
 // Rueckgabe: Zahl der angewendeten Eintraege (self + ok, nicht norow), 0 wenn
 // der Absender keine Zeile hat, -1 bei ungueltiger Grammatik.
@@ -795,6 +804,20 @@ struct NbrNeed
 // fuer hasf UND alone (siehe nbr_matrix.cpp). msg_id geht nur in die
 // SYM-Log-Zeilen ein, sonst in keine Rechnung.
 NbrNeed nbrRelayNeed(const NbrMatrix &m, const char *path, uint16_t now_min, bool sym, uint32_t msg_id);
+
+// nbrRelayNeedRadioOnly -- wie nbrRelayNeed, aber fuer einen Frame, den der
+// Server NIEMANDEM verteilt (nur Funk, Gruppe 9; siehe nbrFrameRadioOnly). CONTRACT:
+// nbrRelayNeed nimmt Nachbar-Gateways (NBR_FLAG_GW gehalten) aus der Abhaengigen-
+// menge, weil der Server jedem Gateway jeden Frame liefert. Das gilt hier nicht:
+// ein Nachbar-Gateway bleibt abhaengig und kann in need/alone landen (G9-01).
+NbrNeed nbrRelayNeedRadioOnly(const NbrMatrix &m, const char *path, uint16_t now_min, bool sym, uint32_t msg_id);
+
+// nbrFrameRadioOnly -- true genau fuer einen Text (':') an die Gruppe "9"
+// (Sonderfall Gruppe 9, Betreiberentscheid, keine Einstellung). NULL-sicher.
+inline bool nbrFrameRadioOnly(char payload_type, const char *dest_call)
+{
+    return payload_type == ':' && dest_call != NULL && strcmp(dest_call, "9") == 0;
+}
 
 // nbrServerNeed -- wie nbrRelayNeed, aber fuer einen vom Server eingespeisten
 // Frame (Gateway, "udp_rx"). CONTRACT: path ist der Pfad wie empfangen (nur der
@@ -1015,6 +1038,14 @@ static inline void nbrBitsPut(uint8_t *slot, unsigned off, unsigned width, uint3
 static inline bool nbrPrivRptValid(const NbrRow &r, uint16_t now_min)
 {
     return (r.flags & NBR_FLAG_RPT) && (uint16_t)(now_min - r.rpt_min) < NBR_REPORT_VALID_MIN;
+}
+
+// TRUNC-VETO: letzter HN-Bericht abgeschnitten und juenger als
+// NBR_REPORT_VALID_MIN. Vetoiert die Annahme "X hoert M" nur, wenn der SNR der
+// Annahme >= dem schwaechsten gelisteten SNR ist (nbrIHearsSym()).
+static inline bool nbrPrivRptTruncValid(const NbrRow &r, uint8_t rpt_snr, uint16_t now_min)
+{
+    return rpt_snr != 0 && !(r.flags & NBR_FLAG_RPT) && (uint16_t)(now_min - r.rpt_min) < NBR_REPORT_VALID_MIN;
 }
 
 // Horizont-Meta (Layout siehe NbrMatrix).

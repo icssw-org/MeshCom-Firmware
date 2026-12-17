@@ -173,12 +173,14 @@ extern bool bUVON;
 extern bool bWINDON;
 #if defined(ENABLE_LTR390) || defined(ENABLE_WIND)
 #include "wx_avg.h"
+#include "pos_uv_tag.h"
 extern wx_mean_t wx_uv_mean;
 extern wx_mean_t wx_wind_mean;
 extern wx_gust_t wx_wind_gust;
 extern bool ltr390_found;
 extern uint32_t wx_uv_raw;     // last LTR390 raw counts
 extern float wx_uv_last;       // last UVI
+extern PosUvState wx_uv_state; // POS-CFG-01 w3: last UVI is a real, fresh reading (pos_uv_tag.h)
 extern float wx_wind_last_kmh; // last 1 s wind sample
 #endif
 #if defined(ENABLE_WIND)
@@ -218,6 +220,11 @@ extern bool shtc3_found;
 extern bool dht_found;
 extern uint8_t dht_probe_left;   // onewire_functions.cpp: DHT-PROBE-01 first-read attempts left (0 = decided)
 extern bool dht_ok;      // onewire_functions.cpp: last DHT read gave valid T and H (SENS-03)
+// Concept B.8 (runtime, not persisted): node_temp / node_temp2 hold a good reading. Every writer of the two
+// fields sets the flag true with a good value and false with a fallback value or when its sensor drops out;
+// the position frame and the APRS-IS report send "no value" (not 0.0 C) while the flag is false.
+extern bool node_temp_ok;
+extern bool node_temp2_ok;
 
 extern bool bSHORTPATH;
 //extern bool bGPSDEBUG;
@@ -572,6 +579,11 @@ extern int softserFunktion;
 
 extern String strSOFTSERAPP_ID;    // ID der Messstelle
 extern String strSOFTSERAPP_NAME;  // Name der Messstelle
+
+// SOFTSER app telemetry (UNIT list, "T:"+values): runtime only, NOT part of meshcom_settings, so the
+// user's own --unit/--values survive (sendTelemetry ID 1 wipes these after one T# frame)
+extern char softserTeleUnit[50];
+extern char softserTeleValues[50];
 
 extern String strSOFTSERAPP_PEGEL;
 extern String strSOFTSERAPP_PEGEL2;

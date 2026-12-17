@@ -16,6 +16,7 @@
 #include "extern_tele_json.h"
 #include "extern_msg_json.h"
 #include "mcp17_bits.h"
+#include "gw_phone_route.h"   // gwTextIsForeignDm (D1 --nopmother)
 #include "posinfo_timer.h"   // POSINFO_AUTO_MIN_MS gate for the tele beacon (D6)
 #include "beacon_rate.h"
 // DR-18 part 2: queueExternAck()'s declaration and its pure JSON builder
@@ -426,6 +427,7 @@ static void handleExternTelemetry(JsonDocument &inputJson)
   if(!inputJson["temp"].isNull())
   {
     meshcom_settings.node_temp = inputJson["temp"].as<float>();
+    node_temp_ok = inputJson["temp"].is<float>();   // concept B.8: a numeric injected value is a reading (0.0 included)
     bAny = true;
   }
   if(!inputJson["hum"].isNull())
@@ -441,6 +443,7 @@ static void handleExternTelemetry(JsonDocument &inputJson)
   if(!inputJson["temp2"].isNull())
   {
     meshcom_settings.node_temp2 = inputJson["temp2"].as<float>();
+    node_temp2_ok = inputJson["temp2"].is<float>();   // concept B.8: numeric only
     bAny = true;
   }
   if(!inputJson["qnh"].isNull())
@@ -1084,7 +1087,7 @@ void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen,
                          aprspos.temp, aprspos.temp2, aprspos.hum,
                          aprspos.press, aprspos.qnh, aprspos.qfe,
                          aprspos.gasres, aprspos.co2,
-                         aprspos.din);
+                         aprspos.din, aprspos.uv);
     }
   }
   else
@@ -1105,12 +1108,10 @@ void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen,
     // (today's behaviour, every deployed node already reads 0) so the
     // existing fleet forwards exactly as before, 1 = suppress -- an operator
     // opts in with "--nopmother on".
-    bool bIsGroupOrAll = (strcmp(aprsmsg.msg_destination_call, "*") == 0) ||
-                         (CheckGroup(aprsmsg.msg_destination_call) > 0);
-    bool bForOwnOrFromOwn = (strcmp(aprsmsg.msg_destination_call, meshcom_settings.node_call) == 0) ||
-                            (strcmp(aprsmsg.msg_source_call, meshcom_settings.node_call) == 0);
-
-    if((meshcom_settings.node_sset3 & 0x8000) && !bIsGroupOrAll && !bForOwnOrFromOwn)
+    if((meshcom_settings.node_sset3 & 0x8000) &&
+       gwTextIsForeignDm(aprsmsg.msg_destination_call, aprsmsg.msg_source_call,
+                         meshcom_settings.node_call,
+                         CheckGroup(aprsmsg.msg_destination_call) > 0))
     {
       Serial.printf("[EXT] pm dropped (NoPMOther): src;%s;dst;%s\n",
                     aprsmsg.msg_source_call, aprsmsg.msg_destination_call);

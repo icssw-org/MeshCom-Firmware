@@ -3,6 +3,7 @@
 #include "phone_frame.h"
 #include "clock_valid.h"   // LIVE-HAZ-01: build-year clock validity
 #include "num_parse.h"     // LIVE-HAZ-01 W7: mcDtValid
+#include "alt_qnh.h"       // altInRange() (ALT-QNH wave 6b)
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
 #include <phone_commands.h>
@@ -604,7 +605,11 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 			if(bBLEDEBUG)
 				Serial.printf("[BLE]...Altitude from phone: %i\n", altitude);
 
-			meshcom_settings.node_alt = altitude;
+			// typed altitude: stores, seeds the filter, re-anchors the barometer (ALT-QNH wave 6). The phone repeats
+			// its position frames periodically: an out-of-range value is ignored, and an unchanged value must not
+			// re-seed the filter / reset the barometer base each time.
+			if(altInRange(altitude) && altitude != meshcom_settings.node_alt)
+				nodeSetAlt(altitude);
 
 			if (!save_setting)
 			{

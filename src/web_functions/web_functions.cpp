@@ -3,118 +3,18 @@
  *  @author      Ralph Weich (DD5RW)
  *  @date        2025-12-03
  */
-#include "mc_text.h"
-#include "num_parse.h"   // FORMAL-02 7b step 6 (B5): strict slot number of mboxpurge / mboxdeliver
-#include "msg_body.h"      // CHARS-01: strip only the trailing {NNN ACK marker
-#include "posinfo_next.h"   // POSINFO-NEXT-01: clamped NEXT countdown
-#include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
-#include "node_position.h"   // nodeSignedLat/Lon: own position as signed degrees (#1279)
-#include <Arduino.h>
-
-#include <configuration.h>
-#include <debugconf.h>
-#include "pin_status_json.h" // GET /pinstatus: pure JSON formatter (test/test_pin_status)
-#include "pin_assign_json.h" // GET /pinassign: pure JSON formatter (test/test_pin_status)
-#include "gpio_status_json.h" // GET /gpiostatus: pure JSON formatter (test/test_pin_status)
-#include "gpio_control.h"      // GPIO-01 Part B: state of the free-GPIO control (glue calls ESP32 only)
-#include "web_functions.h"
-#include "spectral_sweep.h" // B8: spectrum sweep on "Scan now", last result rendered by the page
-#include "web_io.h"      // FORMAL-02 7b step 7: webReadBody, the shared body reader
-#include "web_config.h"  // FORMAL-02 9g: sub_config_download/upload, WEB_TIMEOUT_TIME
-#include "web_request.h" // FORMAL-02 web step 3: request-head accumulator of work_webpage()
-#include "web_query.h"   // FORMAL-02 web step 5a: webQueryFirst for setparam / getparam
-#include "web_route.h"   // FORMAL-02 web step 4: route table, the router of work_webpage
-#include "web_oled_shot.h"
-#include "web_txbuf.h"     // WEB-TX-01: webTxBeginChunked in send_http_header
-#include "esp32/netif_mtu.h" // NMTU-01 (lwIP part ESP32 only)
-#include <loop_functions.h>
-#include <loop_functions_extern.h>
-#include <applink.h>      // HAS_APPLINK, bAPPLINK: AppLink switch and info line
-#include <time.h>
-#include <vector>
-#include <ctype.h>
-#include <lora_setchip.h>
-#include <rtc_functions.h>
-#include <time_functions.h>
-#include <maxhop.h>         // CS-02: drop-down values for the text hop limit
-#include <config_json.h>   // CS-03: config download/upload as one JSON object
-#include <loop_breadcrumb.h> // INS-05: loopCrumbClear() before a deliberate reboot
-#include <ArduinoJson.h>    // JSN-01: call_function()/setparam()/getparam() JSON escaping
-#include <txring_functions.h> // WQ-01: LoRa queue panel -- txRingPrioCounts()
-#include <setlog_lines.h>      // WQ-01: LoRa queue panel -- setlogDedupWindowMin()
-#include "track_warning.h"    // TRK-01: Warnhinweis-Text neben dem Track-Switch
-#include "nbr_matrix.h"        // NBR-W2: Nachbarschaftsmatrix -- Datenquelle fuer die neue Neighbours-Seite
-#include "nbr_views.h"         // W4b: MHeard/Pfad-Seiten lesen nur noch ueber die Abfrageschicht
-#include <TinyGPSPlus.h>       // DIST auf der MHeard-Seite -- reine distanceBetween()-Rechnung, kein GPS-Modul noetig
-#include "sto_notice.h"        // stage 4: stoHolder() for the messages-page held mark, all boards
-#include "own_msg_status.h" // durable per-message delivery state for the messages-page tick
-#include "rm_runtime.h"          // RM-07 (#1189): RmStats/g_rmStats for the info page RM row
-#include <prod_lock.h>      // prodLockNormalise(): an imported file may hold values the setters now refuse
-#include <blocked_calls.h> // BLK-01: info row + setup card
-#include <instrument.h>     // INSTRUMENT_ENABLED
-#if INSTRUMENT_ENABLED && (defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS))
-#include <t-deck/tdeck_debug.h> // sub_screen_rgb565()
-#endif
-#include "web_server_gate.h" // WEB-STOP-01: stopWebserver() acts on a running server only
-#include "watchdog_feed.h"  // meshcom_wdt_feed(): neighbour matrix rows run in the WDT-guarded loop task
-#include "board_led.h"         // LED-08: ledFitted() for the setup controls and info rows
-#include "pin_board.h"         // GPIO-01: pin policy with the board context (GET /pinassign)
-#include "command_functions.h"   // commandAction() for setparam tdecktheme, applinkOnRefusal() for the setparam "why"
-#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
-#include "t-deck/tdeck_palette.h" // TD-THEME-01 W3: tdeck_theme_parse/name (header only)
-#include "t-deck/tdeck_helpers.h" // WEB-TD-01: brightnessMode/ActiveLevel/SetActiveLevel for the display controls
-#include "daylight.h"            // WEB-TD-01: brightness_mode_* (BlMode names and segments)
-#include <t-deck/lv_obj_functions.h> // WEB-TD-01: tdeck_refresh_SET_view() after setparam tdblbright
-#endif
-#include "command_functions.h"   // commandAction() for setparam tdecktheme, applinkStateLabel() for the Info page
-#include "charge_led_mode.h"   // LED-02: chargeLedModeName() for the info row
-#if defined(XPOWERS_CHIP_AXP192) || defined(XPOWERS_CHIP_AXP2101)
-#include "esp32/esp32_pmu.h"    // LED-02: effective charge-LED mode (RM override)
-#endif
-#include "web_auth.h"           // WEB-AUTH-01: nonce login + cookie sessions
-#include "command_dash.h"       // B7: commandFoldDashes(), the fold commandAction() runs before its "--" splitter
-#include "web_guard.h"          // webGuardCorsAllowed, webGuardSetparamAllowed (the guard itself is off, WEB-GUARD-OFF-01)
-#include "web_rm_util.h"       // RM GUI G1: rm_wipe / rm_wipe_string / rm_json_str shared with web_rm_page.cpp
-#include "web_rm_page.h"       // RM GUI W2b: sub_page_remote(), rmScaffoldJs()
-#include "web_rm_handlers.h"   // RM GUI W2a: /rmpasswd, /rmnodes, /rmheard, rmSendBySlot()
-#include "web_rm_parse.h"      // RM GUI W2a: rmParseSendBody()
+#include "gps_functions.h"   // ALT-QNH: nodeAltNow()
+#include "alt_qnh.h"         // ALT-QNH: altKnown()
+#include "web_page_common.h"
+#include "web_page_cards.h"    // webTelemetryCard() (Position page, POSFRAME-BUILDER D15)
+#include "web_sym_top.h"      // WEB_SYM_TOP: the 32 symbol pairs of aprs-sym-top.png (tools/build_sym_assets.py)
 #include "web_assets.h"        // gzip blobs of the GUI's CSS/JS (tools/gen_web_assets.py); include here only
 // RM GUI W1c: set per request in work_webpage() (webGuardCorsAllowed). No CORS headers are emitted any more
 // (the GUI is same-origin and there is no documented cross-origin consumer); kept for the request plumbing.
-static bool web_cors_ok = true;
+bool web_cors_ok = true;
 #if defined(ESP32)
-#include "esp32/fw_update_net.h" // AU-09 (#1187): FwNetStatus/fwNetGetStatus for the info row and the update banner
-#include "esp32/au_web.h"  // AU web GUI: auWebStatusJson for GET /austatus
-#include "safeboot/safeboot_ver.h" // AU-12: AU_SAFEBOOT_MIN for the Firmware Update card footnote (header-only)
-#ifndef MC_ENV_NAME
-#define MC_ENV_NAME ""
-#endif
 static void sub_au_status(); // GET /austatus (defined next to call_function)
-#ifndef MC_BUILD_TAG
-#define MC_BUILD_TAG ""
-#endif
-#endif
-#include <url_decode.h>         // #1173: decodeURLPercentCoding() -- full percent-decoding of WebUI parameters
-#include <charset_filter.h>     // #1173: UTF-8-safe cut of the 150-byte web message
-#include "cet_age.h"           // WEB-TD-01: cetEpochFromFields() for the ticking page time
-#include "clock.h"              // TZ-01: tzActiveAbbrev() -- flags an unparsable node_tz on the info page
-#if defined(ENABLE_MSGSTORE)
-#include <msgstore_api.h> // stage 3 store node: /?page=mailbox, mboxpurge/mboxdeliver, the setup card
-#endif
-
-#include "web_UIComponents.h"
-#include "web_setup.h"
-#include "web_nodefunctioncalls.h"
-#include "web_commonServer.h"
-#include "gw_link_status.h"
-#include "gw_reg_runtime.h"
-#include "gw_servers.h"
-#if defined(NRF52_SERIES)
-#include <RAK13800_W5100S.h> // IPAddress for nrf_eth.h
-#include <nrf_eth.h>          // ethIsStaticConfigured()
-#endif
-#if defined(BOARD_RAK4630)
-#include "w5100.h"          // #1183: W5100.readSn*/writeSnMSSR for the web socket's MSS
+static void sub_aprswx_preview(); // GET /aprswxpreview (WEBUI-EXT-APRSWX B.6)
 #endif
 
 
@@ -130,12 +30,6 @@ void web_client_html(CommonWebClient web_client);
 // naechsten, der web_functions.h anfassen darf.
 void sub_page_neighbours();
 
-// Pins page + GET /pinstatus: local declarations, as above (web_functions.h is outside this change)
-void sub_page_pins();
-// noinline: an inlined copy puts the JSON buffer in work_webpage's frame, i.e. on every web request
-static void __attribute__((noinline)) sub_pin_status();
-static void __attribute__((noinline)) sub_pin_assign();
-static void __attribute__((noinline)) sub_gpio_status();
 
 
 
@@ -164,6 +58,9 @@ WebHeadAcc *web_head_acc_get(void)
 // WEB-AUTH-01: login nonces and session tokens draw from mcRandomFill (hw_random.h, WebAuthRng signature)
 #include "hw_random.h"
 #include "clock_valid.h"
+#if defined(ESP32)
+#include "aprs_is_client.h"   // WEBUI-EXT-APRSWX B.6: aprsWxPreview()
+#endif
 #include "tbeam1w_pa_cap.h"  // TBEAM1W-PWR-02: effective TX power text (T-Beam 1W)
 
 // WEB-AUTH-01: client address for the serial log lines (IPAddress::toString() does not exist on nRF52)
@@ -566,6 +463,7 @@ static bool deliver_web_asset(const String &req)
     const uint8_t *blob = NULL;
     size_t len = 0;
     const char *type = "application/javascript";
+    bool raw = false; // PNG: no Content-Encoding
     if (req.startsWith("GET /mc.css"))
     {
         blob = web_mc_css_gz;
@@ -589,12 +487,46 @@ static bool deliver_web_asset(const String &req)
         len = sizeof(web_mc_au_js_gz);
     }
 #endif
+    else if (req.startsWith("GET /aprs-sym-top.png")) // SYMPICK: the 32 most-used symbol tiles, raw PNG (all boards)
+    {
+        blob = web_aprs_sym_top_png;
+        len = sizeof(web_aprs_sym_top_png);
+        type = "image/png";
+        raw = true;
+    }
     else
         return false;
 
-    webSendFixedHead(200, type, len, "Content-Encoding: gzip\r\n", "public, max-age=31536000, immutable");
+    webSendFixedHead(200, type, len, raw ? NULL : "Content-Encoding: gzip\r\n", "public, max-age=31536000, immutable");
     web_client.write(blob, len);
     return true;
+}
+
+/**
+ * SYMPICK: the button of the APRS symbol picker on the Position page (mc.js block SYMPICK-JS draws the dialog and puts the
+ * symbol name into the label). aprs-sym-top.png holds only the 32 most-used symbols (WEB_SYM_TOP, tools/build_sym_assets.py),
+ * 8 tiles of 24 px per row; an overlay (table neither / nor \\) uses the alternate-table tile with the overlay character on
+ * top. Any other symbol shows as its two characters. All boards (about 8 KB with the names in mc.js).
+ */
+void webSymbolPickerButton(char symTable, char symCode)
+{
+    const char base = (symTable == '/') ? '/' : '\\';
+    const char *top = WEB_SYM_TOP;
+    int idx = -1;
+    for (int i = 0; top[i] && top[i + 1]; i += 2)
+        if (top[i] == base && top[i + 1] == symCode) { idx = i / 2; break; }
+    const String t = htmlEscape(String(symTable));
+    const String c = htmlEscape(String(symCode));
+    web_client.printf("<button type=\"button\" id=\"symbtn\" onclick=\"sympOpen()\" data-t=\"%s\" data-c=\"%s\" data-s=\"/aprs-sym-top.png?v=" WEB_APRS_SYM_TOP_TAG "\" aria-label=\"APRS symbol: table %s symbol %s. Change symbol\">",
+                      t.c_str(), c.c_str(), t.c_str(), c.c_str());
+    if (idx >= 0)
+    {
+        web_client.printf("<span class=\"symtile\" style=\"background-image:url(/aprs-sym-top.png?v=" WEB_APRS_SYM_TOP_TAG ");background-position:%dpx %dpx\">", -(idx % 8) * 24, -(idx / 8) * 24);
+        if (symTable != '/' && symTable != '\\')
+            web_client.printf("<span class=\"symov\">%s</span>", t.c_str());
+        web_client.print("</span>");
+    }
+    web_client.printf("<span class=\"symcode\">%s%s</span></button>\n", t.c_str(), c.c_str());
 }
 
 #if INSTRUMENT_ENABLED && (defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS))
@@ -1013,6 +945,10 @@ void work_webpage(void)
                                 web_cors_ok = false;
                                 sub_au_status();
                                 break;
+                        case WR_APRSWX_PREVIEW: // WEBUI-EXT-APRSWX B.6: the APRS-IS weather line as it would be sent, no CORS (node-local)
+                                web_cors_ok = false;
+                                sub_aprswx_preview();
+                                break;
 #endif
                         case WR_CALLFUNCTION: // user requested to invoke a function
                                 // ### !!function will generate a HTML header itself
@@ -1094,9 +1030,9 @@ void work_webpage(void)
                                 send_http_header(200, RESPONSE_TYPE_TEXT);
                                 sub_page_spectrum();
                                 break;
-                        case WR_PAGE_MCP23017:
+                        case WR_PAGE_MCP23017:   // WEB-UI-02: the MCP23017 page is part of the pins page now; old links get that page
                                 send_http_header(200, RESPONSE_TYPE_TEXT);
-                                sub_page_mcp23017();
+                                sub_page_pins();
                                 break;
                         case WR_PAGE_PINS:
                                 send_http_header(200, RESPONSE_TYPE_TEXT);
@@ -1291,12 +1227,12 @@ void deliver_scaffold(bool bget_password)
     web_client.println("<script type=\"text/javascript\">\n");
     rmScaffoldJs(); // var rmLen=...: mcrm.js reads it while it loads
 #if defined(ENABLE_MSGSTORE)
-    web_client.println("function autorefreshMbox(){if(cpage=='mailbox')loadPage('mailbox',csender,false);}setInterval(autorefreshMbox,10000);");
+    web_client.println("function autorefreshMbox(){if(cpage=='mailbox'&&!document.querySelector('.mcdlg'))loadPage('mailbox',csender,false);}setInterval(autorefreshMbox,10000);");
 #endif
     // WEB-AUTH-01: login(), logout(), mcLoginFocus() -- challenge-response, must stay after the X-MC wrapper (mc.js above)
     webLoginScaffoldJs();
     // this function is used to load content depending on the navigation button pressed
-    web_client.println("function loadPage(page,sender,useSpinner) {" AU_LP_LEAVE "if(typeof rmPageLeave=='function')rmPageLeave();if(typeof pinsLeave=='function')pinsLeave();if(cpage=='spectrum'&&page!='spectrum'&&typeof specLeave=='function')specLeave();cpage=page;csender=sender;if(useSpinner){document.getElementById(\"content_layer\").innerHTML=\"<span class=\\\"loader\\\"></span>\"};var xhttp = new XMLHttpRequest(); xhttp.onreadystatechange=function(){if(this.readyState==4 && this.status==200){document.getElementById(\"content_layer\").innerHTML=this.responseText;if(typeof mcLoginFocus=='function')mcLoginFocus();if(typeof mcClockTick=='function')mcClockTick();if(typeof mcCardsApply=='function')mcCardsApply();mcRenderQueue();if(page=='messages' && document.getElementById('messages_panel'))mcRenderHistory();if(page=='remote'&&cpage=='remote')rmPageInit();if(page=='pins'&&cpage=='pins'&&typeof pinsInit=='function')pinsInit();if(page=='neighbours'&&cpage=='neighbours'&&typeof nbrFit=='function')nbrFit();if(page=='spectrum'&&cpage=='spectrum'&&typeof specAfterLoad=='function')specAfterLoad();" AU_LP_INIT "if(page=='setup'&&typeof raSt=='function')raSt();if(page=='setup'&&typeof mcLookMark=='function')mcLookMark();}else if(this.readyState==4&&useSpinner)document.getElementById('content_layer').innerHTML='Node did not answer completely. Please reload.';};xhttp.open(\"GET\",\"?page=\"+page,true);xhttp.send();Array.from(document.querySelectorAll('.nav_button.nbactive ')).forEach((el) => el.classList.remove('nbactive')); sender.classList.add('nbactive');}\n");
+    web_client.println("function loadPage(page,sender,useSpinner) {" AU_LP_LEAVE "if(typeof rmPageLeave=='function')rmPageLeave();if(typeof pinsLeave=='function')pinsLeave();if(cpage=='spectrum'&&page!='spectrum'&&typeof specLeave=='function')specLeave();cpage=page;csender=sender;if(useSpinner){document.getElementById(\"content_layer\").innerHTML=\"<span class=\\\"loader\\\"></span>\"};var xhttp = new XMLHttpRequest(); xhttp.onreadystatechange=function(){if(this.readyState==4 && this.status==200){document.getElementById(\"content_layer\").innerHTML=this.responseText;if(typeof mcLoginFocus=='function')mcLoginFocus();if(typeof mcClockTick=='function')mcClockTick();if(typeof mcCardsApply=='function')mcCardsApply();if(typeof telInit=='function')telInit();mcRenderQueue();if(page=='messages' && document.getElementById('messages_panel'))mcRenderHistory();if(page=='remote'&&cpage=='remote')rmPageInit();if(page=='pins'&&cpage=='pins'&&typeof pinsInit=='function')pinsInit();if(page=='neighbours'&&cpage=='neighbours'&&typeof nbrFit=='function')nbrFit();if(page=='spectrum'&&cpage=='spectrum'&&typeof specAfterLoad=='function')specAfterLoad();" AU_LP_INIT "if(page=='setup'&&typeof raSt=='function')raSt();if(page=='setup'&&typeof mcLookMark=='function')mcLookMark();}else if(this.readyState==4&&useSpinner)document.getElementById('content_layer').innerHTML='Node did not answer completely. Please reload.';};xhttp.open(\"GET\",\"?page=\"+page,true);xhttp.send();Array.from(document.querySelectorAll('.nav_button.nbactive ')).forEach((el) => el.classList.remove('nbactive')); sender.classList.add('nbactive');}\n");
     web_client.println("</script>\n");
 #if defined(ESP32)
     web_client.println("<script src=\"/mcau.js?v=" WEB_MC_AU_JS_TAG "\" onerror=\"mcRe(this)\"></script>"); // AU web GUI: Info page Auto update row
@@ -1347,9 +1283,6 @@ void deliver_scaffold(bool bget_password)
     web_client.println("<Button class=\"nav_button\" onclick=\"loadPage('neighbours',this,true)\"><svg viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\" fill=\"none\"><g stroke=\"currentColor\" stroke-width=\"2\"><rect x=\"3\" y=\"3\" width=\"5\" height=\"5\"></rect><rect x=\"9.5\" y=\"3\" width=\"5\" height=\"5\"></rect><rect x=\"16\" y=\"3\" width=\"5\" height=\"5\"></rect><rect x=\"3\" y=\"9.5\" width=\"5\" height=\"5\"></rect><rect x=\"9.5\" y=\"9.5\" width=\"5\" height=\"5\"></rect><rect x=\"16\" y=\"9.5\" width=\"5\" height=\"5\"></rect><rect x=\"3\" y=\"16\" width=\"5\" height=\"5\"></rect><rect x=\"9.5\" y=\"16\" width=\"5\" height=\"5\"></rect><rect x=\"16\" y=\"16\" width=\"5\" height=\"5\"></rect></g></svg></Button>\n");
     web_client.println("<Button class=\"nav_button\" onclick=\"loadPage('rxlog',this,true)\"><svg viewBox=\"0 0 32 32\" version=\"1.1\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:sketch=\"http://www.bohemiancoding.com/sketch/ns\" fill=\"currentColor\"><g stroke-width=\"0\"></g><g stroke-linecap=\"round\" stroke-linejoin=\"round\"></g><g> <title>book-album</title> <desc>Created with Sketch Beta.</desc><defs></defs><g stroke=\"none\" stroke-width=\"1\" fill=\"none\" fill-rule=\"evenodd\" sketch:type=\"MSPage\"> <g sketch:type=\"MSLayerGroup\" transform=\"translate(-412.000000, -99.000000)\" fill=\"currentColor\"> <path d=\"M442,124 C442,125.104 441.073,125.656 440,126 C440,126 434.557,127.515 429,128.977 L429,104 L440,101 C441.104,101 442,101.896 442,103 L442,124 L442,124 Z M427,128.998 C421.538,127.53 416,126 416,126 C414.864,125.688 414,125.104 414,124 L414,103 C414,101.896 414.896,101 416,101 L427,104 L427,128.998 L427,128.998 Z M440,99 C440,99 434.211,100.594 428.95,102 C428.291,102.025 427.627,102 426.967,102 C421.955,100.656 416,99 416,99 C413.791,99 412,100.791 412,103 L412,124 C412,126.209 413.885,127.313 416,128 C416,128 421.393,129.5 426.967,131 L428.992,131 C434.612,129.5 440,128 440,128 C442.053,127.469 444,126.209 444,124 L444,103 C444,100.791 442.209,99 440,99 L440,99 Z\" sketch:type=\"MSShapeGroup\"> </path> </g> </g> </g></svg></Button>\n");
     web_client.println("<Button class=\"nav_button\" onclick=\"loadPage('spectrum',this,true)\"><svg viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\"><g><path d=\"M13,11v4M9,7v8m8-6v6\" style=\"fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:2;\"></path><path d=\"M3,19H21M5,3V21\" style=\"fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:2;\"></path></g></svg></Button>\n");
-    if(bMCP23017) {
-        web_client.println("<Button class=\"nav_button\" onclick=\"loadPage('mcp23017',this,true)\"><svg width=\"48\" height=\"48\" version=\"1.1\" viewBox=\"0 0 12.7 12.7\" xmlns=\"http://www.w3.org/2000/svg\"><g fill=\"none\" stroke=\"currentColor\" stroke-linejoin=\"round\"><rect x=\".78644\" y=\".78644\" width=\"11.127\" height=\"5.4354\" stroke-width=\"1.0\"/><g stroke-linecap=\"round\" stroke-width=\"1.0\"><path d=\"m0.79071 8.2113h11.119\"/><path d=\"m0.79679 9.7926h11.119\"/><path d=\"m0.79679 11.38h11.119\"/></g></g></svg></Button>\n");
-    }
 
     // Setup Button (Image as base64 and split t0 several print() so RAK can handle it)
     web_client.print("<Button class=\"nav_button\" onclick=\"loadPage('setup',this,true)\"><img src=\"data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgMjQgMjQiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PGcgc3Ryb2tlLXdpZHRoPSIwIj48L2c+PGcgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48L2c+PGc+PGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iMyIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjEuNSI+PC9jaXJjbGU+PHBhdGggZD0iTTEzLjc2NTQgMi4xNTIyNEMxMy4zOTc4IDIgMTIuOTMxOSAyIDEyIDJDMTEuMDY4MSAyIDEwLjYwMjIgMiAxMC4yMzQ2IDIuMTUyMjRDOS43NDQ1NyAyLjM1NTIzIDkuMzU1MjIgMi43NDQ1OCA5LjE1MjIzIDMuMjM0NjNDOS4wNTk1NyAzLjQ1ODM0IDkuMDIzMyAzLjcxODUgOS4wMDkxMSA0LjA5Nzk5QzguOTg4MjYgNC42NTU2OCA4LjcwMjI2IDUuMTcxODkgOC4yMTg5NCA1LjQ1MDkzQzcuNzM1NjQgNS43Mjk5NiA3LjE0NTU5IDUuNzE5NTQgNi42NTIxOSA1LjQ1ODc2QzYuMzE2NDUgNS4yODEzIDYuMDczMDEgNS4xODI2MiA1LjgzMjk0IDUuMTUxMDJDNS4zMDcwNCA1LjA4MTc4IDQuNzc1MTggNS4yMjQyOSA0LjM1NDM2IDUuNTQ3MkM0LjAzODc0IDUuNzg5MzggMy44MDU3NyA2LjE5MjkgMy4zMzk4MyA2Ljk5OTkzQzIuODczODkgNy44MDY5NyAyLjY0MDkyIDguMjEwNDggMi41ODg5OSA4LjYwNDkxQz");
@@ -1357,12 +1290,12 @@ void deliver_scaffold(bool bget_password)
     web_client.print("jAuNTQxNyAxNC45NzY3IDIwLjI4MTUgMTQuOTkwOSAxOS45MDJDMTUuMDExNyAxOS4zNDQzIDE1LjI5NzcgMTguODI4MSAxNS43ODEgMTguNTQ5QzE2LjI2NDMgMTguMjY5OSAxNi44NTQ0IDE4LjI4MDQgMTcuMzQ3OSAxOC41NDEyQzE3LjY4MzYgMTguNzE4NiAxNy45MjcgMTguODE3MiAxOC4xNjcgMTguODQ4OEMxOC42OTI5IDE4LjkxODEgMTkuMjI0OCAxOC43NzU2IDE5LjY0NTYgMTguNDUyN0MxOS45NjEyIDE4LjIxMDUgMjAuMTk0MiAxNy44MDcgMjAuNjYwMSAxNi45OTk5QzIxLjEyNjEgMTYuMTkyOSAyMS4zNTkxIDE1Ljc4OTQgMjEuNDExIDE1LjM5NUMyMS40ODAyIDE0Ljg2OTEgMjEuMzM3NyAxNC4zMzcyIDIxLjAxNDggMTMuOTE2NEMyMC44Njc0IDEzLjcyNDMgMjAuNjYwMiAxMy41NjI4IDIwLjMzODcgMTMuMzYwOEMxOS44NjYyIDEzLjA2MzkgMTkuNTYyMSAxMi41NTggMTkuNTYyMSAxMS45OTk5QzE5LjU2MjEgMTEuNDQxOCAxOS44NjYyIDEwLjkzNjEgMjAuMzM4NyAxMC42MzkyQzIwLjY2MDMgMTAuNDM3MSAyMC44Njc1IDEwLjI3NTcgMjEuMDE0OSAxMC4wODM1QzIxLjMzNzggOS42NjI3MyAyMS40ODAzIDkuMTMwODcgMjEuNDExMSA4LjYwNDk3QzIxLjM1OTIgOC4yMTA1NSAyMS4xMjYyIDcuODA3MDMgMjAuNjYwMiA3QzIwLjE5NDMgNi4xOTI5NyAxOS45NjEzIDUuNzg5NDUgMTkuNjQ1NyA1LjU0NzI3QzE5LjIyNDkgNS4yMjQzNiAxOC42OTMgNS4wODE4NSAxOC4xNjcxIDUuMTUxMDlDMTcuOTI3MSA1LjE4MjY5IDE3LjY4MzcgNS4y");
     web_client.println("ODEzNiAxNy4zNDc5IDUuNDU4OEMxNi44NTQ1IDUuNzE5NTkgMTYuMjY0NCA1LjczMDAyIDE1Ljc4MTEgNS40NTA5NkMxNS4yOTc3IDUuMTcxOTEgMTUuMDExNyA0LjY1NTY2IDE0Ljk5MDkgNC4wOTc5NEMxNC45NzY3IDMuNzE4NDggMTQuOTQwNCAzLjQ1ODMzIDE0Ljg0NzcgMy4yMzQ2M0MxNC42NDQ4IDIuNzQ0NTggMTQuMjU1NCAyLjM1NTIzIDEzLjc2NTQgMi4xNTIyNFoiIHN0cm9rZT0iI2ZmZmZmZiIgc3Ryb2tlLXdpZHRoPSIxLjUiPjwvcGF0aD48L2c+PC9zdmc+\"></Button>\n");
 
-    web_client.println("<Button class=\"nav_button extra_space\" onclick=\"if(confirm('Node will reboot, are you sure?')){callfunction('reboot','');}\"><svg viewBox=\"0 0 16 16\" xmlns=\"http://www.w3.org/2000/svg\"><g stroke-width=\"0\"></g><g stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" stroke-width=\"0.032\"></g><g><path d=\"m 8 0 c -0.550781 0 -1 0.449219 -1 1 v 5 c 0 0.550781 0.449219 1 1 1 s 1 -0.449219 1 -1 v -5 c 0 -0.550781 -0.449219 -1 -1 -1 z m -7 1 l 2.050781 2.050781 c -2.117187 2.117188 -2.652343 5.355469 -1.332031 8.039063 c 1.324219 2.683594 4.214844 4.238281 7.179688 3.851562 c 2.96875 -0.386718 5.367187 -2.625 5.960937 -5.554687 c 0.59375 -2.933594 -0.75 -5.929688 -3.335937 -7.433594 c -0.476563 -0.28125 -1.089844 -0.117187 -1.367188 0.359375 s -0.117188 1.089844 0.359375 1.367188 c 1.851563 1.078124 2.808594 3.207031 2.382813 5.3125 c -0.421876 2.101562 -2.128907 3.691406 -4.253907 3.96875 c -2.128906 0.273437 -4.183593 -0.828126 -5.128906 -2.753907 s -0.566406 -4.226562 0.949219 -5.742187 l 1.535156 1.535156 v -4.003906 c 0 -0.519532 -0.449219 -0.996094 -1 -0.996094 z m 0 0 \" fill=\"currentColor\"></path></g></svg></Button>\n");
+    web_client.println("<Button class=\"nav_button extra_space\" onclick=\"mcConfirm('Reboot?','The node reboots now.','Reboot',function(){callfunction('reboot','');});\"><svg viewBox=\"0 0 16 16\" xmlns=\"http://www.w3.org/2000/svg\"><g stroke-width=\"0\"></g><g stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" stroke-width=\"0.032\"></g><g><path d=\"m 8 0 c -0.550781 0 -1 0.449219 -1 1 v 5 c 0 0.550781 0.449219 1 1 1 s 1 -0.449219 1 -1 v -5 c 0 -0.550781 -0.449219 -1 -1 -1 z m -7 1 l 2.050781 2.050781 c -2.117187 2.117188 -2.652343 5.355469 -1.332031 8.039063 c 1.324219 2.683594 4.214844 4.238281 7.179688 3.851562 c 2.96875 -0.386718 5.367187 -2.625 5.960937 -5.554687 c 0.59375 -2.933594 -0.75 -5.929688 -3.335937 -7.433594 c -0.476563 -0.28125 -1.089844 -0.117187 -1.367188 0.359375 s -0.117188 1.089844 0.359375 1.367188 c 1.851563 1.078124 2.808594 3.207031 2.382813 5.3125 c -0.421876 2.101562 -2.128907 3.691406 -4.253907 3.96875 c -2.128906 0.273437 -4.183593 -0.828126 -5.128906 -2.753907 s -0.566406 -4.226562 0.949219 -5.742187 l 1.535156 1.535156 v -4.003906 c 0 -0.519532 -0.449219 -0.996094 -1 -0.996094 z m 0 0 \" fill=\"currentColor\"></path></g></svg></Button>\n");
 
     // if the suer has set a password, we deliver a logout button
     if (strlen(meshcom_settings.node_webpwd) > 0)
     {
-        web_client.println("<Button class=\"nav_button\" onclick=\"if(confirm('Logging out, are you sure?')){logout()};\"><svg fill=\"currentColor\" viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\"><g stroke-width=\"0\"></g><g stroke-linecap=\"round\" stroke-linejoin=\"round\"></g><g><path d=\"M7.707,8.707,5.414,11H17a1,1,0,0,1,0,2H5.414l2.293,2.293a1,1,0,1,1-1.414,1.414l-4-4a1,1,0,0,1,0-1.414l4-4A1,1,0,1,1,7.707,8.707ZM21,1H13a1,1,0,0,0,0,2h7V21H13a1,1,0,0,0,0,2h8a1,1,0,0,0,1-1V2A1,1,0,0,0,21,1Z\"></path></g></svg></Button>\n");
+        web_client.println("<Button class=\"nav_button\" onclick=\"mcConfirm('Log out?','You are logged out of this web page.','Log out',logout);\"><svg fill=\"currentColor\" viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\"><g stroke-width=\"0\"></g><g stroke-linecap=\"round\" stroke-linejoin=\"round\"></g><g><path d=\"M7.707,8.707,5.414,11H17a1,1,0,0,1,0,2H5.414l2.293,2.293a1,1,0,1,1-1.414,1.414l-4-4a1,1,0,0,1,0-1.414l4-4A1,1,0,1,1,7.707,8.707ZM21,1H13a1,1,0,0,0,0,2h7V21H13a1,1,0,0,0,0,2h8a1,1,0,0,0,1-1V2A1,1,0,0,0,21,1Z\"></path></g></svg></Button>\n");
     }
     web_client.printf("</div>\n<div id=\"head_layer\"><p class=\"font-small\">Meshcom %s%s</p><p class=\"font-bold\">%s</p></div>\n</div>\n", SOURCE_VERSION, SOURCE_VERSION_WEB_SUB, meshcom_settings.node_call);
     if(gwRegBlocked())
@@ -1412,7 +1345,7 @@ static int increment_mod(int i, int n) {
  * escapes a string for safe inclusion in HTML output (WEB-03a: mesh-derived strings such as
  * message payloads, callsigns and paths are attacker-controlled and must not reach innerHTML raw)
  */
-static String htmlEscape(const String &input)
+String htmlEscape(const String &input)
 {
     String out;
     out.reserve(input.length());
@@ -1449,68 +1382,6 @@ static String urlEncode(const char *input)
         }
     }
     return out;
-}
-
-/**
- * ###########################################################################################################################
- * resolves the NTP server the node actually uses (WEB-01): own override if set, else the same
- * default selection udp_functions.cpp:1495-1536 applies when connecting. No clean read-only
- * extern exposes that resolved choice, so the selection is duplicated here (read-only mirror).
- */
-static String getEffectiveNtpServer()
-{
-    // nRF52 STATIC-IP node: the path uses the configured node_ownip and the legacy rule for the
-    // stored mode 0 (44er -> Hamnet); gwEffectiveMode keeps this status equal to that path.
-    bool staticLegacy = false;
-    const char *webNtpIpText = meshcom_settings.node_ip;
-#if defined(NRF52_SERIES)
-    if (ethIsStaticConfigured())
-    {
-        staticLegacy = true;
-        webNtpIpText = meshcom_settings.node_ownip;
-    }
-#endif
-    IPAddress webNtpIp;
-    webNtpIp.fromString(webNtpIpText);
-    uint8_t ownIp[4] = {webNtpIp[0], webNtpIp[1], webNtpIp[2], webNtpIp[3]};
-    const uint8_t netMode = gwEffectiveMode((uint8_t)meshcom_settings.node_hamnet_only, ownIp, staticLegacy);
-
-    // nRF52 has no DNS resolver: an own NTP host name is ignored there (gwResolve sets ownntp_ignored)
-#if defined(NRF52_SERIES)
-    const bool hasResolver = false;
-#else
-    const bool hasResolver = true;
-#endif
-
-    GwTarget t;
-    if (!gwResolveNode(meshcom_settings.node_gwsrv, netMode, ownIp,
-                       meshcom_settings.node_ownntp, hasResolver, &t))
-        return String("n/a");
-
-    // own NTP in effect (IPv4 literal, or host name where a resolver exists)
-    if (strlen(meshcom_settings.node_ownntp) >= 7 && !t.ownntp_ignored)
-    {
-        if (t.ntp_host != NULL)
-            return String(t.ntp_host);
-        char obuf[20];
-        snprintf(obuf, sizeof(obuf), "%u.%u.%u.%u", t.ntp_ip[0], t.ntp_ip[1], t.ntp_ip[2], t.ntp_ip[3]);
-        return String(obuf);
-    }
-
-    String def;
-    if (t.ntp_host != NULL)
-    {
-        def = String(t.ntp_host) + " (default)";
-    }
-    else
-    {
-        char buf[32];
-        snprintf(buf, sizeof(buf), "%u.%u.%u.%u (default)", t.ntp_ip[0], t.ntp_ip[1], t.ntp_ip[2], t.ntp_ip[3]);
-        def = String(buf);
-    }
-    if (t.ownntp_ignored)
-        def += " (own NTP ignored)";
-    return def;
 }
 
 /**
@@ -1598,78 +1469,6 @@ void sub_page_rxlog()
 }
 
 /**
- * one sensor row of the WX table: "off", or "on (found)" / "on (error)" as in --info
- */
-static void _wx_sensor_row(const char *label, bool on, bool found)
-{
-    if (on)
-        web_client.printf("<tr><td>%s</td><td>on (%s)</td></tr>\n", label, (found ? "found" : "error"));
-    else
-        web_client.printf("<tr><td>%s</td><td>off</td></tr>\n", label);
-}
-
-/**
- * ###########################################################################################################################
- * delivers the wx-page to be injected into the scaffold
- */
-void sub_page_wx()
-{
-    bool bBMX = (bBMEON || bBMPON);
-    char cbme[10] = {0};
-    if (bBMX)
-        snprintf(cbme, sizeof(cbme), " (%s)", (bmx_found ? "found" : "error"));
-
-    char c680[10] = {0};
-    if (bBME680ON)
-        snprintf(c680, sizeof(c680), " (%s)", (bme680_found ? "found" : "error"));
-
-    char c811[10] = {0};
-    if (bMCU811ON)
-        snprintf(c811, sizeof(c811), " (%s)", (mcu811_found ? "found" : "error"));
-
-    _create_meshcom_subheader("WX Information");
-    web_client.println("<div id=\"content_inner\">");
-    web_client.println("<table class=\"table mw-600\">");
-    web_client.println("<thead><tr class=\"font-bold\"><td>Item</td><td>Value</td></tr></thead>");
-    web_client.printf("<tr><td>BME(P)280</td><td>%s %s</td></tr>\n", (bBMX ? "on" : "off"), cbme);
-    web_client.printf("<tr><td>BME680</td><td>%s %s</td></tr>\n", (bBME680ON ? "on" : "off"), c680);
-    web_client.printf("<tr><td>MCU811</td><td>%s %s</td></tr>\n", (bMCU811ON ? "on" : "off"), c811);
-    // WEB-WX-01 (telegram P-0394): every I2C sensor that can feed Temperature/Humidity gets a row,
-    // so a node with only an AHT20 no longer shows all sensors "off" next to live values.
-    #if defined(ENABLE_BMP390)
-    _wx_sensor_row("BMP390", bBMP3ON, bmp3_found);
-    #endif
-    #if defined(ENABLE_AHT20)
-    _wx_sensor_row("AHT20", bAHT20ON, aht20_found);
-    #endif
-    #if defined(ENABLE_SHT21)
-    _wx_sensor_row("SHT21", bSHT21ON, sht21_found);
-    #endif
-    #if defined(ENABLE_INA226)
-    _wx_sensor_row("INA226", bINA226ON, ina226_found);
-    #endif
-    web_client.printf("<tr><td>LPS33</td><td>%s (RAK)</td></tr>\n", (bLPS33 ? "on" : "off"));
-    web_client.printf("<tr><td>1-Wire</td><td>%s (GPIO %i, DHT%i)</td></tr>\n", (bONEWIRE ? "on" : "off"), meshcom_settings.node_owgpio, meshcom_settings.node_dht_type); // SENS-05(c): DHT11 or DHT22 (--dht)
-    web_client.printf("<tr><td>Temperature swap</td><td>%s</td></tr>\n", (meshcom_settings.node_temp_swap ? "on" : "off")); // TEMP-SWAP-01
-    // the air format carries one I2C and one 1-Wire temperature; the offsets are --tempoff in / out
-    web_client.printf("<tr><td>Temperature (I2C)</td><td>%.1f &deg;C</td></tr>\n", meshcom_settings.node_temp);
-    web_client.printf("<tr><td>Tout (1-Wire)</td><td>%.1f &deg;C</td></tr>\n", meshcom_settings.node_temp2);
-    web_client.printf("<tr><td>Humidity</td><td>%.1f%% rH</td></tr>\n", meshcom_settings.node_hum);
-    web_client.printf("<tr><td>QFE</td><td>%.1f hPa</td></tr>\n", meshcom_settings.node_press);
-    web_client.printf("<tr><td>QNH</td><td>%.1f hPa</td></tr>\n", meshcom_settings.node_press_asl);
-    web_client.printf("<tr><td>Altitude asl</td><td>%i m</td></tr>\n", meshcom_settings.node_press_alt);
-    web_client.printf("<tr><td>Gas</td><td>%.1f kOhm</td></tr>\n", meshcom_settings.node_gas_res);
-    web_client.printf("<tr><td>eCO2</td><td>%.1f ppm</td></tr>\n", meshcom_settings.node_co2);
-    #if defined(NTC_PIN) && defined(FAN_CTRL) // BOARD_TBEAM_1W
-    web_client.printf("<tr><td>NTC / FAN %s</td><td>%.1f &deg;C</td></tr>\n", digitalRead(FAN_CTRL) ? "on" : "off", meshcom_settings.node_ntctemp);
-    #endif
-    // web_client.printf("<tr><td></td><td></td></tr>\n", );
-    // web_client.printf("<tr><td></td><td></td></tr>\n", );
-    web_client.println("</table></div>");
-    web_client.println(); // The HTTP response ends with another blank line
-}
-
-/**
  * ###########################################################################################################################
  * delivers the position-page to be injected into the scaffold
  */
@@ -1679,9 +1478,7 @@ void sub_page_position()
     web_client.println("<div id=\"content_inner\">");
     web_client.println("<table class=\"table mw-600\">");
     web_client.println("<thead><tr class=\"font-bold\"><td>Item</td><td>Value</td></tr></thead>");
-    web_client.printf("<tr><td>Latitude</td><td>%.4lf %c</td></tr>\n", meshcom_settings.node_lat, meshcom_settings.node_lat_c);
-    web_client.printf("<tr><td>Longitude</td><td>%.4lf %c</td></tr>\n", meshcom_settings.node_lon, meshcom_settings.node_lon_c);
-    web_client.printf("<tr><td>Altitude</td><td>%i</td></tr>\n", meshcom_settings.node_alt);
+    // Latitude, Longitude, Altitude and Symbol: fields of the Position frame card below
     web_client.printf("<tr><td>Satellites</td><td>%i - %s - HDOP %i</td></tr>\n", (int)posinfo_satcount, (posinfo_fix ? "fix" : "nofix"), (int)fposinfo_hdop);
     web_client.printf("<tr><td>Rate</td><td>%i</td></tr>\n", (int)posinfo_interval);
     web_client.printf("<tr><td>Next</td><td>%i sec</td></tr>\n", posinfoNextSeconds(millis(), (uint32_t)posinfo_timer, (uint32_t)posinfo_interval));
@@ -1689,13 +1486,14 @@ void sub_page_position()
     web_client.printf("<tr><td>Dir (current)</td><td>%i&deg;</td></tr>\n", (int)posinfo_direction);
     web_client.printf("<tr><td>Dir (last)</td><td>%i&deg;</td></tr>\n", (int)posinfo_last_direction);
     web_client.printf("<tr><td>Date</td><td>%i.%02i.%02i %02i:%02i:%02i %s</td></tr>\n", meshcom_settings.node_date_year, meshcom_settings.node_date_month, meshcom_settings.node_date_day, meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second, getTimeZone().c_str());
-    web_client.printf("<tr><td>Symbol</td><td>%c %c</td></tr>\n", meshcom_settings.node_symid, meshcom_settings.node_symcd);
-    web_client.printf("<tr><td>GPS</td><td>%s</td></tr>\n", (bGPSON ? "on" : "off"));
-    web_client.printf("<tr><td>Track</td><td>%s</td></tr>\n", (bDisplayTrack ? "on" : "off"));
+    // GPS and Track: shown by the switches of the Position card below
     web_client.printf("<tr><td></td><td><button onclick=\"callfunction('sendpos','')\"><i class=\"btnrefresh\"></i>Send Position</button></td></tr>\n");
     // web_client.printf("<tr><td></td><td></td></tr>\n", );
     // web_client.printf("<tr><td></td><td></td></tr>\n", );
-    web_client.println("</table></div>");
+    web_client.println("</table>");
+    webPositionCard();   // WEB-UI-02: position settings next to the values, inside #content_inner (styling, mc.js mcEditing)
+    webTelemetryCard();   // POSFRAME-BUILDER D15: both builders on one page, Telemetry directly below the position frame card
+    web_client.println("</div>");
     web_client.println(); // The HTTP response ends with another blank line
 }
 
@@ -2769,801 +2567,14 @@ void sub_page_messages()
     web_client.println("</tr><tr>");
     web_client.println("<td><button onclick=\"updateMessages()\"><i class=\"btnrefresh\"></i>Update</button></td></td><td><button id=\"sendmessage\" onclick=\"sendMessage(); updateCharsLeft(); updateMessages();\"><i class=\"btncheckmark\"></i>Send</button></td>");
     web_client.println("</tr></tbody></table>");
+    webGroupsCard();   // WEB-UI-02: group settings next to the group tabs
     web_client.println("</div>");
 
     web_client.println("</div>");
     web_client.println(); // The HTTP response ends with another blank line
 }
 
-#if defined(ENABLE_MSGSTORE)
-/**
- * ###########################################################################################################################
- * Formats a millisecond duration as "Ns" / "N min" / "Nh NNmin" into a caller-supplied stack
- * buffer -- stage 3 mailbox page helper, kept out of sub_page_mailbox() only so every one of
- * its six call sites (age, hold left, jitter/next) stays a single line. No heap, no String
- * concatenation, matching the rest of this file's per-row discipline.
- */
-static void mbxFormatDuration(char *buf, size_t n, uint32_t ms)
-{
-    uint32_t secs = ms / 1000UL;
-    if (secs < 60UL)
-        snprintf(buf, n, "%lus", (unsigned long)secs);
-    else if (secs < 3600UL)
-        snprintf(buf, n, "%lu min", (unsigned long)(secs / 60UL));
-    else
-        snprintf(buf, n, "%lu h %02lu min", (unsigned long)(secs / 3600UL), (unsigned long)((secs % 3600UL) / 60UL));
-}
-
-/**
- * ###########################################################################################################################
- * delivers the mailbox (store node) page to be injected into the scaffold. Stage 3,
- * docs/dm-stage3-wave-plan-20260914.md -- read-only list of what this node is holding for
- * other stations plus operator actions (deliver now / purge); the stored message TEXT is
- * never rendered, only its stripped length (plen). Owner-gated like every other page: the
- * password check already ran in work_webpage() before this is ever called.
- */
-void sub_page_mailbox()
-{
-    _create_meshcom_subheader("Mailbox");
-    web_client.println("<div id=\"content_inner\">");
-
-    char buf_next[24];
-    uint32_t next_in_ms = msgstoreNextActionInMs();
-    if (next_in_ms == 0) // msgstore_api.h: 0 == nothing due, not "due now"
-        snprintf(buf_next, sizeof(buf_next), "none due");
-    else
-        mbxFormatDuration(buf_next, sizeof(buf_next), next_in_ms);
-
-    enum MsgStoreMode mode = msgstoreMode();
-    int used = msgstoreUsed();
-
-    web_client.println("<div class=\"mbx-toolbar\">");
-    web_client.printf("<span class=\"mctab mctab-on\">store node: %s<span class=\"mcbadge\">%s</span></span>\n",
-                       msgstoreModeName(mode), mode == MSGSTORE_OFF ? "OFF" : "ON");
-    web_client.printf("<span class=\"mctab\">notice %s</span>\n", msgstoreNotice() ? "on" : "off");
-    web_client.printf("<span class=\"mctab\">slots %d / %u</span>\n", used, (unsigned)msgstoreSlots());
-    web_client.printf("<span class=\"mctab\">actions this hour %u / %u</span>\n", (unsigned)msgstoreActionsLastHour(), (unsigned)MSGSTORE_ACTIONS_PER_HOUR);
-    web_client.printf("<span class=\"mctab\">next action in %s</span>\n", buf_next);
-    web_client.println("<span class=\"spacer\"></span>");
-    web_client.println("<button type=\"button\" onclick=\"loadPage('mailbox',csender,false)\" title=\"Reload the list\">Refresh</button>\n");
-    web_client.printf("<button type=\"button\" title=\"Drop every stored message\" onclick=\"if(confirm('Purge all %d stored messages? The senders are not told.')){callfunction('mboxpurge','all');}\">Purge all</button>\n", used);
-    web_client.println("</div>");
-
-    // No wrapper div: the scaffold table rules match `#content_inner > table` only.
-    web_client.println("<table><thead><tr>");
-    web_client.println("<th>Destination</th><th>Last heard</th><th>Source</th><th>NNN</th><th>Size</th><th>Age</th><th>Hold left</th><th>State</th><th>Attempts</th><th>Notified</th><th>Actions</th>");
-    web_client.println("</tr></thead><tbody>");
-
-    uint32_t now_ms = millis();
-    uint32_t hold_total_ms = (uint32_t)msgstoreHoldHours() * 3600000UL;
-    int nslots = (int)msgstoreSlots();
-
-    for (int slot = 0; slot < nslots; slot++)
-    {
-        const struct MsgStoreEntry *e = msgstoreEntry(slot);
-        if (e == NULL)
-            continue;
-
-        char buf_heard[24], buf_age[24], buf_hold[24], buf_attempt[48];
-
-        // feature-snf port: fork-main reads mheardAgeMs(), which does not exist on this
-        // branch (mheard_functions.* removed by ccb3ec23) -- same replacement as
-        // msgstore_glue.cpp's glueHeardAgeMs(), the neighbour-matrix topology directly.
-        int32_t heard_ms;
-        {
-            uint16_t now_min = uptimeMin16();
-            int row = nbrFind(nbrMatrix, e->dst);
-            NbrMhView v;
-            heard_ms = nbrMhGet(nbrMatrix, row, now_min, &v) ? (int32_t)v.age_min * 60000L : -1;
-        }
-        bool stale = false;
-        if (heard_ms < 0)
-        {
-            snprintf(buf_heard, sizeof(buf_heard), "never");
-        }
-        else
-        {
-            mbxFormatDuration(buf_heard, sizeof(buf_heard), (uint32_t)heard_ms);
-            stale = ((uint32_t)heard_ms >= MSGSTORE_HEARD_WINDOW_MS);
-        }
-
-        uint32_t age_ms = now_ms - e->stored_ms; // monotonic, wraps the same way millis() does
-        mbxFormatDuration(buf_age, sizeof(buf_age), age_ms);
-
-        uint32_t held_ms = (age_ms >= hold_total_ms) ? hold_total_ms : age_ms;
-        mbxFormatDuration(buf_hold, sizeof(buf_hold), hold_total_ms - held_ms);
-
-        // advisor F3 (docs/review/fable-dm-stage3-verdict-20260914.md): millis-wrap
-        // safe "time left" -- plain > misreports across the 49.7-day wrap.
-        int32_t remain_signed = (int32_t)(e->next_ms - now_ms);
-        uint32_t remain_ms = (remain_signed > 0) ? (uint32_t)remain_signed : 0;
-        if (e->state == MSGSTORE_ARMED)
-        {
-            char buf_remain[16];
-            mbxFormatDuration(buf_remain, sizeof(buf_remain), remain_ms);
-            snprintf(buf_attempt, sizeof(buf_attempt), "%u.%u of %u &middot; jitter %s", e->cycles, e->attempt, MSGSTORE_LADDER_STEPS, buf_remain);
-        }
-        else if (e->state == MSGSTORE_LADDER || e->state == MSGSTORE_COOLDOWN)
-        {
-            char buf_remain[16];
-            mbxFormatDuration(buf_remain, sizeof(buf_remain), remain_ms);
-            snprintf(buf_attempt, sizeof(buf_attempt), "%u.%u of %u &middot; next %s", e->cycles, e->attempt, MSGSTORE_LADDER_STEPS, buf_remain);
-        }
-        else
-        {
-            snprintf(buf_attempt, sizeof(buf_attempt), "%u.%u of %u", e->cycles, e->attempt, MSGSTORE_LADDER_STEPS);
-        }
-
-        const char *state_class;
-        switch (e->state)
-        {
-        case MSGSTORE_HELD: state_class = "mbx-held"; break;
-        case MSGSTORE_ARMED: state_class = "mbx-armed"; break;
-        case MSGSTORE_LADDER: state_class = "mbx-ladder"; break;
-        case MSGSTORE_COOLDOWN: state_class = "mbx-cooldown"; break;
-        default: state_class = ""; break;
-        }
-
-        web_client.printf("<tr><td class=\"font-bold no-wrap\">%s</td>", htmlEscape(String(e->dst)).c_str());
-        if (stale)
-            web_client.printf("<td class=\"no-wrap mbx-stale\" title=\"Older than the store set window\">%s</td>", buf_heard);
-        else
-            web_client.printf("<td class=\"no-wrap\">%s</td>", buf_heard);
-        web_client.printf("<td class=\"no-wrap\">%s</td>", htmlEscape(String(e->src)).c_str());
-        web_client.printf("<td class=\"num\">%03u</td>", (unsigned)e->nnn);
-        web_client.printf("<td class=\"num\">%u B</td>", (unsigned)e->plen);
-        web_client.printf("<td class=\"no-wrap\">%s</td>", buf_age);
-        web_client.printf("<td class=\"no-wrap\">%s</td>", buf_hold);
-        web_client.printf("<td><span class=\"mbx-state %s\">%s</span></td>", state_class, msgstoreStateName(e->state));
-        web_client.printf("<td>%s</td>", buf_attempt);
-        web_client.printf("<td>%s</td>", (e->notice == 2) ? "sent" : (e->notice == 1) ? "pending" : "-");
-
-        web_client.println("<td class=\"mbx-actions\">");
-        if (e->state == MSGSTORE_ARMED || e->state == MSGSTORE_LADDER)
-        {
-            web_client.printf("<button type=\"button\" disabled title=\"%s\">Deliver</button>",
-                               (e->state == MSGSTORE_ARMED) ? "Delivery is already scheduled" : "A ladder is already running");
-        }
-        else
-        {
-            // callsigns travel in HTML-escaped data attributes and are read back via the DOM, never spliced into a JS string
-            web_client.printf("<button type=\"button\" data-src=\"%s\" data-dst=\"%s\" onclick=\"if(confirm('Start a delivery ladder now for '+this.dataset.src+' to '+this.dataset.dst+' (NNN %03u)? Ignores the cooldown, still subject to the node caps.')){callfunction('mboxdeliver','%d');}\">Deliver</button>",
-                               htmlEscape(String(e->src)).c_str(), htmlEscape(String(e->dst)).c_str(), (unsigned)e->nnn, slot);
-        }
-        web_client.printf("<button type=\"button\" data-src=\"%s\" data-dst=\"%s\" onclick=\"if(confirm('Purge the message for '+this.dataset.dst+' from '+this.dataset.src+' (NNN %03u)?')){callfunction('mboxpurge','%d');}\">Purge</button>",
-                           htmlEscape(String(e->src)).c_str(), htmlEscape(String(e->dst)).c_str(), (unsigned)e->nnn, slot);
-        web_client.println("</td></tr>");
-    }
-
-    web_client.println("</tbody></table>");
-
-    web_client.println("<p class=\"mbx-legend\">");
-    web_client.println("<span class=\"mbx-state mbx-held\">HELD</span>waiting for the destination to be heard directly");
-    web_client.println("<span class=\"mbx-state mbx-armed\">ARMED</span>heard, random 5-60 s wait, cancelled if another store node delivers first");
-    web_client.println("<span class=\"mbx-state mbx-ladder\">LADDER</span>9 sends over 9 min at hop 0");
-    web_client.println("<span class=\"mbx-state mbx-cooldown\">COOLDOWN</span>ladder done without ack, 1 h before the next");
-    web_client.println("<br>Attempts read cycle.attempt. Last heard in red is older than the 12 h store-set window: the entry is kept until hold runs out, but delivery needs a fresh direct sighting. Message text is never shown here.");
-    web_client.println("</p>");
-
-    const struct MsgStoreCounters *cnt = msgstoreCounters();
-    web_client.println("<div class=\"cardlayout\">");
-    web_client.println("<span class=\"cardlabel\">Counters since boot</span>");
-    web_client.println("<div class=\"mbx-counters\">");
-    web_client.printf("<div><span>stored</span><b>%u</b></div>", (unsigned)cnt->stored);
-    web_client.printf("<div><span>refreshed</span><b>%u</b></div>", (unsigned)cnt->refreshed);
-    web_client.printf("<div><span>delivered</span><b>%u</b></div>", (unsigned)cnt->delivered);
-    web_client.printf("<div><span>purged by ack</span><b>%u</b></div>", (unsigned)cnt->purged_ack);
-    web_client.printf("<div><span>dropped storetime</span><b>%u</b></div>", (unsigned)cnt->dropped_storetime);
-    web_client.printf("<div><span>dropped by cap</span><b>%u</b></div>", (unsigned)cnt->dropped_cap);
-    web_client.printf("<div><span>dropped no slot</span><b>%u</b></div>", (unsigned)cnt->dropped_slots);
-    web_client.printf("<div><span>cancelled by peer</span><b>%u</b></div>", (unsigned)cnt->cancelled_peer);
-    web_client.printf("<div><span>blocked by caps</span><b>%u</b></div>", (unsigned)cnt->blocked_bp);
-    web_client.printf("<div><span>notices sent</span><b>%u</b></div>", (unsigned)cnt->notified);
-    web_client.printf("<div><span>notices blocked</span><b>%u</b></div>", (unsigned)cnt->notice_blocked);
-    web_client.printf("<div><span>refused, already acked</span><b>%u</b></div>", (unsigned)cnt->dropped_acked);   // SNF-ACK-01
-    web_client.println("</div>");
-    web_client.println("<p class=\"font-small\" style=\"margin:7px;\">Same numbers as the <code>MBOX</code> setlog line. Dropped by cap and dropped no slot are two counters on purpose: the first means the 20-per-hour ceiling ate a hold time, the second means the mailbox was full.</p>");
-    web_client.println("</div>");
-
-    web_client.println("</div>");
-    web_client.println(); // The HTTP response ends with another blank line
-}
-#endif // ENABLE_MSGSTORE
-
-// LED-08: charge LED text for the info page: the stored console value, plus the RM override while one
-// is active ("auto (RM on)"), as in --info.
-static const char *webChargeLedText()
-{
-#if defined(XPOWERS_CHIP_AXP192) || defined(XPOWERS_CHIP_AXP2101)
-    const char *stored = bCHARGE_LED ? "auto" : "off";
-    if (!chargeLedOverrideActive())
-        return stored;
-    static char txt[24];
-    snprintf(txt, sizeof(txt), "%s (RM %s)", stored, chargeLedModeName(chargeLedEffective()));
-    return txt;
-#else
-    return "off";
-#endif
-}
-
-/**
- * ###########################################################################################################################
- * delivers the setup-page to be injected into the scaffold
- *
- */
 __attribute__((unused)) static void _create_setup_led_mode_element(const char id[], const char labelText[], const char descriptionText[], int mode);   // WEB-LED-01, below
-void sub_page_setup()
-{
-    _create_meshcom_subheader("Node Setup");
-    web_client.println("<div id=\"content_inner\">");
-
-    // Manual Command Section
-    web_client.println("<div class=\"cardlayout collapsablecard\">\n");
-    web_client.println("<label class=\"cardlabel\">Manual Command</label>\n");
-    web_client.println("<span>Open this to send a manual command.</span>\n");
-    web_client.println("<button class=\"cardtoggle\" onclick=\"togglecard(this);\"><i></i></button>\n");
-    web_client.println("<div class=\"grid\">");
-    web_client.println("<span>Enter manual command:</span>");
-    web_client.println("<input type=\"text\" id=\"manualcommand\" maxlength=\"40\" size=\"20\" style=\"width:100%\">");
-    web_client.println("<button onclick=\"setvalue('manualcommand', document.getElementById('manualcommand').value,false); document.getElementById('manualcommand').value='';\" style=\"justify-self:self-end;\">send command</button>");
-    web_client.println("</div></div>");
-
-    // Common Settings Section
-    web_client.println("<div class=\"cardlayout collapsablecard cardopen\">");
-    web_client.println("<label class=\"cardlabel\">Common Settings</label>");
-    web_client.println("<span>Open this for common settings.</span>\n");
-    web_client.println("<button class=\"cardtoggle\" onclick=\"togglecard(this);\"><i></i></button>\n");
-    web_client.println("<div class=\"grid grid3\">");
-    _create_setup_textinput_element("nodecall", "Call-Sign", meshcom_settings.node_call, "AB1CDE-12", "setcall", 9, false, false); // create Textinput-Element including Label and Button
-    _create_setup_textinput_element("viacall", "Via-Call-Sign", meshcom_settings.node_via, "AB1CDE-12", "setvia", 9, false, false); // create Textinput-Element including Label and Button
-
-    web_client.println("<label for=\"country\">Country</label>");
-    web_client.println("<select id=\"country\" name=\"country\">");
-    for (int ic = 0; ic < 21; ic++)
-    {
-        if (getCountry(ic) != "none")
-        {
-            web_client.printf("\t<option value=\"%i\" %s>%s</option>\n", ic, (ic == meshcom_settings.node_country) ? "selected" : "", getCountry(ic).c_str());
-        }
-    }
-    web_client.println("</select>");
-    web_client.println("<button onclick=\"setvalue('setctry', document.getElementById('country').value,false)\"><i class=\"btncheckmark\"></i></button>");
-
-    _create_setup_numberinput_element("txpower", "TX Power", meshcom_settings.node_power, (int)TX_POWER_MIN, (int)TX_POWER_MAX, "txpower"); // D10: number input with the board range
-    #if defined(BOARD_TBEAM_1W)
-    {
-        // TBEAM1W-PWR-02: chip power vs antenna port, current cap (hint only, range and stored value unchanged)
-        web_client.printf("<div class=\"font-small\" style=\"grid-column:1/-1\">Chip power setting; about +14 dB at the antenna port. Current supply limit: setting %i</div>\n", (int)tbeam1wCurrentCap());
-    }
-    #endif
-
-    // CS-02: Max-Hop als Drop-down. Angeboten werden 4/3/2; hat --maxhop einen
-    // Wert ausserhalb dieser Liste gesetzt (1, 5, 6), steht er zusaetzlich drin,
-    // damit die Seite den echten Zustand zeigt statt ihn stillschweigend zu
-    // aendern. Die Liste baut maxhop.h, dieselbe Quelle wie die serielle Pruefung.
-    {
-        int hops[MAXHOP_OPTION_MAX];
-        int nhops = maxHopOptionList(meshcom_settings.max_hop_text, hops, MAXHOP_OPTION_MAX);
-
-        web_client.println("<label for=\"maxhop\">Max Hop</label>");
-        web_client.println("<select id=\"maxhop\" name=\"maxhop\">");
-        for (int ih = 0; ih < nhops; ih++)
-        {
-            web_client.printf("\t<option value=\"%i\" %s>%i</option>\n", hops[ih], (hops[ih] == meshcom_settings.max_hop_text) ? "selected" : "", hops[ih]);
-        }
-        web_client.println("</select>");
-        web_client.println("<button onclick=\"setvalue('maxhop', document.getElementById('maxhop').value,false)\"><i class=\"btncheckmark\"></i></button>");
-    }
-
-    _create_setup_textinput_element("utcoffset", "UTC Offset", String(meshcom_settings.node_utcoff, 1).c_str(), "1.0", "utcoffset", 4, false, false); // create Textinput-Element including Label and Button
-    // TZ-01: a set POSIX TZ rule overrides the fixed offset above; the offset then shows the derived value
-    // node_tz is HTML-escaped: tzParse() accepts any alnum name inside <...>
-    // (e.g. "<plaintext>-1"); a config import refuses a value tzParse() rejects (TZ-02).
-    _create_setup_textinput_element("tz", "Timezone (POSIX TZ)", String(meshcom_settings.node_tz), "CET-1CEST,M3.5.0,M10.5.0/3", "tz", 39, false, false);
-    web_client.println("<p class=\"font-small\" style=\"grid-column:1/-1\">A set POSIX TZ rule overrides the fixed UTC offset (DST handled automatically); the UTC offset field then shows the derived value. Empty or &quot;none&quot; = fixed offset only.</p>");
-    _create_setup_textinput_element("maxv", "max. Voltage", String(meshcom_settings.node_maxv, 3), "4.125", "maxv", 5, false, false);                 // create Textinput-Element including Label and Button
-
-    web_client.println("</div><div class=\"grid grid2\">");
-
-    _create_setup_switch_element("display", "Display", "keep display active permanently", !bDisplayOff);        // create Switch-Element inclucing Label and Description
-    //NOT USED _create_setup_switch_element("small", "small Display", "reduce content for small displays", bSMALLDISPLAY); // create Switch-Element inclucing Label and Description
-    _create_setup_switch_element("volt", "Voltage", "show batt. voltage, not percent", bDisplayVolt);           // create Switch-Element inclucing Label and Description
-    _create_setup_switch_element("msgwake", "Message wake", "an incoming message turns an off display on", bMsgWake);   // T114-DARK-01 (#1314)
-    _create_setup_switch_element("mesh", "Mesh", "enable mesh/forwarding of received LoRa messages", bMESH);    // create Switch-Element inclucing Label and Description
-    _create_setup_switch_element("via", "Via", "enable via", bVIA);    // create Switch-Element inclucing Label and Description
-    { // LED-08: only on a node that has the LED (the info page says "not fitted" otherwise); same console row as --charge led.
-      // The Board LED control lives on the Pins page only (operator 2026-11-07); its /setparam boardled handler stays.
-        const LedFitted ledHw = ledFittedNow();
-        if (ledHw.charge)
-            _create_setup_switch_element("chargeled", "Charge LED", "on = follows charging, off = dark", bCHARGE_LED);
-    }
-    { // WEB-LOOK-01: look of this web page only (per browser, localStorage); buttons are marked by mcLookMark() after the page loads
-        // WEBLOOK-HTML-BEGIN
-        static const char *const themeNames[3] = {"auto", "light", "dark"};
-        static const char *const fontNames[3] = {"s", "m", "l"};
-        web_client.println("<div class=\"mcsegrow\"><label id=\"weblook_theme_lbl\">Web page theme <span class=\"font-small\">(this page, this browser)</span></label>");
-        web_client.println("<div class=\"mcledgrp\" role=\"group\" aria-labelledby=\"weblook_theme_lbl\">");
-        for (int i = 0; i < 3; i++)
-            web_client.printf("<button type=\"button\" class=\"mctab mcledbtn\" id=\"weblook_theme_%s\" aria-pressed=\"false\" onclick=\"mcLookSet('mcTheme','%s')\">%s</button>\n", themeNames[i], themeNames[i], themeNames[i]);
-        web_client.println("</div></div>");
-        web_client.println("<div class=\"mcsegrow\"><label id=\"weblook_font_lbl\">Web page font size <span class=\"font-small\">(this page, this browser)</span></label>");
-        web_client.println("<div class=\"mcledgrp\" role=\"group\" aria-labelledby=\"weblook_font_lbl\">");
-        for (int i = 0; i < 3; i++)
-            web_client.printf("<button type=\"button\" class=\"mctab mcledbtn\" id=\"weblook_font_%s\" aria-pressed=\"false\" onclick=\"mcLookSet('mcFont','%s')\">%s</button>\n", fontNames[i], fontNames[i], fontNames[i]);
-        web_client.println("</div></div>");
-        // WEBLOOK-HTML-END
-    }
-#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
-    { // TD-THEME-01 W3: T-Deck DISPLAY theme (not the web page theme); stored value 0 auto, 1 dark, 2 light; setparam tdecktheme -> --theme
-        // TD-HTML-BEGIN
-        web_client.println("<div class=\"mcsegrow\"><label id=\"tdtheme_lbl\">T-Deck display theme</label>");
-        web_client.println("<div class=\"mcledgrp\" role=\"group\" aria-labelledby=\"tdtheme_lbl\">");
-        static const int themeOrder[3] = {0, 2, 1}; // stored 0 auto, 1 dark, 2 light; shown auto - light - dark
-        for (int k = 0; k < 3; k++)
-        {
-            const int i = themeOrder[k];
-            const bool on = (meshcom_settings.node_tdeck_theme == i) || (i == 0 && meshcom_settings.node_tdeck_theme > 2);
-            web_client.printf("<button type=\"button\" class=\"mctab mcledbtn%s\" id=\"tdtheme_%s\" aria-pressed=\"%s\" onclick=\"tdSet('%s')\">%s</button>\n",
-                              on ? " mctab-on" : "", tdeck_theme_name(i), on ? "true" : "false", tdeck_theme_name(i), tdeck_theme_name(i));
-        }
-        web_client.println("</div></div>");
-        // TD-HTML-END
-    }
-    { // WEB-TD-01: T-Deck font size, display (backlight mode) and brightness, same order as the T-Deck setup page
-        // TD2-HTML-BEGIN
-        static const char *const fontNames[3] = {"s", "m", "l"};
-        static const char *const dispNames[3] = {"auto", "light", "dark"};
-        const int fontCur = meshcom_settings.node_tdeck_chatfont > 2 ? 0 : meshcom_settings.node_tdeck_chatfont;
-        const int dispCur = (int)brightness_mode_to_seg(brightnessMode());
-        web_client.println("<div class=\"mcsegrow\"><label id=\"tdfont_lbl\">T-Deck font size</label>");
-        web_client.println("<div class=\"mcledgrp\" role=\"group\" aria-labelledby=\"tdfont_lbl\">");
-        for (int i = 0; i < 3; i++)
-            web_client.printf("<button type=\"button\" class=\"mctab mcledbtn%s\" id=\"tdfont_%s\" aria-pressed=\"%s\" onclick=\"tdFont('%s')\">%s</button>\n",
-                              fontCur == i ? " mctab-on" : "", fontNames[i], fontCur == i ? "true" : "false", fontNames[i], fontNames[i]);
-        web_client.println("</div></div>");
-        web_client.println("<div class=\"mcsegrow\"><label id=\"tddisp_lbl\">T-Deck display backlight</label>");
-        web_client.println("<div class=\"mcledgrp\" role=\"group\" aria-labelledby=\"tddisp_lbl\">");
-        for (int i = 0; i < 3; i++)
-            web_client.printf("<button type=\"button\" class=\"mctab mcledbtn%s\" id=\"tddisp_%s\" aria-pressed=\"%s\" onclick=\"tdDisp('%s')\">%s</button>\n",
-                              dispCur == i ? " mctab-on" : "", dispNames[i], dispCur == i ? "true" : "false", dispNames[i], dispNames[i]);
-        web_client.println("</div></div>");
-        web_client.printf("<div class=\"mcsegrow\"><label for=\"tdbright\">T-Deck brightness</label><div class=\"mcsegval\"><input type=\"range\" id=\"tdbright\" min=\"1\" max=\"16\" value=\"%d\" oninput=\"document.getElementById('tdbright_val').textContent=this.value\" onchange=\"tdBright(this.value)\"> <span id=\"tdbright_val\">%d</span></div></div>\n",
-                          (int)brightnessActiveLevel(), (int)brightnessActiveLevel());
-        // TD2-HTML-END
-    }
-#endif
-
-// We support OTA only for ESP based devices, not RAK
-#ifdef ESP32
-// We support OTA only for ESP based devices, not RAK
-#ifdef ESP32
-    web_client.println("<span>Reboot into OTA Updater</span>");
-    web_client.println("<button onclick=\"if(confirm('Node will reboot to OTA Updater, are you sure?')){callfunction('otaupdate', '');setTimeout(function(){window.location.reload();},10000);}\"><i class=\"btncheckmark\"></i></button>");
-#endif
-#endif
-
-    web_client.println("</div></div>");
-
-#if defined(ESP32)
-    // AU-09 (#1187): firmware auto update, ONE dropdown off / prod / dev. It applies on change through
-    // setparam aumode (web_setup.cpp runs --updchan + --autoupdate, read-back is the stored state).
-    // The old params autoupdate / updchan stay valid for the Web API but have no select any more.
-    {
-        const int au_mode = meshcom_settings.node_autoupd;                 // 1 notify (default), 2 auto (console only, blocked)
-        const int au_chan = meshcom_settings.node_updchan ? 1 : 0;         // 0 prod, 1 dev
-        const bool au_sb_ok = fwNetSafebootCapable();                      // AU-12: Safeboot new enough for staged updates
-        web_client.println("<div class=\"cardlayout collapsablecard\">");
-        web_client.println("<label class=\"cardlabel\">Firmware Update</label>");
-        web_client.println("<span>Open this for the firmware update settings.</span>\n");
-        web_client.println("<button class=\"cardtoggle\" onclick=\"togglecard(this);\"><i></i></button>\n");
-        web_client.println("<div class=\"grid grid2\">");
-        web_client.println("<label for=\"aumode\">Auto update</label>");
-        web_client.printf("<select id=\"aumode\" name=\"aumode\"%s onchange=\"setvalue('aumode',this.value,true);\">\r\n", au_sb_ok ? "" : " disabled");
-        // D3: notify (prod), notify (dev), auto greyed. A console-set auto shows greyed and selected.
-        web_client.printf("\t<option value=\"prod\" %s>notify (prod, icssw-org releases)</option>\n", (au_mode != 2 && au_chan == 0) ? "selected" : "");
-#if defined(MC_AU_DEV_CHANNEL)   // dev channel: fork builds only (fw_update.h)
-        web_client.printf("\t<option value=\"dev\" %s>notify (dev, DK5EN releases)</option>\n", (au_mode != 2 && au_chan == 1) ? "selected" : "");
-#endif
-        web_client.printf("\t<option value=\"auto\" disabled %s>auto (coming soon)</option>\n", (au_mode == 2) ? "selected" : "");
-        web_client.println("</select>");
-        web_client.println("<p class=\"font-small\" style=\"grid-column:1/-1\">auto: coming soon -- for now the node notifies only. Install new firmware from the Info page.</p>");
-        { // install schedule: shown on the Info page, nothing installs by itself (src/fw_schedule.h)
-            static const char *const dayVal[] = {"off", "mon", "tue", "wed", "thu", "fri", "sat", "sun"};
-            static const char *const dayTxt[] = {"none (use the delay)", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"};
-            const int s_day = (meshcom_settings.node_auday >= 0 && meshcom_settings.node_auday <= 7) ? meshcom_settings.node_auday : 0;
-            const int s_delay = (meshcom_settings.node_audelay >= 0 && meshcom_settings.node_audelay <= FWSCHED_DELAY_MAX) ? meshcom_settings.node_audelay : FWSCHED_DELAY_DEFAULT;
-            const int s_tm = (meshcom_settings.node_autime >= 0 && meshcom_settings.node_autime <= 1439) ? meshcom_settings.node_autime : FWSCHED_TIME_DEFAULT;
-            char s_tms[8];
-            snprintf(s_tms, sizeof(s_tms), "%02d:%02d", s_tm / 60, s_tm % 60);
-            web_client.println("</div><div class=\"grid grid3\">"); // text fields emit label + field + button
-            _create_setup_textinput_element("audelay", "Planned install: days after release (0-7)", String(s_delay), "3", "audelay", 1, false, false);
-            web_client.println("<label for=\"auday\">Planned install: weekday :</label>");
-            web_client.println("<select id=\"auday\" name=\"auday\" style=\"grid-column:2/-1\" onchange=\"setvalue('auday',this.value,true);\">");
-            for (int i = 0; i < 8; i++)
-                web_client.printf("\t<option value=\"%s\" %s>%s</option>\n", dayVal[i], i == s_day ? "selected" : "", dayTxt[i]);
-            web_client.println("</select>");
-            _create_setup_textinput_element("autime", "Planned install: time (HH:MM)", String(s_tms), "03:00", "autime", 5, false, false);
-            web_client.println("<p class=\"font-small\" style=\"grid-column:1/-1\">The plan is shown on the Info page. A weekday replaces the delay. Automatic install is not active in this firmware: the node does not install by itself, use Download or Install on the Info page.</p>");
-        }
-        if (!au_sb_ok && !fwNetBootloaderQio())
-        {
-            // AU-16: a DIO bootloader cannot start the Safeboot; the web flasher renews both
-            web_client.println("<p class=\"font-small\" style=\"grid-column:1/-1\">Auto update is locked: the bootloader (DIO) cannot start the Safeboot. Flash this node once with the web flasher to renew bootloader and Safeboot; OTA and auto update never replace them.</p>");
-        }
-        else if (!au_sb_ok)
-        {
-            // AU-12: update is locked until Safeboot is new enough; OTA and auto update never replace Safeboot
-            const int au_sb_ver = fwNetSafebootVersion();
-            char au_sb_found[16];
-            if (au_sb_ver >= 1)
-                snprintf(au_sb_found, sizeof(au_sb_found), "v%d", au_sb_ver);
-            else
-                snprintf(au_sb_found, sizeof(au_sb_found), "%s", au_sb_ver == 0 ? "none (old)" : "unreadable");
-            web_client.printf("<p class=\"font-small\" style=\"grid-column:1/-1\">Auto update needs a newer Safeboot (found: %s, required: v%d). Flash this node once with the web flasher to install it; OTA and auto update never replace Safeboot.</p>\n",
-                au_sb_found, AU_SAFEBOOT_MIN);
-        }
-        web_client.println("</div>");
-        web_client.println("</div>");
-    }
-#endif
-
-    // NMTU-01 / #1190: MTU card, collapsible like every other card (UI-04 / D5), all boards. Applies on change through
-    // setparam mtu (--mtu, read-back node_ethmtu); the MSS shown is MTU - 40. A stored value outside the
-    // three presets (console --mtu 1350) gets its own selected "custom" option so the page never lies.
-    {
-        const int mtu_cur = meshcom_settings.node_ethmtu;
-        const bool mtu_preset = (mtu_cur == 1280 || mtu_cur == 1400 || mtu_cur == 1500);
-        web_client.println("<div class=\"cardlayout collapsablecard\">");
-        web_client.println("<label class=\"cardlabel\">MTU</label>");
-        web_client.println("<span>Open this for the Ethernet MTU.</span>\n");
-        web_client.println("<button class=\"cardtoggle\" onclick=\"togglecard(this);\"><i></i></button>\n");
-        web_client.println("<div class=\"grid grid3\">");
-        web_client.println("<label for=\"mtu\">MTU</label>");
-        web_client.println("<select id=\"mtu\" name=\"mtu\" onchange=\"document.getElementById('mtu_mss').textContent='MSS '+(parseInt(this.value)-40);setvalue('mtu',this.value,true);\">");
-        web_client.printf("\t<option value=\"1280\" %s>1280 (HAMNET / VPN, default)</option>\n", (mtu_cur == 1280) ? "selected" : "");
-        web_client.printf("\t<option value=\"1400\" %s>1400</option>\n", (mtu_cur == 1400) ? "selected" : "");
-        web_client.printf("\t<option value=\"1500\" %s>1500 (plain LAN)</option>\n", (mtu_cur == 1500) ? "selected" : "");
-        if (!mtu_preset)
-            web_client.printf("\t<option value=\"%i\" selected>custom (%i)</option>\n", mtu_cur, mtu_cur);
-        web_client.println("</select>");
-        web_client.printf("<span id=\"mtu_mss\">MSS %i</span>\n", mtu_cur - 40);
-        web_client.println("</div>");
-        web_client.println("</div>");
-    }
-
-    // Remote Admin card: password and remote management of this node (moved from the Remote page). Filled by raSt().
-    // RA-HTML-BEGIN
-    web_client.println("<div class=\"cardlayout collapsablecard\">");
-    web_client.println("<label class=\"cardlabel\">Remote Admin</label>");
-    web_client.println("<span>Open this for the node password (remote management and App Link).</span>\n");
-    web_client.println("<button class=\"cardtoggle\" onclick=\"togglecard(this);\"><i></i></button>\n");
-    web_client.println("<div class=\"grid grid3\">");
-    web_client.println("<label for=\"ra_on\">Remote management</label><span></span>"
-                       "<input type=\"checkbox\" role=\"switch\" id=\"ra_on\" disabled onchange=\"raOn()\">"
-                       "<span id=\"ra_hint\" class=\"font-small\" style=\"grid-column:1/-1\"></span>"
-                       "<style>#ra_hint:empty,#ra_msg:empty{display:none}</style>");
-    web_client.println("<label for=\"ra_pw\">Password :</label>"
-                       "<input type=\"password\" id=\"ra_pw\" maxlength=\"14\" size=\"10\" autocomplete=\"new-password\" placeholder=\"New password\">"
-                       "<button id=\"ra_set\" onclick=\"raSet()\">Set</button>");
-    web_client.println("<span id=\"ra_st\" class=\"font-small\" style=\"grid-column:1/3\"></span><button id=\"ra_clr\" onclick=\"raClr()\">Clear</button>"
-                       "<p id=\"ra_msg\" class=\"font-small\" style=\"grid-column:1/-1\"></p>"
-                       "<p class=\"font-small\" style=\"grid-column:1/-1\">This one node password is also the App Link password (app over LAN, port 8002) and protects the net console (port 2323) and the KISS port.</p>");
-    web_client.println("</div></div>");
-    // RA-HTML-END
-
-    // Web login password card (WEB-PWD-01): the login of this web page, not the RM/KISS password of the card above.
-    // WP-HTML-BEGIN
-    web_client.println("<div class=\"cardlayout collapsablecard\">");
-    web_client.println("<label class=\"cardlabel\">Web login password</label>");
-    web_client.println("<span>Open this for the password that protects this web page.</span>\n");
-    web_client.println("<button class=\"cardtoggle\" onclick=\"togglecard(this);\"><i></i></button>\n");
-    web_client.println("<div class=\"grid grid3\">");
-    web_client.println("<p class=\"font-small\" style=\"grid-column:1/-1\">This is the login of this web page. It is not the Remote Admin password (RM, net console, KISS) above.</p>"
-                       "<style>#wp_msg:empty{display:none}</style>");
-    web_client.println("<label for=\"wp_pw\">New password :</label>"
-                       "<input type=\"password\" id=\"wp_pw\" maxlength=\"19\" size=\"10\" autocomplete=\"new-password\" placeholder=\"New web password\"><span></span>"
-                       "<label for=\"wp_pw2\">Repeat :</label>"
-                       "<input type=\"password\" id=\"wp_pw2\" maxlength=\"19\" size=\"10\" autocomplete=\"new-password\" placeholder=\"Repeat\">"
-                       "<button id=\"wp_set\" onclick=\"wpSet()\">Set</button>");
-    web_client.print("<span id=\"wp_st\" class=\"font-small\" style=\"grid-column:1/3\">");
-#define WP_ST_SET "web login password: set"
-#define WP_ST_NOT "web login password: not set"
-    web_client.print(strlen(meshcom_settings.node_webpwd) > 0 ? WP_ST_SET : WP_ST_NOT);   // only set / not set, never the password
-    web_client.println("</span><button id=\"wp_clr\" onclick=\"wpClr()\">Clear</button>"
-                       "<p id=\"wp_msg\" class=\"font-small\" style=\"grid-column:1/-1\"></p>"
-                       "<p class=\"font-small\" style=\"grid-column:1/-1\">1 to 19 plain characters. After setting or changing it you are logged out and log in again.</p>");
-    web_client.println("</div></div>");
-    // WP-HTML-END
-
-    // IP Network Settings Section
-    web_client.println("<div class=\"cardlayout collapsablecard\">");
-    web_client.println("<label class=\"cardlabel\">IP Network Settings</label>");
-    web_client.println("<span>Open this for network-specific settings.</span>\n");
-    web_client.println("<button class=\"cardtoggle\" onclick=\"togglecard(this);\"><i></i></button>\n");
-    web_client.println("<div class=\"grid grid3\">");
-
-    #ifndef BOARD_RAK4630
-    _create_setup_textinput_element("wifissid", "SSID", String(meshcom_settings.node_ssid), "wifi-name", "setssid", 50, false, true);  // create Textinput-Element including Label and Button
-    _create_setup_textinput_element("wifipassword", "WiFi Password", String(meshcom_settings.node_pwd), "", "setpwd", 50, true, true); // create Textinput-Element including Label and Button
-    #endif
-
-    _create_setup_textinput_element("ownip", "fixed IP", String(meshcom_settings.node_ip), "192.168.2.100", "setownip", 50, false, true);        // create Textinput-Element including Label and Button
-    _create_setup_textinput_element("ownsn", "Subnet Mask", String(meshcom_settings.node_subnet), "255.255.255.0", "setownms", 50, false, true); // create Textinput-Element including Label and Button
-    _create_setup_textinput_element("owngw", "Gateway", String(meshcom_settings.node_gw), "192.168.2.1", "setowngw", 50, false, true);           // create Textinput-Element including Label and Button
-    _create_setup_textinput_element("owndns", "DNS", String(meshcom_settings.node_dns), "192.168.2.1", "setowndns", 50, false, true);             // create Textinput-Element including Label and Button
-    _create_setup_textinput_element("ownntp", "NTP", String(meshcom_settings.node_ownntp), "192.168.2.1", "setownntp", 50, false, true);          // create Textinput-Element including Label and Button
-
-    _create_setup_textinput_element("extudpip", "ext. UDP IP", String(meshcom_settings.node_extern), "192.168.100.100", "extudpip", 50, false, false); // create Textinput-Element including Label and Button
-
-    web_client.println("</div><div class=\"grid grid2\">");
-    #if defined(HAS_ETHERNET)
-    _create_setup_switch_element("netmode", "Ethernet Mode", "switch between WiFi and Ethernet", meshcom_settings.node_netmode == 1);
-    #endif
-    _create_setup_switch_element("extudp", "ext UDP", "enable ext. UDP", bEXTUDP); // create Switch-Element inclucing Label and Description
-    #if defined(HAS_APPLINK)
-    _create_setup_switch_element("applink", "AppLink", "app over LAN (port 8002, needs the node password from Remote Admin; RAK: not together with ext UDP)", bAPPLINK);
-    #endif
-    #if !defined(BOARD_RAK4630) && !defined(DISABLE_NET_CONSOLE)
-    _create_setup_switch_element("netconsole", "net console", "enable net console (port 2323, HMAC auth)", bNETCONSOLE); // create Switch-Element inclucing Label and Description
-    #endif
-    #if defined(ESP32) && !defined(DISABLE_KISS_TCP)
-    _create_setup_switch_element("kiss", "KISS/TCP", "enable KISS interface (port 8001)", bKISS);
-    _create_setup_switch_element("kisstx", "KISS TX", "allow transmit from KISS clients", bKISSTX);
-    _create_setup_switch_element("kissmeta", "KISS RxMeta", "send RSSI/SNR frames (KISS port 1)", bKISSMETA);
-    _create_setup_switch_element("kissauth", "KISS Auth", "require HMAC auth on port 8001 (uses --passwd)", bKISSAUTH);
-    #endif
-    _create_setup_switch_element("gateway", "Gateway", "enable gateway", bGATEWAY);   // create Switch-Element inclucing Label and Description
-    // BF-01: remote-management brute-force protection (--rmstrictsecurity). Console and web only, never over RM.
-    _create_setup_switch_element("rmstrict", "RM strict security", "brute-force protection: lockout and rate limits for remote management", meshcom_settings.node_rmstrict == 1);
-    #if defined(BAT_UVLO_SUPPORT) && defined(ESP32)
-    // TBEAM1W-UVLO-01 (--lowbattsleep): deep sleep below the cut-off voltage, timer wake until the pack is recharged
-    _create_setup_switch_element("lowbattsleep", "Low battery sleep", "deep sleep when the battery is low, wakes by itself once recharged", meshcom_settings.node_lowbattsleep == 1);
-    #endif
-    web_client.println("</div></div>");
-
-    // Position Settings Section
-    web_client.println("<div class=\"cardlayout collapsablecard\">");
-    web_client.println("<label class=\"cardlabel\">Position Settings</label>");
-    web_client.println("<span>Open this for position-specific settings.</span>\n");
-    web_client.println("<button class=\"cardtoggle\" onclick=\"togglecard(this);\"><i></i></button>\n");
-    web_client.println("<div class=\"grid grid3\">");
-
-    _create_setup_textinput_element("latitude", "Position Latitude (+/-)", String(meshcom_settings.node_lat, 8), "48.26940877", "setlat", 12, false, false);   // create Textinput-Element including Label and Button
-    _create_setup_textinput_element("longitude", "Position Longitude (+/-)", String(meshcom_settings.node_lon, 8), "16.40922749", "setlon", 12, false, false); // create Textinput-Element including Label and Button
-    _create_setup_textinput_element("altitude", "Position Altitude (meter)", String(meshcom_settings.node_alt), "300", "setalt", 5, false, false);             // create Textinput-Element including Label and Button
-
-    web_client.println("</div><div class=\"grid grid2\">");
-
-    #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
-    _create_setup_switch_element("gps", "GPS", "enable GPS", bGPSON);                                  // create Switch-Element inclucing Label and Description
-    #endif
-    _create_setup_switch_element("track", "Track", "enable display of SmartBeaconing", bDisplayTrack, TRACK_WARNING_TEXT, bDisplayTrack); // create Switch-Element inclucing Label and Description; TRK-01: Warnhinweis neben dem Switch
-
-    web_client.println("</div></div>");
-
-    // APRS Settings Section
-    web_client.println("<div class=\"cardlayout collapsablecard\">");
-    web_client.println("<label class=\"cardlabel\">APRS Settings</label>");
-    web_client.println("<span>Open this for APRS-specific settings.</span>\n");
-    web_client.println("<button class=\"cardtoggle\" onclick=\"togglecard(this);\"><i></i></button>\n");
-    web_client.println("<div class=\"grid grid3\">");
-
-    _create_setup_textinput_element("nametext", "Operator Name", String(meshcom_settings.node_name), "aprsname", "setname", 25, false, false); // create Textinput-Element including Label and Button
-    _create_setup_textinput_element("aprstext", "APRS Comment", String(meshcom_settings.node_atxt), "aprstext", "atxt", 25, false, false);    // create Textinput-Element including Label and Button
-    _create_setup_textinput_element("aprssymbol", "APRS Group", String(meshcom_settings.node_symid), "S", "symid", 1, false, false);      // create Textinput-Element including Label and Button
-    _create_setup_textinput_element("aprsgroup", "APRS Symbol", String(meshcom_settings.node_symcd), "/", "symcd", 1, false, false);        // create Textinput-Element including Label and Button
-
-    web_client.println("</div></div>");
-
-    // Hardware Settings Section
-    web_client.println("<div class=\"cardlayout collapsablecard\">");
-    web_client.println("<label class=\"cardlabel\">External Hardware Settings</label>");
-    web_client.println("<span>Open this for hardware-related settings like sensors.</span>\n");
-    web_client.println("<button class=\"cardtoggle\" onclick=\"togglecard(this);\"><i></i></button>\n");
-    web_client.println("<div class=\"grid grid3\">");
-
-    #ifdef OneWire_GPIO
-    _create_setup_textinput_element("owgpio", "1-Wire GPIO", String(meshcom_settings.node_owgpio), "36", "onewiregpio", 3, false, false); // create Textinput-Element including Label and Button
-    #endif
-    #if defined(ENABLE_WIND)
-    _create_setup_textinput_element("windpin", "Anemometer GPIO", String(meshcom_settings.node_wind_pin), "0", "windpin", 2, false, false);
-    _create_setup_textinput_element("windcal", "Anemometer km/h per Hz", String(meshcom_settings.node_wind_cal, 2), "2.4", "windcal", 6, false, false);
-    #endif
-    // NOTIFY-01 beeper (ESP32 boards with the beeper; the T-Deck uses --mute, no other web board has one)
-    // grid3 = label + input + button: the beeper text inputs here, its switches in the grid2 block below
-    #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
-    _create_setup_textinput_element("beeptime", "Beeper alarm time (s)", String(meshcom_settings.node_beep_time), "60", "beeptime", 4, false, false);
-    _create_setup_textinput_element("beepemgrp", "Beeper emergency group", String(meshcom_settings.node_beep_emgrp), "0", "beepemgrp", 6, false, false);
-    _create_setup_textinput_element("beeppinf", "Beeper GPIO", String(meshcom_settings.node_beep_pin), "0", "beeppin", 2, false, false);
-    _create_setup_textinput_element("beepledf", "Beeper LED GPIO", String(meshcom_settings.node_beep_led), "0", "beepled", 2, false, false);
-    #endif
-
-    web_client.println("</div><div class=\"grid grid2\">");
-
-    #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
-    _create_setup_switch_element("beep", "Beeper", "tone for a new message, callsign in Morse for a DM", meshcom_settings.node_beep);
-    _create_setup_switch_element("beepalarm", "Beeper alarm", "repeat the DM pattern until a click or the time-out", meshcom_settings.node_beep_alarm != 0);
-    _create_setup_switch_element("beeppol", "Beeper active low", "buzzer module triggered by a low level", meshcom_settings.node_beep_pol != 0);
-    #endif
-
-    #ifdef OneWire_GPIO
-    _create_setup_switch_element("onewire", "1-Wire", "enable 1-Wire capability", bONEWIRE); // create Switch-Element inclucing Label and Description
-    #endif
-
-    _create_setup_switch_element("tempswap", "Temperature swap", "main sensor sent as outdoor (/O=), second sensor (1-Wire/SHT21) as indoor (/T=)", meshcom_settings.node_temp_swap != 0); // TEMP-SWAP-01
-
-    web_client.println("</div>");
-    web_client.println("<div class=\"grid grid3\">");
-
-    #ifndef BOARD_T_DECK_PRO
-    int iButtonPin = 0;
-    #ifdef BUTTON_PIN
-        iButtonPin = BUTTON_PIN;
-    #else
-        iButtonPin = 99;
-    #endif
-
-    if(meshcom_settings.node_button_pin > 0)
-        iButtonPin = meshcom_settings.node_button_pin;
-
-    _create_setup_textinput_element("ubgpio", "Userbutton GPIO", String(iButtonPin), "0", "buttongpio", 3, false, false); // create Textinput-Element including Label and Button
-    #endif
-
-    web_client.println("</div>");
-    web_client.println("<div class=\"grid grid2\">");
-
-    _create_setup_switch_element("button", "Userbutton", "enable user-button", bButtonCheck); // create Switch-Element inclucing Label and Description
-
-    web_client.println("</div>");
-
-    web_client.println("<div class=\"grid grid3\">");
-
-    #if defined(ANALOG_PIN)
-    _create_setup_textinput_element("angpio", "Analog GPIO", String(meshcom_settings.node_analog_pin), "2", "angpio", 3, false, false);                // create Textinput-Element including Label and Button
-    _create_setup_textinput_element("afactor", "Analog Factor", String(meshcom_settings.node_analog_faktor, 6), "1.000", "afactor", 10, false, false); // create Textinput-Element including Label and Button
-    _create_setup_textinput_element("aslope", "Analog Slope", String(meshcom_settings.node_analog_slope, 6), "1.000", "aslope", 10, false, false); // create Textinput-Element including Label and Button
-    _create_setup_textinput_element("aoffset", "Analog Offset", String(meshcom_settings.node_analog_offset, 6), "0", "aoffset", 3, false, false); // create Textinput-Element including Label and Button
-    #endif
-
-    web_client.println("</div>");
-    web_client.println("<div class=\"grid grid2\">");
-
-    #if defined(ANALOG_PIN)
-    _create_setup_switch_element("analogcheck", "Analog", "enable analog GPIO measurement", bAnalogCheck); // create Switch-Element inclucing Label and Description
-    #endif
-    #if defined(ENABLE_BMX280)
-    _create_setup_switch_element("bmp", "BMP280", "enable BMP280 sensor", bBMPON);                         // create Switch-Element inclucing Label and Description
-    _create_setup_switch_element("bme", "BME280", "enable BME280 sensor", bBMEON);                         // create Switch-Element inclucing Label and Description
-    _create_setup_switch_element("680", "BME680", "enable BME680 sensor", bBME680ON);                      // create Switch-Element inclucing Label and Description
-    _create_setup_switch_element("811", "MCU811", "enable MCU811 sensor", bMCU811ON);                      // create Switch-Element inclucing Label and Description
-    #endif
-    #if defined (ENABLE_INA226)
-    _create_setup_switch_element("ina226", "INA226", "enable INA226 sensor", bINA226ON);                   // create Switch-Element inclucing Label and Description
-    _create_setup_switch_element("inatx", "INA226 transmit", "send the INA226 values in the position frame (off: weather tags)", meshcom_settings.node_inatx);
-    #endif
-    #if defined(ENABLE_AHT20)
-    _create_setup_switch_element("aht20", "AHT20", "enable AHT20 sensor", bAHT20ON);                       // create Switch-Element inclucing Label and Description
-    #endif
-    #if defined(ENABLE_LTR390)
-    _create_setup_switch_element("uv", "UV (LTR390)", "enable LTR390 UV sensor", bUVON);
-    #endif
-    #if defined(ENABLE_WIND)
-    _create_setup_switch_element("wind", "Anemometer", "enable anemometer (reed contact)", bWINDON);
-    #endif
-    #if defined(ENABLE_SHT21)
-    _create_setup_switch_element("sht21", "SHT21", "enable SHT21 sensor", bSHT21ON);                       // create Switch-Element inclucing Label and Description
-    #endif
-    #if defined(ENABLE_SOFTSER)
-    _create_setup_switch_element("softser", "SoftSer", "enable software serial console", bSOFTSERON);      // create Switch-Element inclucing Label and Description
-    #endif
-
-    web_client.println("</div>");
-    
-    web_client.println("<div class=\"grid grid3\">");
-    _create_setup_textinput_element("tempoffi", "Indoor Temp Offset", String(meshcom_settings.node_tempi_off), "0.0", "tempoffsetindoor", 6, false, false);                // create Textinput-Element including Label and Button
-    _create_setup_textinput_element("tempoffa", "Outdoor Temp Offset", String(meshcom_settings.node_tempo_off), "0.0", "tempoffsetoutdoor", 6, false, false); // create Textinput-Element including Label and Button
-    web_client.println("</div>");
-
-    web_client.println("</div>");
-
-    // Groups Settings Section
-    web_client.println("<div class=\"cardlayout collapsablecard\">");
-    web_client.println("<label class=\"cardlabel\">Groups / Messaging</label>");
-    web_client.println("<span>Open this for messaging-groups-related settings.</span>\n");
-    web_client.println("<button class=\"cardtoggle\" onclick=\"togglecard(this);\"><i></i></button>\n");
-    web_client.println("<div class=\"grid grid2\">");
-
-    for (int i = 0; i < (int)sizeof(meshcom_settings.node_gcb) / (int)sizeof(meshcom_settings.node_gcb[0]); i++)
-    {
-        web_client.printf("<label for=\"grp%i\">Listen to Group:</label>\n", i);
-        web_client.printf("<input type=\"text\" id=\"grp%i\" value=\"%i\" maxlength=\"5\" size=\"20\" placeholder=\"0\"/>\n", i, meshcom_settings.node_gcb[i]);
-    }
-    web_client.println("<i></i>");
-    web_client.println("<button onclick=\"setvalue('setgrc', (document.getElementById('grp0').value+';'+document.getElementById('grp1').value+';'+document.getElementById('grp2').value+';'+document.getElementById('grp3').value+';'+document.getElementById('grp4').value+';'+document.getElementById('grp5').value),false)\"><i class=\"btncheckmark\"></i></button>");
-
-    _create_setup_switch_element("nomsgall", "No MSG All", "do not show messages send to all", bNoMSGtoALL); // create Switch-Element inclucing Label and Description
-
-    web_client.println("</div>");
-    web_client.println("</div>");
-
-#if defined(ENABLE_MSGSTORE)
-    // Store node card (stage 3, docs/dm-stage3-wave-plan-20260914.md / M7). The mode select is
-    // hand-built like --maxhop above rather than _create_setup_switch_element, because it has
-    // four states and switching away from "off" must confirm() first and revert the select on
-    // cancel -- a plain on/off switch can't carry that. storecall/storetime/storeslots are
-    // ordinary text settings and do fit _create_setup_textinput_element.
-    web_client.println("<div class=\"cardlayout collapsablecard\">");
-    web_client.println("<label class=\"cardlabel\">Store node</label>");
-    web_client.println("<span>Open this for the message store node settings.</span>\n");
-    web_client.println("<button class=\"cardtoggle\" onclick=\"togglecard(this);\"><i></i></button>\n");
-    web_client.println("<div class=\"cardbody\">"); // one body div: the sub-grids below live inside it
-    web_client.println("<div class=\"grid grid2\">");
-    {
-        static const char *s_storemode_val[4] = {"off", "own", "list", "heard"};
-        static const char *s_storemode_lbl[4] = {"off", "own callsign, all SSIDs", "callsign list", "every station heard directly (12 h)"};
-        const char *cur_mode = msgstoreModeName(msgstoreMode());
-
-        web_client.println("<label for=\"storemode\">Store messages for</label>");
-        web_client.printf("<select id=\"storemode\" name=\"storemode\" data-prev=\"%s\" onchange=\"var s=this;if(s.value!='off' && !confirm('This node must run 24/7 on continuous power. Stored messages live in RAM only; a reboot discards all of them without notice.')){s.value=s.getAttribute('data-prev');return;}s.setAttribute('data-prev',s.value);setvalue('store',s.value,true);\">\n", cur_mode);
-        for (int im = 0; im < 4; im++)
-        {
-            web_client.printf("\t<option value=\"%s\" %s>%s</option>\n", s_storemode_val[im], (strcmp(s_storemode_val[im], cur_mode) == 0) ? "selected" : "", s_storemode_lbl[im]);
-        }
-        web_client.println("</select>");
-    }
-    // Textfelder liefern Label + Feld + Knopf, brauchen also grid3 (wie die Node-Karte oben).
-    web_client.println("</div><div class=\"grid grid3\">");
-    _create_setup_textinput_element("storecall", "Callsign list (list mode, up to 16)", msgstoreListCsv(), "OE1KBC-4,DK5EN-14", "storecall", MSGSTORE_LIST_MAX * MSGSTORE_CALL_MAX, false, false);
-    _create_setup_textinput_element("storetime", "Hold time in hours (1 to 168)", String(msgstoreHoldHours()), "24", "storetime", 3, false, false);
-    _create_setup_textinput_element("storeslots", "Slots (1 to 50)", String(msgstoreSlots()), "50", "storeslots", 3, false, false);
-    web_client.println("</div><div class=\"grid grid2\">");
-    _create_setup_switch_element("storenotice", "Notify sender", "tell the sender when a message is held", msgstoreNotice()); // stage 4: --storenotice on|off
-    web_client.println("</div>");
-    web_client.printf("<div class=\"mbx-warn\"><b>Before you switch this on.</b> This node must run 24/7 on continuous power. Stored messages live in RAM only; a reboot discards all of them without notice, and nobody is told. About %.1f kB of RAM is reserved for %u slots.</div>\n",
-                       (float)(msgstoreSlots() * sizeof(struct MsgStoreEntry)) / 1024.0f, (unsigned)msgstoreSlots());
-    web_client.println("</div>"); // cardbody
-    web_client.println("</div>");
-#endif
-
-    // BLK-01: blocked callsigns card (not tied to the store node).
-    web_client.println("<div class=\"cardlayout collapsablecard\">");
-    web_client.println("<label class=\"cardlabel\">Blocked callsigns</label>");
-    web_client.println("<span>Open this to drop frames from unwanted stations.</span>\n");
-    web_client.println("<button class=\"cardtoggle\" onclick=\"togglecard(this);\"><i></i></button>\n");
-    web_client.println("<div class=\"cardbody\">");
-    web_client.println("<div class=\"grid grid3\">");
-    {
-        char blkcsv[BLOCKLIST_CSV_MAX];
-        blockListGet(blkcsv, sizeof(blkcsv));
-        _create_setup_textinput_element("blockcall", "Callsign list (up to 16)", String(blkcsv), "DL1ABC,DL2XYZ-12", "blockcall", BLOCKLIST_CSV_MAX + BLOCKLIST_MAX, false, false);
-    }
-    web_client.println("</div>");
-    web_client.println("<div class=\"mbx-warn\">Frames from, or relayed by, a listed call are dropped: not shown, not uploaded, not relayed. A call without SSID blocks all its SSIDs. An empty field clears the list.</div>");
-    web_client.println("</div>"); // cardbody
-    web_client.println("</div>");
-
-    // Config Backup / Restore Section (CS-03)
-    // The download is a plain navigation to /config.json -- the response
-    // carries a Content-Disposition, so the browser saves it instead of
-    // rendering it. uploadconfig() lives in the scaffold's script block
-    // (this page is injected with innerHTML, an inline <script> would not run).
-    web_client.println("<div class=\"cardlayout collapsablecard\">");
-    web_client.println("<label class=\"cardlabel\">Config Backup / Restore</label>");
-    web_client.println("<span>Open this to save the whole node configuration to a file, or to restore it.</span>\n");
-    web_client.println("<button class=\"cardtoggle\" onclick=\"togglecard(this);\"><i></i></button>\n");
-    web_client.println("<div class=\"grid grid2\">");
-    web_client.println("<span><b>The file contains secrets in clear text</b> &ndash; the WiFi password, the web password and the BT code. Keep it like a password store.</span><i></i>");
-    web_client.println("<span>Download the configuration as JSON</span>");
-    web_client.println("<button onclick=\"window.location='/config.json';\">download</button>");
-    web_client.println("<span>Restore a configuration file. The node checks the layout version and the checksum, applies all values at once and then reboots.</span><i></i>");
-    web_client.println("<input type=\"file\" id=\"cfgfile\" accept=\".json,application/json\">");
-    web_client.println("<button onclick=\"uploadconfig();\">restore</button>");
-    web_client.println("</div></div>");
-
-    web_client.println("</div>");
-    web_client.println(); // The HTTP response ends with another blank line
-}
-
 /**
  * ###########################################################################################################################
  * This will only deliver the preformatted messages to be loaded asyncronous into the WebUI scaffold
@@ -3621,7 +2632,7 @@ void sub_content_messages()
             if (msg_type_b_lora == 0x3A)
             {
                 // {CET} time beacons sit in the ring for the phone app's clock
-                // sync; they are not operator traffic and would light the tab
+                // sync; they are not user traffic and would light the tab
                 // badges on every beacon, so the web list skips them
                 if (mcIndexOfStr(aprsmsg.msg_payload, ":ack") < 1 && !mcStartsWith(aprsmsg.msg_payload, "{CET}"))
                 {
@@ -3646,7 +2657,6 @@ void sub_content_messages()
                         // 20-slot ring shared with every own frame (positions, acks, gateway forwards)
                         // and loses the status within the hour. checkOwnTx stays as the fallback for
                         // ids the table does not know (sent before boot of this image / not registered).
-                        // docs/webgui-ack-ticks-verdict-20261004.md, Finding 1.
                         int tickst = ownMsgStatusGet(aprsmsg.msg_id);
                         if (tickst < 0)
                         {
@@ -3740,7 +2750,7 @@ void sub_page_spectrum()
     {
         // SPECTRUM-AUTO-01: the button latches (specToggle() in mc.js): up to 10 scans back to back, a second click stops.
         web_client.println("<p><button id=\"spec_btn\" aria-pressed=\"false\" onclick=\"specToggle()\">Scan now</button> "
-                           "LoRa is off the air while a scan runs. A click starts up to 10 scans in a row, a second click stops.</p>");
+                           "LoRa is off the air while a scan runs. Opening this page starts up to 10 scans in a row; a click stops, another click starts again.</p>");
         const int8_t rc = spectralSweepLastRc();
         if (rc == SPS_BUSY)
             web_client.println("<p>The radio was busy with a packet. Try again.</p>");
@@ -3757,608 +2767,6 @@ void sub_page_spectrum()
     }
     spectralSweepRender(web_client);
     web_client.println("</div>");
-}
-
-/**
- * ###########################################################################################################################
- * delivers the info-page to be injected into the scaffold
- */
-void sub_page_info()
-{
-    _create_meshcom_subheader("Node Information");
-    web_client.println("<div id=\"content_inner\">");
-
-
-    web_client.println("<table class=\"table mw-600\">");
-    web_client.println("<thead><tr class=\"font-bold\"><td>Item</td><td>Value</td></tr></thead>");
-
-    web_client.printf("<tr><td>Firmware</td><td>Meshcom %-4.4s%s<br>(build: %s / %s)<br>(flash-version %i)</td></tr>\n", SOURCE_VERSION, SOURCE_VERSION_WEB_SUB, __DATE__, __TIME__, meshcom_settings.node_fversion);
-    web_client.printf("<tr><td>Start Date</td><td>%s</td></tr>\n", meshcom_settings.node_update);
-    web_client.printf("<tr><td>Call</td><td>%s</td></tr>\n", meshcom_settings.node_call);
-    web_client.printf("<tr><td>Hardware</td><td>%s</td></tr>\n", nbrHardwareName(BOARD_HARDWARE));
-    web_client.printf("<tr><td>UTC offset</td><td>%.1f [%s]</td></tr>\n", meshcom_settings.node_utcoff, cTimeSource);
-    // TZ-01: escaped, see sub_page_setup(); an unparsable value (config import) is flagged
-    web_client.printf("<tr><td>Timezone</td><td>%s%s</td></tr>\n",
-        meshcom_settings.node_tz[0] ? htmlEscape(String(meshcom_settings.node_tz)).c_str() : "none",
-        (meshcom_settings.node_tz[0] && !tzActiveAbbrev()) ? " (invalid, ignored)" : "");
-    // BAT-01: global_batt==0.0 is the established "no reading" convention (grounded pin, or
-    // the ADC-path no-battery detection in batt_functions.cpp) -- same check the on-device
-    // displays already use, see loop_functions.cpp.
-    {   // BAT-04: charge state appended inside the same cell; BCS_UNKNOWN leaves the HTML unchanged
-        const BattChargeInfo bci = global_batt_charge;
-        char bcsText[40];
-        bcsText[0] = '\0';
-        if (bci.state != BCS_UNKNOWN) battChargeFormat(bcsText, sizeof(bcsText), bci);
-        if (global_batt == 0.0) {
-            web_client.print("<tr><td>Battery</td><td>USB (no battery)");
-        } else {
-            web_client.printf("<tr><td>Battery</td><td>%.3fV (%d%%) max %.3fV", global_batt / 1000.0, global_proz, meshcom_settings.node_maxv);
-        }
-        if (bcsText[0]) web_client.printf(", %s", bcsText);
-        web_client.print("</td></tr>\n");
-    }
-#if defined(ESP32)
-    { // AU web GUI: the fixed lines come from here, the message and the action button are filled by the page JS from GET /austatus
-        const char *auChan = meshcom_settings.node_updchan ? "dev" : "prod";
-        web_client.printf("<tr id=\"au_tr\"><td>Auto update</td><td id=\"au_row\" data-bleguard=\"%d\">mode %s, channel %s<br>env %s, running %s",
-            AU_BLE_PAUSE ? 1 : 0, // AU-31: forced pause (BLE guard) exists: classic ESP32 only; mcau.js shows the phone hint there
-            meshcom_settings.node_autoupd == 2 ? "auto (notify only)" : "notify", auChan,
-            MC_ENV_NAME[0] ? MC_ENV_NAME : "(unknown)", MC_BUILD_TAG[0] ? MC_BUILD_TAG : "local");
-        web_client.print("<div id=\"au_msg\"></div><div id=\"au_sched\"></div><div id=\"au_err\"></div><div id=\"au_hint\"></div><button type=\"button\" id=\"au_btn\" disabled>Check now</button></td></tr>\n");
-    }
-#endif
-    // WEB-SW: grouped switch overview, one <tr> per group, labels matching
-    // sub_page_setup()'s _create_setup_switch_element() calls verbatim, same
-    // #if guards as there. test/golden/info_switch_lint.py checks every
-    // setup-page switch label appears somewhere on this page.
-    web_client.printf("<tr><td>Settings</td><td>");
-    web_client.printf("Gateway: %s<br>", (bGATEWAY ? "on" : "off"));
-    web_client.printf("Mesh: %s<br>", (bMESH ? "on" : "off"));
-    { // RM-07 (#1189): label equals the setup switch label (info_switch_lint); counters as in --info, no passwd, no tag
-        const RmStats &rm = g_rmStats;
-        unsigned long rmRej = (unsigned long)rm.rej_format + rm.rej_tag + rm.rej_replay + rm.rej_blocked +
-                              rm.rej_rate + rm.rej_lockout + rm.rej_disabled;
-        web_client.printf("Remote management (RM1): %s (ok=%lu rej=%lu)<br>", (meshcom_settings.node_rm == 1 ? "on" : "off"), (unsigned long)rm.ok, rmRej);
-        web_client.printf("RM strict security: %s<br>", (meshcom_settings.node_rmstrict == 1 ? "on" : "off")); // BF-01
-        #if defined(BAT_UVLO_SUPPORT) && defined(ESP32)
-        web_client.printf("Low battery sleep: %s<br>", (meshcom_settings.node_lowbattsleep == 1 ? "on" : "off")); // TBEAM1W-UVLO-01, matches the setup switch label
-        #endif
-    }
-    web_client.printf("Via: %s<br>", (bVIA ? "on" : "off"));
-    web_client.printf("Userbutton: %s<br>", (bButtonCheck ? "on" : "off"));
-    { // LED-08: outside the battery branch (USB-powered nodes too); labels equal the setup switch labels (info_switch_lint)
-        const LedFitted ledHw = ledFittedNow();
-        web_client.printf("Board LED: %s<br>", !ledHw.board ? "not fitted" : !bUSER_BOARD_LED ? "off" : boardLedPinUsable() ? boardLedModeName(boardLedModeGet()) : (boardLedModeGet() == BOARD_LED_MODE_STEADY ? "steady (pin busy)" : "flash (pin busy)"));   // as --info, WEB-LED-01
-        web_client.printf("Charge LED: %s<br>", ledHw.charge ? webChargeLedText() : "not fitted");
-    }
-    #if defined(ANALOG_PIN)
-    if (!bAnalogCheck)
-        web_client.printf("Analog: off<br>");
-    else if (meshcom_settings.node_analog_pin <= 0 || meshcom_settings.node_analog_pin >= 99)
-        web_client.printf("Analog: on (GPIO not set, measurement paused)<br>");
-    else
-        web_client.printf("Analog: on (GPIO %i)<br>", meshcom_settings.node_analog_pin);
-    #endif
-    web_client.printf("</td></tr>\n");
-
-    web_client.printf("<tr><td>Display</td><td>");
-    web_client.printf("Display: %s<br>", (!bDisplayOff ? "on" : "off"));
-    web_client.printf("Voltage: %s<br>", (bDisplayVolt ? "on" : "off"));
-    web_client.printf("Message wake: %s<br>", (bMsgWake ? "on" : "off"));   // T114-DARK-01 (#1314)
-    web_client.printf("</td></tr>\n");
-
-    web_client.printf("<tr><td>Network</td><td>");
-    { // GW-LINK: MeshCom server path (Internet/Hamnet) and whether it still answers
-        char gwl[96];
-        gwLinkFormat(gwl, sizeof(gwl), bGATEWAY, meshcom_settings.node_hasIPaddress, millis());
-        web_client.printf("Gateway: %s<br>", htmlEscape(String(gwl)).c_str());
-    }
-    #if defined(HAS_ETHERNET)
-    web_client.printf("Ethernet Mode: %s<br>", (meshcom_settings.node_netmode == 1 ? "on" : "off"));
-    #endif
-    web_client.printf("ext UDP: %s<br>", (bEXTUDP ? "on" : "off"));
-    #if defined(HAS_APPLINK)
-    web_client.printf("AppLink: %s<br>", applinkStateLabel());   // "on, stopped: no password" when the password was cleared
-    #endif
-    #if !defined(BOARD_RAK4630) && !defined(DISABLE_NET_CONSOLE)
-    web_client.printf("net console: %s<br>", (bNETCONSOLE ? "on" : "off"));
-    #endif
-    #if defined(ESP32) && !defined(DISABLE_KISS_TCP)
-    web_client.printf("KISS/TCP: %s<br>", (bKISS ? "on" : "off"));
-    // security: flag transmit-enabled KISS clients with no HMAC auth gate
-    web_client.printf("KISS TX: %s%s<br>", (bKISSTX ? "on" : "off"), (bKISSTX && bKISS && !bKISSAUTH) ? " (!)" : "");
-    web_client.printf("KISS RxMeta: %s<br>", (bKISSMETA ? "on" : "off"));
-    web_client.printf("KISS Auth: %s<br>", (bKISSAUTH ? "on" : "off"));
-    #endif
-    web_client.printf("</td></tr>\n");
-
-    web_client.printf("<tr><td>Position</td><td>");
-    #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
-    web_client.printf("GPS: %s<br>", (bGPSON ? "on" : "off"));
-    #endif
-    web_client.printf("Track: %s<br>", (bDisplayTrack ? "on" : "off"));
-    web_client.printf("</td></tr>\n");
-
-    web_client.printf("<tr><td>Sensors</td><td>");
-    web_client.printf("Temperature swap: %s<br>", (meshcom_settings.node_temp_swap ? "on" : "off")); // TEMP-SWAP-01
-    #ifdef OneWire_GPIO
-    web_client.printf("1-Wire: %s<br>", (bONEWIRE ? "on" : "off"));
-    #endif
-    #if defined(ENABLE_BMX280)
-    web_client.printf("BMP280: %s<br>", (bBMPON ? "on" : "off"));
-    web_client.printf("BME280: %s<br>", (bBMEON ? "on" : "off"));
-    web_client.printf("BME680: %s<br>", (bBME680ON ? "on" : "off"));
-    web_client.printf("MCU811: %s<br>", (bMCU811ON ? "on" : "off"));
-    #endif
-    #if defined (ENABLE_INA226)
-    web_client.printf("INA226: %s<br>", (bINA226ON ? "on" : "off"));
-    web_client.printf("INA226 transmit: %s<br>", (meshcom_settings.node_inatx ? "on" : "off"));
-    #endif
-    #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
-    web_client.printf("Beeper: %s<br>", (meshcom_settings.node_beep ? "on" : "off"));
-    web_client.printf("Beeper alarm: %s<br>", (meshcom_settings.node_beep_alarm ? "on" : "off"));
-    web_client.printf("Beeper active low: %s<br>", (meshcom_settings.node_beep_pol ? "on" : "off"));
-    #endif
-    #if defined(ENABLE_AHT20)
-    web_client.printf("AHT20: %s<br>", (bAHT20ON ? "on" : "off"));
-    #endif
-    #if defined(ENABLE_LTR390)
-    {
-        float fuv = 0.0f;
-        if(bUVON)
-        {
-            if(wxMeanGet(&wx_uv_mean, &fuv))
-                web_client.printf("UV (LTR390): on (%s), UVI %.1f, mean %.1f (n=%lu)<br>", (ltr390_found ? "found" : "error"), wx_uv_last, fuv, (unsigned long)wxMeanCount(&wx_uv_mean));
-            else
-                web_client.printf("UV (LTR390): on (%s), UVI %.1f, mean - (n=0)<br>", (ltr390_found ? "found" : "error"), wx_uv_last);
-        }
-        else
-            web_client.printf("UV (LTR390): off<br>");
-    }
-    #endif
-    #if defined(ENABLE_WIND)
-    {
-        float fwm = 0.0f, fwg = 0.0f;
-        if(bWINDON)
-        {
-            char swm[12] = "-", swg[12] = "-";
-            if(wxMeanGet(&wx_wind_mean, &fwm)) snprintf(swm, sizeof(swm), "%.1f", fwm);
-            if(wxGustGet(&wx_wind_gust, &fwg)) snprintf(swg, sizeof(swg), "%.1f", fwg);
-            web_client.printf("Anemometer: on (pin %i), %.1f km/h, mean %s, gust %s<br>", meshcom_settings.node_wind_pin, wx_wind_last_kmh, swm, swg);
-        }
-        else
-            web_client.printf("Anemometer: off<br>");
-    }
-    #endif
-    #if defined(ENABLE_SHT21)
-    web_client.printf("SHT21: %s<br>", (bSHT21ON ? "on" : "off"));
-    #endif
-    #if defined(ENABLE_SOFTSER)
-    web_client.printf("SoftSer: %s<br>", (bSOFTSERON ? "on" : "off"));
-    #endif
-    web_client.printf("</td></tr>\n");
-
-    web_client.printf("<tr><td>Messaging</td><td>");
-    web_client.printf("No MSG All: %s<br>", (bNoMSGtoALL ? "on" : "off"));
-    #if defined(ENABLE_MSGSTORE)
-    web_client.printf("Notify sender: %s<br>", msgstoreNotice() ? "on" : "off"); // info_switch_lint: matches sub_page_setup()'s "storenotice" label
-    #endif
-    web_client.printf("</td></tr>\n");
-
-    // Neighbourhood: not on the setup page (no _create_setup_switch_element there --
-    // these are console-only --nbr* flags), so info_switch_lint.py does not require
-    // them, but they are the security/behaviour-relevant state for mesh relay decisions.
-    web_client.printf("<tr><td>Neighbourhood</td><td>");
-    web_client.printf("NBR debug: %s<br>", (bNBRDEBUG ? "on" : "off"));
-    web_client.printf("NBR relay: %s<br>", (bNBRCANCEL ? "on" : (bNBRRELAY ? "count" : "off")));
-    web_client.printf("NBR sym: %s<br>", (bNBRSYM ? "on" : "off"));
-    web_client.printf("</td></tr>\n");
-
-    #if defined(ESP32) && (defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO))
-    web_client.printf("<tr><td>Persistence</td><td>");
-    web_client.printf("SD: %s<br>", (meshcom_settings.node_persist_to_sd ? "on" : "off"));
-    web_client.printf("Flash: %s<br>", (meshcom_settings.node_persist_to_flash ? "on" : "off"));
-    web_client.printf("</td></tr>\n");
-    #endif
-
-    web_client.printf("<tr><td>Debug</td><td>");
-    web_client.printf("Debug: %s<br>", (bDEBUG ? "on" : "off"));
-    web_client.printf("Debug LoRa: %s<br>", (bLORADEBUG ? "on" : "off"));
-    web_client.printf("Debug GPS: %s<br>", (iGPSDEBUG ? "on" : "off"));
-    web_client.printf("Debug WX: %s<br>", (bWXDEBUG ? "on" : "off"));
-    web_client.printf("Debug BLE: %s<br>", (bBLEDEBUG ? "on" : "off"));
-    web_client.printf("</td></tr>\n");
-    web_client.printf("<tr><td>APRS text</td><td>%s</td></tr>\n", htmlEscape(String(meshcom_settings.node_atxt)).c_str());
-    web_client.printf("<tr><td>Mesh settings</td><td>");
-    web_client.printf("max_hop_text: %i<br>", meshcom_settings.max_hop_text);
-    web_client.printf("max_hop_pos: %i<br>", meshcom_settings.max_hop_pos);
-    web_client.printf("</td></tr>\n");
-    web_client.printf("<tr><td>Country</td><td>%s</td></tr>\n", getCountry(meshcom_settings.node_country).c_str());
-    web_client.printf("<tr><td>Frequency</td><td>%.4f MHz</td></tr>\n", getFreq());
-    web_client.printf("<tr><td>Bandwidth</td><td>%.0f kHz</td></tr>\n", getBW());
-    web_client.printf("<tr><td>Spreading Factor (SF)</td><td>%i</td></tr>\n", getSF());
-    web_client.printf("<tr><td>Coding Rate (CR)</td><td>%i</td></tr>\n", getCR());
-    #if defined(BOARD_TBEAM_1W)
-    {
-        char _ptxt[96];   // TBEAM1W-PWR-02: setting, effective setting, estimated output
-        tbeam1wPowerText(_ptxt, sizeof(_ptxt), getPower(), tbeam1wCurrentCap(), tbeam1wCapBatteryBand());
-        web_client.printf("<tr><td>TX Power</td><td>%s</td></tr>\n", _ptxt);
-    }
-    #else
-    web_client.printf("<tr><td>TX Power</td><td>%i dBm (%.2f mW)</td></tr>\n", getPower(), 1000 * powf(10, ((float)getPower() - 30) / 10));
-    #endif
-
-    #if defined(HAS_ETHERNET)
-    web_client.printf("<tr><td>Netmode</td><td>%s</td></tr>\n", (meshcom_settings.node_netmode == 1 ? "Ethernet" : "WiFi"));
-    #endif
-
-    #ifndef BOARD_RAK4630
-    if(meshcom_settings.node_netmode == 0)
-    {
-        if (bWIFIAP)
-            web_client.printf("<tr><td>WiFi SSID</td><td>%s</td></tr>\n", htmlEscape(String(cBLEName)).c_str());
-        else
-        {
-            web_client.printf("<tr><td>WiFi SSID</td><td>%s</td></tr>\n", htmlEscape(String(meshcom_settings.node_ssid)).c_str());
-            // WEB-02: shows which AP the node associated with when several APs share the same SSID (mesh sets)
-            web_client.printf("<tr><td>WiFi BSSID</td><td>%s</td></tr>\n", WiFi.BSSIDstr().c_str());
-        }
-
-        web_client.printf("<tr><td>WiFi AP</td><td>%s</td></tr>\n", (bWIFIAP ? "yes" : "no"));
-        web_client.printf("<tr><td>WiFi RSSI</td><td>%i</td></tr>\n", WiFi.RSSI()); 
-        web_client.printf("<tr><td>WiFi POWER SET</td><td>%i dBm\n</td></tr>\n", WiFi.getTxPower()/4);
-    }
-    #endif
-
-    // wenn WIFI unterbrochen wird
-    // if(meshcom_settings.node_hasIPaddress && strcmp(meshcom_settings.node_ip, "0.0.0.0") == 0)
-    //    meshcom_settings.node_hasIPaddress = false;
-    //    web_client.printf("<tr><td><b>hasIpAddress</b></td><td>%s</td></tr>\n", (meshcom_settings.node_hasIPaddress?"yes":"no"));
-    
-    web_client.printf("<tr><td>hasIpAddress</td><td>%s</td></tr>\n", (meshcom_settings.node_hasIPaddress ? "yes" : "no"));
-
-    // NMTU-01 / #1190: configured MTU and the MSS derived from it (all boards)
-    web_client.printf("<tr><td>MTU</td><td>MTU %i (MSS %i)</td></tr>\n", (int)meshcom_settings.node_ethmtu, (int)meshcom_settings.node_ethmtu - 40);
-
-    if (meshcom_settings.node_hasIPaddress)
-    {
-        web_client.printf("<tr><td>IP address</td><td>%s</td></tr>\n", meshcom_settings.node_ip);
-        web_client.printf("<tr><td>SUB-MASK</td><td>%s</td></tr>\n", meshcom_settings.node_subnet);
-
-        if (!bWIFIAP)
-        {
-            web_client.printf("<tr><td>GW address</td><td>%s</td></tr>\n", meshcom_settings.node_gw);
-            web_client.printf("<tr><td>DNS address</td><td>%s</td></tr>\n", meshcom_settings.node_dns);
-            web_client.printf("<tr><td>NTP address</td><td>%s</td></tr>\n", getEffectiveNtpServer().c_str());
-        }
-    
-    }
-
-    if (bINA226ON)
-    {
-        web_client.println("<tr><td>INA226</td><td>");
-        web_client.printf("vBUS: %.2fV<br>", meshcom_settings.node_vbus);
-        web_client.printf("vSHUNT: %.2fmV<br>", meshcom_settings.node_vshunt);
-        web_client.printf("vCURRENT: %.1fmA<br>", meshcom_settings.node_vcurrent);
-        web_client.printf("vPOWER: %.1fmW<br>", meshcom_settings.node_vpower);
-        web_client.printf("</td></tr>\n");
-    }
-
-    if (bAnalogCheck)
-    {
-        web_client.println("<tr><td>Analog</td><td>");
-        if (meshcom_settings.node_analog_pin <= 0 || meshcom_settings.node_analog_pin >= 99)
-            web_client.printf("ANALOG GPIO: not set (measurement paused)<br>");
-        else
-            web_client.printf("ANALOG GPIO: %i<br>", meshcom_settings.node_analog_pin);
-        web_client.printf("Factor: %.4fV<br>", meshcom_settings.node_analog_faktor);
-        web_client.printf("Value: %.2fV<br>", fAnalogValue);
-        web_client.printf("</td></tr>\n");
-    }
-
-    #if defined ENABLE_RTC
-        if (bRTCON)
-        {
-            web_client.printf("<tr><td>RTC UTC Date/Time</td><td>%s</td></tr>\n", getStringRTCNow().c_str());
-        }
-    #endif
-
-    { // BLK-01
-        char blkcsv[BLOCKLIST_CSV_MAX];
-        blockListGet(blkcsv, sizeof(blkcsv));
-        String blkshow = blkcsv[0] ? String(blkcsv) : String("none");
-        blkshow.replace(",", ", ");
-        web_client.printf("<tr><td>Blocked calls</td><td>%s (dropped %lu)</td></tr>\n", htmlEscape(blkshow).c_str(), (unsigned long)blockListDrops());
-    }
-
-    // web_client.printf("<tr><td></td><td></td></tr>\n", );
-    // web_client.printf("<tr><td></td><td></td></tr>\n", );
-    // web_client.printf("<tr><td></td><td></td></tr>\n", );
-    web_client.println("</table></div>");
-    web_client.println(); // The HTTP response ends with another blank line
-}
-
-void sub_page_mcp23017()
-{
-
-    char onclick[100];
-    char caption[40];
-    char id[40];
-    char value[40];
-
-    uint16_t t_io = meshcom_settings.node_mcp17io;
-    uint16_t t_out = meshcom_settings.node_mcp17out;
-    uint16_t t_in = meshcom_settings.node_mcp17in;
-
-    _create_meshcom_subheader("MCP23017 Status");
-    web_client.println("<div id=\"content_inner\">");
-
-    web_client.println("<table class=\"table mw-600\">");
-    web_client.println("<colgroup>");
-    web_client.println("<col style=\"width: 10%;\">");
-    web_client.println("<col style=\"width: 16%;\">");
-    web_client.println("<col style=\"width: 49%;\">");
-    web_client.println("<col style=\"width: 15%;\">");
-    web_client.println("<col style=\"width: 10%;\">");
-    web_client.println("</colgroup>");
-    web_client.println("<thead><tr class=\"font-bold\"><td>PORT</td><td>In/Out</td><td>Name</td><td>Status</td><td>Set</td></tr></thead>");
-
-
-    if(bDEBUG)
-    {
-        Serial.printf("t_out = %i\n", t_out);
-        Serial.printf("t_in = %i\n", t_in);
-    }
-
-
-    for (int io = 0; io < 16; io++)
-    {
-        bool bOut = false;
-        if ((t_io & 0x0001) == 0x0001)
-            bOut = true;
-
-        bool bOutValue = false;
-        if ((t_out & 0x0001) == 0x0001)
-            bOutValue = true;
-
-        bool bInValue = false;
-        if ((t_in & 0x0001) == 0x0001)
-            bInValue = true;
-
-        char cAB = 'B';
-        int iAB = io - 8;
-        if (io < 8)
-        {
-            cAB = 'A';
-            iAB = io;
-        }
-
-        if(bDEBUG)
-            Serial.printf("Port %c%i has mask %i and t_in %i and t_out %i\n",cAB, iAB, t_io, t_in, t_out);
-
-        web_client.printf("<tr><td>[%c%i]</td><td>", cAB, iAB);
-        snprintf(onclick, 100, "setvalue('mcpio%c%i','%s',true)", cAB, iAB, bOut ?"in":"out");
-        snprintf(caption, 4, "%s",  bOut ?"out":"in");
-        uic_button(&web_client, onclick, caption);
-        web_client.println("</td><td>");
-
-        snprintf(id, 40, "mcpname%c%i", cAB, iAB);
-        snprintf(value, 100, "%s", meshcom_settings.node_mcp17t[io]);
-        uic_input(&web_client, id, (char*)"", value);
-
-        snprintf(onclick, 100, "setvalue('mcpname%c%i', document.getElementById('mcpname%c%i').value,true);", cAB, iAB, cAB, iAB);
-        snprintf(caption, 4,  "set");
-        uic_button(&web_client, onclick, caption);
-
-        web_client.println("</td>");
-
-        if (bOut)
-        {
-                web_client.printf("<td>%s</td><td>", (bOutValue ? "HIGH" : "LOW"));
-                snprintf(onclick, 100, "setvalue('mcpout%c%i','%s',true)", cAB, iAB, (bOutValue ? "off" : "on"));
-                snprintf(caption, 5,  "%s", (bOutValue ? "LOW" : "HIGH"));
-                uic_button(&web_client, onclick, caption);
-                web_client.println("</td></tr>");
-        }
-        else
-        {
-            if (meshcom_settings.node_mcp17t[io][0] == 0x00)
-                web_client.printf("<td>%s</td><td></td></tr>\n", (bInValue ? "HIGH" : "LOW"));
-            else
-                web_client.printf("<td><b>%s</b></td><td></td></tr>\n", (bInValue ? "HIGH" : "LOW"));
-        }
-
-        t_io >>= 1;
-        t_out >>= 1;
-        t_in >>= 1;
-    }
-
-    web_client.println("<tr><td colspan=\"5\">");
-    snprintf(onclick, 100, "setvalue('mcpclear','',true)");
-    snprintf(caption, 10,  "%s", "clear all");
-    uic_button(&web_client, onclick, caption);
-    web_client.println("</td></tr></table></div>");
-}
-
-/**
- * ###########################################################################################################################
- * Pins page: only the frame. The rows are made by pinsInit()/pnRender() in web/mc.js from GET /pinstatus (scripts of
- * sub-pages never run). PINS-HTML-BEGIN is read by tools/webgui_pins_test.js.
- * Switches: board LED through setparam boardled, MCP pins through mcpout/mcpio/mcpname, the same handlers as the
- * MCP23017 page (kept as it is: server-rendered, no polling). Everything is hidden until the first answer says what exists.
- */
-void sub_page_pins()
-{
-    _create_meshcom_subheader("Pins");
-    // PINS-HTML-BEGIN
-    web_client.println("<div id=\"content_inner\">");
-    web_client.println("<div id=\"pn_led\" hidden><label id=\"pn_led_lbl\">Board LED</label>");
-    web_client.println("<div class=\"mcledgrp\" role=\"group\" aria-labelledby=\"pn_led_lbl\">");
-    web_client.println("<button type=\"button\" class=\"mctab mcledbtn\" id=\"pn_led_off\" aria-pressed=\"false\" onclick=\"pinsLed('off')\">off</button>");
-    web_client.println("<button type=\"button\" class=\"mctab mcledbtn\" id=\"pn_led_flash\" aria-pressed=\"false\" onclick=\"pinsLed('flash')\">flash</button>");
-    web_client.println("<button type=\"button\" class=\"mctab mcledbtn\" id=\"pn_led_steady\" aria-pressed=\"false\" onclick=\"pinsLed('steady')\">steady</button>");
-    web_client.println("</div><p class=\"font-small\" id=\"pn_led_st\"></p></div>");
-    web_client.println("<div id=\"pn_chg\" hidden><label id=\"pn_chg_lbl\">Charge LED</label>");
-    web_client.println("<div class=\"mcledgrp\" role=\"group\" aria-labelledby=\"pn_chg_lbl\">");
-    web_client.println("<button type=\"button\" class=\"mctab mcledbtn\" id=\"pn_chg_off\" aria-pressed=\"false\" onclick=\"pinsChg('off')\">off</button>");
-    web_client.println("<button type=\"button\" class=\"mctab mcledbtn\" id=\"pn_chg_auto\" aria-pressed=\"false\" onclick=\"pinsChg('auto')\">auto</button>");
-    web_client.println("</div><p class=\"font-small\">auto = follows charging, off = dark. Now: <span id=\"pn_chg_st\"></span></p></div>");
-    web_client.println("<table class=\"table mw-600\" id=\"pn_asg\" hidden><caption class=\"font-small\">Pin assignments</caption>");
-    web_client.println("<thead><tr class=\"font-bold\"><th scope=\"col\">Function</th><th scope=\"col\">Pin</th><th scope=\"col\">Default</th><th scope=\"col\">In use</th><th scope=\"col\">Note</th></tr></thead>");
-    web_client.println("<tbody id=\"pn_asg_body\"></tbody></table>");
-    web_client.println("<p class=\"font-small\" id=\"pn_asg_hint\" hidden>A pin the board uses itself is refused.</p>");
-    web_client.println("<div id=\"pn_gpioctl\" hidden><label id=\"pn_gpioctl_lbl\">GPIO control</label>");
-    web_client.println("<div class=\"mcledgrp\" role=\"group\" aria-labelledby=\"pn_gpioctl_lbl\">");
-    web_client.println("<button type=\"button\" class=\"mctab mcledbtn\" id=\"pn_gpioctl_off\" aria-pressed=\"false\" onclick=\"pinsGpioCtl('off')\">off</button>");
-    web_client.println("<button type=\"button\" class=\"mctab mcledbtn\" id=\"pn_gpioctl_on\" aria-pressed=\"false\" onclick=\"pinsGpioCtl('on')\">on</button>");
-    web_client.println("</div></div>");
-    web_client.println("<table class=\"table mw-600\" id=\"pn_gpio\" hidden><caption class=\"font-small\">Free GPIO</caption>");
-    web_client.println("<thead><tr class=\"font-bold\"><th scope=\"col\">Pin</th><th scope=\"col\">Owner</th><th scope=\"col\">Direction</th><th scope=\"col\">Level</th><th scope=\"col\">Switch</th></tr></thead>");
-    web_client.println("<tbody id=\"pn_gpio_body\"></tbody></table>");
-    web_client.println("<p class=\"font-small\" id=\"pn_gpio_off\" hidden>GPIO control is off. Turn it on above to switch the pins; every pin returns to input after a restart.</p>");
-    web_client.println("<p id=\"pn_none\" hidden>No switchable outputs on this node.</p>");
-    web_client.println("<table class=\"table mw-600\" id=\"pn_mcp\" hidden><caption class=\"font-small\">MCP23017 pins</caption>");
-    web_client.println("<thead><tr class=\"font-bold\"><th scope=\"col\">Pin</th><th scope=\"col\">Name</th><th scope=\"col\">In/Out</th><th scope=\"col\">Level</th></tr></thead>");
-    web_client.println("<tbody id=\"pn_body\"></tbody></table>");
-    web_client.println("<p class=\"font-small pn-note\" id=\"pn_note\" role=\"status\"></p>");
-    web_client.println("<p class=\"font-small pn-note\" id=\"pn_msg\" role=\"status\"></p>");
-    web_client.println("<p class=\"font-small\">Refreshed every 5 s while this page is open. Output levels are what the node was told to set; input levels are sampled by the node every 5 s.</p>");
-    web_client.println("</div>");
-    // PINS-HTML-END
-}
-
-/**
- * ###########################################################################################################################
- * GET /pinassign -- the four user pin assignments with board default, pin in use and the pins the policy accepts
- * (src/pin_assign_json.h documents the shape). Read-only and GET only; behind the WEB-AUTH gate like the pages.
- * Writes go through /setparam/ (onewiregpio, buttongpio, angpio, windpin, beeppin, beepled) -> console setters -> pinCanAssign().
- */
-static void __attribute__((noinline)) sub_pin_assign()
-{
-    PinAssignIn in;
-    memset(&in, 0, sizeof(in));
-    in.chip = pinBoardChip();
-
-    for (int i = 0; i < (int)PIN_FN_COUNT; i++)
-    {
-        const PinFunc f = (PinFunc)i;
-        PinAssignFn &o = in.fn[i];
-        o.def = pinBoardDefault(f);
-        o.eff = pinBoardInUse(f);   // the button: the pin read at boot (a new setting needs a restart)
-        o.ok = pinAssignMask(pinBoardContext(f), f, o.def < 0 ? 0 : o.def, pinBoardSetterRefused(f));   // policy: 0 = no default
-    }
-    for (int i = 0; i < (int)PIN_FN_COUNT; i++)
-        in.fn[i].avail = pinAssignAvail((PinFunc)i);
-    in.fn[PIN_FN_ONEWIRE].pin = meshcom_settings.node_owgpio;
-    in.fn[PIN_FN_ONEWIRE].on = bONEWIRE;
-    in.fn[PIN_FN_BUTTON].pin = meshcom_settings.node_button_pin;
-    in.fn[PIN_FN_BUTTON].on = bButtonCheck;
-    in.fn[PIN_FN_BUTTON].restart = true;     // GPIO-01 W0: the button pin is read at boot
-    in.fn[PIN_FN_ANALOG].pin = meshcom_settings.node_analog_pin >= 99 ? 0 : meshcom_settings.node_analog_pin;   // 99 = unset
-    in.fn[PIN_FN_ANALOG].on = bAnalogCheck;
-#if defined(ESP32)
-    in.fn[PIN_FN_WIND].pin = meshcom_settings.node_wind_pin;
-    in.fn[PIN_FN_WIND].on = bWINDON;
-    in.fn[PIN_FN_BUZZER].pin = meshcom_settings.node_beep_pin;
-    in.fn[PIN_FN_BUZZER].on = meshcom_settings.node_beep_pin > 0;
-    in.fn[PIN_FN_BEEPLED].pin = meshcom_settings.node_beep_led;
-    in.fn[PIN_FN_BEEPLED].on = meshcom_settings.node_beep_led > 0;
-#endif
-
-#if defined(NRF52_SERIES)
-    static char body[PIN_ASSIGN_JSON_MAX];   // the 8 KB loop stack is tight; the web server runs in this one task only
-#else
-    char body[PIN_ASSIGN_JSON_MAX];
-#endif
-    const size_t n = pinAssignJson(in, body, sizeof(body));
-    web_cors_ok = false; // node-local read, as /pinstatus
-    send_http_header(n ? 200 : 500, RESPONSE_TYPE_JSON);
-    if (n)
-        web_client.println(body);
-    else
-        web_client.println("{\"ok\":false}");
-}
-
-/**
- * ###########################################################################################################################
- * GET /gpiostatus -- the free GPIOs with owner, direction and level (src/gpio_status_json.h documents the shape). Read-only,
- * GET only, node-local. Switching goes through /setparam/?gpio<N>=on|off|in|release (web_setup.cpp, needs X-MC); the master
- * switch has one web path, /setparam/?gpioctl=on|off (X-MC), besides the console --gpiocontrol. nRF52: always the empty document.
- */
-static void __attribute__((noinline)) sub_gpio_status()
-{
-#if defined(ESP32)
-    GpioStatusPin pins[GPIO_STATUS_MAX_PINS];
-    GpioStatusIn in = {false, false, pins, 0};
-    in.n = pinFreeRows(pins, GPIO_STATUS_MAX_PINS);
-    in.avail = in.n > 0;
-    in.master = gpioCtlMaster();
-    char body[GPIO_STATUS_JSON_MAX];
-    const size_t n = gpioStatusJson(in, body, sizeof(body));
-    web_cors_ok = false; // node-local read, as /pinassign
-    send_http_header(n ? 200 : 500, RESPONSE_TYPE_JSON);
-    if (n)
-        web_client.println(body);
-    else
-        web_client.println("{\"ok\":false}");
-#else
-    // nRF52: constant empty document, no buffers on the 8 KB loop stack
-    web_cors_ok = false;
-    send_http_header(200, RESPONSE_TYPE_JSON);
-    web_client.println("{\"avail\":0,\"master\":0,\"pins\":[]}");
-#endif
-}
-
-/**
- * ###########################################################################################################################
- * GET /pinstatus -- cached state of the switched pins as one JSON document (src/pin_status_json.h documents the shape).
- * Read-only and GET only; behind the WEB-AUTH gate like the pages. No I2C access here: the MCP levels are the settings
- * fields as loopMCP23017() (scheduler, every 5 s, and right after --setout / --setio) last left them.
- */
-static void __attribute__((noinline)) sub_pin_status()
-{
-    PinStatusIn in;
-    memset(&in, 0, sizeof(in));
-
-    const LedFitted ledHw = ledFittedNow();
-    in.ledFitted = ledHw.board;
-#if defined(BOARD_LED) || (defined(LED_PIN) && defined(LED_PIXEL) && LED_PIXEL > 0)
-    if (ledHw.board)
-    {
-        in.ledMode = bUSER_BOARD_LED ? (boardLedModeGet() == BOARD_LED_MODE_STEADY ? PIN_LED_STEADY : PIN_LED_FLASH) : PIN_LED_OFF;
-        in.ledBusy = !boardLedPinUsable();
-    }
-#endif
-#if defined(REMOTE_LED_PIN)
-    in.ledRm = bRemoteLedFlash ? PIN_RM_FLASH : (bRemoteLed ? PIN_RM_ON : PIN_RM_NONE);
-#endif
-
-    in.chgMode = "off";
-#if defined(XPOWERS_CHIP_AXP192) || defined(XPOWERS_CHIP_AXP2101)
-    in.chgFitted = ledHw.charge;
-    in.chgMode = bCHARGE_LED ? "auto" : "off";
-    in.chgEff = chargeLedModeName(chargeLedEffective());
-    in.chgRm = chargeLedOverrideActive();
-#endif
-
-    in.mcpPresent = bMCP23017;
-    in.mcpIo = (uint16_t)meshcom_settings.node_mcp17io;
-    in.mcpOut = (uint16_t)meshcom_settings.node_mcp17out;
-    in.mcpIn = (uint16_t)meshcom_settings.node_mcp17in;
-    in.names = meshcom_settings.node_mcp17t;   // not copied; pinJsonEscape reads at most PIN_NAME_MAX - 1 bytes
-
-#if defined(NRF52_SERIES)
-    static char body[PIN_STATUS_JSON_MAX];   // the 8 KB loop stack is tight; the web server runs in this one task only
-#else
-    char body[PIN_STATUS_JSON_MAX];
-#endif
-    const size_t n = pinStatusJson(in, body, sizeof(body));
-    web_cors_ok = false; // node-local read, as /austatus
-    send_http_header(n ? 200 : 500, RESPONSE_TYPE_JSON);
-    if (n)
-        web_client.println(body);
-    else
-        web_client.println("{\"ok\":false}");
 }
 
 /**
@@ -4402,6 +2810,13 @@ void _create_meshcom_subheader(String title)
     web_client.printf("<div id=\"content_title\"><p class=\"font-small\"><span%s>%i-%02i-%02i&nbsp;%02i:%02i:%02i</span>&nbsp;%s&nbsp;[%s]</p><h1 class=\"font-bold\">%s</h1></div>", clkAttr, meshcom_settings.node_date_year, meshcom_settings.node_date_month, meshcom_settings.node_date_day, meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second, getTimeZone().c_str(), cTimeSource, title.c_str());
 }
 
+// WEB-UI-02 (BITV 4.1.2): the check-mark button has no text, so its name comes from the icon. uic_button() takes the caption as
+// HTML and has no aria-label parameter (webUIComponents.cpp is not part of this change); an img-role icon names the button.
+void _setup_check_caption(char *out, size_t outLen, const char *label)
+{
+    snprintf(out, outLen, "<i class=\"btncheckmark\" role=\"img\" aria-label=\"Save %s\"></i>", label);
+}
+
 /**
  * ###########################################################################################################################
  * Creates a common setup text-input elementsrc/web_functions/web_functions.cpp src/web_functions/web_setup.cpp including label and apply-button
@@ -4417,37 +2832,23 @@ void _create_meshcom_subheader(String title)
  */
 void _create_setup_textinput_element(const char id[], const char labelText[], String inputValue, const char placeHolder[], const char  parameterName[], uint8_t maxlength, bool isPassword, bool needConfirm){
     char onclick[100]; 
-    char caption[100];
+    char caption[200];
     snprintf(onclick, 100, "setvalue('%s', document.getElementById('%s').value,false)", parameterName, id);
-    snprintf(caption, 100, "<i class=\"btncheckmark\"></i>");
+    _setup_check_caption(caption, sizeof(caption), labelText);
 
-    web_client.printf("<label for=\"%s\">%s :</label>\n", id, labelText);
+    web_client.printf("<label for=\"%s\">%s:</label>\n", id, labelText);
     web_client.printf("<input type=\"%s\" name=\"%s\" id=\"%s\" value=\"%s\" maxlength=\"%i\" size=\"10\" placeholder=\"%s\">\n", isPassword ? "password" : "text", id, id, htmlEscape(inputValue).c_str(), maxlength, placeHolder); // RM W1b: escape at output (value= attribute)
 
     if(needConfirm) {
         char confirm[200];
-        snprintf(confirm, sizeof(confirm), "Are you sure you want to set &quot;%s&quot; to &quot;'+document.getElementById('%s').value+'&quot;?", labelText, id);
+        if (isPassword)   // the confirmation dialog never shows a typed password
+            snprintf(confirm, sizeof(confirm), "Set the new &quot;%s&quot;? The node can lose its network connection.", labelText);
+        else
+            snprintf(confirm, sizeof(confirm), "Set &quot;%s&quot; to &quot;'+document.getElementById('%s').value+'&quot;? The node can lose its network connection.", labelText, id);
         uic_button(&web_client, onclick, caption, confirm);
     } else {
          uic_button(&web_client, onclick, caption);
     }
-}
-
-
-/**
- * Number input including label, range hint and button (D10). Same setvalue() button as the text variant;
- * the JS reads the element by id, so type=number works unchanged. Placeholder is the board default power.
- */
-void _create_setup_numberinput_element(const char id[], const char labelText[], int inputValue, int minValue, int maxValue, const char parameterName[]){
-    char onclick[100];
-    char caption[100];
-    snprintf(onclick, 100, "setvalue('%s', document.getElementById('%s').value,false)", parameterName, id);
-    snprintf(caption, 100, "<i class=\"btncheckmark\"></i>");
-
-    web_client.printf("<label for=\"%s\">%s :</label>\n", id, labelText);
-    web_client.printf("<input type=\"number\" name=\"%s\" id=\"%s\" value=\"%i\" min=\"%i\" max=\"%i\" step=\"1\" size=\"10\" placeholder=\"%i\">\n", id, id, inputValue, minValue, maxValue, (int)TX_OUTPUT_POWER);
-    uic_button(&web_client, onclick, caption);
-    web_client.printf("<div class=\"font-small\" style=\"grid-column:1/-1\">Allowed on this board: %i to %i dBm</div>\n", minValue, maxValue);
 }
 
 
@@ -4462,15 +2863,18 @@ void _create_setup_numberinput_element(const char id[], const char labelText[], 
  * @param warnText TRK-01: optionaler Warnhinweis-Text neben dem Switch; nullptr = kein Hinweis
  * @param warnVisible TRK-01: TRUE, wenn der Warnhinweis beim Seitenaufbau sichtbar sein soll
  */
-void _create_setup_switch_element(const char id[], const char labelText[], const char descriptionText[], bool checked, const char warnText[], bool warnVisible)
+void _create_setup_switch_element(const char id[], const char labelText[], const char descriptionText[], bool checked, const char warnText[], bool warnVisible, bool disabled)
 {
-    web_client.printf("<label for=\"%s\">%s <span class=\"font-small\">(%s)</span>", id, labelText, descriptionText);
+    if (descriptionText && descriptionText[0])
+        web_client.printf("<label for=\"%s\">%s <span class=\"font-small\">(%s)</span>", id, labelText, descriptionText);
+    else   // WEB-UI-02: a self-explaining label ("Enable external UDP") gets no empty "()"
+        web_client.printf("<label for=\"%s\">%s", id, labelText);
     if (warnText != nullptr)
     { // TRK-01: zweiter Span mit der id "<id>_warn", damit setvalue() ihn live umschalten kann
         web_client.printf("<span id=\"%s_warn\" class=\"font-small\" style=\"color:var(--mcred)%s\"> %s</span>", id, warnVisible ? "" : ";display:none", warnText);
     }
     web_client.println("</label>");
-    web_client.printf("<input type=\"checkbox\" role=\"switch\" id=\"%s\" %s onchange=\"setvalue(this.id,this.checked?'on':'off',false)\"/>\n", id, checked ? "checked" : "");
+    web_client.printf("<input type=\"checkbox\" role=\"switch\" id=\"%s\" %s%s onchange=\"setvalue(this.id,this.checked?'on':'off',false)\"/>\n", id, checked ? "checked" : "", disabled ? " disabled" : "");
 }
 
 // WEB-LED-01: three-way LED mode (off / flash / steady) as aria-pressed buttons; posts setparam <id>=off|flash|steady
@@ -4487,6 +2891,7 @@ __attribute__((unused)) static void _create_setup_led_mode_element(const char id
     }
     web_client.println("</div>");
 }
+
 
 /**
  * ###########################################################################################################################
@@ -4608,6 +3013,30 @@ static void sub_au_status()
     else
         web_client.println("{\"ok\":false}");
 }
+
+/**
+ * GET /aprswxpreview -- the APRS-IS weather report as it would go out (WEBUI-EXT-APRSWX B.6). Read-only, behind the web login.
+ * {"on":bool,"fields":"wind,gust,t:main,hum,b:qnh","line":"<upload line or empty>","text":"<plain text>",
+ *  "missing":"<first refusal reason or empty>","last":{"t":"HH:MM or empty","result":"sent|skipped: ...|failed: ..."}}
+ * The line is built by the same function as the send (aprsWxBuildLine), never the passcode, never the login line.
+ * ArduinoJson escapes every string (JSN-01).
+ */
+static void sub_aprswx_preview()
+{
+    AprsWxPreview pv;
+    aprsWxPreview(&pv);
+    JsonDocument doc;
+    doc["on"] = pv.on;
+    doc["fields"] = pv.fields;
+    doc["line"] = pv.line;
+    doc["text"] = pv.text;
+    doc["missing"] = pv.missing;
+    doc["last"]["t"] = pv.last_t;
+    doc["last"]["result"] = pv.last_result;
+    send_http_header(200, RESPONSE_TYPE_JSON);
+    serializeJson(doc, web_client);
+    web_client.println();
+}
 #endif
 
 /**
@@ -4653,6 +3082,8 @@ void call_function(const WebReq &wr, const String &full_header)
     // both the key and the value on serialise.
     JsonDocument doc;
     doc[functionData.functionName] = (functionData.returnCode == WF_RETURNCODE_OKAY) ? "ok" : "failed"; // {"functionName":"ok|failed"}
+    if (functionData.returnCode != WF_RETURNCODE_OKAY && functionData.why != nullptr && functionData.why[0] != '\0')
+        doc["why"] = functionData.why; // OTA-BTN-01: {"otaupdate":"failed","why":"dio|nopart|bootset"}; no other function sets it
     serializeJson(doc, web_client);
     web_client.println();
     rm_wipe_string(functionData.functionParameter); // WEB-WIPE-COPIES-01: a parameter can be a secret

@@ -6,13 +6,18 @@
 #include "printfdeb_functions.h"
 #include "instrument.h"
 #include "udp_hold.h"
+#include "gw_port_rotate.h"
+#include "gw_link_status.h"   // gwLinkRxCount()
+#include "gw_reg_runtime.h"   // gwRegBlocked()
 #include <WiFi.h>
+#include <IPAddress.h>
 
 // C4 carve-out of the gateway service block out of esp32_main.cpp; see
 // gateway_service.h for why it is carved but not unified. Moved unchanged.
 
 extern bool hb_warn_logged;
 extern unsigned long last_upd_timer;
+extern IPAddress node_hostip;   // udp_functions.cpp: the server address
 
 void gatewayService_esp32(void)
 {
@@ -22,6 +27,17 @@ void gatewayService_esp32(void)
 // first IP address (msgstore_glue.cpp holds text on a gateway without one).
 if(bGATEWAY)
     udpHoldEnsure(millis());
+
+// NAT reconnect: 3 min without a server frame -> reopen the socket on a new local port. Runs
+// on every pass, also without an IP address (eligible=false), so the timer starts again at
+// link-up and does not depend on a first server reply (last_upd_timer > 0 below).
+{
+    static GwPortRotate s_rot = {};
+    const bool linkUp = bGATEWAY && meshcom_settings.node_hasIPaddress;
+    const bool eligible = linkUp && WiFi.status() == WL_CONNECTED && (uint32_t)node_hostip != 0 && !gwRegBlocked();
+    if(gwPortRotateTick(s_rot, eligible, gwLinkRxCount(), millis()))
+        udpReopenOnNewPort();
+}
 
 if(bGATEWAY && meshcom_settings.node_hasIPaddress)
 {

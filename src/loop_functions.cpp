@@ -26,6 +26,8 @@
 #include "posinfo_next.h"   // POSINFO-NEXT-01: clamped NEXT countdown
 #include "hey_policy.h"     // F6: gateway keeps its HG alive through trickle suppression
 #include "nbr_views.h"
+#include "nbr_report_policy.h"   // HN-RELAY-01: nbrReportShouldSend()
+#include "gw_announce.h"   // GWUP-01: gateway announces "H" while its server is gone
 #include "command_functions.h"
 #include "ble_phone_drain.h"   // BLE-N1/N2: blePhonePush(), g_blePhoneStats
 
@@ -62,6 +64,7 @@
 #include "charset_filter.h"
 #include "pos_text_budget.h"
 #include "pos_temp_slots.h"   // TEMP-SWAP-01
+#include "pos_precision.h"   // WEB-UI-02 D2
 #include "msgid_counter.h"
 #include <counters_store.h>
 #include "setlog_lines.h"
@@ -71,6 +74,9 @@
 #endif
 #include "mcp17_bits.h"
 #include "pos_tag_nan.h"
+#include "pos_builder.h"   // POSFRAME-BUILDER W2a: user-selected frame assembly
+#include "pos_tag_assemble.h"   // POS-NAN-01 / POS-PARM-01: tag block helpers
+#include "pos_uv_tag.h"   // POS-CFG-01 w3: /S= UV index tag and its validity
 #include "deferred_save.h"   // QA-RX-02
 #include "prod_lock.h"   // production lock: {SET} hop range
 #include "instrument.h"   // INSTRUMENT_ENABLED
@@ -460,6 +466,7 @@ wx_gust_t wx_wind_gust = {{0.0f, 0.0f, 0.0f}, 0, 0, 0.0f, false};
 bool ltr390_found = false;
 uint32_t wx_uv_raw = 0;
 float wx_uv_last = 0.0f;
+PosUvState wx_uv_state = {0, false};   // POS-CFG-01 wave 3: a reading exists (cleared on --uv on/off, failed read, stale)
 float wx_wind_last_kmh = 0.0f;
 #endif
 bool bSHT21ON = false;
@@ -492,6 +499,8 @@ int one_start = 0;
 bool ina226_found = false;
 bool shtc3_found = false;
 bool dht_found = false;
+bool node_temp_ok = false;    // concept B.8: node_temp holds a good reading (see loop_functions_extern.h)
+bool node_temp2_ok = false;   // concept B.8: node_temp2 holds a good reading
 
 bool bGATEWAY = false;
 bool bGATEWAY_NOPOS = false;
@@ -551,6 +560,10 @@ int softserFunktion=0;
 
 String strSOFTSERAPP_ID = "";    // ID der Messstelle
 String strSOFTSERAPP_NAME = "";  // Name der Messstelle
+
+// SOFTSER app telemetry (decodeTinyXML -> sendTelemetry(1)); runtime buffers, not in meshcom_settings
+char softserTeleUnit[50] = {0};
+char softserTeleValues[50] = {0};
 
 // TELEMTRY global variables
 int iNextTelemetry=0;
@@ -2235,10 +2248,20 @@ void sendDisplayWX()
     snprintf(msg_text, sizeof(msg_text), "QFE  : %.1f hPa", meshcom_settings.node_press);
     sendDisplay1306(false, false, 3, dzeile[3], msg_text);
 
-    snprintf(msg_text, sizeof(msg_text), "QNH  : %.1f hPa", meshcom_settings.node_press_asl);
+    if(meshcom_settings.node_press_asl > 0.0f)
+        snprintf(msg_text, sizeof(msg_text), "QNH  : %.1f hPa", meshcom_settings.node_press_asl);
+    else
+        snprintf(msg_text, sizeof(msg_text), "QNH  : -- hPa");
     sendDisplay1306(false, false, 3, dzeile[4], msg_text);
 
-    snprintf(msg_text, sizeof(msg_text), "ALT:%5im / %5im", meshcom_settings.node_alt, meshcom_settings.node_press_alt);
+    {
+        char cgps[8] = "--", cbar[8] = "--";
+        if(altKnown(nodeAltNow()))
+            snprintf(cgps, sizeof(cgps), "%i", nodeAltNow());
+        if(baroBaseKnown() && altKnown(meshcom_settings.node_press_alt))   // no base: "--", not a fake "0m"
+            snprintf(cbar, sizeof(cbar), "%i", meshcom_settings.node_press_alt);
+        snprintf(msg_text, sizeof(msg_text), "ALT:%5sm / %5sm", cgps, cbar);
+    }
     sendDisplay1306(false, true, 3, dzeile[5], msg_text);
 
 
@@ -5615,12 +5638,170 @@ unsigned int sendInjectedPosition(const char *srcCall, const char *posData)
     return aprsmsg.msg_id;
 }
 
-String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, char lat_c, double plon, char lon_c, int alt,  float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh)
+// POSFRAME-BUILDER W2a: pieces shared by PositionToAPRS(), posBudgetInputs() and posValuesNow().
+// Comment after the same wire sanitising the beacon applies (CHR-02): strip APRS structure separators, truncate on a
+// UTF-8 boundary at APRS_ATXT_WIRE_MAX bytes, the cap decodeAPRSPOS() applies on receive -- otherwise a receiver's
+// byte-counting parser can inherit a split multi-byte sequence.
+static void posAtxtField(char *dst, size_t cap)
+{
+    dst[0] = 0;
+    if(strcmp(meshcom_settings.node_atxt, "none") != 0 && meshcom_settings.node_atxt[0] != 0x00)
+    {
+        char catxt_src[sizeof(meshcom_settings.node_atxt)];
+        charset_wire_field(meshcom_settings.node_atxt, catxt_src, sizeof(catxt_src), APRS_ATXT_WIRE_MAX, nullptr);
+
+        snprintf(dst, cap, "%s", catxt_src);
+    }
+}
+
+static void posNameField(char *dst, size_t cap)
+{
+    dst[0] = 0;
+    if(strcmp(meshcom_settings.node_name, "none") != 0 && meshcom_settings.node_name[0] != 0x00)
+        snprintf(dst, cap, "#%s", meshcom_settings.node_name);
+}
+
+// "/R=232;2321;" group-call tag for the MeshCom server, "" without a group
+static void posGrcTag(char *dst, size_t cap)
+{
+    dst[0] = 0;
+    String strGRC="";
+
+    char cGC[8];
+    for(int igrc=0;igrc<6;igrc++)
+    {
+        if(meshcom_settings.node_gcb[igrc] > 0 && meshcom_settings.node_gcb[igrc] < 100000)
+        {
+            snprintf(cGC, sizeof(cGC), "%i;", meshcom_settings.node_gcb[igrc]);
+            strGRC.concat(cGC);
+        }
+    }
+
+    if(strGRC.length() > 0)
+    {
+        snprintf(dst, cap, "/R=%s", strGRC.c_str());
+    }
+}
+
+// Readings of the builder frame in posValueAt() order. tmain/tsec are the UNSWAPPED readings (posValTag applies
+// node_temp_swap itself); a value whose sensor is off or stale is NAN (no tag). QNH is never suppressed here (D8).
+static void posBuilderVals(float *v, float press, float hum, float tmain, float tsec, float gasres, float co2, int qfe, float qnh)
+{
+    for(size_t i = 0; i < posValueCount(); i++)
+    {
+        float x = NAN;
+        switch(posValueAt(i)->letter)
+        {
+            case 'P': x = press; break;
+            case 'H': x = hum; break;
+            case 'T': x = tmain; break;
+            case 'O': x = tsec; break;
+            case 'F': x = (float)qfe; break;
+            case 'Q': x = qnh; break;
+            case 'G': x = bBME680ON ? gasres : NAN; break;
+            case 'C': x = bMCU811ON ? co2 : NAN; break;
+            case 'U': x = bINA226ON ? meshcom_settings.node_vbus : NAN; break;
+            case 'I': x = bINA226ON ? meshcom_settings.node_vcurrent : NAN; break;
+#if defined(ENABLE_LTR390)
+            case 'S': x = (bUVON && ltr390_found && posUvValid(&wx_uv_state, (uint32_t)millis())) ? wx_uv_last : NAN; break;
+#endif
+            default: break;   // 'D' has its bits, not a value
+        }
+        v[i] = x;
+    }
+}
+
+// The record of the values the budget left out of the last frame (letters, selection order). Written by the own
+// position frames only: buildOwnPositionPayload() and the sendPosition() beacon paths. sendAPPPosition() builds a
+// frame of the phone's values (no readings) and sets posValsNoRecord around its call, so it never writes it
+// (sendAPPPosition() currently has no caller; the fence is for a future one). The console reads the record only
+// right after a fresh dry build (--info, bare --posvalues).
+static char posValsDropped[16] = {0};
+static bool posValsNoRecord = false;
+
+const char *posValsDroppedLast(void)
+{
+    return posValsDropped;
+}
+
+void posBudgetInputs(size_t *atxtLen, size_t *nameLen, size_t *grcLen, bool *teleOn)
+{
+    char b[50];
+    char g[50];
+    if(atxtLen != NULL)
+    {
+        posAtxtField(b, sizeof(b));
+        *atxtLen = strlen(b);
+    }
+    if(nameLen != NULL)
+    {
+        posNameField(b, sizeof(b));
+        *nameLen = strlen(b);
+    }
+    if(grcLen != NULL)
+    {
+        posGrcTag(g, sizeof(g));
+        *grcLen = strlen(g);
+    }
+    // Never reserved: /Y=1 goes out only with the manual --sendtele frame (bSsendTele, 0xEEEE), not with the periodic
+    // beacon, and --parm alone adds no tag to the builder frame. A --sendtele frame that overflows drops values from
+    // the end (pos_builder.h). The parameter stays for the callers' signature.
+    if(teleOn != NULL)
+        *teleOn = false;
+}
+
+size_t posValuesNow(PosValueNow *out, size_t max)
+{
+    float v[16];
+    float t = posTempReading(node_temp_ok, meshcom_settings.node_temp);
+    float t2 = posTempReading(node_temp2_ok, meshcom_settings.node_temp2);
+    posBuilderVals(v, meshcom_settings.node_press, meshcom_settings.node_hum, t, t2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
+
+    size_t n = 0;
+    for(size_t i = 0; i < posValueCount() && n < max && i < 16; i++)
+    {
+        const char l = posValueAt(i)->letter;
+        PosValueNow e;
+        e.letter = l;
+        e.tag[0] = 0;
+        if(l == 'D')
+        {
+            e.present = bMCP23017;
+            if(bMCP23017)
+            {
+                char cbits[MCP17_BITS_LEN + 1];
+                mcp17PortABits(meshcom_settings.node_mcp17in, meshcom_settings.node_mcp17io, cbits);
+                posValTagDigital(e.tag, sizeof(e.tag), cbits);
+            }
+        }
+        else
+        {
+            e.present = posValPresent(l, v[i]);
+            if(e.present)
+                posValTag(e.tag, sizeof(e.tag), l, v[i], meshcom_settings.node_temp_swap != 0);
+        }
+        out[n++] = e;
+    }
+    return n;
+}
+
+String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, char lat_c, double plon, char lon_c, int alt,  float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh, bool dryRun, PosTextFit *fitOut)
 {
     double lat=abs(plat);
     double lon=abs(plon);
 
+    // Concept B.8: a temperature exists when its driver stored a good reading (node_temp_ok / node_temp2_ok);
+    // 0.0 C is a reading, NAN = none (boot value, failed read, dropped-out sensor)
+    temp = posTempReading(node_temp_ok, temp);
+    temp2 = posTempReading(node_temp2_ok, temp2);
+
+    // POSFRAME-BUILDER W2a: node_posvals set -> builder frame; its temperatures stay unswapped (posValTag swaps)
+    const bool useBuilder = posValsInUse(meshcom_settings.node_posvals);
+    const float tempRaw = temp;
+    const float temp2Raw = temp2;
+
     // TEMP-SWAP-01: temp -> /T=, temp2 -> /O=; node_temp_swap vertauscht beide Tags
+    if(!useBuilder)
     {
         float t_slot, o_slot;
         posTempSlots(meshcom_settings.node_temp_swap != 0, temp, temp2, &t_slot, &o_slot);
@@ -5632,6 +5813,8 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     if(lat >= 0.0 && lat <= 2.0 && lon >= 0.0 && lon <= 2.0)
     {
         printfdeb("[APRS] Error PositionToAPRS\n");
+        if(!posValsNoRecord)
+            posValsDropped[0] = 0;   // no frame, nothing left out
         return "";
     }
 
@@ -5679,13 +5862,9 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     char cqnh[15]={0};
     char cgasres[15]={0};
     char cco2[15]={0};
+    char cuv[15]={0};   // POS-CFG-01 wave 3: /S= UV index, only with --uvtag
     char cgrc[50]={0};
     char cncnt[5]={0};
-
-    char csfpegel[15]={0};
-    char csfpegel2[15]={0};
-    char csftemp[15]={0};
-    char csfbatt[15]={0};
 
     char cinaU[15]={0};
     char cinaI[15]={0};
@@ -5694,22 +5873,8 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
 
     char ctele[15]={0};
 
-    if(strcmp(meshcom_settings.node_atxt, "none") != 0 && meshcom_settings.node_atxt[0] != 0x00)
-    {
-        // CHR-02: strip APRS structure separators and truncate on a UTF-8
-        // boundary at APRS_ATXT_WIRE_MAX bytes, the cap decodeAPRSPOS()
-        // applies on receive -- otherwise a receiver's byte-counting parser
-        // can inherit a split multi-byte sequence.
-        char catxt_src[sizeof(meshcom_settings.node_atxt)];
-        charset_wire_field(meshcom_settings.node_atxt, catxt_src, sizeof(catxt_src), APRS_ATXT_WIRE_MAX, nullptr);
-
-        snprintf(catxt,  sizeof(catxt), "%s", catxt_src);
-    }
-
-    if(strcmp(meshcom_settings.node_name, "none") != 0 && meshcom_settings.node_name[0] != 0x00)
-    {
-        snprintf(cname,  sizeof(cname), "#%s", meshcom_settings.node_name);
-    }
+    posAtxtField(catxt, sizeof(catxt));
+    posNameField(cname, sizeof(cname));
 
     if(bSsendTele)
     {
@@ -5726,24 +5891,25 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
 
     // EXTUDP-STATUS-01 S5/D1: tag family via posTagSet(); INA226 on with "transmit INA226" off
     // keeps the INA226 local and sends the weather tags
-    const PosTagSet posTags = posTagSet(strlen(meshcom_settings.node_parm) != 0 && strcmp(meshcom_settings.node_parm, "none") != 0,
-                                        bINA226ON, meshcom_settings.node_inatx);
+    // builder frame (node_posvals set): no tag family, the selection decides
+    const PosTagSet posTags = useBuilder ? POS_TAGS_NONE : posTagSet(strlen(meshcom_settings.node_parm) != 0 && strcmp(meshcom_settings.node_parm, "none") != 0, bINA226ON, meshcom_settings.node_inatx, meshcom_settings.node_posparmk);
     if(posTags == POS_TAGS_NONE)
     {
         // keine automatischen Werte
     }
     else
+    if(posTags == POS_TAGS_BASE)
+    {
+        // POS-PARM-01 (node_posparmk): --parm set, still /B= /A= /N; no weather, no INA226 tags
+        posTagBaseBatt(cbatt, sizeof(cbatt), battHardwarePresent(), global_proz);
+        posTagBaseAlt(calt, sizeof(calt), alt, bFuss);
+        posTagBaseNcnt(cncnt, sizeof(cncnt), nbrNcntAir(nbrMatrix, uptimeMin16()), NBR_NCNT_AIR_MAX);
+    }
+    else
     if(posTags == POS_TAGS_INA226)
     {
         snprintf(cversion, sizeof(cversion), "%s", "/V=5");
-        if(alt > 0)
-        {
-            // auf Fuss umrechnen
-            if(bFuss)
-                snprintf(calt, sizeof(calt), "/A=%06i", conv_fuss(alt));
-            else
-                snprintf(calt, sizeof(calt), "/A=%05i", alt);
-        }
+        posTagBaseAlt(calt, sizeof(calt), alt, bFuss); // ALT_UNSET: no tag; 0 and negative are real
         // /B= immer senden wenn Batterie-Hardware vorhanden ist, auch bei 0 Prozent
         // (leerer Tag wuerde sonst "kein Akku bestueckt" bedeuten statt "leer")
         if(battHardwarePresent())
@@ -5752,6 +5918,8 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
         }
         snprintf(cinaU, sizeof(cinaU), "/U=%.2f", meshcom_settings.node_vbus);
         snprintf(cinaI, sizeof(cinaI), "/I=%.1f", meshcom_settings.node_vcurrent);
+        posTagClearNan(cinaU);
+        posTagClearNan(cinaI);
 
         //////////
         // TEST
@@ -5767,55 +5935,34 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
             snprintf(cbatt, sizeof(cbatt), "/B=%03d", global_proz);
         }
 
-        if(alt > 0)
-        {
-            // auf Fuss umrechnen
-            if(bFuss)
-                snprintf(calt, sizeof(calt), "/A=%06i", conv_fuss(alt));
-            else
-                snprintf(calt, sizeof(calt), "/A=%05i", alt);
-        }
+        posTagBaseAlt(calt, sizeof(calt), alt, bFuss); // ALT_UNSET: no tag; 0 and negative are real
 
         if(press > 0)
         {
             snprintf(cpress, sizeof(cpress), "/P=%.1f", press);
-            if(posTagIsNan(cpress))
-                return "";
+            posTagClearNan(cpress);
         }
 
         if(hum > 0)
         {
             snprintf(chum, sizeof(chum), "/H=%.1f", hum);
-            if(posTagIsNan(chum))
-                return "";
+            posTagClearNan(chum);
         }
 
-        if(temp != 0)
-        {
-            snprintf(ctemp, sizeof(ctemp), "/T=%.1f", temp);
-            if(posTagIsNan(ctemp))
-                return "";
-        }
-
-        if(temp2 != 0)
-        {
-            snprintf(ctemp2, sizeof(ctemp2), "/O=%.1f", temp2);
-            if(posTagIsNan(ctemp2))
-                return "";
-        }
+        // Concept B.8: 0.0 C is a reading; NAN (no sensor, see posTempReading above) drops the tag
+        posTagTemp(ctemp, sizeof(ctemp), 'T', temp);
+        posTagTemp(ctemp2, sizeof(ctemp2), 'O', temp2);
 
         if(qfe > 0)
         {
             snprintf(cqfe, sizeof(cqfe), "/F=%i", qfe);
-            if(posTagIsNan(cqfe))
-                return "";
+            posTagClearNan(cqfe);
         }
 
         if(qnh > 0 && !bMCU811ON && !bBME680ON)
         {
             snprintf(cqnh, sizeof(cqnh), "/Q=%.1f", qnh);
-            if(posTagIsNan(cqnh))
-                return "";
+            posTagClearNan(cqnh);
         }
 
         if(gasres > 0 && bBME680ON)
@@ -5823,8 +5970,7 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
             snprintf(cversion, sizeof(cversion), "%s", "/V=3");
 
             snprintf(cgasres, sizeof(cgasres), "/G=%.1f", gasres);
-            if(posTagIsNan(cgasres))
-                return "";
+            posTagClearNan(cgasres);
         }
 
         if(co2 > 0 && bMCU811ON)
@@ -5832,9 +5978,15 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
             snprintf(cversion, sizeof(cversion),  "%s", "/V=2");
 
             snprintf(cco2, sizeof(cco2), "/C=%.0f", co2);
-            if(posTagIsNan(cco2))
-                return "";
+            posTagClearNan(cco2);
         }
+
+#if defined(ENABLE_LTR390)
+        // POS-CFG-01 wave 3: /S= UV index (last reading, not the telemetry average that telemetry resets), clamped 0.0..15.0;
+        // off by default (node_uvtag), weather tag set only, and only while a reading exists and is fresh (wx_uv_state).
+        if(meshcom_settings.node_uvtag && bUVON && ltr390_found)
+            posUvTag(cuv, sizeof(cuv), &wx_uv_state, (uint32_t)millis(), wx_uv_last);
+#endif
 
         // MeshCom 5 (docs/meshcom5-campaign.md Welle 4, Konzept 4.8): /N geht
         // auf die Luft -- nbrNcntAir() kappt schon auf NBR_NCNT_AIR_MAX; der
@@ -5863,60 +6015,53 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
 
     /////////////////////////////////////////////////////////////////
     // send Group-Call settings zu MesCom-Server
-    String strGRC="";
-
-    char cGC[8];
-    for(int igrc=0;igrc<6;igrc++)
-    {
-        if(meshcom_settings.node_gcb[igrc] > 0 && meshcom_settings.node_gcb[igrc] < 100000)
-        {
-            snprintf(cGC, sizeof(cGC), "%i;", meshcom_settings.node_gcb[igrc]);
-            strGRC.concat(cGC);
-        }
-    }
-
-    if(strGRC.length() > 0)
-    {
-        snprintf(cgrc, sizeof(cgrc), "/R=%s", strGRC.c_str());
-    }
+    posGrcTag(cgrc, sizeof(cgrc));
     //
     /////////////////////////////////////////////////////////////////
 
     //strcpy(strconcat, catxt);
     //strcat(strconcat, cname);
 
-    char strconcat[100]={0};
-    // C02: strncat(dst, src, sizeof(dst)-1) bounds the source, not the remaining room;
-    // the worst-case tag set (~111 B) overran strconcat[100]. Bound by the room left.
-    snprintf(strconcat, sizeof(strconcat), "%s", cbatt);
-    strncat(strconcat, calt, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cncnt, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cpress, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, chum, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, ctemp, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, ctemp2, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cqfe, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cqnh, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cgasres, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cco2, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cgrc, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, csfpegel, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, csfpegel2, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, csftemp, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, csfbatt, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cversion, sizeof(strconcat) - strlen(strconcat) - 1);    
-    strncat(strconcat, cinaU, sizeof(strconcat) - strlen(strconcat) - 1);   
-    strncat(strconcat, cinaI, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, cdigital, sizeof(strconcat) - strlen(strconcat) - 1);
-    strncat(strconcat, ctele, sizeof(strconcat) - strlen(strconcat) - 1);
+    char strconcat[POS_TEXT_BUDGET + 1]={0};
+    char dropTmp[sizeof(posValsDropped)] = {0};
+    if(useBuilder)
+    {
+        // POSFRAME-BUILDER W2a: batt, alt, ncnt, the selected values in selection order, grc, tele; values give way from
+        // the last selected backwards when comment + name + tags exceed the budget (pos_builder.h).
+        char cbatt_b[15]={0}, calt_b[15]={0}, cncnt_b[5]={0};
+        posTagBaseBatt(cbatt_b, sizeof(cbatt_b), battHardwarePresent(), global_proz);
+        posTagBaseAlt(calt_b, sizeof(calt_b), alt, bFuss);
+        posTagBaseNcnt(cncnt_b, sizeof(cncnt_b), nbrNcntAir(nbrMatrix, uptimeMin16()), NBR_NCNT_AIR_MAX);
+
+        float bvals[16];
+        posBuilderVals(bvals, press, hum, tempRaw, temp2Raw, gasres, co2, qfe, qnh);
+
+        char cbitsAir[MCP17_BITS_LEN + 1] = {0};
+        if(bMCP23017)
+            mcp17PortABits(meshcom_settings.node_mcp17in, meshcom_settings.node_mcp17io, cbitsAir);
+
+        PosBuilderIn bin = {meshcom_settings.node_posvals, bvals, cbitsAir, meshcom_settings.node_temp_swap != 0,
+                            cbatt_b, calt_b, cncnt_b, cgrc, ctele, strlen(catxt) + strlen(cname)};
+        posBuilderAssemble(strconcat, sizeof(strconcat), bin, dropTmp, sizeof(dropTmp));
+    }
+    else
+    {
+    // POS-NAN-01: a tag is appended only when it fits whole, else skipped (order kept); never cut mid-value.
+        const char *const posTagList[] = {cbatt, calt, cncnt, cpress, chum, ctemp, ctemp2, cqfe, cqnh, cgasres, cco2,
+                                          cgrc, cversion, cinaU, cinaI, cdigital, ctele,
+                                          cuv};   // cuv last: /S= is the first to give way when the budget is short
+        posTagsAssemble(strconcat, 100, posTagList, (int)(sizeof(posTagList) / sizeof(posTagList[0])));   // 99 bytes + NUL, as always
+    }
+    if(!posValsNoRecord)
+        memcpy(posValsDropped, dropTmp, sizeof(posValsDropped));
 
     // Tags + Kommentar + Name sind auf POS_TEXT_BUDGET Bytes begrenzt: zuerst entfaellt
     // der Kommentar, dann der Name (pos_text_budget.h). APRS-TXT-03: nicht mehr still,
     // sondern mit Marker, einmal je Wechsel des Ergebnisses (Rohes Serial.printf wie bei
     // [POS];shot, damit der Marker auch bei --debug off sichtbar ist).
+    PosTextFit txtFit = posTextFit(strlen(strconcat), catxt, cname, POS_TEXT_BUDGET);
     {
-        const PosTextFit txtFit = posTextFit(strlen(strconcat), catxt, cname, POS_TEXT_BUDGET);
-        if(posTextDropRecord(txtFit, strlen(strconcat)))
+        if(!dryRun && posTextDropRecord(txtFit, strlen(strconcat)))
         {
             char cmark[64];
             if(posTextDropMarker(cmark, sizeof(cmark), txtFit, strlen(strconcat), POS_TEXT_BUDGET) > 0)
@@ -5926,7 +6071,52 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
 
     snprintf(msg_start, sizeof(msg_start), "%07.2lf%c%c%08.2lf%c%c%s%s%s", slat, lat_c, meshcom_settings.node_symid, slon, lon_c, meshcom_settings.node_symcd, catxt, cname, strconcat);
 
+    // POS-CFG-01 w5: where the tags start (the operator name in front of them may hold a '/'); -1 = no tags
+    if(strconcat[0] != 0x00 && strlen(msg_start) >= strlen(strconcat))
+        txtFit.tagsAt = (int)(strlen(msg_start) - strlen(strconcat));
+    if(fitOut != NULL)
+        *fitOut = txtFit;
+
     return String(msg_start);
+}
+
+// WEB-UI-02 D5: the position payload the non-track periodic beacon would carry now (same 14 fields as the
+// periodic sendPosition caller, same precision rounding), without recording the drop state or printing the
+// marker. dropped: names of the texts the position budget dropped ("" if none).
+String buildOwnPositionPayload(bool dryRun, char *dropped, size_t droppedLen, int *tagsAt)
+{
+    if(tagsAt != NULL)
+        *tagsAt = -1;
+
+    if(dropped != NULL && droppedLen > 0)
+        dropped[0] = 0x00;
+
+    if(meshcom_settings.node_lat == 0.0 && meshcom_settings.node_lon == 0.0)
+    {
+        posValsDropped[0] = 0;   // no position, no frame, nothing left out
+        return "";
+    }
+
+    const double plat = posPrecisionRound(meshcom_settings.node_lat, meshcom_settings.node_pospre);
+    const double plon = posPrecisionRound(meshcom_settings.node_lon, meshcom_settings.node_pospre);
+
+    PosTextFit fit = {false, false, -1};
+    String payload = PositionToAPRS(true, false, true, plat, meshcom_settings.node_lat_c, plon, meshcom_settings.node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl, dryRun, &fit);
+
+    if(dropped != NULL && droppedLen > 0)
+    {
+        if(fit.atxt_dropped && fit.name_dropped)
+            snprintf(dropped, droppedLen, "atxt+name");
+        else if(fit.atxt_dropped)
+            snprintf(dropped, droppedLen, "atxt");
+        else if(fit.name_dropped)
+            snprintf(dropped, droppedLen, "name");
+    }
+
+    if(tagsAt != NULL)
+        *tagsAt = fit.tagsAt;
+
+    return payload;
 }
 
 void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, char lon_c, int alt, float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh)
@@ -5934,6 +6124,11 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
     // position 0.0/0.0 no message sent
     if(lat == 0.0 && lon == 0.0)
         return;
+
+    // WEB-UI-02 D2: reduced precision of the own position on LoRa (beacon and
+    // Track). After the GPS-11 grid hold: hold first, then round.
+    lat = posPrecisionRound(lat, meshcom_settings.node_pospre);
+    lon = posPrecisionRound(lon, meshcom_settings.node_pospre);
 
     // Mindestabstand fuer den Sofort-Pfad (0x9999: --sendpos, User-Button,
     // EXTUDP-Telemetrie). Begruendung und Feldbefund: src/beacon_rate.h.
@@ -6133,7 +6328,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
 
             mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "*");
             mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "*");
-            mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, false, true, lat, lat_c, lon, lon_c, alt, press, hum, temp, temp2, gasres, co2, qfe, qnh).c_str());
+            mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, false, true, lat, lat_c, lon, lon_c, nodeAltNow(), press, hum, temp, temp2, gasres, co2, qfe, qnh).c_str());
             
             if(aprsmsg.msg_payload[0] == 0)
                 return;
@@ -6185,7 +6380,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
         mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
         mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "*");
         mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "*");
-        mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, bsendTele, true, lat, lat_c, lon, lon_c, alt, press, hum, temp, temp2, gasres, co2, qfe, qnh).c_str());
+        mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, bsendTele, true, lat, lat_c, lon, lon_c, nodeAltNow(), press, hum, temp, temp2, gasres, co2, qfe, qnh).c_str());
         
         if(aprsmsg.msg_payload[0] == 0)
             return;
@@ -6272,7 +6467,9 @@ void sendAPPPosition(double lat, char lat_c, double lon, char lon_c, float temp2
     mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
     mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "*");
     mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "*");
-    mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, false, true, lat, lat_c, lon, lon_c, 0, 0, 0, 0, temp2, 0, 0, 0, 0).c_str());
+    posValsNoRecord = true;   // the phone's frame is not the node's own: it must not overwrite the "left out" record
+    mcSet(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload), PositionToAPRS(true, false, true, lat, lat_c, lon, lon_c, ALT_UNSET, 0, 0, NAN, temp2, 0, 0, 0, 0).c_str());
+    posValsNoRecord = false;
     
     if(aprsmsg.msg_payload[0] == 0)
         return;
@@ -6393,23 +6590,59 @@ static uint32_t hey_own_last_ms = 0;
 static bool hey_own_have = false;
 
 // F6: trickle suppression decision for esp32_main.cpp / nrf52_main.cpp. A gateway
-// is not suppressed once its own last HEY is >= TRICKLE_IMAX_S old (hey_policy.h).
-bool heyTrickleSuppress(int consistent)
+// is not suppressed when its next decision would come later than TRICKLE_IMAX_S
+// after its last own HEY (hey_policy.h). interval_ms: the interval
+// this decision ran on (after a topology reset); extra_ms: ENABLE_SOFTSER extra.
+bool heyTrickleSuppress(int consistent, uint32_t interval_ms, uint32_t extra_ms)
 {
-    return heyShouldSuppress(consistent, TRICKLE_K, bGATEWAY,
+    const uint32_t imax_ms = (uint32_t)TRICKLE_IMAX_S * 1000UL;
+    // GWUP-01: the exemption keeps an announced "HG" alive; a gateway without
+    // server announces "H" and is suppressed like any node.
+    return heyShouldSuppress(consistent, TRICKLE_K, gwAnnouncedGateway(),
                              heySinceLastOwn((uint32_t)millis(), hey_own_last_ms, hey_own_have),
-                             (uint32_t)TRICKLE_IMAX_S * 1000UL);
+                             heyNextDecisionMs(interval_ms, imax_ms, extra_ms), imax_ms);
 }
 
 // F6: --gateway on/off changed the HG/H flag other nodes learn from our HEY.
 // Restart the trickle at Imin and announce the new state now; sendHeyShot()
 // applies the 30 s floor of the FL-02 path.
-void heyGatewayChanged()
+bool heyGatewayChanged()
 {
     trickle_interval_ms = TRICKLE_IMIN_S * 1000UL;
     trickle_consistent_count = 0;
     heyinfo_timer = millis();
-    sendHeyShot();
+    return sendHeyShot();   // false: held by the 30 s floor (GWUP-01 retries it)
+}
+
+// GWUP-01 (HB9VQQ proposal 3, operator 2026-12-17): the HEY says "HG" only while
+// the MeshCom server answers (gwLinkAnnounceAlive(), 65 s). A change goes out at once
+// through heyGatewayChanged(); gw_announce.h keeps at least 5 min between two
+// changes. bGATEWAY itself stays set, so the node keeps reconnecting.
+static GwAnnounce s_gw_announce = { false, false, 0 };
+static bool s_gw_announce_pending = false;   // change announced, HEY shot still held
+
+bool gwAnnouncedGateway()
+{
+    return s_gw_announce.announced_gw;
+}
+
+void gwAnnounceTick()
+{
+    const uint32_t now = millis();
+    // 65 s without any server frame; a reconnect alone does not count (gw_link_status.h)
+    const bool alive = gwLinkAnnounceAlive(bGATEWAY, now);
+    if(gwAnnounceUpdate(s_gw_announce, bGATEWAY, alive, now))
+    {
+        Serial.printf("[GW];announce;%s\n", s_gw_announce.announced_gw ? "HG" : "H");
+        s_gw_announce_pending = !heyGatewayChanged();
+    }
+    else if(s_gw_announce_pending)
+    {
+        // The change came within 30 s of the last own HEY (e.g. right after
+        // --gateway on): send the shot as soon as the floor allows, do not
+        // leave it to the trickle, which a busy neighbourhood may suppress.
+        s_gw_announce_pending = !sendHeyShot();
+    }
 }
 
 // Send Hey-Message
@@ -6435,7 +6668,7 @@ void sendHey()
     
     mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
     
-    if(bGATEWAY)
+    if(gwAnnouncedGateway())   // GWUP-01: not bGATEWAY, the server must answer
         mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "HG");
     else
         mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "H");
@@ -6566,24 +6799,33 @@ void sendNbrReport()
 
 // Takt fuer sendNbrReport() (Stufe 3): laeuft UNABHAENGIG vom Trickle-
 // Intervall und wird NIE unterdrueckt -- der Zeitpunkt der naechsten Pruefung
-// ruckt immer weiter, auch wenn nicht gesendet wird (Mesh-Relay/Gateway), damit
-// ein spaeterer Wechsel nicht sofort einen aufgestauten Bericht nachholt. Nur
-// der SEND-Entscheid haengt an Relay-/Gateway-Betrieb (siehe unten).
+// ruckt immer weiter, auch wenn nicht gesendet wird (nur noch mit
+// NBR_REPORT_FROM_RELAYS 0), damit ein spaeterer Wechsel nicht sofort einen
+// aufgestauten Bericht nachholt. Der SEND-Entscheid steht in
+// nbrReportShouldSend() (nbr_report_policy.h).
 static unsigned long nbrreport_timer = 0;
-static unsigned long nbrreport_due_ms = (unsigned long)NBR_REPORT_FIRST_S * 1000UL;
+static unsigned long nbrreport_due_ms = 0;
+static bool nbrreport_armed = false;
 
 void nbrReportTick()
 {
+    // Erster Aufruf: Faelligkeit NBR_REPORT_FIRST_S + 0..NBR_REPORT_JITTER_S s. Ein
+    // statischer Initialisierer kann random() nicht rufen; ohne Versatz senden nach
+    // Stromausfall oder OTA-Welle alle Knoten bei genau 5 min.
+    if(!nbrreport_armed)
+    {
+        nbrreport_due_ms = (unsigned long)NBR_REPORT_FIRST_S * 1000UL
+                            + (unsigned long)random(0, (long)(NBR_REPORT_JITTER_S * 1000L) + 1);
+        nbrreport_timer = millis();
+        nbrreport_armed = true;
+    }
+
     if((uint32_t)(millis() - nbrreport_timer) < nbrreport_due_ms)
         return;
 
-    // Fest "auto" (Option --nbrreport entfernt, BL-01): nur senden, wenn weder
-    // Mesh-Relay noch Gateway-Betrieb an sind -- ein Gateway hoert die
-    // eigentliche Information laengst aus dem Server, ein Mesh-Relay flutet
-    // ohnehin schon.
-    bool bSend = (!bMESH && !bGATEWAY);
-
-    if(bSend)
+    // HN-RELAY-01 (2026-12-17): jeder Knoten sendet, auch Mesh-Relay und Gateway
+    // (Rollback: NBR_REPORT_FROM_RELAYS 0 = alte BL-01-Regel).
+    if(nbrReportShouldSend(bMESH, bGATEWAY))
         sendNbrReport();
 
     nbrreport_due_ms = (unsigned long)NBR_REPORT_INTERVAL_S * 1000UL
@@ -6630,14 +6872,23 @@ bool sendHeyShot()
 #include "wx_telemetry.h"
 #endif
 
-void sendTelemetry(int ID)
+// Builds the text of the next ID telemetry frame into msg_text (PARM/UNIT/EQNS/BITS/T#, chosen by
+// iNextTelemetry). dryRun (WEB-UI-02 D5 preview): no iNextTelemetry advance, no wx mean/gust reset, no
+// SOFTSER wipe, no global strTelemetry write. Returns false when no frame is due (telemetry off).
+static bool telemetryBuildFrame(int ID, bool dryRun, char *msg_text, size_t msg_len)
 {
     String stationCall = meshcom_settings.node_call;
+
+    // ID 1 (SOFTSER app) reads its own runtime buffers (decodeTinyXML) and wipes only those after one
+    // T# frame; ID 0 reads the user's node_parm / node_unit / node_values and never wipes them.
+    const char *telParm = (ID == 1) ? meshcom_settings.node_parm_1 : meshcom_settings.node_parm;
+    const char *telUnit = (ID == 1) ? softserTeleUnit : meshcom_settings.node_unit;
+    const char *telValues = (ID == 1) ? softserTeleValues : meshcom_settings.node_values;
 
     if(ID == 1)
     {
         if(strlen(meshcom_settings.node_parm_1) == 0 || strcmp(meshcom_settings.node_parm_1, "none") == 0)
-            return;
+            return false;
     
         int iipos=0;
         iipos = strSOFTSERAPP_ID.length() - 9;
@@ -6648,53 +6899,40 @@ void sendTelemetry(int ID)
     else
     {
         if(strlen(meshcom_settings.node_parm) == 0 || strcmp(meshcom_settings.node_parm, "none") == 0)
-            return;
+            return false;
     }
 
-    if(strlen(meshcom_settings.node_unit) == 0 || strcmp(meshcom_settings.node_unit, "none") == 0)
-        return;
+    if(strlen(telUnit) == 0 || strcmp(telUnit, "none") == 0)
+        return false;
 
-    if(strlen(meshcom_settings.node_values) == 0 || strcmp(meshcom_settings.node_values, "none") == 0)
-        return;
+    if(strlen(telValues) == 0 || strcmp(telValues, "none") == 0)
+        return false;
 
-    uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
+    // TELE-WEB-01: a "T:..." in the user's own VALUES is a leftover of the old SOFTSER path (it wrote the
+    // app's values there and save_settings() kept them); not a keyword list, so ID 0 treats it as unset
+    if(ID != 1 && memcmp(telValues, "T:", 2) == 0)
+        return false;
 
-    struct aprsMessage aprsmsg;
-
-    initAPRS(aprsmsg, ':');
-
-    aprsmsg.msg_len = 0;
-
-    // MSG ID zusammen setzen
-    // bei Text mit msg_destination_call 100001 keine MSB für repeat markiereb 
-    // [DK5EN] Passt so: diese Meldung wird gar nicht wiederholt (Ring-Status 0xFF beim
-    // [DK5EN] Einreihen), die msg_id bleibt unveraendert. Eine Wiederholungs-id bekommt nur eine
-    // [DK5EN] eigene PN (Text an Rufzeichen, endet auf {NNN), in updateRetransmissionStatus().
-    aprsmsg.msg_id = ((_GW_ID & 0x3FFFFF) << 10) | (meshcom_settings.node_msgid & 0x3FF);   // MAC-address + 3FF = 1023 max rela only 0-999
-    
-    mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
-    
-    mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "100001");
-    mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "100001");
+    String strTelemetryLocal = "";
+    String &strTelemetry = dryRun ? strTelemetryLocal : ::strTelemetry;
 
     if(iNextTelemetry == 0)
     {
-        if(ID == 1)
-            snprintf(msg_text, sizeof(msg_text), "%-9.9s:PARM.%s", stationCall.c_str(), meshcom_settings.node_parm_1);
-        else
-            snprintf(msg_text, sizeof(msg_text), "%-9.9s:PARM.%s", stationCall.c_str(), meshcom_settings.node_parm);
+        snprintf(msg_text, msg_len, "%-9.9s:PARM.%s", stationCall.c_str(), telParm);
 
-        iNextTelemetry=1;
+        if(!dryRun)
+            iNextTelemetry=1;
     }
     else
     if(iNextTelemetry == 1)
     {
-        if(strlen(meshcom_settings.node_unit) == 0 || strcmp(meshcom_settings.node_unit, "none") == 0)
-            return;
+        if(strlen(telUnit) == 0 || strcmp(telUnit, "none") == 0)
+            return false;
 
-        snprintf(msg_text, sizeof(msg_text), "%-9.9s:UNIT.%s", stationCall.c_str(), meshcom_settings.node_unit);
+        snprintf(msg_text, msg_len, "%-9.9s:UNIT.%s", stationCall.c_str(), telUnit);
 
-        iNextTelemetry=2;
+        if(!dryRun)
+            iNextTelemetry=2;
     }
     else
     if(iNextTelemetry == 2)
@@ -6707,21 +6945,23 @@ void sendTelemetry(int ID)
         if(count_char(strTelemetry, ',') != 14)
             strTelemetry = "0,1,0,0,1,0,0,1,0,0,1,0,0,1,0";
 
-        snprintf(msg_text, sizeof(msg_text), "%-9.9s:EQNS.%s", stationCall.c_str(), strTelemetry.c_str());
+        snprintf(msg_text, msg_len, "%-9.9s:EQNS.%s", stationCall.c_str(), strTelemetry.c_str());
 
-        iNextTelemetry=3;
+        if(!dryRun)
+            iNextTelemetry=3;
     }
     else
     if(iNextTelemetry == 3)
     {
-        memset(msg_text, 0x00, sizeof(msg_text));
+        memset(msg_text, 0x00, msg_len);
 
         if(strSOFTSERAPP_NAME.length() > 0 && ID == 1)
         {
-            snprintf(msg_text, sizeof(msg_text), "%-9.9s:BITS.00000000%s", stationCall.c_str(), strSOFTSERAPP_NAME.c_str());
+            snprintf(msg_text, msg_len, "%-9.9s:BITS.00000000%s", stationCall.c_str(), strSOFTSERAPP_NAME.c_str());
         }
 
-        iNextTelemetry=4;
+        if(!dryRun)
+            iNextTelemetry=4;
     }
     else
     // Values to APRS.FI
@@ -6742,9 +6982,9 @@ void sendTelemetry(int ID)
         String strValue="";
         int ivcount=0;
 
-        if(memcmp(meshcom_settings.node_values, "T:", 2) == 0)
+        if(ID == 1 && memcmp(softserTeleValues, "T:", 2) == 0)
         {
-            strValue = meshcom_settings.node_values;
+            strValue = softserTeleValues;
 
             String strRealValues = strValue.substring(2);
 
@@ -6770,18 +7010,21 @@ void sendTelemetry(int ID)
             strTelemetry.concat(",");
             strTelemetry.concat(meshcom_settings.node_parm_id);
 
-            memset(meshcom_settings.node_parm_1, 0x00, sizeof(meshcom_settings.node_parm_1));
-            memset(meshcom_settings.node_unit, 0x00, sizeof(meshcom_settings.node_unit));
-            memset(meshcom_settings.node_values, 0x00, sizeof(meshcom_settings.node_values));
-            memset(meshcom_settings.node_parm_t, 0x00, sizeof(meshcom_settings.node_parm_t));
-            memset(meshcom_settings.node_parm_id, 0x00, sizeof(meshcom_settings.node_parm_id));
+            if(!dryRun)
+            {
+                memset(meshcom_settings.node_parm_1, 0x00, sizeof(meshcom_settings.node_parm_1));
+                memset(softserTeleUnit, 0x00, sizeof(softserTeleUnit));
+                memset(softserTeleValues, 0x00, sizeof(softserTeleValues));
+                memset(meshcom_settings.node_parm_t, 0x00, sizeof(meshcom_settings.node_parm_t));
+                memset(meshcom_settings.node_parm_id, 0x00, sizeof(meshcom_settings.node_parm_id));
+            }
 
         }
         else
         {
-            for(int ival=0;ival<=(int)strlen(meshcom_settings.node_values); ival++)
+            for(int ival=0;ival<=(int)strlen(telValues); ival++)
             {
-                if(meshcom_settings.node_values[ival] == ',' || meshcom_settings.node_values[ival] == 0x00)
+                if(telValues[ival] == ',' || telValues[ival] == 0x00)
                 {
                     // max. 5 values
                     ivcount++;
@@ -6854,8 +7097,12 @@ void sendTelemetry(int ID)
                     else
                     if(strValue == "qnh")
                     {
-                        snprintf(cv, sizeof(cv), "%.1f", meshcom_settings.node_press_asl);
-                        strTelemetry.concat(cv);
+                        // 0 = QNH unknown (no altitude): empty slot, like the other missing values
+                        if(meshcom_settings.node_press_asl > 0.0f)
+                        {
+                            snprintf(cv, sizeof(cv), "%.1f", meshcom_settings.node_press_asl);
+                            strTelemetry.concat(cv);
+                        }
                     }
 #if defined(ENABLE_LTR390) || defined(ENABLE_WIND)
                     // WX-01 (upstream #999): window means; empty slot without a value
@@ -6871,7 +7118,7 @@ void sendTelemetry(int ID)
                 }
                 else
                 {
-                    snprintf(cv, sizeof(cv), "%c", meshcom_settings.node_values[ival]);
+                    snprintf(cv, sizeof(cv), "%c", telValues[ival]);
 
                     strValue.concat(cv);
                 }
@@ -6895,26 +7142,62 @@ void sendTelemetry(int ID)
 #if defined(ENABLE_LTR390) || defined(ENABLE_WIND)
             // WX-01 (upstream #999): this frame carried the value slots (not PARM/UNIT/EQNS/BITS):
             // log the window and start the next one
-            if(bWXDEBUG)
+            if(!dryRun)
             {
-                char cwx[96];
-                wxTelemetryDebugLine(&wx_uv_mean, &wx_wind_mean, &wx_wind_gust, cwx, sizeof(cwx));
-                Serial.println(cwx);
+                if(bWXDEBUG)
+                {
+                    char cwx[96];
+                    wxTelemetryDebugLine(&wx_uv_mean, &wx_wind_mean, &wx_wind_gust, cwx, sizeof(cwx));
+                    Serial.println(cwx);
+                }
+                wxMeanReset(&wx_uv_mean);
+                wxMeanReset(&wx_wind_mean);
+                wxGustReset(&wx_wind_gust);
             }
-            wxMeanReset(&wx_uv_mean);
-            wxMeanReset(&wx_wind_mean);
-            wxGustReset(&wx_wind_gust);
 #endif
         }
 
 
-        snprintf(msg_text, sizeof(msg_text), "%s", strTelemetry.c_str());
+        snprintf(msg_text, msg_len, "%s", strTelemetry.c_str());
 
-        iNextTelemetry++;
-        // Alle 20 Werte - PARM, UNIT. EQNS. BITS. neuerlich senden
-        if(iNextTelemetry > 23)
-            iNextTelemetry=0;
+        if(!dryRun)
+        {
+            iNextTelemetry++;
+            // Alle 20 Werte - PARM, UNIT. EQNS. BITS. neuerlich senden
+            if(iNextTelemetry > 23)
+                iNextTelemetry=0;
+        }
     }
+
+    return true;
+}
+
+void sendTelemetry(int ID)
+{
+    // frame text first (WEB-UI-02 D5: shared with telemetryPreview); same early returns as before
+    if(!telemetryBuildFrame(ID, false, msg_text, sizeof(msg_text)))
+        return;
+
+    uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
+
+    struct aprsMessage aprsmsg;
+
+    initAPRS(aprsmsg, ':');
+
+    aprsmsg.msg_len = 0;
+
+    // MSG ID zusammen setzen
+    // bei Text mit msg_destination_call 100001 keine MSB für repeat markiereb 
+    // [DK5EN] Passt so: diese Meldung wird gar nicht wiederholt (Ring-Status 0xFF beim
+    // [DK5EN] Einreihen), die msg_id bleibt unveraendert. Eine Wiederholungs-id bekommt nur eine
+    // [DK5EN] eigene PN (Text an Rufzeichen, endet auf {NNN), in updateRetransmissionStatus().
+    aprsmsg.msg_id = ((_GW_ID & 0x3FFFFF) << 10) | (meshcom_settings.node_msgid & 0x3FF);   // MAC-address + 3FF = 1023 max rela only 0-999
+    
+    mcSet(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
+    
+    mcSet(aprsmsg.msg_destination_call, sizeof(aprsmsg.msg_destination_call), "100001");
+    mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), "100001");
+
 
     if(strlen(msg_text) > 0)
     {
@@ -6957,6 +7240,24 @@ void sendTelemetry(int ID)
             addTxRingEntry(msg_buffer, tlng, 0xFF, "phone_raw"); // 0xFF no retransmission
         }
     }
+}
+
+// WEB-UI-02 D5: text of the next telemetry frame for ID 0, as sendTelemetry(0) would send it now.
+// Read only: no advance of the frame counter, no wx window reset, no SOFTSER wipe, nothing queued.
+bool telemetryPreview(char *out, size_t outLen)
+{
+    if(out == NULL || outLen == 0)
+        return false;
+
+    out[0] = 0x00;
+
+    char text[MAX_MSG_LEN_PHONE * 2] = {0};
+
+    if(!telemetryBuildFrame(0, true, text, sizeof(text)))
+        return false;
+
+    snprintf(out, outLen, "%s", text);
+    return true;
 }
 
 int GetHeadingDifference(int heading1, int heading2)
@@ -7200,10 +7501,7 @@ double cround4abs(double dvar)
 
 int conv_fuss(int alt_meter)
 {
-    double fuss = alt_meter * 10;
-    fuss = fuss * 3.28084;
-    int ifuss = fuss + 5;
-    return ifuss / 10;
+    return posTagFeet(alt_meter);
 }
 
 int conv_meter(int alt_fuss)

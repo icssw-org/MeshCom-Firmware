@@ -16,12 +16,21 @@ This file contains all web-based setup functions
 #include <msgstore_api.h> // stage 3 store node: store/storecall/storetime/storeslots/storenotice setparam mapping
 #endif
 #include <blocked_calls.h> // BLK-01
+#include <telemetry_parm.h> // TELE-WEB-02: telApplyAll (the "telemetry" parameter)
+#include "pos_precision.h" // WEB-UI-02 D2: posprec names
 #include "beep.h" // NOTIFY-01: beepOutputApply() after a change of on / pin / pol / led
 #include <mcpout_refusal.h> // WEB-PIN-01
 #include "web_guard.h" // webGuardIsGpioParam
 #include "web_coord.h" // P-0124 webCoordMatches (setlat/setlon read-back)
+#include "pos_values.h" // POSFRAME-BUILDER: posValsToKw, posValsInUse (read-back of the "posframe" parameter)
+#include "web_pos_frame.h" // POSFRAME-BUILDER: webPosFrameApply (the "posframe" parameter)
+#include "web_int_clamp.h" // POS-CFG-01 w5: webIntMatches (postime/ptime: a value the setter clamped is OK)
 #include "gpio_control.h" // GPIO-01 Part B: gpioCtlCommand (ESP32 only)
 #include <string>
+#if defined(ESP32)
+#include "aprs_is_client.h" // WEBUI-EXT-APRSWX B.7: aprsWxRefuseNow() for the "aprswx on" why
+#include "aprs_wx_fields.h" // aprswxfields setter
+#endif
 
 
 /**
@@ -94,12 +103,19 @@ static constexpr WsParam wsParams[] = {
     #ifdef OneWire_GPIO
     WSP_INT   ("onewiregpio", "onewire gpio", meshcom_settings.node_owgpio),
     WSP_ONOFF ("onewire", "onewire", bONEWIRE),
+    WSP_INT   ("dht", "dht", meshcom_settings.node_dht_type), // SENS-05(c): 11 or 22; WEB-UI-02: settable (--dht refuses others)
     #else
     WSP_INT_RO("onewiregpio", meshcom_settings.node_owgpio),
     WSP_ONOFF_RO("onewire", bONEWIRE),
+    WSP_INT_RO("dht", meshcom_settings.node_dht_type), // no 1-Wire on this board: read-only
     #endif
-    WSP_INT_RO("dht", meshcom_settings.node_dht_type), // SENS-05(c): 11 or 22, set with --dht
     WSP_ONOFF ("tempswap", "tempswap", meshcom_settings.node_temp_swap),   // TEMP-SWAP-01: int-backed 0/1 (wsOnOffVar)
+    #if defined(LPS33)
+    WSP_ONOFF ("lps33", "lps33", bLPS33),          // WEB-UI-02 D8: same guard as the --lps33 rung (RAK variant)
+    #endif
+    #if defined(ENABLE_BMP390)
+    WSP_ONOFF ("bmp390", "390", bBMP3ON),          // WEB-UI-02 D8: only where ENABLE_BMP390 is built
+    #endif
     #ifndef BOARD_T_DECK_PRO
     WSP_INT   ("buttongpio", "button gpio", meshcom_settings.node_button_pin),
     #else
@@ -130,18 +146,44 @@ static constexpr WsParam wsParams[] = {
     WSP_ONOFF ("track", "track", bDisplayTrack),
     WSP_STR   ("setname", "setname", meshcom_settings.node_name),
     WSP_STR   ("atxt", "atxt", meshcom_settings.node_atxt),
+    // TELE-WEB-01: APRS telemetry lists (validated in the console setters; "none" clears) and interval
+    WSP_STR   ("parm", "parm", meshcom_settings.node_parm),
+    WSP_STR   ("unit", "unit", meshcom_settings.node_unit),
+    WSP_STR   ("values", "values", meshcom_settings.node_values),
+    WSP_INT   ("ptime", "ptime", meshcom_settings.node_parm_time),
+    // POS-CFG-01 w5: position interval; the console setter clamps to 300..86400 (prod_lock.h) and the read-back echoes the stored value (0 = default)
+    WSP_INT   ("postime", "postime", meshcom_settings.node_postime),
+    WSP_ONOFF ("uvtag", "uvtag", meshcom_settings.node_uvtag),   // POS-CFG-01 w3: /S= UV index in the position frame
+    WSP_ONOFF ("posparmk", "posparmkeep", meshcom_settings.node_posparmk),   // POS-PARM-01: --parm set keeps /B= /A= /N
     #if defined(ANALOG_PIN)
     WSP_INT   ("angpio", "analog gpio", meshcom_settings.node_analog_pin),
     WSP_FLOAT ("afactor", "analog factor", -1, meshcom_settings.node_analog_faktor),
     WSP_FLOAT ("aslope", "analog slope", -1, meshcom_settings.node_analog_slope),
     WSP_FLOAT ("aoffset", "analog offset", -1, meshcom_settings.node_analog_offset),
     WSP_ONOFF ("analogcheck", "analog check", bAnalogCheck),
+    // WEB-UI-02: the rest of the analog settings, on the Pins page (webAnalogCard). atten 0..3 and
+    // alpha are checked by the console; the sampling / output interval is part of alpha (ms = alpha % 100, s = alpha / 100).
+    WSP_FLOAT ("aatten", "analog atten", 0, meshcom_settings.node_analog_atten),
+    WSP_FLOAT ("aalpha", "analog alpha", 3, meshcom_settings.node_analog_alpha),
+    WSP_ONOFF ("afilter", "analog filter", bAnalogFilter),
     #else
     WSP_INT_RO("angpio", meshcom_settings.node_analog_pin),
     WSP_FLOAT_RO("afactor", -1, meshcom_settings.node_analog_faktor),
     WSP_FLOAT_RO("aslope", -1, meshcom_settings.node_analog_slope),
     WSP_FLOAT_RO("aoffset", -1, meshcom_settings.node_analog_offset),
     WSP_ONOFF_RO("analogcheck", bAnalogCheck),
+    WSP_FLOAT_RO("aatten", 0, meshcom_settings.node_analog_atten),
+    WSP_FLOAT_RO("aalpha", 3, meshcom_settings.node_analog_alpha),
+    WSP_ONOFF_RO("afilter", bAnalogFilter),
+    #endif
+    // MCFW-WX1 / WEB-UI-02: APRS-IS weather (Wi-Fi, ESP32 only: the settings fields exist only there, so no read-only twins). All writes go through the console (--aprswx,
+    // --aprswxint, --aprsis server|port), so the refusals (no WX call, range, spaces) stay in one place and a refused
+    // value reads back unchanged -> FAIL. aprswxcall and aprsispass (write-only) are explicit branches below.
+    #if defined(ESP32)
+    WSP_ONOFF ("aprswx", "aprswx", meshcom_settings.node_aprswx),
+    WSP_INT   ("aprswxint", "aprswxint", meshcom_settings.node_aprswxint),
+    WSP_STR   ("aprsisserver", "aprsis server", meshcom_settings.node_aprsisserver),
+    WSP_INT   ("aprsisport", "aprsis port", meshcom_settings.node_aprsisport),
     #endif
     #if defined(ENABLE_BMX280)
     WSP_ONOFF ("bmp", "bmp", bBMPON),
@@ -245,7 +287,7 @@ static const WsParam *wsFindParam(const String &name){
 static bool wsMatches(const WsParam &p, const String &value){
     switch(p.type) {
         case WS_T_ONOFF: return (wsNum(p.var) != 0) == (value.compareTo("on")==0);
-        case WS_T_INT:   return (int)wsNum(p.var) == value.toInt();
+        case WS_T_INT:   return webIntMatches(p.name, (int)wsNum(p.var), value.c_str());   // postime/ptime: the clamped value counts
         case WS_T_FLOAT: return fabs(wsNum(p.var)) == fabs(value.toFloat());
         default:         return strcmp(wsStr(p.var), value.c_str()) == 0;
     }
@@ -287,7 +329,21 @@ void webSetup_setParam(setupStruct *setupData){
     char message_text[200];
 
     if(bDEBUG)
-        Serial.println("Processing Param: "+setupData->paramName+" with value: "+setupData->paramValue);
+        Serial.println("Processing Param: "+setupData->paramName+" with value: "+(setupData->paramName.equals("aprsispass") ? String("***") : setupData->paramValue));
+
+    #if defined(ESP32)
+    // WEBUI-EXT-APRSWX B.7: "aprswx on" is refused with the reason (no WX call, passcode, Wi-Fi, no value chosen);
+    // the page shows "Value could not be set: <why>". Off goes through the table.
+    if(setupData->paramName.equals("aprswx") && setupData->paramValue.compareTo("on") == 0) {
+        const char *awWhy = aprsWxRefuseNow();
+        if(awWhy != NULL) {
+            setupData->why = awWhy;
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+            setupData->returnValue = bAPRSWX ? "on" : "off";
+            return;
+        }
+    }
+    #endif
 
     // uniform parameters (table above); a row without setter on this board falls through to UNKNOWN
     const WsParam *wsRow = wsFindParam(setupData->paramName);
@@ -297,6 +353,123 @@ void webSetup_setParam(setupStruct *setupData){
         // beepOutputApply() is the console setter's job, on success only (a refused pin must not end a running alarm)
         setupData->returnCode = wsMatches(*wsRow, setupData->paramValue)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = wsReadback(*wsRow);
+        return;
+    }
+
+    // MCFW-WX1: WX call (stored upper case; "-" or empty clears) and the write-only IS passcode. The passcode is
+    // never read back or logged: the answer is "set" / "not set".
+    #if defined(ESP32)
+    if(setupData->paramName.equals("aprswxcall")) {
+        String wxc = setupData->paramValue;
+        wxc.trim();
+        const bool bClear = wxc.length() == 0 || wxc.equals("-");
+        snprintf(message_text, sizeof(message_text), "--aprswxcall %s", bClear ? "-" : wxc.c_str());
+        commandAction(message_text, bPhoneReady);
+        const bool bOk = bClear ? (meshcom_settings.node_aprswxcall[0] == 0x00) : (strcasecmp(meshcom_settings.node_aprswxcall, wxc.c_str()) == 0);
+        setupData->returnValue = String(meshcom_settings.node_aprswxcall);
+        setupData->returnCode = bOk ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
+        return;
+    }
+    // WEBUI-EXT-APRSWX B.5: field list of the report; returnValue = the stored list, why = the refusal text
+    if(setupData->paramName.equals("aprswxfields")) {
+        uint8_t fm = 0;
+        char canon[APRSWX_FIELDS_BUF];
+        const char *fwhy = NULL;
+        String fl = setupData->paramValue;
+        fl.trim();
+        if(aprsWxFieldsParse(fl.c_str(), &fm, canon, sizeof(canon), &fwhy)) {
+            snprintf(message_text, sizeof(message_text), "--aprswxfields %s", canon);
+            commandAction(message_text, bPhoneReady);
+            setupData->returnCode = (strcmp(meshcom_settings.node_aprswxfld, canon) == 0) ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
+        } else {
+            setupData->why = fwhy != NULL ? fwhy : "refused";
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+        }
+        aprsWxFieldsToString(aprsWxFieldsMaskOrDefault(meshcom_settings.node_aprswxfld), canon, sizeof(canon));
+        setupData->returnValue = String(canon);
+        return;
+    }
+    if(setupData->paramName.equals("aprsispass")) {
+        snprintf(message_text, sizeof(message_text), "--aprsis pass %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        memset(message_text, 0, sizeof(message_text));
+        setupData->returnCode = (setupData->paramValue.length() > 0 && strcmp(meshcom_settings.node_aprsispass, setupData->paramValue.c_str()) == 0) ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
+        setupData->returnValue = meshcom_settings.node_aprsispass[0] ? "set" : "not set";
+        return;
+    }
+    #endif
+
+    // TELE-WEB-02: telemetry = values|parm|unit|ptime, one combined setter (all or nothing), so a refusal of
+    // one list cannot leave the node half configured. The old rows parm / unit / values / ptime stay. The card
+    // edits positions 1..5; the stored MCP23017 bit labels (6..13) are passed in and carried over.
+    if(setupData->paramName.equals("telemetry")) {
+        char tValues[TEL_BUF_BYTES], tParm[TEL_BUF_BYTES], tUnit[TEL_BUF_BYTES];
+        int tPtime = 0;
+        const char *tWhy = NULL;
+        if(telApplyAll(setupData->paramValue.c_str(), tValues, tParm, tUnit, &tPtime, &tWhy, meshcom_settings.node_parm, meshcom_settings.node_unit)) {
+            snprintf(meshcom_settings.node_values, sizeof(meshcom_settings.node_values), "%s", tValues);
+            snprintf(meshcom_settings.node_parm, sizeof(meshcom_settings.node_parm), "%s", tParm);
+            snprintf(meshcom_settings.node_unit, sizeof(meshcom_settings.node_unit), "%s", tUnit);
+            meshcom_settings.node_parm_time = tPtime;
+            save_settings();
+            setupData->returnCode = WS_RETURNCODE_OKAY;
+        } else {
+            setupData->why = tWhy != NULL ? tWhy : "refused";
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+        }
+        setupData->returnValue = String(meshcom_settings.node_values) + "|" + meshcom_settings.node_parm + "|" + meshcom_settings.node_unit + "|" + String(meshcom_settings.node_parm_time);
+        return;
+    }
+
+    // POSFRAME-BUILDER w3a: posframe = "KEYWORDS|TSWAP|POSTIME", one combined setter (all or nothing), like "telemetry".
+    // KEYWORDS: comma list, "none" (mandatory parts only) or "off" (classic frame). webPosFrameApply() (web_pos_frame.h,
+    // host-testable) checks all three fields and the byte budget with the same posBudgetCheck/posBudgetReason as the console,
+    // from the node's own comment / name / groups lengths; the settings are stored only when it says yes. The single
+    // setters posparmk, uvtag, inatx, postime, tempswap stay for other clients.
+    if(setupData->paramName.equals("posframe")) {
+        char pfLetters[16], pfWhy[120];
+        long pfTs = 0, pfPt = 0;
+        size_t pa = 0, pn = 0, pg = 0;
+        bool pt = false;
+        posBudgetInputs(&pa, &pn, &pg, &pt);
+        if(webPosFrameApply(setupData->paramValue.c_str(), pa, pn, pg, pfLetters, sizeof(pfLetters), &pfTs, &pfPt, pfWhy, sizeof(pfWhy))) {
+            memcpy(meshcom_settings.node_posvals, pfLetters, strlen(pfLetters) + 1);
+            meshcom_settings.node_temp_swap = (int)pfTs;
+            meshcom_settings.node_postime = prodClampPostime((int)pfPt);   // as --postime: 0 = default, 1..299 -> 300
+            posinfo_interval = meshcom_settings.node_postime > 0 ? meshcom_settings.node_postime : POSINFO_INTERVAL;
+            save_settings();
+            setupData->returnCode = WS_RETURNCODE_OKAY;
+        } else {
+            setupData->why = pfWhy;
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+        }
+        char pfKwOut[POS_VALS_KW_MAX];
+        posValsToKw(meshcom_settings.node_posvals, pfKwOut, sizeof(pfKwOut));
+        setupData->returnValue = String(posValsInUse(meshcom_settings.node_posvals) ? (pfKwOut[0] ? pfKwOut : "none") : "off") + "|" + String((int)meshcom_settings.node_temp_swap) + "|" + String((int)meshcom_settings.node_postime);
+        return;
+    }
+
+    // WEB-UI-02 D2: position precision by name (exact|0.01|0.1|1|10); the setter refuses anything else
+    if(setupData->paramName.equals("posprec")) {
+        snprintf(message_text, sizeof(message_text), "--posprec %s", setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnValue = posPrecisionName(meshcom_settings.node_pospre);
+        setupData->returnCode = setupData->returnValue.equals(setupData->paramValue) ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
+        return;
+    }
+
+    // WEB-UI-02 D1: --nopmother is a bit (node_sset3 0x8000), not a bool, so it has its own branch
+    if(setupData->paramName.equals("nopmother")) {
+        const bool bOn = setupData->paramValue.equals("on");
+        if(!bOn && !setupData->paramValue.equals("off")) {
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+            setupData->returnValue = (meshcom_settings.node_sset3 & 0x8000) ? "on" : "off";
+            return;
+        }
+        snprintf(message_text, sizeof(message_text), "--nopmother %s", bOn ? "on" : "off");
+        commandAction(message_text, bPhoneReady);
+        setupData->returnValue = (meshcom_settings.node_sset3 & 0x8000) ? "on" : "off";
+        setupData->returnCode = (((meshcom_settings.node_sset3 & 0x8000) != 0) == bOn) ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
         return;
     }
 
@@ -984,6 +1157,29 @@ void webSetup_getParam(setupStruct *setupData){
     const WsParam *wsRow = wsFindParam(setupData->paramName);
     if(wsRow) {
         setupData->returnValue = wsReadback(*wsRow);
+        return;
+    }
+
+    #if defined(ESP32)
+    if(setupData->paramName.equals("aprswxcall")) {  // MCFW-WX1
+        setupData->returnValue = String(meshcom_settings.node_aprswxcall);
+        return;
+    }
+    if(setupData->paramName.equals("aprsispass")) {  // MCFW-WX1: write-only, never the value
+        setupData->returnValue = meshcom_settings.node_aprsispass[0] ? "set" : "not set";
+        return;
+    }
+    #endif
+    if(setupData->paramName.equals("telemetry")) {   // TELE-WEB-02: values|parm|unit|ptime
+        setupData->returnValue = String(meshcom_settings.node_values) + "|" + meshcom_settings.node_parm + "|" + meshcom_settings.node_unit + "|" + String(meshcom_settings.node_parm_time);
+        return;
+    }
+    if(setupData->paramName.equals("posprec")) {     // WEB-UI-02 D2
+        setupData->returnValue = posPrecisionName(meshcom_settings.node_pospre);
+        return;
+    }
+    if(setupData->paramName.equals("nopmother")) {   // WEB-UI-02 D1
+        setupData->returnValue = (meshcom_settings.node_sset3 & 0x8000) ? "on" : "off";
         return;
     }
 

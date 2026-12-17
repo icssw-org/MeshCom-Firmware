@@ -14,6 +14,7 @@
 #include <crc32_util.h>
 #include <maxhop.h>
 #include "tz_rule.h" // TZ-02: tzParse() validates node_tz on import
+#include "pos_values.h" // POSFRAME-BUILDER: posValsLettersValid() validates node_posvals on import
 
 #include <meshcom_settings.h> // the one settings struct, both platforms (D1-04)
 
@@ -487,6 +488,14 @@ int configImportJson(const char *in, size_t len, char *err, size_t errcap)
                 if (strcmp(f->key, "node_tz") == 0 && s[0] != '\0' && !tzParse(s, &tzr))
                 {
                     cfg_err(err, errcap, "%s: not a valid POSIX TZ rule", f->key);
+                    rc = CFG_IMP_EVALUE;
+                    break;
+                }
+
+                /* POSFRAME-BUILDER: "" = legacy frame stays valid; anything else must be "-" or known, distinct letters */
+                if (strcmp(f->key, "node_posvals") == 0 && s[0] != '\0' && !posValsLettersValid(s))
+                {
+                    cfg_err(err, errcap, "%s: invalid value list", f->key);
                     rc = CFG_IMP_EVALUE;
                     break;
                 }

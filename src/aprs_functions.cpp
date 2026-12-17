@@ -539,6 +539,7 @@ void initAPRSPOS(struct aprsPosition &aprspos)
     aprspos.temp2 = 0.0;
     aprspos.qfe = 0;
     aprspos.qnh = 0.0;
+    aprspos.uv = -1.0f;
     aprspos.gasres = 0.0;
     aprspos.co2 = 0.0;
     aprspos.ncnt = 0;
@@ -879,6 +880,11 @@ uint16_t decodeAPRSPOS(const char *Payload, struct aprsPosition &aprspos)
 
     // check QNH
     aprsExtractTag(PayloadBuffer, PayloadLen, tags.at['Q' - 'A'], APRS_TAG_FLOAT, &aprspos.qnh);
+
+    // check UV index (POS-CFG-01 wave 3); a firmware without /S= skips the unknown tag
+    aprsExtractTag(PayloadBuffer, PayloadLen, tags.at['S' - 'A'], APRS_TAG_FLOAT, &aprspos.uv);
+    if(!(aprspos.uv >= 0.0f && aprspos.uv <= 20.0f))   // outside 0..20 (or not a number) = no value; -1 means absent
+        aprspos.uv = -1.0f;
 
     // check GASRES
     aprsExtractTag(PayloadBuffer, PayloadLen, tags.at['G' - 'A'], APRS_TAG_FLOAT, &aprspos.gasres);

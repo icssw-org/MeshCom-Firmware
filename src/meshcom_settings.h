@@ -73,7 +73,7 @@
     M(char, node_lat_c, ' ')                                                                             \
     M(double, node_lon, 0.0)                                                                             \
     M(char, node_lon_c, ' ')                                                                             \
-    M(int, node_alt, 0)                                                                                  \
+    M(int, node_alt, -1)                                                                                  \
     M(char, node_symid, '/')                                                                             \
     M(char, node_symcd, '#')                                                                             \
     A(char, node_ossid, [40], {0})                                                                       \
@@ -183,10 +183,18 @@
     M(int, node_beep_alarm, 0)                                                                           \
     M(int, node_beep_time, 60)                                                                           \
     M(int, node_beep_emgrp, 0)                                                                           \
-    /* EXTUDP-STATUS-01: transmit INA226 values in the position frame (--ina226 tx), exported */          \
-    M(bool, node_inatx, true)                                                                            \
+    /* EXTUDP-STATUS-01: transmit INA226 values in the position frame (--ina226 tx), exported; default off (was on) */          \
+    M(bool, node_inatx, false)                                                                           \
+    /* POS-PARM-01: with --parm set the position frame keeps /B= /A= /N (--posparmkeep), exported; default off */ \
+    M(bool, node_posparmk, false)                                                                        \
+    /* POS-CFG-01 wave 3: UV index tag /S= in the position frame (--uvtag), exported; default off until upstream and the reflector know the tag */ \
+    M(bool, node_uvtag, false)                                                                           \
+    /* POSFRAME-BUILDER: selected position-frame values, one letter each in send order; "" = legacy frame, "-" = builder with no optional values */ \
+    A(char, node_posvals, [16], {0})                                                                     \
     /* RELAY-ORDER-01: relay hold grows with own receiver noise (--relaynoise), exported */              \
     M(bool, node_relaynoise, true)                                                                       \
+    /* WEB-UI-02 D2: own position rounded to this step (--posprec; enum PosPrecision in pos_precision.h, 0 = exact), exported */ \
+    M(int, node_pospre, 0)                                                                               \
     /* ---- runtime state, never persisted ("nicht im Flash" in the old headers) ---- */                 \
     M(int, node_press_alt, 0)                                                                            \
     M(float, node_press_asl, 0)                                                                          \
@@ -251,6 +259,8 @@
         A(char, node_aprsisserver, [40], "euro.aprs2.net")                                           \
         M(int, node_aprsisport, 14580)                                                               \
         A(char, node_aprsispass, [16], {0})                                                          \
+        /* WEBUI-EXT-APRSWX B.5: field list of the APRS-IS weather report (src/aprs_wx_fields.h); exported (CFG_FIELD_LIST_PLATFORM), NVS key node_aprswxfld */ \
+        A(char, node_aprswxfld, [41], "wind,gust,t:main,hum,b:qnh")                                  \
         /* GPIO-01 Part B: master switch of --gpio (0 = off, default); levels are never persisted */ \
         M(int, node_gpioctl, 0)                                                                      \
         /* TBEAM1W-UVLO-01: --lowbattsleep 0/1, low-battery deep sleep (src/batt_uvlo.h). NVS key node_lbsleep; */ \

@@ -23,7 +23,8 @@ This file contains all web-based remotely callable functions
 struct funCallStruct {
     String functionName;
     String functionParameter;
-    uint8_t returnCode;
+    uint8_t returnCode = WF_RETURNCODE_FAIL;   // OTA-BTN-01: a function that does not say OKAY has failed
+    const char *why = nullptr;                 // OTA-BTN-01: short refusal reason ("dio", "nopart", "bootset"), or null
 };
 
 

@@ -189,6 +189,12 @@ bool fwNetStartLan(const char *url, uint32_t ilen, const char *tag);
 // restart) if there is no Safeboot partition; it does not return on success.
 bool auRebootToSafeboot(void);
 
+// OTA-BTN-01: why the last auRebootToSafeboot() refused: "dio" (AU-16 bootloader), "nopart" (no safeboot
+// partition), "bootset" (esp_ota_set_boot_partition failed), or "" (no refusal since the last reset).
+// auSafebootRefuseReset() clears it; the web callfunction otaupdate reports it. Defined in command_functions.cpp.
+const char *auSafebootRefuseWhy(void);
+void auSafebootRefuseReset(void);
+
 // Node time (node_date_*) as a UTC instant; ok = false (and 0) while no GPS/RTC/NTP has set the node clock.
 // The libc clock is never set on this firmware, so time() must not be used for wall-clock stamps.
 int64_t fwNetNodeUtc(bool &ok);

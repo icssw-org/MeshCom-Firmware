@@ -77,9 +77,8 @@ Adafruit_ST7789 tft1 = Adafruit_ST7789(&SPI_TFT, PIN_TFT_CS, PIN_TFT_DC, PIN_TFT
 #include "Adafruit_LPS2X.h"
 #include "Adafruit_SHTC3.h"
 
-#if defined(ENABLE_GPS)
-#include "gps_functions.h"
-#endif
+#include "gps_functions.h"   // nodeAltNow()/nodeAltLiveSet()/baroBase*: also on the boards with ENABLE_GPS_DISABLED (RAK4631)
+#include "alt_qnh.h"
 
 #include <OneButton.h>
 #include <malloc.h>
@@ -953,6 +952,8 @@ void nrf52setup()
     meshcom_settings.node_hum = 0.0;
     meshcom_settings.node_temp = 0.0;
     meshcom_settings.node_temp2 = 0.0;
+    node_temp_ok = false;    // concept B.8: 0.0 is the boot value, not a reading, until a driver delivers one
+    node_temp2_ok = false;
     meshcom_settings.node_press_alt = 0;
     meshcom_settings.node_press_asl = 0.0;
 
@@ -1080,6 +1081,10 @@ void nrf52setup()
 
         #endif
     }
+
+    // GPS off at boot -> switch it off once, as the variant describes (after the GPS probe above,
+    // which needs the module powered; T114 L76K standby from upstream #1406).
+    gpsBootApplyPower();
 
     posinfo_fix = false;
     posinfo_satcount = 0;
@@ -2400,11 +2405,11 @@ void nrf52loop()
                 else
                     node_lon_c='E';
 
-                { INSTR_SECTION("pos_tx"); sendPosition(posinfo_interval, node_lat, node_lat_c, node_lon, node_lon_c, meshcom_settings.node_alt, meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl); }
+                { INSTR_SECTION("pos_tx"); sendPosition(posinfo_interval, node_lat, node_lat_c, node_lon, node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl); }
             }
             else
             {
-                { INSTR_SECTION("pos_tx"); sendPosition(posinfo_interval, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, meshcom_settings.node_alt, meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl); }
+                { INSTR_SECTION("pos_tx"); sendPosition(posinfo_interval, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl); }
             }
 
             posinfo_shot=false;
@@ -2447,7 +2452,7 @@ void nrf52loop()
         trickle_last_neighbor_count = current_neighbors;
 
         // Trickle suppression; F6: a gateway keeps sending at least one HG per Imax.
-        if(heyTrickleSuppress(trickle_consistent_count))
+        if(heyTrickleSuppress(trickle_consistent_count, trickle_interval_ms, 0))
         {
             if(bDisplayInfo)
                 Serial.printf("[MC-TRICKLE] SUPPRESS consistent=%d interval=%lums\n",
@@ -2468,6 +2473,7 @@ void nrf52loop()
     // unabhaengig vom Trickle-Intervall oben und nie unterdrueckt -- siehe
     // nbrReportTick() in loop_functions.cpp fuer Zeitplan und die feste Auto-Regel.
     nbrReportTick();
+    gwAnnounceTick();   // GWUP-01: HG only while the server answers
 
     // --nbrdebug (24-h-Dauertest der Nachbarschaftsmatrix): 15-Minuten-Takt fuer
     // nbrLogSnapshot(). Nur im Loop, NICHT im Timer-Task -- der hat auf nRF52 nur
@@ -2830,6 +2836,7 @@ void nrf52loop()
                     if(!aht20_found && !bmp3_found)
                     {
                         meshcom_settings.node_temp = getTemp();
+                        node_temp_ok = getTempOk();   // concept B.8: a NaN read is the 0.0 fallback, not a reading
                     }
 
                     if(!aht20_found)
@@ -2840,8 +2847,14 @@ void nrf52loop()
                     if(!bmp3_found)
                     {
                         meshcom_settings.node_press = getPress();
+                        // ALT-QNH wave 6b: one QNH formula; 0.0 = unknown (no altitude). node_press_alt is the
+                        // barometric altitude against the base (bmxBaseSet, baroBaseEnsure) and stays 0 until a base exists.
+                        {
+                            const float qnh_bmx = qnhFromQfe(meshcom_settings.node_press, getTemp(), nodeAltNow());
+                            meshcom_settings.node_press_asl = isfinite(qnh_bmx) ? qnh_bmx : 0.0f;
+                        }
+                        baroBaseEnsure();   // a stored altitude anchors the base before the altitude is read
                         meshcom_settings.node_press_alt = getPressALT();
-                        meshcom_settings.node_press_asl = getPressASL(meshcom_settings.node_alt);
                     }
 
                     bmx_start = 0;
@@ -2858,8 +2871,11 @@ void nrf52loop()
                 if(loopAHT20())
                 {
                     meshcom_settings.node_temp = getAHT20Temp();
+                    node_temp_ok = true;   // concept B.8: loopAHT20() delivered
                     meshcom_settings.node_hum = getAHT20Hum();
                 }
+                else if(bAHT20ON && aht20_found)
+                    node_temp_ok = false;   // concept B.8: failed read, the old value is no reading
             #endif
 
             if(wx_shot)
@@ -3118,7 +3134,7 @@ void getTEMP(void)
 {
     sensors_event_t humidity, temp;
 
-    shtc3.getEvent(&humidity, &temp); // populate temp and humidity objects with fresh data
+    const bool shtc3_read_ok = shtc3.getEvent(&humidity, &temp); // populate temp and humidity objects with fresh data
 
     if(bWXDEBUG)
     {
@@ -3127,6 +3143,7 @@ void getTEMP(void)
     }
 
     meshcom_settings.node_temp2 = temp.temperature + meshcom_settings.node_tempo_off;
+    node_temp2_ok = shtc3_read_ok && isfinite(temp.temperature);   // concept B.8: a failed read is not a reading
     meshcom_settings.node_hum = humidity.relative_humidity;
 }
 
@@ -3137,7 +3154,7 @@ void getPRESSURE(void)
     sensors_event_t temp;
     sensors_event_t pressure;
     
-    g_lps22hb.getEvent(&pressure, &temp);
+    const bool lps22_read_ok = g_lps22hb.getEvent(&pressure, &temp);
 
     if(bWXDEBUG)
     {
@@ -3160,7 +3177,9 @@ void getPRESSURE(void)
     else
     {
         meshcom_settings.node_press = 0;
+        meshcom_settings.node_press_asl = 0.0f;
         meshcom_settings.node_temp = 0;
+        node_temp_ok = false;   // concept B.8: the 0 is a fallback, not a reading
     }
 }
 
@@ -3516,7 +3535,14 @@ unsigned int getGPS(void)
         else
             meshcom_settings.node_lon_c = 'E';
 
-        meshcom_settings.node_alt = ((meshcom_settings.node_alt * 10) + (int)tinyGPSPlus.altitude.meters()) / 11;
+        // ALT-QNH wave 6b: the EMA feeds the live altitude (nodeAltNow), the stored node_alt is only written by the
+        // store check inside nodeAltLiveSet(). A fix without a valid altitude is skipped (not a 0 m sample). The
+        // average counts as settled only after ALT_EMA_SETTLED_FIXES fixes (alt_qnh.h): until then QNH keeps the
+        // stored altitude and nothing is stored.
+        if(tinyGPSPlus.altitude.isValid())
+        {
+            nodeAltEmaFeed((int)lroundf((float)tinyGPSPlus.altitude.meters()));   // state reset by nodeSetAlt()
+        }
 
         CLK_SRC("GPS");
         MyClock.setCurrentTime(meshcom_settings.node_utcoff, tinyGPSPlus.date.year(), tinyGPSPlus.date.month(), tinyGPSPlus.date.day(), tinyGPSPlus.time.hour(), tinyGPSPlus.time.minute(), tinyGPSPlus.time.second());
@@ -3524,7 +3550,7 @@ unsigned int getGPS(void)
 
         if(iGPSDEBUG > 1)
         {
-            Serial.printf("INT: LAT:%lf%c LON:%lf%c ALT:%i (%i-%02i-%02i %02i:%02i:%02i)\n", meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, meshcom_settings.node_alt,
+            Serial.printf("INT: LAT:%lf%c LON:%lf%c ALT:%i (%i-%02i-%02i %02i:%02i:%02i)\n", meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, nodeAltNow(),
             meshcom_settings.node_date_year, meshcom_settings.node_date_month,  meshcom_settings.node_date_day,
             meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second );
         }

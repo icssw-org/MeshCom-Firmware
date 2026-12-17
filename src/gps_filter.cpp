@@ -102,3 +102,8 @@ bool gpsSamplePlausible(double lat, double lon, double alt, int year, int month,
 
     return gpsDatePlausible(year, month, day);
 }
+
+bool baroLatchAllowed(bool gpsActive, bool trackOn, bool filterSeeded, bool filterConverged)
+{
+    return !(gpsActive && !trackOn && filterSeeded && !filterConverged);
+}

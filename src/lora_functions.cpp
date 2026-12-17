@@ -2629,8 +2629,15 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 if(bNBRRELAY)
                                 {
                                     now_min_relay = uptimeMin16();
-                                    nn_relay = nbrRelayNeed(nbrMatrix, aprsmsg.msg_source_path, now_min_relay,
-                                                             bNBRSYM, (uint32_t)aprsmsg.msg_id);
+                                    // G9-01: group 9 is radio only, the server never hands it to a
+                                    // gateway, so a neighbouring gateway still needs our relay.
+                                    const bool radio_only =
+                                        nbrFrameRadioOnly(aprsmsg.payload_type, aprsmsg.msg_destination_call);
+                                    nn_relay = radio_only
+                                        ? nbrRelayNeedRadioOnly(nbrMatrix, aprsmsg.msg_source_path, now_min_relay,
+                                                                bNBRSYM, (uint32_t)aprsmsg.msg_id)
+                                        : nbrRelayNeed(nbrMatrix, aprsmsg.msg_source_path, now_min_relay,
+                                                       bNBRSYM, (uint32_t)aprsmsg.msg_id);
                                 }
 
                                 if(bSHORTPATH)

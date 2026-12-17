@@ -50,7 +50,8 @@ static inline bool txRingFrameIsAck(const uint8_t *frame, uint16_t len)
 // DONE) and ringKind is RING_KIND_OTHER for relays unless --nbrrelay is on, so
 // the label is the discriminator. "kiss_pos" is deliberately NOT included: it
 // carries a KISS-injected position under another SSID's source, not this
-// node's own beacon. "nbr_report" is the node's own '@' HEY (neighbourhood report).
+// node's own beacon. "nbr_report" is the node's own '@' HN report;
+// addTxRingEntryCore() overrides it to BACKGROUND (HN-RELAY-01, every node sends HN).
 // The labels do not name their frames reliably: "user_hey" is sendAPPPosition()
 // (a '!' position) and "auto_pos" is sendHey() (the '@' HEY). classifyFrame()
 // keys on frame[0], so the set is all-or-nothing -- never narrow it by name.

@@ -26,6 +26,10 @@ void gwLinkSetDest(const char *path, const char *host);
 // A server frame was received at now_ms (millis()).
 void gwLinkNoteRx(uint32_t now_ms);
 
+// Number of server frames received since boot (counts every gwLinkNoteRx(), survives
+// gwLinkSetDest()). The NAT-reconnect timer (gw_port_rotate.h) re-arms when it changes.
+uint32_t gwLinkRxCount();
+
 // Value text after the "Server: " label, NUL-terminated, truncated to len.
 //   gateway off            -> "off"
 //   no IP address          -> "<Path>, no IP address"   (or "no IP address" when no path yet)
@@ -44,6 +48,17 @@ size_t gwLinkFormat(char *buf, size_t len, bool gateway, bool hasIp, uint32_t no
 // router is up, not the ISP (#1324): use this, not hasIp, to decide that the
 // server has a frame (msg_server flag, phone "server reached" ACK).
 bool gwLinkServerAlive(bool gateway, bool hasIp, uint32_t now_ms);
+
+// GWUP-01 announcement (HEY "HG" vs "H"): true iff gateway && ANY server frame
+// was received <= 65 s ago. Unlike gwLinkServerAlive() a reconnect
+// (gwLinkSetDest(), e.g. WiFi reconnect, UDP restart, server switch) does not
+// forget that stamp, and a lost IP address only counts once the frames stop:
+// the announcement changes to "H" after 65 s of server silence, never on the
+// reconnect itself (measured 17.12.2026: an immediate "H", held 5 min by the flap
+// guard, while the server answered within milliseconds). The stamp is dropped
+// once older than 65 s (millis() wrap) and while the gateway is off, so
+// --gateway on announces "HG" only after a frame of the new connection.
+bool gwLinkAnnounceAlive(bool gateway, uint32_t now_ms);
 
 #if defined(UNIT_TEST)
 void gwLinkResetForTest();
