@@ -59,6 +59,7 @@
 #include "ntp_async.h"
 #include "cet_restamp.h"   // CET-RESTAMP-01: --cetsrc bench probe (gpsNowUtcMs, GPS_NMEA_LATENCY_MS)
 #include "ble_json_frame.h"
+#include "ble_wx_json.h"   // fixed keys of the phone register W, jsonFinite()
 #include "ble_phone_drain.h"   // BLE-N1/N2: blePhoneStatsFormat(), g_blePhoneStats
 #include "applink.h"           // AppLink: bAPPLINK, applinkSetPassword/ApplySetting/Status, APPLINK_SSET_WORD / APPLINK_SSET_BIT
 #if defined(HAS_APPLINK)
@@ -9169,22 +9170,7 @@ void commandAction(char *umsg_text, bool ble)
         {
             JsonDocument wdoc;
 
-            wdoc["TYP"] = "W";
-            wdoc["TEMP"] = meshcom_settings.node_temp;
-            wdoc["TOFFI"] = meshcom_settings.node_tempi_off;
-            wdoc["TOUT"] = meshcom_settings.node_temp2;
-            wdoc["TOFFO"] = meshcom_settings.node_tempo_off;
-            wdoc["HUM"] = meshcom_settings.node_hum;
-            wdoc["PRES"] = meshcom_settings.node_press;
-            if(meshcom_settings.node_press_asl != 0.0f)   // 0.0 = QNH unknown (no altitude): key omitted
-                wdoc["QNH"] = meshcom_settings.node_press_asl;
-            wdoc["ALT"] = meshcom_settings.node_press_alt;
-            wdoc["GAS"] = meshcom_settings.node_gas_res;
-            wdoc["CO2"] = meshcom_settings.node_co2;
-            wdoc["VBUS"] = meshcom_settings.node_vbus;
-            wdoc["VSHUNT"] = meshcom_settings.node_vshunt;
-            wdoc["VAMP"] = meshcom_settings.node_vcurrent;
-            wdoc["VPOW"] = meshcom_settings.node_vpower;
+            bleWxFixedKeys(wdoc, meshcom_settings);   // every key always, 0 = no value: the app reads them unchecked
              
             // BLE-FB-01: live values for the app, read only (the telemetry windows belong to wx_telemetry.h and are
             // never reset here). A key is absent when the sensor is off or has no sample yet:
@@ -10025,8 +10011,8 @@ void sendGpsJson()
     JsonDocument pdoc;
 
     pdoc["TYP"] = "G";
-    pdoc["LAT"] = d_lat;
-    pdoc["LON"] = d_lon;
+    pdoc["LAT"] = jsonFinite(d_lat);   // never null: the app calls toFixed() on it
+    pdoc["LON"] = jsonFinite(d_lon);   // never null: the app calls toFixed() on it
     pdoc["ALT"] = nodeAltNow();   // -1 = not set (ALT_UNSET)
     pdoc["SAT"] = (int)posinfo_satcount;
     pdoc["SFIX"] = posinfo_fix;
