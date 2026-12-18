@@ -45,7 +45,7 @@ def get_target_hardware(asset):
     "E22_1262-DevKitC.bin": "e22-1262",
     "E22_1262_S3-DevKitC-1-N16R8.bin": "e22-1262-s3",
     "E22_1268_S3-DevKitC-1-N16R8.bin": "e22-1268-s3",
-    "EoRa-S3-400TB.bin": "eora-s3-400tb",
+    "EoRa-S3-400TB.bin": "ebyte_eora_s3",
     "ttgo_tbeam.bin": "tbeam",
     "ttgo_tbeam_SX1262.bin" : "tbeamSX1262",
     "ttgo_tbeam_SX1268.bin" : "tbeamSX1268",
@@ -63,8 +63,8 @@ def get_target_hardware(asset):
     "heltec_t114.zip" : "heltec_t114_zip",
     "t_echo.uf2" : "t_echo_uf2",
     "t_echo.zip" : "t_echo_zip",
-    "faketec_v4.uf2" : "faketec_v4_uf2",
-    "faketec_v4.zip" : "faketec_v4_zip",
+    "faketec_v4.uf2" : "faketecv4_uf2",
+    "faketec_v4.zip" : "faketecv4_zip",
     }
 
     bootloader_dict = {
@@ -102,8 +102,8 @@ def get_target_hardware(asset):
     "heltec_t114.zip" : "heltec_t114.zip",
     "t_echo.uf2" : "t_echo.uf2",
     "t_echo.zip" : "t_echo.zip",
-    "faketec_v4.uf2" : "faketec_v4.uf2",
-    "faketec_v4.zip" : "faketec_v4.zip",
+    "faketec_v4.uf2" : "faketecv4.uf2",
+    "faketec_v4.zip" : "faketecv4.zip",
     }
 
     safeboot_dict = {
@@ -141,8 +141,8 @@ def get_target_hardware(asset):
     "heltec_t114.zip" : "heltec_t114.zip",
     "t_echo.uf2" : "t_echo.uf2",
     "t_echo.zip" : "t_echo.zip",
-    "faketec_v4.uf2" : "faketec_v4.uf2",
-    "faketec_v4.zip" : "faketec_v4.zip",
+    "faketec_v4.uf2" : "faketecv4.uf2",
+    "faketec_v4.zip" : "faketecv4.zip",
     }
 
 
