@@ -132,6 +132,7 @@ bool loop_onewire_dht()
     else
     {
         meshcom_settings.node_temp = event.temperature + meshcom_settings.node_tempi_off;
+        node_temp_ok = true;    // concept B.8
 
         if(bWXDEBUG)
         {
