@@ -45,6 +45,7 @@ def get_target_hardware(asset):
     "E22_1262-DevKitC.bin": "e22-1262",
     "E22_1262_S3-DevKitC-1-N16R8.bin": "e22-1262-s3",
     "E22_1268_S3-DevKitC-1-N16R8.bin": "e22-1268-s3",
+    "EoRa-S3-400TB.bin": "ebyte_eora_s3",
     "ttgo_tbeam.bin": "tbeam",
     "ttgo_tbeam_SX1262.bin" : "tbeamSX1262",
     "ttgo_tbeam_SX1268.bin" : "tbeamSX1268",
@@ -83,6 +84,7 @@ def get_target_hardware(asset):
     "E22_1262-DevKitC.bin": "bootloader.bin",
     "E22_1262_S3-DevKitC-1-N16R8.bin": "bootloader-s3.bin",
     "E22_1268_S3-DevKitC-1-N16R8.bin": "bootloader-s3.bin",
+    "EoRa-S3-400TB.bin": "bootloader-s3.bin",
     "ttgo_tbeam.bin": "bootloader.bin",
     "ttgo_tbeam_SX1262.bin" : "bootloader.bin",
     "ttgo_tbeam_SX1268.bin" : "bootloader.bin",
@@ -121,6 +123,7 @@ def get_target_hardware(asset):
     "E22_1262-DevKitC.bin": "safeboot.bin",
     "E22_1262_S3-DevKitC-1-N16R8.bin": "safeboot-s3.bin",
     "E22_1268_S3-DevKitC-1-N16R8.bin": "safeboot-s3.bin",
+    "EoRa-S3-400TB.bin": "safeboot-s3.bin",
     "ttgo_tbeam.bin": "safeboot.bin",
     "ttgo_tbeam_SX1262.bin" : "safeboot.bin",
     "ttgo_tbeam_SX1268.bin" : "safeboot.bin",
@@ -131,7 +134,7 @@ def get_target_hardware(asset):
     "ttgo-lora32-v21.bin" : "safeboot.bin",
     "t_deck.bin" : "safeboot-s3.bin",
     "t_deck_plus.bin" : "safeboot-s3.bin",
-    "t_deck_pro.bin" : "safeboot-s3-16.bin",
+    "t_deck_pro.bin" : "safeboot-s3.bin",
     "wiscore_rak4631.uf2" : "wiscore_rak4631.uf2",
     "wiscore_rak4631.zip" : "wiscore_rak4631.zip",
     "heltec_t114.uf2" : "heltec_t114.uf2",
@@ -182,7 +185,7 @@ if __name__ == "__main__":
 
                 Path(target_asset_path).mkdir(parents=True, exist_ok=True)
 
-                if target_hw == "rak4631_uf2" or target_hw == "rak4631_zip" or target_hw == "heltec_t114_uf2" or target_hw == "heltec_t114_zip"  or target_hw == "t_echo_uf2" or target_hw == "t_echo_zip":
+                if target_hw == "rak4631_uf2" or target_hw == "rak4631_zip" or target_hw == "heltec_t114_uf2" or target_hw == "heltec_t114_zip"  or target_hw == "t_echo_uf2" or target_hw == "t_echo_zip" or target_hw == "faketec_v4_uf2" or target_hw == "faketec_v4_zip":
                     target_filename = target_asset_path + target_bootloader
                 else:
                     target_filename = target_asset_path + "firmware.bin"
@@ -192,7 +195,7 @@ if __name__ == "__main__":
                     print(tagname + " - " + filename +  " downloading")
                     urllib.request.urlretrieve(asset_url, target_filename)
 
-                if target_hw != "rak4631_uf2" and target_hw != "rak4631_zip" and target_hw != "heltec_t114_uf2" and target_hw != "heltec_t114_zip"  and target_hw != "t_echo_uf2" and target_hw != "t_echo_zip":
+                if target_hw != "rak4631_uf2" and target_hw != "rak4631_zip" and target_hw != "heltec_t114_uf2" and target_hw != "heltec_t114_zip"  and target_hw != "t_echo_uf2" and target_hw != "t_echo_zip" and target_hw != "faketec_v4_uf2" and target_hw != "faketec_v4_zip":
                     # Download corresponding bootloader + safeboot + partitions + otadata
                     download_asset(release['assets'],target_bootloader,target_asset_path + "bootloader.bin")
                     download_asset(release['assets'],target_safeboot,target_asset_path + "safeboot.bin")
