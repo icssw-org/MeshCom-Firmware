@@ -21,6 +21,7 @@
 #include "loop_functions_extern.h"
 #include "aprs_wx_format.h"
 #include "aprs_is_format.h"
+#include "aprs_is_buf.h"
 #include "wx_avg.h"
 #if defined(ENABLE_WIND)
 #include "wind_counter.h"
@@ -59,10 +60,7 @@ static uint32_t s_ip = 0;            // network byte order
 static uint16_t s_port = 14580;
 static uint32_t s_deadline_start = 0;
 static uint32_t s_step_t0 = 0;
-static char s_line[200];             // "CALL>APRS,TCPIP*:!...\r\n"
-static char s_login[96];             // contains the passcode: wiped after sending, never logged
-static char s_rx[160];
-static size_t s_rx_len = 0;
+static AprsIsBuf *s_buf = NULL;      // line/login/rx: heap, only while a cycle runs (NULL = no cycle)
 
 struct AprsDns
 {
@@ -87,9 +85,7 @@ static void aprsIsReset(void)
         close(s_fd);
         s_fd = -1;
     }
-    memset(s_login, 0, sizeof(s_login));
-    s_line[0] = 0x00;
-    s_rx_len = 0;
+    aprsIsBufRelease(&s_buf);   // volatile wipe (login holds the passcode), free, NULL
     s_state = AIS_IDLE;
 }
 
@@ -128,7 +124,7 @@ void aprsIsAbort(void)
     aprsIsReset();
 }
 
-// Non-blocking line reader: returns true once a full line is in s_rx (terminated, CR/LF stripped).
+// Non-blocking line reader: returns true once a full line is in s_buf->rx (terminated, CR/LF stripped).
 // *closed is set when the peer closed or the socket errored.
 static bool aprsIsReadLine(bool *closed)
 {
@@ -150,12 +146,12 @@ static bool aprsIsReadLine(bool *closed)
         }
         if(c == '\n')
         {
-            s_rx[s_rx_len] = 0x00;
-            s_rx_len = 0;
+            s_buf->rx[s_buf->rx_len] = 0x00;
+            s_buf->rx_len = 0;
             return true;
         }
-        if(c != '\r' && s_rx_len + 1 < sizeof(s_rx))
-            s_rx[s_rx_len++] = c;
+        if(c != '\r' && s_buf->rx_len + 1 < sizeof(s_buf->rx))
+            s_buf->rx[s_buf->rx_len++] = c;
     }
     return false;
 }
@@ -169,7 +165,7 @@ static bool aprsIsSendAll(const char *buf)
 
 static void aprsIsStep(void)
 {
-    if(s_state == AIS_IDLE)
+    if(s_state == AIS_IDLE || s_buf == NULL)
         return;
 
     const uint32_t now = millis();
@@ -227,7 +223,7 @@ static void aprsIsStep(void)
                     aprsIsFail("connect");
                     return;
                 }
-                s_rx_len = 0;
+                s_buf->rx_len = 0;
                 s_state = AIS_BANNER;
             }
             break;
@@ -238,12 +234,12 @@ static void aprsIsStep(void)
             bool closed;
             if(aprsIsReadLine(&closed))
             {
-                if(!aprsIsSendAll(s_login))
+                if(!aprsIsSendAll(s_buf->login))
                 {
                     aprsIsFail("login");
                     return;
                 }
-                memset(s_login, 0, sizeof(s_login));   // passcode no longer needed
+                hmac_sha256_detail::wipe(s_buf->login, sizeof(s_buf->login));   // passcode no longer needed (volatile wipe)
                 s_step_t0 = now;
                 s_state = AIS_LOGIN_WAIT;
             }
@@ -257,9 +253,9 @@ static void aprsIsStep(void)
             bool closed;
             if(aprsIsReadLine(&closed))
             {
-                if(strstr(s_rx, "logresp") != NULL)
+                if(strstr(s_buf->rx, "logresp") != NULL)
                 {
-                    if(strstr(s_rx, "unverified") != NULL)
+                    if(strstr(s_buf->rx, "unverified") != NULL)
                     {
                         aprsIsFail("login");     // wrong passcode: the server would drop the packet
                         return;
@@ -278,7 +274,7 @@ static void aprsIsStep(void)
         }
 
         case AIS_SEND:
-            if(!aprsIsSendAll(s_line))
+            if(!aprsIsSendAll(s_buf->line))
             {
                 aprsIsFail("send");
                 return;
@@ -295,7 +291,7 @@ static void aprsIsStep(void)
 }
 
 // Reasons a cycle could not start.
-enum AprsStart { APS_STARTED = 0, APS_NOIP, APS_NODATA, APS_BUSY, APS_NOCALL };
+enum AprsStart { APS_STARTED = 0, APS_NOIP, APS_NODATA, APS_BUSY, APS_NOCALL, APS_NOMEM };
 
 // The inputs of the report as the node holds them now. consume = true takes (and resets) the wind window of
 // the send; false only looks at it (preview), so the preview never costs the next report its wind values.
@@ -373,6 +369,7 @@ static const char *aprsSkipText(AprsStart r, AprsWxBuild why)
         case APS_NODATA: return why == AWX_NOPOS ? "no position" : "no weather value";
         case APS_BUSY:   return "busy";
         case APS_NOCALL: return "no WX call";
+        case APS_NOMEM:  return "no memory";
         default:         return "";
     }
 }
@@ -386,18 +383,29 @@ static AprsStart aprsIsStartCycle(void)
     if(!meshcom_settings.node_hasIPaddress)
         return APS_NOIP;
 
+    // Allocated BEFORE aprsWxBuildLine(consume=true): that call takes the wind window, so failing for lack of
+    // memory afterwards would lose the accumulated values. Every early return below releases the block.
+    if(!aprsIsBufAlloc(&s_buf))
+        return APS_NOMEM;
+
     char call[16];
     char line[180];
     s_skip_why = AWX_OK;
     AprsStart built = aprsWxBuildLine(line, sizeof(line), call, sizeof(call), true, &s_skip_why);
     if(built != APS_STARTED)
+    {
+        aprsIsBufRelease(&s_buf);
         return built;
-    snprintf(s_line, sizeof(s_line), "%s\r\n", line);
+    }
+    snprintf(s_buf->line, sizeof(s_buf->line), "%s\r\n", line);
 
     char ver[16];
     snprintf(ver, sizeof(ver), "%s%s", SOURCE_VERSION, SOURCE_VERSION_SUB);
-    if(!aprsIsFormatLogin(s_login, sizeof(s_login), call, meshcom_settings.node_aprsispass, ver))
+    if(!aprsIsFormatLogin(s_buf->login, sizeof(s_buf->login), call, meshcom_settings.node_aprsispass, ver))
+    {
+        aprsIsBufRelease(&s_buf);
         return APS_NOCALL;
+    }
 
     const char *host = meshcom_settings.node_aprsisserver;
     if(host[0] == 0x00 || host[0] == ' ')
@@ -405,7 +413,7 @@ static AprsStart aprsIsStartCycle(void)
     int port = meshcom_settings.node_aprsisport;
     s_port = (port >= 1 && port <= 65535) ? (uint16_t)port : 14580;
 
-    s_rx_len = 0;
+    s_buf->rx_len = 0;
     s_deadline_start = millis();
     s_dns_gen++;
     s_dns.done = false;
@@ -443,6 +451,7 @@ static const char *aprsStartReason(AprsStart r)
         case APS_NODATA: return "nopos-or-wx";
         case APS_BUSY:   return "busy";
         case APS_NOCALL: return "nocall";
+        case APS_NOMEM:  return "nomem";
         default:         return "";
     }
 }

@@ -10,6 +10,17 @@
 
 #include <rtc_functions.h>
 #include <num_parse.h>
+#include "i2c_bus.h"
+
+// IDEE-08: remember whether the chip now holds a GPS/NTP time; save only on change.
+static void rtcNoteSource(bool fromGpsNtp)
+{
+    if (meshcom_settings.node_rtctrust != fromGpsNtp)
+    {
+        meshcom_settings.node_rtctrust = fromGpsNtp;
+        save_settings();
+    }
+}
 
 #if defined (BOARD_TBEAM_V3)
     RTC_PCF8563 rtc;
@@ -28,7 +39,7 @@ bool setupRTC()
 {  
     #if defined(BOARD_TBEAM_V3) || defined(BOARD_E22_S3)
         Wire.end();
-        Wire.begin(I2C_SDA, I2C_SCL);
+        i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
     #endif
 
     if (!rtc.begin(&Wire))
@@ -71,7 +82,7 @@ bool loopRTC()
 
     #if defined(BOARD_TBEAM_V3) || defined(BOARD_E22_S3)
         Wire.end();
-        Wire.begin(I2C_SDA, I2C_SCL);
+        i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
     #endif
 
     now = rtc.now();
@@ -79,11 +90,11 @@ bool loopRTC()
     return true;
 }
 
-void setRTCNow(String strDate)
+void setRTCNow(String strDate, bool fromGpsNtp)
 {
     #if defined(BOARD_TBEAM_V3) || defined(BOARD_E22_S3)
         Wire.end();
-        Wire.begin(I2C_SDA, I2C_SCL);
+        i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
     #endif
 
     const char *ds = strDate.c_str();
@@ -98,18 +109,20 @@ void setRTCNow(String strDate)
     }
 
     rtc.adjust(DateTime(dt.y, dt.mo, dt.d, dt.h, dt.mi, dt.s));
+    rtcNoteSource(fromGpsNtp);
 
     now = rtc.now();
 }
 
-void setRTCNow(int year, int month, int day, int hour, int minute, int second)
+void setRTCNow(int year, int month, int day, int hour, int minute, int second, bool fromGpsNtp)
 {
     #if defined(BOARD_TBEAM_V3) || defined(BOARD_E22_S3)
         Wire.end();
-        Wire.begin(I2C_SDA, I2C_SCL);
+        i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
     #endif
 
     rtc.adjust(DateTime(year, month, day, hour, minute, second));
+    rtcNoteSource(fromGpsNtp);
 
     now = rtc.now();
 }

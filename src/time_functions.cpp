@@ -92,7 +92,9 @@ String convertUNIXtoString(uint32_t timestamp)
     time_t unix = timestamp;
 
     char buffer[22];
-    strftime(buffer, sizeof(buffer), "%Y.%m.%d %H:%M:%S", localtime(&unix));
+    struct tm tmLocal;
+    localtime_r(&unix, &tmLocal); // reentrant: localtime() shares one static buffer across tasks
+    strftime(buffer, sizeof(buffer), "%Y.%m.%d %H:%M:%S", &tmLocal);
 
     String strDateTime=buffer;
 

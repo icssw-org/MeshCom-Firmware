@@ -24,6 +24,8 @@
 #include "rm_exec_ext.h"
 #include "rm_format.h"
 #include "rm_text.h"
+#include "num_parse.h"
+#include "rm_parse_arg.h"
 
 namespace
 {
@@ -221,7 +223,11 @@ int writePins(const RmCmd &c, char *res, size_t n)
 #endif
     }
 
-    const int want = atoi(c.args + skip);
+    // Checked parse: non-numeric input must not become pin 0 and be acted on (LIVE-FU-03 f).
+    int32_t wantV = 0;
+    if (!rmParsePinArg(c.args + skip, strlen(c.args + skip), &wantV))
+        return fail(res, n, "err failed");
+    const int want = (int)wantV;
     char cmd[40];
     snprintf(cmd, sizeof(cmd), "%s %d", line, want);
     commandAction(cmd, false);
@@ -237,10 +243,12 @@ int writePins(const RmCmd &c, char *res, size_t n)
 int writeGpio(const RmCmd &c, char *res, size_t n)
 {
 #if defined(ESP32)
-    const int pin = atoi(c.args);
     const char *op = strchr(c.args, ' ');
-    if (op == nullptr || pin < 0 || pin > 48)
+    int32_t pinV = 0;
+    // Checked parse (LIVE-FU-03 f): garbage is refused, not read as pin 0.
+    if (op == nullptr || !rmParsePinArg(c.args, (size_t)(op - c.args), &pinV))
         return fail(res, n, "err failed");
+    const int pin = (int)pinV;
     op++;
     const GpioOp o = strcmp(op, "on") == 0 ? GPIO_OP_ON : strcmp(op, "off") == 0 ? GPIO_OP_OFF : GPIO_OP_IN;
     PinClass why = PIN_FREE;

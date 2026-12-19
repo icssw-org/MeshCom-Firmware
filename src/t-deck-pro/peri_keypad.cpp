@@ -62,7 +62,8 @@ bool keypad_init(int address)
     if(!i2cIsInit(0)){
         Wire.begin(BOARD_KEYBOARD_SDA, BOARD_KEYBOARD_SCL);
         Wire.beginTransmission(address);
-        Wire.endTransmission(true);
+        if (Wire.endTransmission(true) != 0)
+            log_w("keypad 0x%02X did not ACK the bus probe", (unsigned)address);
     }
 
     if (!keypad.begin(address, &Wire)) {

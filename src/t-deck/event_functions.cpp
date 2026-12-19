@@ -15,7 +15,7 @@
 #include <debugconf.h>
 #include "event_functions.h"
 #include "tdeck_extern.h"
-#include "tdeck_helpers.h"
+#include "tdeck_helpers.h"   // tdeck_sd_bus_take/give (LIVE-FU-03)
 #include "msg_input_budget.h"   // TD-25
 #include "lv_obj_functions.h"
 #include "lv_obj_functions_extern.h"
@@ -534,8 +534,13 @@ void btn_event_handler_clear_mheards(lv_event_t * e)
     uint16_t now_min = uptimeMin16();
     nbrReset(nbrMatrix, now_min);
 
-    if (SD.exists("/topo.dat"))
-        SD.remove("/topo.dat");
+    // LIVE-FU-03: SD shares SPI2 with the TFT; LVGL event context, lock not held.
+    if (tdeck_sd_bus_take("remove /topo.dat"))
+    {
+        if (SD.exists("/topo.dat"))
+            SD.remove("/topo.dat");
+        tdeck_sd_bus_give();
+    }
 }
 
 /**
@@ -1005,6 +1010,11 @@ void tabview_event_cb(lv_event_t * e)
             return;
 
         int tab_idx = lv_tabview_get_tab_act(tv);
+        // TD-38: leaving the map tab flushes the debounced zoom/centre write.
+        static int s_prev_tab = -1;
+        if (s_prev_tab == 3 && tab_idx != 3)
+            sdmap_view_tick(millis(), true);
+        s_prev_tab = tab_idx;
 
         switch (tab_idx)
         {
@@ -1043,7 +1053,14 @@ void tabview_event_cb(lv_event_t * e)
                 // refresh_map() only moves marker widgets against whatever
                 // origin the last sdmap_refresh() set, it does not redraw tiles.
                 if (!tdeck_map_user_panned())
-                    sdmap_refresh(map_ta, sdmap_lastKnownLat, sdmap_lastKnownLon, "tab");
+                {
+                    // TD-38: own position (GPS fix, node position), else the saved
+                    // view centre (never stored as own position); with none the
+                    // map shows its empty label (sdmap_refresh refuses 0/0).
+                    double cLat = sdmap_lastKnownLat, cLon = sdmap_lastKnownLon;
+                    sdmap_centre_or_saved(&cLat, &cLon);
+                    sdmap_refresh(map_ta, cLat, cLon, "tab");
+                }
                 refresh_map(meshcom_settings.node_map);
 
                 break;

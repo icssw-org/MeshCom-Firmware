@@ -10,6 +10,7 @@
 // (src/main.cpp:12). Faellt erst auf, seit diese Umgebung ueberhaupt baut.
 #include "esp32/esp32_main.h"
 #include "gw_reg_runtime.h"   // gwRegBlocked(): no TX while the registration state is set
+#include "fw_expiry_runtime.h"   // IDEE-08: no TX once the firmware is too old
 
 TaskHandle_t lora_handle;
 
@@ -188,7 +189,7 @@ void lora_set_mode(int mode)
 {
     if(mode == LORA_MODE_SEND){
         radio.setPacketSentAction(set_transmit_flag);
-        if(!gwRegBlocked())
+        if(!gwRegBlocked() && !fwExpiryActive())
         {
             Serial.println(F("[LORA] Sending first packet ... "));
             transmissionState = radio.startTransmit("Hello World!");
@@ -252,7 +253,7 @@ void lora_receive_loop(void)
 
 void lora_transmit(const char *str)
 {
-    if(gwRegBlocked())
+    if(gwRegBlocked() || fwExpiryActive())
         return;
 
     if(transmittedFlag){

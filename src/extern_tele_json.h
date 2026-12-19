@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <ArduinoJson.h>
+#include "ble_json_frame.h"   // jsonDocFits (LIVE-FU-03)
 
 // TLM-04: the EXTUDP "tele" datagram, built here rather than inline in
 // sendExtern() (extudp_functions.cpp) so the key contract is native-testable
@@ -55,6 +56,13 @@ static inline size_t externTeleJsonNode(char *out, size_t out_len,
     if(din != nullptr && din[0] != 0)
         ctJson["din"] = din;
 
+    static bool warned = false;
+    if(!jsonDocFits(ctJson, out_len, "extern_tele_node", warned))
+    {
+        out[0] = 0;
+        return 0;
+    }
+
     return serializeJson(ctJson, out, out_len);
 }
 
@@ -89,6 +97,13 @@ static inline size_t externTeleJsonLora(char *out, size_t out_len,
         ctJson["din"] = din;
     if(uv >= 0.0f)   // /S= UV index (POS-CFG-01 wave 3); the key is omitted when the frame had none
         ctJson["uv"] = uv;
+
+    static bool warned = false;
+    if(!jsonDocFits(ctJson, out_len, "extern_tele_lora", warned))
+    {
+        out[0] = 0;
+        return 0;
+    }
 
     return serializeJson(ctJson, out, out_len);
 }

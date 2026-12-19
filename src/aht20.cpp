@@ -26,6 +26,7 @@ BSD license, all text above must be included in any redistribution
 
 
 #include <Wire.h>
+#include "i2c_bus.h"
 #include <SPI.h>
 
 #include "aht20.h"
@@ -46,7 +47,7 @@ void setupAHT20(bool bInit)
 		
     #if MC_I2C_NEEDS_BUS_RESET
         Wire.end();
-        Wire.begin(I2C_SDA, I2C_SCL);
+        i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
     #endif
 
     if (!aht.begin(&Wire))
@@ -71,7 +72,7 @@ bool loopAHT20()
 
     #if MC_I2C_NEEDS_BUS_RESET
         Wire.end();
-        Wire.begin(I2C_SDA, I2C_SCL);
+        i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
     #endif
 
     sensors_event_t humidity, temp;

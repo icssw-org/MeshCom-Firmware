@@ -58,7 +58,8 @@ struct AlMem
     uint8_t cell[BLE_PHONE_SNAP_SIZE];   // ring cell scratch of the resume history callback
 };
 static AlMem *s_mem = nullptr;
-static AlLockout s_lock;
+// on demand with s_mem (alMemEnsure); outlives s_mem while it holds an entry (lockout must survive a network drop)
+static AlLockout *s_lock = nullptr;
 static uint16_t s_rxLeft = 0;      // bytes of s_mem->rx held back while a phone text is pending (A1)
 static bool s_inited = false;
 static char s_pw[16] = {0};
@@ -107,7 +108,6 @@ static void alEnsureInit()
 {
     if (s_inited)
         return;
-    alLockoutInit(&s_lock);
     s_inited = true;
 }
 
@@ -116,7 +116,8 @@ static bool alMemEnsure()
 {
     if (s_mem)
         return true;
-    s_mem = (AlMem *)calloc(1, sizeof(AlMem));
+    // lockout first; if s_mem then fails, the next alLockoutService() frees an empty block again
+    s_mem = alLockoutEnsure(&s_lock) ? (AlMem *)calloc(1, sizeof(AlMem)) : nullptr;
     if (!s_mem)
         return false;
     AlConnIo io;
@@ -571,7 +572,7 @@ size_t applinkStatus(char *out, size_t out_size)
 void applinkLoop()
 {
     alEnsureInit();
-    alLockoutTick(&s_lock, millis());   // A2: every pass, also while offline, so no entry outlives 2^32 ms
+    alLockoutService(&s_lock, s_mem != nullptr, millis());   // A2: every pass, also while off or offline
     // N-20: no W5100S access without an initialised, addressed Ethernet
     if (!neth.hasIPaddress)
     {
@@ -709,7 +710,7 @@ void applinkLoop()
             {
                 AlRxInfo ri;
                 alRxInfo(&ri);
-                size_t used = alConnRx(&s_mem->conn, s_mem->rx, s_rxLeft, &ri.info, &s_lock, now);
+                size_t used = alConnRx(&s_mem->conn, s_mem->rx, s_rxLeft, &ri.info, s_lock, now);
                 if (used >= s_rxLeft)
                     s_rxLeft = 0;
                 else
@@ -725,7 +726,7 @@ void applinkLoop()
                 {
                     AlRxInfo ri;
                     alRxInfo(&ri);
-                    size_t used = alConnRx(&s_mem->conn, s_mem->rx, (size_t)got, &ri.info, &s_lock, now);
+                    size_t used = alConnRx(&s_mem->conn, s_mem->rx, (size_t)got, &ri.info, s_lock, now);
                     if (used < (size_t)got)
                     {
                         memmove(s_mem->rx, s_mem->rx + used, (size_t)got - used);

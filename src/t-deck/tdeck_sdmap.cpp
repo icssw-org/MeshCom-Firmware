@@ -6,6 +6,9 @@
 #include "tdeck_debug.h"             // TM-07: tdeck_dbg_spitrace_note_sd()
 #include "lv_obj_functions_extern.h" // fuer map_no_data_label
 #include "tile_cache.h"
+#include "tdeck_mapview.h"
+#include <Preferences.h>
+#include "tdeck_extern.h"          // xSemaphore: SPI2 bus mutex (TFT, SD)
 #include "instrument_heapmark.h"   // AU-33 heap marks, INSTRUMENT only (no-op otherwise)
 
 // lodepng-Funktionen direkt deklarieren statt lodepng.h einzubinden
@@ -24,7 +27,11 @@ static int  sdmap_currentTileY = -1;
 static int  sdmap_setMinZoom[SDMAP_SET_COUNT];
 static int  sdmap_setMaxZoom[SDMAP_SET_COUNT];
 
-static int      sdmap_zoom   = 8;
+// TD-38: user = the user's zoom (never overwritten by the tile fallback),
+// view = zoom of the last composed image (differs when a tile was missing),
+// unset = no saved zoom, the 50 km default is derived at the first compose.
+static MapZoomState sdmap_zs = { 8, 8, true };
+static bool     sdmap_nullLogged = false;   // the 0/0 refusal is logged once per occurrence
 static uint8_t *sdmap_buf    = nullptr;
 static size_t   sdmap_bufLen = 0;
 
@@ -86,16 +93,16 @@ static double sdmap_yf2lat(double yf, int zoom)
 // and writes the result back. Pure coordinate math, no SD/redraw.
 void sdmap_pan_latlon(double * lat, double * lon, int dxPx, int dyPx)
 {
-    double gx = sdmap_lon2xf(*lon, sdmap_zoom) * SDMAP_TILE_PX + dxPx;
-    double gy = sdmap_lat2yf(*lat, sdmap_zoom) * SDMAP_TILE_PX + dyPx;
-    *lon = sdmap_xf2lon(gx / SDMAP_TILE_PX, sdmap_zoom);
-    *lat = sdmap_yf2lat(gy / SDMAP_TILE_PX, sdmap_zoom);
+    double gx = sdmap_lon2xf(*lon, sdmap_zs.view) * SDMAP_TILE_PX + dxPx;
+    double gy = sdmap_lat2yf(*lat, sdmap_zs.view) * SDMAP_TILE_PX + dyPx;
+    *lon = sdmap_xf2lon(gx / SDMAP_TILE_PX, sdmap_zs.view);
+    *lat = sdmap_yf2lat(gy / SDMAP_TILE_PX, sdmap_zs.view);
 }
 
 bool sdmap_in_current_tile(double lat, double lon)
 {
-    int xt = (int)sdmap_lon2xf(lon, sdmap_zoom);
-    int yt = (int)sdmap_lat2yf(lat, sdmap_zoom);
+    int xt = (int)sdmap_lon2xf(lon, sdmap_zs.view);
+    int yt = (int)sdmap_lat2yf(lat, sdmap_zs.view);
     return (xt == sdmap_currentTileX && yt == sdmap_currentTileY);
 }
 
@@ -106,10 +113,9 @@ void sdmap_set_active_set(int idx)
     sdmap_activeSet = idx;
     sdmap_lastValid = false;   // TD-14: a different set invalidates the dedupe key
 
-    if (sdmap_zoom < sdmap_setMinZoom[idx])
-        sdmap_zoom = sdmap_setMinZoom[idx];
-    if (sdmap_zoom > sdmap_setMaxZoom[idx])
-        sdmap_zoom = sdmap_setMaxZoom[idx];
+    // TD-38: the set's range limits the composed zoom only (mapviewCompose);
+    // the user's zoom is one value for all sets and is not clamped here.
+    sdmap_zs.view = mapviewClampZoom(sdmap_zs.user, sdmap_setMinZoom[idx], sdmap_setMaxZoom[idx]);
 }
 
 int sdmap_get_set_count()
@@ -123,16 +129,38 @@ const char * sdmap_get_set_name(int idx)
     return sdmap_names[idx];
 }
 
+// LIVE-FU-03: SD shares SPI2 with the TFT (disp_flush() holds xSemaphore).
+// Every SD access here takes the same mutex as esp32_audio.cpp (bounded wait,
+// give on every path). None of the callers holds xSemaphore: disp_flush() and
+// the tdeck_debug pushers only talk to the TFT.
+// Failed takes since sdmap_refresh() started: a tile skipped for a busy bus is not
+// a missing tile, so the composed view must not be remembered as valid (see sdmap_refresh).
+static uint32_t sdmap_busFails = 0;
+#include "tdeck_helpers.h"   // tdeck_sd_bus_take/give (LIVE-FU-03: SD shares SPI2 with the TFT)
+static bool sdmap_bus_take()
+{
+    if (tdeck_sd_bus_take("SDMAP tile access"))
+        return true;
+    sdmap_busFails++;
+    return false;
+}
+static void sdmap_bus_give() { tdeck_sd_bus_give(); }
+
+static void sdmap_view_load();   // TD-38, defined below
+
 void sdmap_init()
 {
     memset(&sdmap_dsc, 0, sizeof(sdmap_dsc));
+    sdmap_view_load();
 
     sdmap_setCount = 0;
 
+    if (!sdmap_bus_take()) return;
     File root = SD.open("/maps");
     if (!root || !root.isDirectory())
     {
         Serial.println("[ SDMAP ]...Ordner /maps nicht gefunden!");
+        sdmap_bus_give();
         return;
     }
 
@@ -220,23 +248,138 @@ void sdmap_init()
         entry = root.openNextFile();
     }
     root.close();
+    sdmap_bus_give();
 }
 
 int sdmap_get_zoom()
 {
-    return sdmap_zoom;
+    return sdmap_zs.user;
+}
+
+int sdmap_get_view_zoom()
+{
+    return sdmap_zs.view;
 }
 
 void sdmap_zoom_in()
 {
-    if (sdmap_zoom < sdmap_setMaxZoom[sdmap_activeSet])
-        sdmap_zoom++;
+    mapviewZoomStep(&sdmap_zs, +1, sdmap_setMinZoom[sdmap_activeSet], sdmap_setMaxZoom[sdmap_activeSet]);
 }
 
 void sdmap_zoom_out()
 {
-    if (sdmap_zoom > sdmap_setMinZoom[sdmap_activeSet])
-        sdmap_zoom--;
+    mapviewZoomStep(&sdmap_zs, -1, sdmap_setMinZoom[sdmap_activeSet], sdmap_setMaxZoom[sdmap_activeSet]);
+}
+
+// ---------------------------------------------------------------------------
+// TD-38: persisted view (zoom + view centre). Own NVS namespace on its own
+// static Preferences instance, the pattern of "Counters" in esp32_flash.cpp;
+// deliberately not in the shared settings schema. Writes are debounced
+// (5 s after the last zoom/pan step, or forced when the map tab is left) and
+// happen only when the value differs from what was stored last.
+// ---------------------------------------------------------------------------
+#define SDMAP_NVS_NS        "tdmap"
+#define SDMAP_NVS_QUIET_MS  5000
+
+static Preferences sdmap_prefs;
+static MapViewRecord sdmap_stored = {0, 0, 0.0, 0.0};   // last value loaded or written
+static bool     sdmap_storedValid = false;
+static bool     sdmap_touched     = false;
+static uint32_t sdmap_touchedMs   = 0;
+static double   sdmap_noteLat     = 0.0;
+static double   sdmap_noteLon     = 0.0;
+
+static void sdmap_view_load()
+{
+    sdmap_storedValid = false;
+    if (!sdmap_prefs.begin(SDMAP_NVS_NS, true))
+    {
+        // read-only open fails while the namespace does not exist yet: nothing saved
+        Serial.printf("[ SDMAP ]...kein gespeicherter Kartenzustand (NVS %s)\n", SDMAP_NVS_NS);
+        return;
+    }
+    MapViewRecord r;
+    r.version = sdmap_prefs.getUChar("ver", 0);
+    r.zoom    = sdmap_prefs.getInt("zoom", -1);
+    r.lat     = sdmap_prefs.getDouble("lat", NAN);
+    r.lon     = sdmap_prefs.getDouble("lon", NAN);
+    sdmap_prefs.end();
+    if (!mapviewRecordValid(r))
+    {
+        Serial.printf("[ SDMAP ]...gespeicherter Kartenzustand ungueltig, verworfen\n");
+        return;
+    }
+    sdmap_stored = r;
+    sdmap_storedValid = true;
+    sdmap_zs.user = r.zoom;       // clamped per compose, not here (one user zoom for all sets)
+    sdmap_zs.view = r.zoom;
+    sdmap_zs.unset = false;
+    Serial.printf("[ SDMAP ]...Kartenzustand geladen: zoom %d\n", (int)r.zoom);
+}
+
+bool sdmap_saved_centre(double * lat, double * lon)
+{
+    if (!sdmap_storedValid)
+        return false;
+    *lat = sdmap_stored.lat;
+    *lon = sdmap_stored.lon;
+    return true;
+}
+
+bool sdmap_centre_or_saved(double * lat, double * lon)
+{
+    double sLat = 0.0, sLon = 0.0;
+    bool bSaved = sdmap_saved_centre(&sLat, &sLon);
+    double cLat = 0.0, cLon = 0.0;
+    if (!mapviewPickCentre(!mapviewNullPos(*lat, *lon), *lat, *lon, false, 0.0, 0.0,
+                           bSaved, sLat, sLon, &cLat, &cLon))
+        return false;
+    *lat = cLat;
+    *lon = cLon;
+    return true;
+}
+
+void sdmap_view_note_change(double lat, double lon)
+{
+    sdmap_noteLat = lat;
+    sdmap_noteLon = lon;
+    sdmap_touched = true;
+    sdmap_touchedMs = millis();
+}
+
+void sdmap_view_tick(uint32_t now_ms, bool force)
+{
+    if (!sdmap_touched)
+        return;
+    MapViewRecord r = { MAPVIEW_REC_VERSION, sdmap_zs.user, sdmap_noteLat, sdmap_noteLon };
+    // mapviewRecordValid() also refuses a (near) 0/0 centre: "no position" is never stored.
+    bool valid = mapviewRecordValid(r);
+    bool changed = valid && (!sdmap_storedValid || r.zoom != sdmap_stored.zoom ||
+                             fabs(r.lat - sdmap_stored.lat) > 1e-5 || fabs(r.lon - sdmap_stored.lon) > 1e-5);
+    if (!changed)
+    {
+        sdmap_touched = false;
+        return;
+    }
+    if (!mapviewShouldWrite(true, now_ms, sdmap_touchedMs, SDMAP_NVS_QUIET_MS, force))
+        return;
+    if (!sdmap_prefs.begin(SDMAP_NVS_NS, false))
+    {
+        Serial.printf("[ SDMAP ]...NVS %s: Oeffnen zum Schreiben fehlgeschlagen\n", SDMAP_NVS_NS);
+        sdmap_touched = false;   // do not retry every loop pass; the next zoom/pan step does
+        return;
+    }
+    size_t n = sdmap_prefs.putUChar("ver", r.version) + sdmap_prefs.putInt("zoom", r.zoom) +
+               sdmap_prefs.putDouble("lat", r.lat) + sdmap_prefs.putDouble("lon", r.lon);
+    sdmap_prefs.end();
+    sdmap_touched = false;
+    if (n == 0)
+    {
+        Serial.printf("[ SDMAP ]...NVS %s: Schreiben fehlgeschlagen\n", SDMAP_NVS_NS);
+        return;
+    }
+    sdmap_stored = r;
+    sdmap_storedValid = true;
 }
 
 // Viewport geometry of the composed map image (set by sdmap_refresh).
@@ -274,11 +417,17 @@ static unsigned char * sdmap_load_tile_rgba(int zoom, int tx, int ty, unsigned *
     // TM-07: direct S count -- SD.exists() below already touches the shared
     // SPI2 bus, and the CS-edge poll misses these bursts (tdeck_debug.h).
     tdeck_dbg_spitrace_note_sd();
-    if (!SD.exists(path))
+    if (!sdmap_bus_take())
         return nullptr;
+    if (!SD.exists(path))
+    {
+        sdmap_bus_give();
+        return nullptr;
+    }
     File f = SD.open(path, FILE_READ);
     if (!f)
     {
+        sdmap_bus_give();
         Serial.printf("[ SDMAP ]...Kachel konnte nicht geoeffnet werden: %s\n", path);
         return nullptr;
     }
@@ -286,13 +435,15 @@ static unsigned char * sdmap_load_tile_rgba(int zoom, int tx, int ty, unsigned *
     uint8_t * pngRaw = (uint8_t *)malloc(fsize);
     if (pngRaw == nullptr)
     {
-        Serial.println("[ SDMAP ]...malloc fuer PNG-Rohdaten fehlgeschlagen");
         f.close();
+        sdmap_bus_give();
+        Serial.println("[ SDMAP ]...malloc fuer PNG-Rohdaten fehlgeschlagen");
         return nullptr;
     }
     uint32_t tr = millis();
     size_t readLen = f.read(pngRaw, fsize);
     f.close();
+    sdmap_bus_give();
     sdmap_tReadMs += millis() - tr;
     sdmap_bytesRead += fsize;
     if (readLen != fsize)
@@ -328,52 +479,54 @@ static unsigned char * sdmap_load_tile_rgba(int zoom, int tx, int ty, unsigned *
     return rgba32;
 }
 
+struct SdmapFallbackCtx { double lat; double lon; bool busFail; };
+
+// Callback for mapviewFallbackZoom(): does the tile under the centre exist at
+// this zoom? On a busy bus it sets busFail and returns true to stop the search.
+static bool sdmap_fallback_tile_exists(int zoom, void * vctx)
+{
+    SdmapFallbackCtx * c = (SdmapFallbackCtx *)vctx;
+    char path[64];
+    snprintf(path, sizeof(path), "%s/%d/%d/%d.png", sdmap_dirs[sdmap_activeSet], zoom,
+             (int)sdmap_lon2xf(c->lon, zoom), (int)sdmap_lat2yf(c->lat, zoom));
+    if (!sdmap_bus_take())
+    {
+        c->busFail = true;
+        return true;
+    }
+    bool there = SD.exists(path);
+    sdmap_bus_give();
+    return there;
+}
+
 // Compose the visible map: a viewport-sized image built from every tile that
 // intersects the viewport, with (lat, lon) at the centre. The viewport is smaller
 // than one tile, so at most 2x2 tiles are read. Missing tiles stay grey.
 bool sdmap_refresh(lv_obj_t * img, double lat, double lon, const char * why)
 {
+    // TD-38: exactly 0/0 is "no position known". Never compose the Gulf of
+    // Guinea: show the empty-map label and refuse, whoever the caller is.
+    if (mapviewNullPos(lat, lon))
+    {
+        if (!sdmap_nullLogged)
+            Serial.printf("[ SDMAP ]...keine Position (0/0), Karte nicht aufgebaut from=%s\n", why);
+        sdmap_nullLogged = true;
+        if (map_no_data_label != NULL)
+            lv_obj_clear_flag(map_no_data_label, LV_OBJ_FLAG_HIDDEN);
+        sdmap_lastValid = false;
+        return false;
+    }
+    sdmap_nullLogged = false;
+
     uint32_t t0 = millis();
     instrument_heapmark("sdmap:compose-pre");
     sdmap_tReadMs = 0; sdmap_tDecodeMs = 0; sdmap_bytesRead = 0;
+    sdmap_busFails = 0;
     sdmap_lastLat = lat;
     sdmap_lastLon = lon;
 
-    // Zoom fallback: the tile under the own position must exist.
-    int useZoom = sdmap_zoom;
-    int xtile = 0, ytile = 0;
-    char path[64];
-    bool bTileFound = false;
-    while (useZoom >= SDMAP_MIN_ZOOM)
-    {
-        xtile = (int)sdmap_lon2xf(lon, useZoom);
-        ytile = (int)sdmap_lat2yf(lat, useZoom);
-        snprintf(path, sizeof(path), "%s/%d/%d/%d.png", sdmap_dirs[sdmap_activeSet], useZoom, xtile, ytile);
-        if (SD.exists(path))
-        {
-            bTileFound = true;
-            break;
-        }
-        useZoom--;
-    }
-    if (!bTileFound)
-    {
-        Serial.printf("[ SDMAP ]...Keine Kachel fuer diese Position in %s gefunden (Zoom %d bis %d geprueft)\n",
-                      sdmap_dirs[sdmap_activeSet], sdmap_zoom, SDMAP_MIN_ZOOM);
-        if (map_no_data_label != NULL)
-            lv_obj_clear_flag(map_no_data_label, LV_OBJ_FLAG_HIDDEN);
-        sdmap_lastValid = false;   // TD-14: nothing was composed, next call must not be skipped
-        return false;
-    }
-    if (useZoom != sdmap_zoom)
-    {
-        Serial.printf("[ SDMAP ]...Zoom automatisch angepasst: %d -> %d (Originalzoom hatte keine Kachel)\n", sdmap_zoom, useZoom);
-        sdmap_zoom = useZoom;
-    }
-    sdmap_currentTileX = xtile;
-    sdmap_currentTileY = ytile;
-
-    // Viewport size = content area of the image's parent (the map tab).
+    // Viewport size = content area of the image's parent (the map tab). Measured
+    // first: the default zoom below is derived from the viewport width.
     lv_obj_t * vp = (img != NULL) ? lv_obj_get_parent(img) : NULL;
     if (vp != NULL)
     {
@@ -384,14 +537,47 @@ bool sdmap_refresh(lv_obj_t * img, double lat, double lon, const char * why)
     }
     const int vw = sdmap_viewW, vh = sdmap_viewH;
 
+    // TD-38: one compose decision (tdeck_mapview.h): no saved zoom -> default
+    // view of about 50 km around the centre; the missing-tile fallback zoom is
+    // for this compose only (the user's zoom is never written) and stops at the
+    // active set's own minimum. Worked on a copy: a busy bus aborts the refresh
+    // without touching the state.
+    SdmapFallbackCtx fctx = { lat, lon, false };
+    MapZoomState zs = sdmap_zs;
+    int useZoom = mapviewCompose(&zs, lat, lon, vw, sdmap_setMinZoom[sdmap_activeSet], sdmap_setMaxZoom[sdmap_activeSet],
+                                 sdmap_fallback_tile_exists, &fctx);
+    // A busy bus is not a missing tile: abort the refresh, do not lower the zoom for it.
+    if (fctx.busFail)
+    {
+        sdmap_lastValid = false;   // nothing was composed, the next call must retry
+        return false;
+    }
+    sdmap_zs = zs;
+    int xtile = 0, ytile = 0;
+    if (useZoom < 0)
+    {
+        Serial.printf("[ SDMAP ]...Keine Kachel fuer diese Position in %s gefunden (Zoom %d bis %d geprueft)\n",
+                      sdmap_dirs[sdmap_activeSet], sdmap_zs.view, sdmap_setMinZoom[sdmap_activeSet]);
+        if (map_no_data_label != NULL)
+            lv_obj_clear_flag(map_no_data_label, LV_OBJ_FLAG_HIDDEN);
+        sdmap_lastValid = false;   // TD-14: nothing was composed, next call must not be skipped
+        return false;
+    }
+    if (useZoom != sdmap_zs.user && useZoom != sdmap_lastComposedZoom)   // log once per shown-zoom change, not per pan step
+        Serial.printf("[ SDMAP ]...Zoom fuer diese Karte: %d (Benutzerzoom %d bleibt, Kachel fehlt oder Set-Grenze)\n", useZoom, sdmap_zs.user);
+    xtile = (int)sdmap_lon2xf(lon, useZoom);
+    ytile = (int)sdmap_lat2yf(lat, useZoom);
+    sdmap_currentTileX = xtile;
+    sdmap_currentTileY = ytile;
+
     // TD-14: skip the compose when the view is identical to the last one --
     // this absorbs the bubbled VALUE_CHANGED duplicate from the tab bar
     // (see tabview_event_cb()) and any other same-view repeat call. A real
     // change always moves at least one key: set_map() bumps sdmap_activeSet,
-    // zoom in/out bumps sdmap_zoom, and a pan or a new fix changes lat/lon.
+    // zoom in/out bumps sdmap_zs.view, and a pan or a new fix changes lat/lon.
     if (sdmap_buf != nullptr && sdmap_lastValid &&
         sdmap_activeSet == sdmap_lastComposedSet &&
-        sdmap_zoom == sdmap_lastComposedZoom &&
+        sdmap_zs.view == sdmap_lastComposedZoom &&
         lat == sdmap_lastComposedLat && lon == sdmap_lastComposedLon &&
         vw == sdmap_lastComposedVw && vh == sdmap_lastComposedVh)
     {
@@ -400,8 +586,8 @@ bool sdmap_refresh(lv_obj_t * img, double lat, double lon, const char * why)
     }
 
     // Global pixel coordinates (tile index * 256 + pixel in tile) of the own position.
-    double gx = sdmap_lon2xf(lon, sdmap_zoom) * SDMAP_TILE_PX;
-    double gy = sdmap_lat2yf(lat, sdmap_zoom) * SDMAP_TILE_PX;
+    double gx = sdmap_lon2xf(lon, sdmap_zs.view) * SDMAP_TILE_PX;
+    double gy = sdmap_lat2yf(lat, sdmap_zs.view) * SDMAP_TILE_PX;
     sdmap_originX = gx - vw / 2;
     sdmap_originY = gy - vh / 2;
 
@@ -441,7 +627,7 @@ bool sdmap_refresh(lv_obj_t * img, double lat, double lon, const char * why)
             nTiles++;
             unsigned pngW = 0, pngH = 0;
             bool tileCached = false;
-            unsigned char * rgba = sdmap_load_tile_rgba(sdmap_zoom, tx, ty, &pngW, &pngH, &tileCached);
+            unsigned char * rgba = sdmap_load_tile_rgba(sdmap_zs.view, tx, ty, &pngW, &pngH, &tileCached);
             if (rgba == nullptr) { nMissing++; continue; }
             // Blit the intersecting region.
             int tileLeft = (int)(tx * SDMAP_TILE_PX - sdmap_originX);   // tile origin in viewport px
@@ -484,27 +670,30 @@ bool sdmap_refresh(lv_obj_t * img, double lat, double lon, const char * why)
         else                    lv_obj_add_flag(map_no_data_label, LV_OBJ_FLAG_HIDDEN);
     }
     instrument_heapmark("sdmap:compose-post");
+    if (sdmap_busFails > 0)
+        Serial.printf("[ SDMAP ]...%lu Kachel(n) wegen belegtem SPI-Bus uebersprungen, Ansicht wird beim naechsten Aufruf neu gebaut\n",
+                      (unsigned long)sdmap_busFails);
     Serial.printf("[ SDMAP ]...Karte zusammengesetzt: zoom %d, Kacheln %d (fehlend %d), %dx%d px, %lu ms (read %lu ms / %lu KB, decode %lu ms, cache %lu/%lu) from=%s\n",
-                  sdmap_zoom, nTiles, nMissing, vw, vh, (unsigned long)(millis() - t0),
+                  sdmap_zs.view, nTiles, nMissing, vw, vh, (unsigned long)(millis() - t0),
                   (unsigned long)sdmap_tReadMs, (unsigned long)(sdmap_bytesRead / 1024), (unsigned long)sdmap_tDecodeMs,
                   (unsigned long)sdmap_cache.hits(), (unsigned long)sdmap_cache.misses(), why);
 
     // TD-14: remember the key of the view just composed for the guard above.
     sdmap_lastComposedSet  = sdmap_activeSet;
-    sdmap_lastComposedZoom = sdmap_zoom;
+    sdmap_lastComposedZoom = sdmap_zs.view;
     sdmap_lastComposedLat  = lat;
     sdmap_lastComposedLon  = lon;
     sdmap_lastComposedVw   = vw;
     sdmap_lastComposedVh   = vh;
-    sdmap_lastValid        = true;
+    sdmap_lastValid        = (sdmap_busFails == 0);   // a skipped tile (busy bus) must not pin the grey tile
     return true;
 }
 
 // Position of (lat, lon) in pixels of the composed map image (may lie outside it).
 void sdmap_project_view(double lat, double lon, int16_t * x, int16_t * y)
 {
-    double gx = sdmap_lon2xf(lon, sdmap_zoom) * SDMAP_TILE_PX;
-    double gy = sdmap_lat2yf(lat, sdmap_zoom) * SDMAP_TILE_PX;
+    double gx = sdmap_lon2xf(lon, sdmap_zs.view) * SDMAP_TILE_PX;
+    double gy = sdmap_lat2yf(lat, sdmap_zs.view) * SDMAP_TILE_PX;
     double vx = gx - sdmap_originX, vy = gy - sdmap_originY;
     if (vx < -30000) vx = -30000;
     if (vx >  30000) vx =  30000;
@@ -516,8 +705,8 @@ void sdmap_project_view(double lat, double lon, int16_t * x, int16_t * y)
 
 void sdmap_project(double lat, double lon, int16_t * x, int16_t * y)
 {
-    double xf = sdmap_lon2xf(lon, sdmap_zoom);
-    double yf = sdmap_lat2yf(lat, sdmap_zoom);
+    double xf = sdmap_lon2xf(lon, sdmap_zs.view);
+    double yf = sdmap_lat2yf(lat, sdmap_zs.view);
 
     *x = (int16_t)((xf - floor(xf)) * SDMAP_TILE_PX);
     *y = (int16_t)((yf - floor(yf)) * SDMAP_TILE_PX);

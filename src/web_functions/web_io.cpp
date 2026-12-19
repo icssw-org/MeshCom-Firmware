@@ -5,6 +5,7 @@
 #include "web_io.h"
 #include "web_rm_util.h" // extern CommonWebClient web_client
 #include "../watchdog_feed.h"
+#include "../lora_web_wait.h"
 
 /**
  * Reads the request BODY (the head is read by work_webpage()). Bounded by the Content-Length the caller
@@ -29,6 +30,7 @@ int webReadBody(char *buf, size_t cap, long content_length, uint32_t idle_ms, ui
     {
         yield();
         meshcom_wdt_feed();
+        loraWebWaitService(); // TDECK-LAG-01
 
         if (web_client.available())
         {

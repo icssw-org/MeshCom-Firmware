@@ -5,7 +5,7 @@
 
 #if defined(BOARD_HELTEC_T114)
 
-bool t114WxAvailable();      // at least one active sensor delivers a value
+bool t114WxAvailable();      // at least one sensor is switched on (a failed read shows "--")
 
 bool t114WxPageActive();
 void t114WxPageOpen();       // draws the page and holds it (pageHold); does nothing without a value

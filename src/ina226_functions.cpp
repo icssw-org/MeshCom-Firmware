@@ -20,6 +20,7 @@ float vBUS=0.0;
 float vSHUNT=0.0;
 float vCURRENT=0.0;
 float vPOWER=0.0;
+static bool ina226_read_ok = false;   // last loopINA226() read without a bus error
 
 bool setupINA226()
 {
@@ -90,12 +91,25 @@ bool loopINA226()
     }
     */
 
+    // APP-SENS-01: the library returns 0 when the bus access fails; its error code (cleared by every read) tells that
+    // zero from a real 0. The stored values stay as they were (the zeros), only ina226ReadOk() reports the fault.
+    int err = 0;
     vBUS = INA0.getBusVoltage();
+    err |= INA0.getLastError();
     vSHUNT = INA0.getShuntVoltage_mV();
+    err |= INA0.getLastError();
     vCURRENT = INA0.getCurrent_mA();
+    err |= INA0.getLastError();
     vPOWER = INA0.getPower_mW();
+    err |= INA0.getLastError();
+    ina226_read_ok = (err == 0);
 
     return true;
+}
+
+bool ina226ReadOk()
+{
+    return ina226_read_ok;
 }
 
 float getvBUS()

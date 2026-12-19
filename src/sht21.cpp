@@ -25,6 +25,7 @@ BSD license, all text above must be included in any redistribution
 ***************************************************************************/
 
 #include <Wire.h>
+#include "i2c_bus.h"
 #include "SHTSensor.h"
 
 SHTSensor sht;
@@ -41,7 +42,7 @@ void setupSHT21(bool bInit)
 		
     #if MC_I2C_NEEDS_BUS_RESET
         Wire.end();
-        Wire.begin(I2C_SDA, I2C_SCL);
+        i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
     #endif
 
     if (!sht.init())
@@ -68,7 +69,7 @@ bool loopSHT21()
 
     #if MC_I2C_NEEDS_BUS_RESET
         Wire.end();
-        Wire.begin(I2C_SDA, I2C_SCL);
+        i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
     #endif
 
     if(!sht.readSample())

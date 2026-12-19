@@ -12,6 +12,7 @@
 #include "watchdog_feed.h"
 #include "web_commonServer.h"
 #include "web_txbuf.h"
+#include "../lora_web_wait.h"
 #include <instrument.h>   // INSTRUMENT_ENABLED
 
 #if defined(ESP32)
@@ -22,6 +23,7 @@
 static WebTxBuf s_tx;
 static bool s_txLogged = false;   // abort line printed for the current transfer
 static bool s_noBufLogged = false; // [WEB];tx;nobuf printed once per boot
+static int s_txErrno = 0;          // errno of the send() that ended the transfer (-1: no socket), for the abort line
 
 static int txSend(void *ctx, const uint8_t *p, size_t n)
 {
@@ -29,12 +31,17 @@ static int txSend(void *ctx, const uint8_t *p, size_t n)
 #if defined(ESP32)
     int fd = c->fd();
     if (fd < 0)
+    {
+        s_txErrno = -1;
         return -2;
+    }
     int r = ::send(fd, (const void *)p, n, MSG_DONTWAIT);
     if (r >= 0)
         return r;
-    if (errno == EAGAIN || errno == EWOULDBLOCK)
+    int e = errno;
+    if (e == EAGAIN || e == EWOULDBLOCK)
         return -1;
+    s_txErrno = e;
     return -2;
 #else
     int k = c->availableForWrite();
@@ -59,6 +66,7 @@ static void txFeed(void *)
 #if defined(ESP32)
     loraRxParkService(); // WEB-RX-01: park a pending LoRa packet while the loop is blocked in a web send
 #endif
+    loraWebWaitService(); // TDECK-LAG-01: CSMA/TX/TX-done while armed (park + TX step, throttled, no RX processing)
 }
 static void txIdle(void *)
 {
@@ -91,6 +99,10 @@ static void txLogGap(const char *how)
                   (unsigned long)s_tx.maxGapMs, (unsigned long)s_tx.gapAtBytes,
                   (unsigned long)s_tx.eagain, (unsigned long)s_tx.sentBytes,
                   (unsigned long)(millis() - s_tx.startMs));
+    LoraWebWaitStats w;   // TDECK-LAG-01: LoRa service during this transfer (armed span of the request)
+    loraWebWaitStats(&w);
+    Serial.printf("[WEB];radio;svc;n;%lu;tx;%lu;max_gap_ms;%lu\n", (unsigned long)w.svc,
+                  (unsigned long)w.tx, (unsigned long)w.maxGapMs);
 }
 #endif
 
@@ -99,8 +111,8 @@ static void txLogAbort()
     if (!s_tx.aborted || s_txLogged)
         return;
     s_txLogged = true;
-    Serial.printf("[WEB];tx;abort;%s;sent;%lu;ms;%lu\n", webTxAbortName(s_tx.abortReason),
-                  (unsigned long)s_tx.sentBytes, (unsigned long)(millis() - s_tx.startMs));
+    Serial.printf("[WEB];tx;abort;%s;sent;%lu;ms;%lu;errno;%d\n", webTxAbortName(s_tx.abortReason),
+                  (unsigned long)s_tx.sentBytes, (unsigned long)(millis() - s_tx.startMs), s_txErrno);
 #if INSTRUMENT_ENABLED
     txLogGap("abort");
 #endif
@@ -118,6 +130,7 @@ static void txLazyBegin()
     }
     webTxBegin(s_tx, mem, mem ? WEB_TX_BUF_SIZE : 0, millis());
     s_txLogged = false;
+    s_txErrno = 0;
 }
 
 size_t CommonWebClient::write(const uint8_t *buf, size_t size)

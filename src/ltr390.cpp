@@ -22,7 +22,12 @@ static bool ltr390ReadRegs(uint8_t reg, uint8_t *buf, uint8_t len)
 	if (Wire.requestFrom((uint8_t)LTR390_I2C_ADDR, len) != len)
 		return false;
 	for (uint8_t i = 0; i < len; i++)
-		buf[i] = Wire.read();
+	{
+		int v = Wire.read();
+		if (v < 0)
+			return false;
+		buf[i] = (uint8_t)v;
+	}
 	return true;
 }
 

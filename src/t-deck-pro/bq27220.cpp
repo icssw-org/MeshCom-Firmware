@@ -138,6 +138,7 @@ bool BQ27220::dateMemoryCheck(const BQ27220DMData *data_memory, bool update)
                 "(%d) Enter CFGUPDATE mode failed, CFG %u, SEC %u", __LINE__,
                 operation_status.reg.CFGUPDATE,
                 operation_status.reg.SEC);
+            controlSubCmd(Control_EXIT_CFG_UPDATE_REINIT);   // LIVE-FU-03: the gauge may enter the mode after the wait gave up
             return false;
         }
     }
@@ -174,8 +175,12 @@ bool BQ27220::dateMemoryCheck(const BQ27220DMData *data_memory, bool update)
         data_memory++;
     }
     
-    // Finalize configuration update
-    if(update && result) {
+    // Finalize configuration update. Config-update mode was entered above, so it is
+    // always left, also after a failed parameter check (else the gauge stays in
+    // config-update mode and reports nothing).
+    if(update) {
+        if(!result)
+            Serial.printf("(%d) Data memory write incomplete, leaving CFGUPDATE mode\n", __LINE__);
         controlSubCmd(Control_EXIT_CFG_UPDATE_REINIT);
 
         // Wait for gauge to apply new configuration
@@ -315,7 +320,11 @@ bool BQ27220::sealAccess(void)
     bool result = false;
     BQ27220OperationStatus operat = {0};
     do{
-        getOperationStatus(&operat);
+        if(!getOperationStatus(&operat))
+        {
+            Serial.println("Seal: operation status read failed");
+            break;
+        }
         if(operat.reg.SEC == Bq27220OperationStatusSecSealed)
         {
             result = true;
@@ -326,7 +335,11 @@ bool BQ27220::sealAccess(void)
         // delay(10);
         delayMicroseconds(BQ27220_SELECT_DELAY_US);
 
-        getOperationStatus(&operat);
+        if(!getOperationStatus(&operat))
+        {
+            Serial.println("Seal: operation status read failed");
+            break;
+        }
         if(operat.reg.SEC != Bq27220OperationStatusSecSealed)
         {
             Serial.printf("Seal failed %u\n", operat.reg.SEC);
@@ -343,7 +356,11 @@ bool BQ27220::unsealAccess(void)
     bool result = false;
     BQ27220OperationStatus operat = {0};
     do{
-        getOperationStatus(&operat);
+        if(!getOperationStatus(&operat))
+        {
+            Serial.println("Unseal: operation status read failed");
+            break;
+        }
         if(operat.reg.SEC != Bq27220OperationStatusSecSealed)
         {
             result = true;
@@ -355,7 +372,11 @@ bool BQ27220::unsealAccess(void)
         controlSubCmd(UnsealKey2);
         delayMicroseconds(BQ27220_MAGIC_DELAY_US);  // delay(10);
 
-        getOperationStatus(&operat);
+        if(!getOperationStatus(&operat))
+        {
+            Serial.println("Unseal: operation status read failed");
+            break;
+        }
         if(operat.reg.SEC != Bq27220OperationStatusSecUnsealed)
         {
             Serial.printf("Unseal failed %u\n", operat.reg.SEC);
@@ -421,12 +442,16 @@ uint16_t BQ27220::getDeviceNumber(void)
 {
     uint16_t devid = 0;
     // Request device number(chip PN)
-    controlSubCmd(Control_DEVICE_NUMBER);
+    if(!controlSubCmd(Control_DEVICE_NUMBER))
+        return 0;
     // Enterprise wait(MAC read fails if less than 500us)
     // bqstudio uses ~15ms 
     delayMicroseconds(BQ27220_SELECT_DELAY_US); // delay(15);
-    // Read id data from MAC scratch space
-    i2cReadBytes(CommandMACData, (uint8_t *)&devid, 2);
+    // Read id data from MAC scratch space; a failed read leaves devid at 0.
+    uint8_t id[2];
+    if(!i2cReadBytes(CommandMACData, id, 2))
+        return 0;
+    devid = (uint16_t)(((uint16_t)id[1] << 8) | id[0]);
 
     // Serial.printf("device number:0x%x\n", devid);
     return devid;

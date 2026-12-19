@@ -256,7 +256,9 @@ extern "C" void tdeck_dbg_spitrace_flush(void)
 extern "C" void tdeck_dbg_mapzoom(int dir)
 {
     tdeck_map_zoom(dir);
-    Serial.printf("[MAPZOOM];%s;zoom;%d\n", dir > 0 ? "in" : "out", sdmap_get_zoom());
+    // TD-38: log readers take the LAST field as the zoom, so zoom stays
+    // last and view_zoom (the composed zoom, lower when a tile is missing) goes before it.
+    Serial.printf("[MAPZOOM];%s;view_zoom;%d;zoom;%d\n", dir > 0 ? "in" : "out", sdmap_get_view_zoom(), sdmap_get_zoom());
 }
 
 extern "C" bool tdeck_dbg_redrawlog_enabled(void)

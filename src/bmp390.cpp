@@ -27,6 +27,7 @@ BSD license, all text above must be included in any redistribution
 unsigned long BMP3TimeWait = 0;
 
 #include <Wire.h>
+#include "i2c_bus.h"
 #include <SPI.h>
 #include <Adafruit_Sensor.h>
 #include "Adafruit_BMP3XX.h"
@@ -57,7 +58,7 @@ void setupBMP390(bool bInit)
 		
     #if MC_I2C_NEEDS_BUS_RESET
         Wire.end();
-        Wire.begin(I2C_SDA, I2C_SCL);
+        i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
     #endif
 
     if (!bmp.begin_I2C(0x77, &Wire))
@@ -87,7 +88,7 @@ bool loopBMP390()
 
     #if MC_I2C_NEEDS_BUS_RESET
         Wire.end();
-        Wire.begin(I2C_SDA, I2C_SCL);
+        i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
     #endif
 
     if (!bmp.performReading())

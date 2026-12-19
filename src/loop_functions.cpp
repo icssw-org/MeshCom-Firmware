@@ -1,4 +1,6 @@
 #include "mc_text.h"
+#include "fw_expiry_runtime.h"   // IDEE-08: firmware-age banner on the status line
+#include "sensor_refresh.h"   // SENS-07: sensorRefreshNow() for the weather page
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 #include "node_position.h"   // nodeSignedLat/Lon: own position as signed degrees (#1279)
 #include "Arduino.h"
@@ -2219,6 +2221,9 @@ void sendDisplayWX()
         return;
     }
 
+    if(iDisplayType != 9)
+        sensorRefreshNow(millis());   // SENS-07: one fresh read when the weather page is entered (rate-limited)
+
     iDisplayType=9;
 
     sendDisplayMainline();
@@ -2231,10 +2236,12 @@ void sendDisplayWX()
         return;
     }
 
+    char ct[12];   // TEMP-DISP-01: "--" after a failed read, not the stale value
+    tempReadingText(ct, sizeof(ct), node_temp_ok, meshcom_settings.node_temp);
     #if MC_HAS_U8G2   // CHARS-01: u8g2 drawStr takes Latin-1 bytes, the degree sign is 0xB0 (not UTF-8 C2 B0)
-    snprintf(msg_text, sizeof(msg_text), "TEMP : %.1f \xB0" "C", meshcom_settings.node_temp);
+    snprintf(msg_text, sizeof(msg_text), "TEMP : %s \xB0" "C", ct);
     #else
-    snprintf(msg_text, sizeof(msg_text), "TEMP : %.1f °C", meshcom_settings.node_temp);
+    snprintf(msg_text, sizeof(msg_text), "TEMP : %s °C", ct);
     #if defined(BOARD_E290) || defined(WP_DISP)
     // CHARS-01: the WX page draws in a 12pt font (0x20..0x7E, no extended glyphs) -> "degC"
     epaper_status_ascii(msg_text, sizeof(msg_text));
@@ -2526,6 +2533,13 @@ void sendDisplayMainline()
           snprintf(msg_text, sizeof(msg_text), "%s%02i:%02i:%02i%s", cstatus, dh, dm, ds, cbatt);
         }
         #endif
+    }
+
+    // IDEE-08: firmware-age banner replaces the status line - always once expired, on odd minutes while it warns
+    {
+        const char *fw = fwExpiryBannerShort();   // 21-column status line
+        if(fw != nullptr && (fwExpiryActive() || (meshcom_settings.node_date_minute & 1)))
+            snprintf(msg_text, sizeof(msg_text), "%.21s", fw);
     }
 
     sendDisplay1306(true, false, 3, dzeile[0], msg_text);

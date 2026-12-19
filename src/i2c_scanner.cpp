@@ -3,6 +3,7 @@
 #include <Arduino.h>
 
 #include <Wire.h>
+#include "i2c_bus.h"
 
 // I2C Scanner Function
 String scanI2C()
@@ -24,13 +25,13 @@ String scanI2C()
 
     #ifdef BOARD_TBEAM_V3
         Wire.end();
-        Wire.begin(I2C_SDA, I2C_SCL);
+        i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
         idw=2;
     #endif
 
     #ifdef BOARD_E22_S3
         Wire.end();
-        Wire.begin(I2C_SDA, I2C_SCL);
+        i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
     #endif
 
     for(int i2=0; i2<idw; i2++)
@@ -77,34 +78,13 @@ String scanI2C()
                 if(address == 0x34)strDev="AXP192/2101";
                 if(address == 0x3C)
                 {
-                    strDev="OLED";
-                    byte buffer[1];
+                    uint8_t buffer[1] = {0};
 
-                    w->beginTransmission(address);
-                    w->write(0x00);
-                    w->endTransmission(false);
-                    w->requestFrom(address, (size_t)(1));
-                    
-                    if (w->available() > 0)
-                    {
-                        //Serial.println("[OLED]...DATA AVAILABLE");
-                        w->readBytes(buffer, 1);
-                    }
-                    
-                    w->endTransmission();
-
-                    //Serial.printf("[OLED]...RESULT: %i\n", buffer[0]);
-
-                    char dtype[5];
-                    snprintf(dtype, sizeof(dtype), "0x%02X", buffer[0]);
-
-                    buffer[0] &= 0x0f;        // mask off power on/off bit
-                    if(buffer[0] == 0x8 || buffer[0] == 0x0)
-                        strDev="OLED SSD1306 ";
-                    else
-                        strDev="OLED SH1106 ";
-                    
-                    strDev.concat(dtype);
+                    // failed probe: keep the plain "OLED" label, do not guess a controller from stale data
+                    char olabel[32];
+                    bool rok = i2cReadReg(*w, address, (uint8_t)0x00, buffer, 1);
+                    i2cOledLabel(rok, buffer[0], olabel, sizeof(olabel));
+                    strDev = olabel;
                 }
 
                 if(address == 0x38)strDev="AHT20";

@@ -53,6 +53,7 @@
 #include "configuration.h"
 #include "nbr_matrix.h"   // nbrMatrix, nbrSetClock() -- Clock::SetClock(time_t, bool) below
 #include "loop_functions.h"   // meshcom_settings (node_tz, node_utcoff, node_date_*)
+#include "fw_expiry_runtime.h"   // IDEE-08: nightly recompute
 #include "tz_rule.h"      // TZ-01: POSIX TZ rule from node_tz
 #include "tz_anchor.h"    // TZ-01: tzReanchor() (test_tz_anchor)
 #include "rtc_offset.h"   // rtcOffsetSec(), rtcEpochFromFields()
@@ -130,12 +131,14 @@ Clock::EEvent Clock::CheckEvent()
 			//DebugOut("[clock] new day starts");
 			SaveAlarm();
 			SaveClock();
+			fwExpiryRecompute();   // IDEE-08: nightly firmware-age check
 		}
 		else
 		if (u8Hour != suClock_m.tm_hour)
 		{
 			eEvent = Clock::eEventHour;
 			//DebugOut("[clock] new hour starts");
+			fwExpiryRecompute();   // IDEE-08: pick up the first trusted time within the hour, saves only on change
 		}
 		else
 		{

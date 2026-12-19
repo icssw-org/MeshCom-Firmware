@@ -167,6 +167,9 @@
     M(int, node_mversion, 0)                                                                             \
     A(char, node_fwversion, [8], {0})                                                                    \
     M(uint32_t, node_gpsbaud, 38400) /* CFG_U32 range 1200..921600 needs 32 bit */                       \
+    M(uint32_t, node_fwtday, 0) /* IDEE-08: last trusted day (days since 2000-01-01), GPS/NTP/RTC only, forward only; persisted, not exported (src/fw_expiry.h) */ \
+    M(bool, node_lowpower, false) /* PWR-02: low-power relay profile (--lowpower on|off), read at boot, Heltec V3 and RAK4631 only */ \
+    M(bool, node_rtctrust, false) /* IDEE-08: RTC chip last written from GPS or NTP; persisted, not exported (src/fw_expiry_runtime.cpp) */ \
     M(int, node_cleanflash, 0)                                                                           \
     M(int, node_netmode, 0)  /* 0 WiFi, 1 Ethernet */                                                    \
     M(int, node_gpsdebug, 0) /* 0 none, 1 only valid, 2 all */                                           \

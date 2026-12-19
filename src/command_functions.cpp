@@ -11,6 +11,7 @@
 #include "capture_functions.h"
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
+#include "pos_temp_slots.h"   // TEMP-DISP-01: tempReadingText
 #include "beep.h"            // NOTIFY-01: --beep family, --beeptest (all boards; boards without an output compile stubs)
 #include "lora_functions.h"   // RELAY-NOISE-01: relayNoiseInfo() for --info
 #if defined(HAS_TFT)
@@ -58,8 +59,10 @@
 #include "extudp_functions.h"
 #include "ntp_async.h"
 #include "cet_restamp.h"   // CET-RESTAMP-01: --cetsrc bench probe (gpsNowUtcMs, GPS_NMEA_LATENCY_MS)
+#include "serial_command.h"   // serialLoraTxBusy()
 #include "ble_json_frame.h"
 #include "ble_wx_json.h"   // fixed keys of the phone register W, jsonFinite()
+#include "sens_valid.h"     // APP-SENS-01: VOK / VBAD masks of the register W
 #include "ble_phone_drain.h"   // BLE-N1/N2: blePhoneStatsFormat(), g_blePhoneStats
 #include "applink.h"           // AppLink: bAPPLINK, applinkSetPassword/ApplySetting/Status, APPLINK_SSET_WORD / APPLINK_SSET_BIT
 #if defined(HAS_APPLINK)
@@ -212,10 +215,13 @@ extern TinyGPSPlus gps;
 #include "loop_breadcrumb.h"   // F3: --info ...BOOT line
 #include "gw_link_status.h"   // --info ...Server line
 #include "gw_reg_runtime.h"   // --info ...REGISTRATION line
+#include "fw_expiry_runtime.h"   // IDEE-08: --info firmware-age line
 #include "nvs_diag.h"         // --info ...NVS line
 #include "pin_board.h"        // GPIO-01: pin policy with the board context (after the variant includes)
 #include "tbeam1w_pa_cap.h"   // TBEAM1W-PWR-02: --info shows the effective TX power (T-Beam 1W)
 #include "gpio_control.h"     // GPIO-01 Part B: --gpio / --gpiocontrol (state machine; hardware glue on ESP32 only)
+#include "sensor_refresh.h"    // SENS-07: sensorRefreshNow() for --wx
+#include "lowpower_profile.h"  // PWR-02: MC_LP_SUPPORTED, lowpowerActive() for --lowpower and --info
 
 #if defined(BOARD_T5_EPAPER)
 #include <t5-epaper/t5epaper_extern.h>
@@ -235,6 +241,19 @@ char msg_detail[100];
 bool bRxFromPhone = false;
 
 size_t json_len = 0;
+
+// Radio commands (--txpower, --txfreq, --txbw, --txsf, --txcr): write the chip now and listen again at once.
+// On ESP32 lora_setchip_meshcom() leaves the chip in standby; without a restart the node stays deaf for 4 to 14 s.
+// Not through the RX timeout: when the command cuts off a reception, the chip still reports a preamble and the
+// timeout is put off several times. nRF52: lora_setchip_meshcom() ends in receive.
+static void applyRadioSettings(void)
+{
+    lora_setchip_meshcom();
+#ifdef ESP32
+    if(bRadio && !serialLoraTxBusy())     // a send: its end (or the TX watchdog) goes back to receive
+        loraRxRearmAfterScan();
+#endif
+}
 
 // JSN-01: shared sender for the BLE "register" builders below (TM/W/IO/I/SE/
 // S1/SW/S2/G/SN/AN/SA/CONFFIN). All thirteen call sites used to
@@ -2004,6 +2023,7 @@ void commandAction(char *umsg_text, bool ble)
             #ifndef DISABLE_NET_CONSOLE
             printdeb("--netconsole            net console status\n");
             #endif
+            printdeb("--lowpower on/off       low-power relay: no WiFi/Ethernet/display/GPS, POS hourly; light sleep on Heltec V3 (Heltec V3, RAK4631; saved, after reboot; --lowpower shows state)\n");
             #if defined(ESP32)
             printdeb("--wifi on/off           WiFi radio (T-Deck, saved)\n--ble on/off            BLE advertising (T-Deck, saved)\n--wifistat              WiFi link/counters\n--udpstat               MeshCom UDP RX/TX counters\n");
             #endif
@@ -2012,7 +2032,7 @@ void commandAction(char *umsg_text, bool ble)
             #endif
             delay(100);
 
-            printdeb("\n== Node ==\n--setcall <call>        callsign (OE0XXX-1)\n--setname <name>/none   operator first name (alias --operatorname)\n--setctry 0-99          country -> LoRa preset\n--setgrc 9;..9;         groups\n--utcoff -12..14        UTC offset h (clears --settz)\n--settz <rule>|none    POSIX TZ rule, e.g. CET-1CEST,M3.5.0,M10.5.0/3\n--settime yyyy.mm.dd hh:mm:ss  set clock\n");
+            printdeb("\n== Node ==\n--setcall <call>        callsign (OE0XXX-1)\n--setname <name>/none   operator first name (alias --operatorname)\n--setctry 0-99          country -> LoRa preset\n--setgrc 9;..9;         groups\n--utcoff -12..14        UTC offset h (clears --settz)\n--settz <rule>|none    POSIX TZ rule, e.g. CET-1CEST,M3.5.0,M10.5.0/3\n--settime yyyy.mm.dd hh:mm:ss  set clock (UTC)\n");
             #if defined(ENABLE_RTC)
             printdeb("--setrtc d.m.yyyy h:m:s  set RTC chip\n");
             #endif
@@ -4955,6 +4975,7 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"weather") == 0 || commandCheck(msg_text+2, (char*)"wx") == 0)
     {
+        sensorRefreshNow(millis());   // SENS-07: fresh read before the report (rate-limited)
         bWeather=true;
     }
     else
@@ -7204,7 +7225,7 @@ void commandAction(char *umsg_text, bool ble)
 
             save_settings();
 
-            lora_setchip_meshcom();
+            applyRadioSettings();
         }
 
         return;
@@ -7245,7 +7266,7 @@ void commandAction(char *umsg_text, bool ble)
 
             save_settings();
 
-            lora_setchip_meshcom();
+            applyRadioSettings();
         }
 
         return;
@@ -7280,7 +7301,7 @@ void commandAction(char *umsg_text, bool ble)
 
             save_settings();
 
-            lora_setchip_meshcom();
+            applyRadioSettings();
         }
 
         return;
@@ -7309,7 +7330,7 @@ void commandAction(char *umsg_text, bool ble)
 
             save_settings();
 
-            lora_setchip_meshcom();
+            applyRadioSettings();
         }
 
         return;
@@ -7343,7 +7364,7 @@ void commandAction(char *umsg_text, bool ble)
 
             save_settings();
 
-            lora_setchip_meshcom();
+            applyRadioSettings();
         }
 
         return;
@@ -7545,6 +7566,34 @@ void commandAction(char *umsg_text, bool ble)
     }
     #endif
     else
+    if(commandCheck(msg_text+2, (char*)"lowpower on") == 0 || commandCheck(msg_text+2, (char*)"lowpower off") == 0)
+    {
+        // PWR-02: low-power relay profile, stored now, latched at the next boot (WiFi/Ethernet, display and GPS off;
+        // light sleep on the Heltec V3)
+        bool on = (commandCheck(msg_text+2, (char*)"lowpower on") == 0);
+        #if MC_LP_SUPPORTED
+        meshcom_settings.node_lowpower = on;
+        save_settings();
+        printfdeb("[LPR];lowpower;%d;note;takes effect after reboot\n", on ? 1 : 0);
+        #else
+        printfdeb("[LPR];lowpower;n/a;note;only the Heltec V3 and the RAK4631 have the low-power relay profile (requested %d)\n", on ? 1 : 0);
+        #endif
+        return;
+    }
+    else
+    if(commandCheck(msg_text+2, (char*)"lowpower") == 0)
+    {
+        // PWR-02: status form: stored setting and whether the profile runs now
+        #if MC_LP_SUPPORTED
+        printfdeb("[LPR];lowpower;stored;%d;active;%d\n", meshcom_settings.node_lowpower ? 1 : 0, lowpowerActive() ? 1 : 0);
+        if(lowpowerKeptReason()[0])
+            printfdeb("Low power hint: %s\n", lowpowerKeptReason());   // power hint
+        #else
+        printfdeb("[LPR];lowpower;n/a\n");
+        #endif
+        return;
+    }
+    else
     // --persiststat: every setting that is persisted but NEVER exported.
     //
     // settings_schema.h's SETTINGS_PERSIST_ONLY_LIST(_PLATFORM) rows are
@@ -7575,6 +7624,10 @@ void commandAction(char *umsg_text, bool ble)
                       meshcom_settings.node_fwversion);
 
         Serial.printf("[PERSIST];sens;dht;%d\n", meshcom_settings.node_dht_type);   // SENS-04
+
+        Serial.printf("[PERSIST];fwage;node_fwtday;%u\n", (unsigned)meshcom_settings.node_fwtday);   // IDEE-08 last trusted day, persist-only
+        Serial.printf("[PERSIST];lowpower;%d\n", meshcom_settings.node_lowpower ? 1 : 0);   // PWR-02 low-power relay profile
+        Serial.printf("[PERSIST];fwage;node_rtctrust;%d\n", meshcom_settings.node_rtctrust ? 1 : 0);   // IDEE-08 RTC last set from GPS/NTP
 
         Serial.printf("[PERSIST];sound;beep;%d\n", meshcom_settings.node_beep ? 1 : 0);   // T114 beeper (upstream #1347), member exists on every board
         Serial.printf("[PERSIST];sound;beepalarm;%d;beeptime;%d;beepemg;%d\n", meshcom_settings.node_beep_alarm, meshcom_settings.node_beep_time, meshcom_settings.node_beep_emgrp);   // NOTIFY-01
@@ -9171,6 +9224,12 @@ void commandAction(char *umsg_text, bool ble)
             JsonDocument wdoc;
 
             bleWxFixedKeys(wdoc, meshcom_settings);   // every key always, 0 = no value: the app reads them unchecked
+            {
+                // APP-SENS-01: which quantities are valid now (VOK) and which a switched-on sensor fails to deliver (VBAD)
+                uint16_t svok = 0, svbad = 0;
+                sensMasksNow((uint32_t)millis(), &svok, &svbad);
+                bleWxValidKeys(wdoc, svok, svbad);
+            }
              
             // BLE-FB-01: live values for the app, read only (the telemetry windows belong to wx_telemetry.h and are
             // never reset here). A key is absent when the sensor is off or has no sample yet:
@@ -9251,8 +9310,9 @@ void commandAction(char *umsg_text, bool ble)
 
             printfdeb("...TSWAP: %s\n", meshcom_settings.node_temp_swap ? "on" : "off");
 
-            printfdeb("...TEMP: %.1f °C off %.3f\n...TOUT: %.1f °C off %.3f\n...HUM: %.1f %%rH\n...QFE: %.1f hPa\n...QNH: %.1f hPa\n...ALT asl: %i m\n...GAS: %.1f kΩ\n...eCO2: %.0f ppm\n", 
-            meshcom_settings.node_temp, meshcom_settings.node_tempi_off, meshcom_settings.node_temp2, meshcom_settings.node_tempo_off, meshcom_settings.node_hum, meshcom_settings.node_press, meshcom_settings.node_press_asl, meshcom_settings.node_press_alt, meshcom_settings.node_gas_res, meshcom_settings.node_co2);
+            char ct[12], ct2[12];   // TEMP-DISP-01: "--" after a failed read, not the stale value
+            printfdeb("...TEMP: %s °C off %.3f\n...TOUT: %s °C off %.3f\n...HUM: %.1f %%rH\n...QFE: %.1f hPa\n...QNH: %.1f hPa\n...ALT asl: %i m\n...GAS: %.1f kΩ\n...eCO2: %.0f ppm\n", 
+            tempReadingText(ct, sizeof(ct), node_temp_ok, meshcom_settings.node_temp), meshcom_settings.node_tempi_off, tempReadingText(ct2, sizeof(ct2), node_temp2_ok, meshcom_settings.node_temp2), meshcom_settings.node_tempo_off, meshcom_settings.node_hum, meshcom_settings.node_press, meshcom_settings.node_press_asl, meshcom_settings.node_press_alt, meshcom_settings.node_gas_res, meshcom_settings.node_co2);
         }
 
         return;
@@ -9420,6 +9480,10 @@ void commandAction(char *umsg_text, bool ble)
                     SOURCE_VERSION, SOURCE_VERSION_SUB , __DATE__ , __TIME__ , meshcom_settings.node_update,
                     meshcom_settings.node_call, _GW_ID, BOARD_HARDWARE, nbrHardwareName(BOARD_HARDWARE), meshcom_settings.node_utcoff, cTimeSource, global_batt/1000.0, global_proz, meshcom_settings.node_maxv, millis());
 
+            // IDEE-08: firmware age banner
+            if(fwExpiryBannerText())
+                printfdeb("...%s\n", fwExpiryBannerText());   // the warning text already carries the days
+
             // BAT-04: charge state line, only on boards that report one
             {
                 const BattChargeInfo bci = global_batt_charge;
@@ -9560,6 +9624,11 @@ void commandAction(char *umsg_text, bool ble)
                 else
                     printfdeb("...RELAYNOISE %s / none / n %u / age %u s\n", meshcom_settings.node_relaynoise ? "on" : "off", (unsigned)rnN, (unsigned)rnAge);
             }
+            #if MC_LP_SUPPORTED
+            printfdeb("Low power: %s\n", lowpowerActive() ? (meshcom_settings.node_lowpower ? "on (active)" : "off (active until reboot)") : (meshcom_settings.node_lowpower ? "on (after reboot)" : "off"));   // PWR-02
+            if(lowpowerKeptReason()[0])
+                printfdeb("Low power hint: %s\n", lowpowerKeptReason());   // what still draws the battery
+            #endif
             #if defined(BAT_UVLO_SUPPORT) && defined(ESP32)
             printfdeb("...LOWBATTSLEEP %s (sleep below %.1f V, wake above %.1f V)\n", (meshcom_settings.node_lowbattsleep?"on":"off"), BAT_CUTOFF_VOLTAGE, BAT_RECOVER_VOLTAGE);   // TBEAM1W-UVLO-01
             #endif

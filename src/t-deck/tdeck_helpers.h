@@ -34,6 +34,11 @@ void brightnessSetChangeCallback(void (*cb)(uint8_t)); // fired by cycleBrightne
 void setKeyboardBacklight(uint8_t value);
 
 void log_json_to_sd(const char* filename, const String& json_object_str);
+
+// LIVE-FU-03: SD shares SPI2 with the TFT (disp_flush() holds xSemaphore). Bounded take (200 ms); a failed take
+// prints one line naming the skipped access and returns false. Give on every path.
+bool tdeck_sd_bus_take(const char *what);
+void tdeck_sd_bus_give();
 String escape_json(const String &s);
 
 #endif // _TDECK_HELPERS_H_

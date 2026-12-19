@@ -35,6 +35,18 @@
 #include "t-deck-pro/tdeck_pro.h"      // TDeck_pro_mheard_disp()
 #endif
 
+// LIVE-FU-03: on the T-Deck / T-Deck Plus the SD card shares SPI2 with the TFT (disp_flush() holds
+// xSemaphore): every SD access takes that mutex (bounded wait, give on every path). The T-Deck Pro
+// has no such mutex (tdeck_helpers.h).
+#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+#include "t-deck/tdeck_helpers.h"
+#define TOPO_SD_TAKE(what) tdeck_sd_bus_take(what)
+#define TOPO_SD_GIVE()     tdeck_sd_bus_give()
+#else
+#define TOPO_SD_TAKE(what) true
+#define TOPO_SD_GIVE()     ((void)0)
+#endif
+
 #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
 
 // Wie oft ueberhaupt neu gebaut wird, waehrend eine Seite sichtbar bleibt --
@@ -60,6 +72,16 @@ static bool vEpochPlausible(uint32_t epoch)
     gmtime_r(&t, &tmv);
     int year = tmv.tm_year + 1900;
     return mcClockYearValid(year, mcBuildYear(__DATE__)) && year <= 2100;
+}
+
+// SD.remove() of one file under the bus lock (the caller does not hold it).
+static void vSdRemove(const char *path)
+{
+    if (!TOPO_SD_TAKE(path))
+        return;
+    if (SD.exists(path))
+        SD.remove(path);
+    TOPO_SD_GIVE();
 }
 
 static void vSaveTopoIfDue(uint16_t now_min)
@@ -95,7 +117,7 @@ static void vSaveTopoIfDue(uint16_t now_min)
     uint32_t raw_utc = getUnixClock();
 
     size_t n = nbrSave(nbrMatrix, raw_utc, now_min, buf, need);
-    if (n == need)
+    if (n == need && TOPO_SD_TAKE("topo.dat write"))
     {
         if (SD.exists("/topo.dat"))
             SD.remove("/topo.dat");
@@ -106,6 +128,7 @@ static void vSaveTopoIfDue(uint16_t now_min)
             f.write(buf, n);
             f.close();
         }
+        TOPO_SD_GIVE();
     }
 
     free(buf);
@@ -172,109 +195,111 @@ void topoUiBoot(void)
 
     uint16_t now_min = uptimeMin16();
 
-    if (SD.exists("/topo.dat"))
+    // Read the file under the bus lock, process it after the lock is released.
+    size_t want = nbrSaveSize();
+    uint8_t *buf = NULL;
+    size_t got = 0;
+    if (TOPO_SD_TAKE("topo.dat read"))
     {
-        File f = SD.open("/topo.dat", FILE_READ);
-        if (f)
+        if (SD.exists("/topo.dat"))
         {
-            size_t want = nbrSaveSize();
-            uint8_t *buf = (uint8_t *)malloc(want);
-            if (buf != NULL)
+            File f = SD.open("/topo.dat", FILE_READ);
+            if (f)
             {
-                size_t got = (size_t)f.read(buf, want);
-                f.close();
-
-                // R7: die gesicherte Epoche ist roh-UTC (siehe vSaveTopoIfDue()).
-                uint32_t saved_epoch = nbrSavedEpoch(buf, got);
-
-                if (saved_epoch == 0 || !vEpochPlausible(saved_epoch))
-                {
-                    // Fremder oder kaputter Kopf (anderer Formatversion/-Board,
-                    // abgeschnittene Datei, oder eine ohne gueltige Uhr
-                    // gesicherte Nonsens-Epoche, Advisor R2a) -- weg damit,
-                    // statt auf Treffer im naechsten Boot zu hoffen.
-                    printfdeb("[TOPO]...topo.dat fremd/kaputt/unplausibel, geloescht\n");
-                    SD.remove("/topo.dat");
-                }
-                else
-                {
-                    if (!mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)))
-                    {
-                        // Uhr vorstellen, genau wie loadTimePersistence() es
-                        // frueher aus getLatestMHeardTimestamp() tat: die
-                        // gesicherte Epoche ist roh-UTC, Clock::SetClock()
-                        // erwartet UTC + utcoff (siehe dessen Aufrufer
-                        // setCurrentTime()). L2 (Advisor): float->uint32_t bei
-                        // negativem utcoff ist UB, darum der Umweg ueber int32_t.
-                        time_t tsNow = (time_t)(saved_epoch +
-                                       (uint32_t)(int32_t)(meshcom_settings.node_utcoff * 3600.0));
-                        MyClock.SetClock(tsNow, false);
-
-                        syncNodeDateFromClock();
-                    }
-
-                    // Nur laden, wenn die Uhr jetzt gueltig ist (entweder schon
-                    // vorher, oder gerade eben aus derselben Datei vorgestellt)
-                    // -- nbrLoad() selbst lehnt now_epoch==0 zwar auch ab, aber
-                    // getUnixClock() auf eine ungesetzte Uhr liefert Muell statt
-                    // sauber 0 (mktime() auf tm_year==-1900). nbrLoad() rechnet
-                    // Zeilen/Kanten auf die neue Bootminute um und verwirft, was
-                    // ueber NBR_WINDOW_MIN hinauswaechst.
-                    if (mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)))
-                    {
-                        // R3 (Advisor): nbrInit() lief noch nicht -- die
-                        // Matrix ist lazy, das erste OnRxDone tut es sonst.
-                        // Ohne diesen Aufruf wuerde nbrLoad() JEDES Abbild
-                        // annehmen und dessen gesichertes Rufzeichen als
-                        // Zeile 0 ("ich") uebernehmen (--setcall seither
-                        // geaendert, oder eine fremde SD-Karte). nbrInit()
-                        // setzt Zeile 0 auf das echte, gerade aus dem Flash
-                        // geladene Rufzeichen und erhaelt boot_epoch dabei
-                        // (nbrIInitAll() sichert/restauriert es um den
-                        // memset() herum) -- an der Stelle noch 0, das setzt
-                        // nbrLoad() unten ohnehin neu.
-                        nbrInit(nbrMatrix, meshcom_settings.node_call, now_min);
-
-                        bool ok = nbrLoad(nbrMatrix, buf, got, getUnixClock(), now_min);
-                        if (ok)
-                        {
-                            // nbrLoad() setzt die Bootepoche aus der rohen
-                            // UTC-Epoche; Clock::SetClock() fuettert sonst die
-                            // Knoten-Epoche (UTC + utcoff). Wieder auf
-                            // dieselbe Konvention bringen.
-                            nbrSetClock(nbrMatrix,
-                                        (uint32_t)getUnixClock() +
-                                            (uint32_t)(int32_t)(meshcom_settings.node_utcoff * 3600.0),
-                                        now_min);
-                        }
-                        else
-                        {
-                            // Eigenes Rufzeichen passt nicht zum gesicherten
-                            // Abbild (R3) -- die Matrix bleibt bei nbrInit()s
-                            // leerer Zeile 0 stehen, die Datei ist ohnehin
-                            // wertlos fuer dieses Geraet.
-                            printfdeb("[TOPO]...topo.dat gehoert zu einem anderen Rufzeichen, geloescht\n");
-                            SD.remove("/topo.dat");
-                        }
-                    }
-                }
-
-                free(buf);
-            }
-            else
-            {
+                buf = (uint8_t *)malloc(want);
+                if (buf != NULL)
+                    got = (size_t)f.read(buf, want);
                 f.close();
             }
         }
+        TOPO_SD_GIVE();
+    }
+
+    if (buf != NULL)
+    {
+        // R7: die gesicherte Epoche ist roh-UTC (siehe vSaveTopoIfDue()).
+        uint32_t saved_epoch = nbrSavedEpoch(buf, got);
+
+        if (saved_epoch == 0 || !vEpochPlausible(saved_epoch))
+        {
+            // Fremder oder kaputter Kopf (anderer Formatversion/-Board,
+            // abgeschnittene Datei, oder eine ohne gueltige Uhr
+            // gesicherte Nonsens-Epoche, Advisor R2a) -- weg damit,
+            // statt auf Treffer im naechsten Boot zu hoffen.
+            printfdeb("[TOPO]...topo.dat fremd/kaputt/unplausibel, geloescht\n");
+            vSdRemove("/topo.dat");
+        }
+        else
+        {
+            if (!mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)))
+            {
+                // Uhr vorstellen, genau wie loadTimePersistence() es
+                // frueher aus getLatestMHeardTimestamp() tat: die
+                // gesicherte Epoche ist roh-UTC, Clock::SetClock()
+                // erwartet UTC + utcoff (siehe dessen Aufrufer
+                // setCurrentTime()). L2 (Advisor): float->uint32_t bei
+                // negativem utcoff ist UB, darum der Umweg ueber int32_t.
+                time_t tsNow = (time_t)(saved_epoch +
+                               (uint32_t)(int32_t)(meshcom_settings.node_utcoff * 3600.0));
+                MyClock.SetClock(tsNow, false);
+
+                syncNodeDateFromClock();
+            }
+
+            // Nur laden, wenn die Uhr jetzt gueltig ist (entweder schon
+            // vorher, oder gerade eben aus derselben Datei vorgestellt)
+            // -- nbrLoad() selbst lehnt now_epoch==0 zwar auch ab, aber
+            // getUnixClock() auf eine ungesetzte Uhr liefert Muell statt
+            // sauber 0 (mktime() auf tm_year==-1900). nbrLoad() rechnet
+            // Zeilen/Kanten auf die neue Bootminute um und verwirft, was
+            // ueber NBR_WINDOW_MIN hinauswaechst.
+            if (mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)))
+            {
+                // R3 (Advisor): nbrInit() lief noch nicht -- die
+                // Matrix ist lazy, das erste OnRxDone tut es sonst.
+                // Ohne diesen Aufruf wuerde nbrLoad() JEDES Abbild
+                // annehmen und dessen gesichertes Rufzeichen als
+                // Zeile 0 ("ich") uebernehmen (--setcall seither
+                // geaendert, oder eine fremde SD-Karte). nbrInit()
+                // setzt Zeile 0 auf das echte, gerade aus dem Flash
+                // geladene Rufzeichen und erhaelt boot_epoch dabei
+                // (nbrIInitAll() sichert/restauriert es um den
+                // memset() herum) -- an der Stelle noch 0, das setzt
+                // nbrLoad() unten ohnehin neu.
+                nbrInit(nbrMatrix, meshcom_settings.node_call, now_min);
+
+                bool ok = nbrLoad(nbrMatrix, buf, got, getUnixClock(), now_min);
+                if (ok)
+                {
+                    // nbrLoad() setzt die Bootepoche aus der rohen
+                    // UTC-Epoche; Clock::SetClock() fuettert sonst die
+                    // Knoten-Epoche (UTC + utcoff). Wieder auf
+                    // dieselbe Konvention bringen.
+                    nbrSetClock(nbrMatrix,
+                                (uint32_t)getUnixClock() +
+                                    (uint32_t)(int32_t)(meshcom_settings.node_utcoff * 3600.0),
+                                now_min);
+                }
+                else
+                {
+                    // Eigenes Rufzeichen passt nicht zum gesicherten
+                    // Abbild (R3) -- die Matrix bleibt bei nbrInit()s
+                    // leerer Zeile 0 stehen, die Datei ist ohnehin
+                    // wertlos fuer dieses Geraet.
+                    printfdeb("[TOPO]...topo.dat gehoert zu einem anderen Rufzeichen, geloescht\n");
+                    vSdRemove("/topo.dat");
+                }
+            }
+        }
+
+        free(buf);
     }
 
     // Einmalig: die alten, nun ersetzten Persistenzdateien loswerden. Beide
     // Namen bleiben absichtlich nur hier als Literal stehen (Gate-Stringscan,
     // docs/meshcom5-campaign.md Welle 4 Brief W4d).
-    if (SD.exists("/mheard.dat"))
-        SD.remove("/mheard.dat");
-    if (SD.exists("/mhpath.dat"))
-        SD.remove("/mhpath.dat");
+    vSdRemove("/mheard.dat");
+    vSdRemove("/mhpath.dat");
 
 #endif
 }
