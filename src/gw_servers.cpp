@@ -33,6 +33,9 @@ const GwServer GW_SERVERS[] = {
     { "TT", "MeshCom TT (Test)",
       { /*INET*/   { GWM_DIRECT, "", { nullptr, {89, 185, 97, 35} }, GW_NTP_POOL },
         /*HAMNET*/ { GWM_DIRECT, "", { nullptr, {44, 143, 8, 141} }, { nullptr, {44, 143, 0, 9} } } } },
+    { "PA", "MeshCom PA (The Netherlands)",
+      { /*INET*/   { GWM_DIRECT, "", { nullptr, {0, 0, 0, 0} }, { nullptr, {0, 0, 0, 0} } },
+        /*HAMNET*/ { GWM_DIRECT, "", { nullptr, {44, 137, 42, 40} }, { nullptr, {44, 148, 224, 123} } } } },
     // FR and US: not enabled, no server addresses are known. To enable a row:
     // operator's server (host and/or IP), a reachable time server, and whether
     // a Hamnet-side server exists (then the Hamnet side becomes DIRECT).
