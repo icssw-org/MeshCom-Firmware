@@ -6,6 +6,8 @@
 #include "gps_functions.h"   // ALT-QNH: nodeAltNow()
 #include "alt_qnh.h"         // ALT-QNH: altKnown()
 #include "web_page_common.h"
+#include "fw_expiry_runtime.h" // IDEE-08: fwExpiryActive()
+#include "lora_web_wait.h"   // TDECK-LAG-01
 #include "web_page_cards.h"    // webTelemetryCard() (Position page, POSFRAME-BUILDER D15)
 #include "web_sym_top.h"      // WEB_SYM_TOP: the 32 symbol pairs of aprs-sym-top.png (tools/build_sym_assets.py)
 #include "web_assets.h"        // gzip blobs of the GUI's CSS/JS (tools/gen_web_assets.py); include here only
@@ -34,22 +36,10 @@ void sub_page_neighbours();
 
 
 String web_header;
-// FORMAL-02 web step 3: the head accumulator (~2.4 kB) of work_webpage(), one heap block for the life of
-// the server, never on the loop stack. Allocated by startWebserver(); web_head_acc_get() retries.
-static WebHeadAcc *web_head_acc = NULL;
 
 unsigned long web_currentTime = millis(); // Current time
 unsigned long web_previousTime = 0;       // Previous time
 bool bweb_server_running = false;
-
-// The accumulator, allocated on first use (startWebserver() calls this once at server start); NULL when the
-// heap is exhausted, work_webpage() then answers 503 and keeps the server alive.
-WebHeadAcc *web_head_acc_get(void)
-{
-    if (web_head_acc == NULL)
-        web_head_acc = (WebHeadAcc *)malloc(sizeof(WebHeadAcc));
-    return web_head_acc;
-}
 
 #if defined(BOARD_RAK4630)
 #include "nrf52/eth_mss.h"   // ethApplyWebServerMss (W5100S MSS glue, #1183)
@@ -127,13 +117,6 @@ void startWebserver()
     #endif
 
     s_noIpLogged = false;               // IP is set now; log again if it goes away
-
-    static bool s_noAccLogged = false; // FORMAL-02 web step 3: request-head accumulator, once per boot; log once
-    if (web_head_acc_get() == NULL && !s_noAccLogged)
-    {
-        s_noAccLogged = true;
-        Serial.println("[WEB]...no heap for the request head accumulator, requests answer 503");
-    }
 
 #ifdef ESP32
     // Check if WiFi is actually connected or AP is active before trying to start MDNS
@@ -265,7 +248,9 @@ void loopWebserver()
     if (web_client)
     {
         // If a new client connects,
+        loraWebWaitArm(true);    // TDECK-LAG-01: LoRa TX stays serviced while a slow socket holds the loop
         web_client_html(web_client);
+        loraWebWaitArm(false);
     }
 
     // Close the connection
@@ -665,9 +650,19 @@ void work_webpage(void)
     // window, the line in progress, the Content-Length (CS-03: picked off the line as it completes, so it
     // does not depend on the window) and the "mcs=" cookie pair (WEB-AUTH-01). web_header is built from the
     // window once, when the blank line arrives.
-    WebHeadAcc *web_acc = web_head_acc_get();
+    //
+    // The accumulator (~2.4 kB) is one heap block for the duration of this call only: the head is read to its end (or to
+    // the deadline) inside this call, no partial head survives a loop pass, and the single exit at the bottom frees it.
+    // Nothing is held between requests (d787c11b held it for good: -2.3 kB idle heap).
+    WebHeadAcc *web_acc = (WebHeadAcc *)malloc(sizeof(WebHeadAcc));
     if (web_acc == NULL)
     {
+        static bool s_noAccLogged = false; // once per boot
+        if (!s_noAccLogged)
+        {
+            s_noAccLogged = true;
+            Serial.println("[WEB]...no heap for the request head accumulator, requests answer 503");
+        }
         // no heap for the accumulator: refuse cleanly, the server stays up
         static const char kNoMem[] = "{\"ok\":false,\"err\":\"out of memory\"}";
         web_cors_ok = false;
@@ -695,6 +690,7 @@ void work_webpage(void)
     bool web_head_bytes = false; // B10: at least one byte of the head arrived
     while (web_client.connected() && (web_currentTime - web_previousTime) <= WEB_TIMEOUT_TIME)
     { // loop while the client's connected
+        loraWebWaitService(); // TDECK-LAG-01: keep LoRa TX serviced while the head arrives
         yield();
         meshcom_wdt_feed(); // B10: bounded by WEB_TIMEOUT_TIME
         web_currentTime = millis();
@@ -1093,10 +1089,11 @@ void work_webpage(void)
         #endif
     }
 
-    // the session cookie, and any request line still in the accumulator (a /rmsend or login line)
-    memset(web_acc->cookie, 0, sizeof(web_acc->cookie));
-    memset(web_acc->head, 0, sizeof(web_acc->head));
-    memset(web_acc->line, 0, sizeof(web_acc->line));
+    // the session cookie, and any request line still in the accumulator (a /rmsend or login line). rm_wipe, not
+    // memset: a memset right before free() is a dead store and GCC drops it, the secrets would go back to the heap
+    rm_wipe(web_acc, sizeof(*web_acc));
+    free(web_acc); // no use of web_acc, web_verdict spans, the cookie pointer or the Content-Length past this line
+    web_acc = NULL;
 }
 
 /**
@@ -2623,8 +2620,11 @@ void sub_content_messages()
             memcpy(tbuffer, frame + (blelen - 4), 4);
             unix_time = (tbuffer[0] << 24) | (tbuffer[1] << 16) | (tbuffer[2] << 8) | tbuffer[3];
             time_t unix_t = (time_t)(unix_time + (long)(meshcom_settings.node_utcoff * 60 * 60));
-            struct tm *oldt = gmtime(&unix_t);
-            strftime(timestamp, 20, "%Y-%m-%d %H:%M:%S", oldt);
+            struct tm oldt_buf;
+            if (gmtime_r(&unix_t, &oldt_buf) == NULL)
+                timestamp[0] = '\0';
+            else
+                strftime(timestamp, 20, "%Y-%m-%d %H:%M:%S", &oldt_buf);
             struct aprsMessage aprsmsg;
             uint8_t msg_type_b_lora = decodeAPRS(toPhoneBuff, blelen, aprsmsg); // print which message type we got
 
@@ -2940,10 +2940,17 @@ void send_message(const WebReq &wr)
         // below, search for "onreadystatechange") tests this response for
         // "sendmessage ok" and only clears the input fields on a match, so
         // a refused or dropped message leaves the operator's text on screen.
-        // Keep the four strings and that test in sync.
+        // Answers: ok, refused, dropped, invalid, failed (parameters missing)
+        // and expired (IDEE-08: firmware expired, nothing queued; the page shows
+        // a dialog). Keep these strings and that test in sync.
         const char *bp_result_text = "sendmessage ok";
 
-        if (message.length() > 0)
+        if (message.length() > 0 && fwExpiryActive())
+        {
+            // IDEE-08: LoRa TX is blocked; what does not go on air goes to no other output (server, EXTUDP) either
+            bp_result_text = "sendmessage expired";
+        }
+        else if (message.length() > 0)
         {
             if (tocall.length() > 0)
                 message = ":{" + tocall + "}" + message;

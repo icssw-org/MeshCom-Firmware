@@ -40,7 +40,8 @@ static int s_fd[AL_SLOTS] = {-1, -1};
 static char s_ip[AL_SLOTS][16];
 static uint32_t s_authedAt[AL_SLOTS];
 static int s_sessionIdx = -1;   // slot holding the authenticated session, -1 none
-static AlLockout s_lock;
+// on demand with s_mem (memEnsure); outlives s_mem while it holds an entry (lockout must survive a network drop)
+static AlLockout *s_lock = nullptr;
 static char s_pw[15];
 static bool s_inited = false;
 static uint32_t s_retryAt = 0;
@@ -222,7 +223,6 @@ static void slotsInit()
     if (s_inited)
         return;
     s_inited = true;
-    alLockoutInit(&s_lock);
     for (int i = 0; i < AL_SLOTS; i++)
         s_fd[i] = -1;
 }
@@ -232,7 +232,8 @@ static bool memEnsure()
 {
     if (s_mem)
         return true;
-    s_mem = (AlMem *)calloc(1, sizeof(AlMem));
+    // lockout first; if s_mem then fails, the next alLockoutService() frees an empty block again
+    s_mem = alLockoutEnsure(&s_lock) ? (AlMem *)calloc(1, sizeof(AlMem)) : nullptr;
     if (!s_mem)
     {
         alLog("no memory, retry");
@@ -451,7 +452,7 @@ static AlMdnsPlan currentMdnsPlan()
 void applinkLoop()
 {
     slotsInit();
-    alLockoutTick(&s_lock, millis());   // A2: every pass, also while off or offline, so no entry outlives 2^32 ms
+    alLockoutService(&s_lock, s_mem != nullptr, millis());   // A2: every pass, also while off or offline
     {   // advertise in every state with a network; only the plan is computed here, no AppLink memory
         AlMdnsPlan cur = currentMdnsPlan();
         if (alMdnsShouldRefresh(s_mdnsPlanValid, s_mdnsPlan, cur, millis(), s_mdnsRetryAt))
@@ -504,7 +505,7 @@ void applinkLoop()
             s_rxLeft = 0;   // slot closed: the remainder is dropped
         else if (!hasMsgFromPhone)
         {
-            size_t used = alConnRx(&s_mem->conn[s_rxSlot], s_mem->rx, s_rxLeft, &info, &s_lock, now);
+            size_t used = alConnRx(&s_mem->conn[s_rxSlot], s_mem->rx, s_rxLeft, &info, s_lock, now);
             if (used >= s_rxLeft)
             {
                 s_rxLeft = 0;
@@ -526,7 +527,7 @@ void applinkLoop()
             int r = ::recv(s_fd[i], s_mem->rx, sizeof(s_mem->rx), MSG_DONTWAIT);
             if (r > 0)
             {
-                size_t used = alConnRx(&s_mem->conn[i], s_mem->rx, (size_t)r, &info, &s_lock, now);
+                size_t used = alConnRx(&s_mem->conn[i], s_mem->rx, (size_t)r, &info, s_lock, now);
                 if (used < (size_t)r)
                 {
                     memmove(s_mem->rx, s_mem->rx + used, (size_t)r - used);

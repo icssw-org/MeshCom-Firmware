@@ -15,6 +15,7 @@
 #include "extern_notice_json.h"
 #include "extern_tele_json.h"
 #include "extern_msg_json.h"
+#include "ble_json_frame.h"   // jsonDocFits (LIVE-FU-03)
 #include "mcp17_bits.h"
 #include "gw_phone_route.h"   // gwTextIsForeignDm (D1 --nopmother)
 #include "posinfo_timer.h"   // POSINFO_AUTO_MIN_MS gate for the tele beacon (D6)
@@ -1059,6 +1060,12 @@ void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen,
     // than c_json overflowed it (BND-03 pattern). serializeJson() stops at
     // bufsize-1 and null-terminates; see src/ble_json_frame.h for the BLE
     // counterpart of this same fix.
+    {
+      // LIVE-FU-03 (c): never send a truncated or member-dropped position document
+      static bool warned_pos = false;
+      if(!jsonDocFits(cJson, sizeof(c_json), "extern_pos", warned_pos))
+        return;
+    }
     serializeJson(cJson, c_json, sizeof(c_json));
 
 
@@ -1150,7 +1157,7 @@ void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen,
       // EXTERN_MSG_JSON_BUF because the worst frame off the air measures
       // ~640 B (see the header).
       memset(c_json, 0x00, sizeof(c_json));
-      externMsgJson(c_json, sizeof(c_json), src_type,
+      if(externMsgJson(c_json, sizeof(c_json), src_type,
                     aprsmsg.msg_source_path,
                     aprsmsg.msg_destination_path,
                     aprsmsg.msg_payload, _msgId,
@@ -1158,7 +1165,8 @@ void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen,
                     aprsmsg.msg_source_fw_version, c_fw_sub,
                     rssi, snr,
                     aprsmsg.msg_source_hw, aprsmsg.msg_source_mod,
-                    aprsmsg.max_hop);
+                    aprsmsg.max_hop) == 0)
+        return;   // LIVE-FU-03 (c): overflow already logged, nothing to send
 
       }
   }
@@ -1326,8 +1334,10 @@ static ExtRegRun regRun_st = {false, -1, 0};     // queued query / "all" run (ex
 static bool regSinkOn = false;
 static char regWant[EXT_REG_NAME_MAX + 1];
 static bool regEmitted = false;
-// static, not stack: nRF52 loop task has 4 KB (N-22), T-Beam RAM is tight
-static char regReply[EXT_REG_REPLY_MAX];
+// Heap, only while a reply is built (regBufAlloc()/regBufFree()), freed before the caller returns. Not stack:
+// the nRF52 loop task stack is small (N-22); not static: T-Beam RAM is tight. Capacity is always EXT_REG_REPLY_MAX.
+static char *regReply = nullptr;
+#define EXT_REG_SHORT_MAX 64
 
 static bool regPeerReady()
 {
@@ -1346,6 +1356,21 @@ static void regLog(const char *what)
     if(bLORADEBUG)
       Serial.printf("[EXT] reg: %s\n", what);
   #endif
+}
+
+static bool regBufAlloc()
+{
+  if(!regReply)
+    regReply = (char *)malloc(EXT_REG_REPLY_MAX);
+  if(!regReply)
+    Serial.println("[EXT] reg: no memory for the reply");   // in every build: the peer misses a register
+  return regReply != nullptr;
+}
+
+static void regBufFree()
+{
+  free(regReply);
+  regReply = nullptr;
 }
 
 void extRegQuery(const char *q)
@@ -1376,7 +1401,7 @@ bool extRegSinkActive()
 
 void extRegSinkFrame(const uint8_t *json, uint16_t len)
 {
-  if(!regSinkOn)
+  if(!regSinkOn || !regReply)   // no buffer (allocation failed): nothing is built, nothing touched
     return;
 
   char typ[EXT_REG_NAME_MAX + 2];
@@ -1384,7 +1409,7 @@ void extRegSinkFrame(const uint8_t *json, uint16_t len)
     return;
 
   // 0 = not filterable: send nothing rather than the unfiltered text
-  size_t n = extRegFilter((const char *)json, len, regReply, sizeof(regReply), true);
+  size_t n = extRegFilter((const char *)json, len, regReply, EXT_REG_REPLY_MAX, true);
   if(n == 0)
   {
     regLog("frame not filterable, dropped");
@@ -1397,28 +1422,46 @@ void extRegSinkFrame(const uint8_t *json, uint16_t len)
   extSendDatagram((const uint8_t *)regReply, n, false);
 }
 
-// Builds register idx through the BLE builder; true if its frame was sent.
+// Builds register idx through the BLE builder; true if its frame was sent. No memory for the reply counts as
+// not sent: a single query is then answered "unavailable", an "all" run goes on with the next register.
 static bool regRun(int idx)
 {
   char cmd[16];
 
+  if(!regBufAlloc())
+    return false;
   snprintf(regWant, sizeof(regWant), "%s", EXT_REG_TABLE[idx].name);
   snprintf(cmd, sizeof(cmd), "%s", EXT_REG_TABLE[idx].cmd);
   regEmitted = false;
   regSinkOn = true;
   commandAction(cmd, 1, true);   // ble=true builds the frame, rxFromPhone=true keeps the serial print out
   regSinkOn = false;
+  regBufFree();
   return regEmitted;
 }
 
-static void regSendJson(size_t n)
+// The short fixed answers ("err", "done") are built on the stack (64 bytes): they go out without heap too.
+// noinline: otherwise the buffer lands in extRegTick()'s frame and sits under regRun() -> commandAction().
+static void regSendShort(const char *json, size_t n)
 {
   if(n > 0)
   {
     if(bLORADEBUG)
-      Serial.printf("[EXT] Reg-Out: %s Len: %u\n", regReply, (unsigned)n);
-    extSendDatagram((const uint8_t *)regReply, n, false);
+      Serial.printf("[EXT] Reg-Out: %s Len: %u\n", json, (unsigned)n);
+    extSendDatagram((const uint8_t *)json, n, false);
   }
+}
+
+static void __attribute__((noinline)) regSendError(const char *what)
+{
+  char buf[EXT_REG_SHORT_MAX];
+  regSendShort(buf, extRegErrorJson(buf, sizeof(buf), what));
+}
+
+static void __attribute__((noinline)) regSendDone()
+{
+  char buf[EXT_REG_SHORT_MAX];
+  regSendShort(buf, extRegDoneJson(buf, sizeof(buf)));
 }
 
 // Forgets a queued query and a running "all" run. resetExternUDP() calls it (--extudp off, a new
@@ -1445,11 +1488,11 @@ void extRegTick()
     int idx = extRegLookup(regPendingQ);
 
     if(idx == EXT_REG_UNKNOWN)
-      regSendJson(extRegErrorJson(regReply, sizeof(regReply), "unknown"));
+      regSendError("unknown");
     else if(idx == EXT_REG_ALL)
       extRegRunStartAll(regRun_st, (uint32_t)millis());
     else if(!regRun(idx))
-      regSendJson(extRegErrorJson(regReply, sizeof(regReply), "unavailable"));
+      regSendError("unavailable");
 
     return;
   }
@@ -1461,7 +1504,7 @@ void extRegTick()
       (void)regRun(idx);   // a register this build/state does not have is skipped
       break;
     case EXT_REG_STEP_DONE:
-      regSendJson(extRegDoneJson(regReply, sizeof(regReply)));
+      regSendDone();
       break;
     default:
       break;

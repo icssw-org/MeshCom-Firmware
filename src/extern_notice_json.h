@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <ArduinoJson.h>
+#include "ble_json_frame.h"   // jsonDocFits (LIVE-FU-03)
 
 // BP-01: the EXTUDP notice datagram, built here rather than inline in
 // sendExternNotice() (extudp_functions.cpp) so the JSON contract is
@@ -53,6 +54,13 @@ static inline size_t externNoticeJson(char *out, size_t out_len,
     cJson["fw_sub"] = fw_sub;
     cJson["rssi"] = 0;
     cJson["snr"] = 0;
+
+    static bool warned = false;
+    if(!jsonDocFits(cJson, out_len, "extern_notice", warned))
+    {
+        out[0] = 0;
+        return 0;
+    }
 
     return serializeJson(cJson, out, out_len);
 }

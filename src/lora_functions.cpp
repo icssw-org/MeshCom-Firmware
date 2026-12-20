@@ -132,6 +132,7 @@
 #include "via_functions.h"
 #include "gw_link_status.h"
 #include "clock_valid.h"
+#include "fw_expiry_runtime.h"   // IDEE-08: no RX/TX once the firmware is too old
 
 #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
 #include <t-deck/lv_obj_functions.h>
@@ -1056,7 +1057,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
 
     bLED_GREEN = true;
 
-    if(gwRegBlocked())
+    if(gwRegBlocked() || fwExpiryActive())   // IDEE-08: expired firmware drops RX like a registration block
     {
 #if defined BOARD_RAK4630
         taskENTER_CRITICAL();
@@ -3217,9 +3218,9 @@ bool doTX()
 #if INSTRUMENT_ENABLED
         // 0.5 --airgap: treat like TX disabled, same drop semantics (slot
         // is consumed below -- non-rollback).
-        if (TX_ENABLE == 1 && !bAirgap && !gwRegBlocked())
+        if (TX_ENABLE == 1 && !bAirgap && !gwRegBlocked() && !fwExpiryActive())
 #else
-        if (TX_ENABLE == 1 && !gwRegBlocked())
+        if (TX_ENABLE == 1 && !gwRegBlocked() && !fwExpiryActive())
 #endif
         {
             // TX-01 (BACKLOG 3.8k): hard backstop -- an unconfigured node

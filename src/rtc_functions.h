@@ -8,8 +8,10 @@
 bool setupRTC();
 bool loopRTC();
 
-void setRTCNow(String strDate);
-void setRTCNow(int year, int month, int day, int hour, int minute, int second);
+// IDEE-08: fromGpsNtp states the source of the written time. true only for a GPS or NTP write-back; every
+// other writer (--settime, --setrtc, phone) keeps the default false. The flag is persisted (node_rtctrust).
+void setRTCNow(String strDate, bool fromGpsNtp = false);
+void setRTCNow(int year, int month, int day, int hour, int minute, int second, bool fromGpsNtp = false);
 
 String getStringRTCNow();
 DateTime getRTCNow();

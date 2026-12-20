@@ -9,6 +9,7 @@
 #include <Arduino.h>
 
 #include <Wire.h>
+#include "i2c_bus.h"
 
 #include <BMx280MI.h>
 
@@ -58,12 +59,13 @@ class BMx280Wire : public BMx280MI
 		//@return read data (1 byte).
 		uint8_t readRegister(uint8_t reg)
 		{
-			Wire.beginTransmission(address_);
-			Wire.write(reg);
-			Wire.endTransmission(false);
-			Wire.requestFrom(address_, (size_t)(1));
-			
-			return Wire.read();
+			uint8_t v = 0;
+			if (!i2cReadReg(Wire, address_, reg, &v, 1))
+			{
+				io_ok_ = false;
+				return 0;
+			}
+			return v;
 		}
 		
 		//this function can be implemented by derived classes. implementing this function is optional, but readings may be incorrect if 
@@ -78,15 +80,17 @@ class BMx280Wire : public BMx280MI
 
 			uint32_t data = 0L;
 
-			Wire.beginTransmission(address_);
-			Wire.write(reg);
-			Wire.endTransmission(false);
-			Wire.requestFrom(address_, (size_t)(length));
+			uint8_t b[4];
+			if (!i2cReadReg(Wire, address_, reg, b, length))
+			{
+				io_ok_ = false;
+				return 0L;
+			}
 
 			for (uint8_t i = 0; i < length; i++)
 			{
 				data <<= 8;
-				data |= Wire.read();
+				data |= b[i];
 			}
 
 			return data;
@@ -97,14 +101,13 @@ class BMx280Wire : public BMx280MI
 		//@param data data to write to register.
 		void writeRegister(uint8_t reg, uint8_t data)
 		{
-			Wire.beginTransmission(address_);
-			Wire.write(reg);
-			Wire.write(data);
-			Wire.endTransmission();
+			if (!i2cWriteReg(Wire, address_, reg, &data, 1))
+				io_ok_ = false;
 		}
 	
   public:
 		uint8_t address_;		//i2c address of sensor
+		bool io_ok_ = true;		//false once any register access failed since the last clear (LIVE-I2C-01)
 };
 
 //create an BMx280 object using the I2C interface, I2C address 0x01 and IRQ pin number 2
@@ -132,7 +135,7 @@ void setupBMX280(bool bNewStart)
 	{
 		#if MC_I2C_NEEDS_BUS_RESET
 			Wire.end();
-			Wire.begin(I2C_SDA, I2C_SCL);
+			i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
 		#else
 			Wire.endTransmission(true);
 		#endif
@@ -148,7 +151,7 @@ void setupBMX280(bool bNewStart)
 		{
 			#if MC_I2C_NEEDS_BUS_RESET
 				Wire.end();
-				Wire.begin(I2C_SDA, I2C_SCL);
+				i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
 			#else
 				Wire.endTransmission(true);
 			#endif
@@ -179,7 +182,7 @@ void setupBMX280(bool bNewStart)
 
 	#if MC_I2C_NEEDS_BUS_RESET
 		Wire.end();
-		Wire.begin(I2C_SDA, I2C_SCL);
+		i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
 	#endif
 
 	//begin() checks the Interface, reads the sensor ID (to differentiate between BMP280 and BME280)
@@ -222,7 +225,7 @@ bool loopBMX280(void)
 
 	#if MC_I2C_NEEDS_BUS_RESET
 		Wire.end();
-		Wire.begin(I2C_SDA, I2C_SCL);
+		i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
 	#endif
 
 	//start a measurement
@@ -242,7 +245,18 @@ bool loopBMX280(void)
 	}
 
 	//wait for the measurement to finish
-	if(!bmx280.hasValue())
+	bmx280.io_ok_ = true;
+	bool bmx_has_value = bmx280.hasValue();
+	if(!bmx280.io_ok_)
+	{
+		// LIVE-I2C-01: a failed bus access fed no real data; keep the previous values, report no fresh reading
+		if(bWXDEBUG)
+			Serial.println("BMX280 I2C read failed");
+		bmx_start = 0;
+		return false;
+	}
+
+	if(!bmx_has_value)
 	{
 		bmx_start++;
 

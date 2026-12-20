@@ -3,6 +3,7 @@
 #include "gps_functions.h"   // nodeAltNow()
 #include "alt_qnh.h"   // ALT_UNSET, altKnown()
 #include "tbeam1w_pa_cap.h"   // TBEAM1W-PWR-02: T-Beam 1W power text; lost in the page split (7eee254d)
+#include "lowpower_profile.h"   // PWR-02: MC_LP_SUPPORTED (the "Low-power relay" switch)
 #include "pos_precision.h"   // WEB-UI-02 D2: POSPRE_NAMES for the position precision select
 #include "web_page_cards.h"   // webTelemetryCard(), webAprsWxCard()
 #include "aprs_wx_fields.h"   // aprsWxFieldsMaskOrDefault(): the effective APRS-IS field list for data-fields
@@ -598,6 +599,10 @@ void sub_page_setup()
         if (ledHw.charge)
             setupPinsHint("Charge LED");
     }
+    #if MC_LP_SUPPORTED
+    // PWR-02 (--lowpower): the switch is confirmed in mc.js setvalue() before "on" is posted
+    _create_setup_switch_element("lowpower", "Low-power relay", "no WiFi, display and GPS; takes effect after reboot", meshcom_settings.node_lowpower);
+    #endif
     #if defined(BAT_UVLO_SUPPORT) && defined(ESP32)
     // TBEAM1W-UVLO-01 (--lowbattsleep): deep sleep below the cut-off voltage, timer wake until the pack is recharged
     _create_setup_switch_element("lowbattsleep", "Low battery sleep", "deep sleep when the battery is low, wakes by itself once recharged", meshcom_settings.node_lowbattsleep == 1);

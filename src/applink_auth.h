@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>    // snprintf (alHwLabel)
+#include <stdlib.h>   // calloc/free (alLockoutEnsure, alLockoutService)
 #include <string.h>
 #include "hmac_sha256.h"
 #include "hex_digit.h"
@@ -486,7 +487,8 @@ static inline bool alAuthCheck(const uint8_t mac[32], const char *password, cons
 // address for APPLINK_LOCK_MS. Table of APPLINK_LOCK_IPS addresses; when full, the address whose last failure
 // is the oldest is replaced. A successful login clears only its own address. The IP is an opaque uint32_t
 // (0 = unknown, its own bucket). The lock starts at the failure that filled the list, so no separate lock
-// timestamp is stored. Static state, about 280 bytes.
+// timestamp is stored. About 280 bytes, heap block of both glues (alLockoutEnsure() with the connection
+// memory, alLockoutService() frees it only when that is gone and the table is empty).
 
 struct AlLockout
 {
@@ -553,10 +555,48 @@ static inline uint32_t alLockoutRemainingMs(AlLockout *l, uint32_t ip, uint32_t 
     return left;
 }
 
-// A2: prune without a connection attempt; the glue calls this about once per second so no entry outlives 2^32 ms
+// A2: prune without a connection attempt; the glue calls this every loop pass (alLockoutService) so no entry outlives 2^32 ms
 static inline void alLockoutTick(AlLockout *l, uint32_t now_ms)
 {
     (void)alLockoutRemainingMs(l, 0, now_ms);
+}
+
+// true when the table holds no failure at all (no per-address entry, no global one)
+static inline bool alLockoutEmpty(const AlLockout *l)
+{
+    if (l->g_n)
+        return false;
+    for (int i = 0; i < APPLINK_LOCK_IPS; i++)
+        if (l->n[i])
+            return false;
+    return true;
+}
+
+// Keep/free decision of the on-demand block (glue calls it every loop pass while the block exists): prunes,
+// then true only when the connection memory is gone AND no entry is left. A locked address therefore
+// survives a dropped network or AppLink switched off; a WiFi disturbance cannot reset the lock.
+static inline bool alLockoutShouldFree(AlLockout *l, bool mem_present, uint32_t now_ms)
+{
+    alLockoutTick(l, now_ms);
+    return !mem_present && alLockoutEmpty(l);
+}
+
+// The block exists afterwards (zeroed when new). An existing one is kept as it is: it may hold a lock.
+static inline bool alLockoutEnsure(AlLockout **l)
+{
+    if (!*l)
+        *l = (AlLockout *)calloc(1, sizeof(AlLockout));
+    return *l != nullptr;
+}
+
+// Every loop pass, also while off or offline: prunes, and frees the block once alLockoutShouldFree() allows it.
+static inline void alLockoutService(AlLockout **l, bool mem_present, uint32_t now_ms)
+{
+    if (*l && alLockoutShouldFree(*l, mem_present, now_ms))
+    {
+        free(*l);
+        *l = nullptr;
+    }
 }
 
 static inline bool alLockoutActive(AlLockout *l, uint32_t ip, uint32_t now_ms)

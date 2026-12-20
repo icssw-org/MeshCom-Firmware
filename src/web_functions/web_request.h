@@ -132,7 +132,7 @@ struct WebHeadAcc
     long content_length;    // lenient value as today (atol, any negative value possible), -1 absent
     int32_t cl_strict;      // strict value of the first Content-Length line, -1 none
     uint8_t flags;
-}; // about 2.4 kB, allocated once at server start (heap), never on the stack
+}; // about 2.4 kB, one heap block per request (work_webpage() wipes and frees it), never on the stack
 
 struct WebReq
 {

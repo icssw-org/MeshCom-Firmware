@@ -4,7 +4,34 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdio.h>
 #include <ArduinoJson.h>
+#ifndef NATIVE_BUILD
+#include <Arduino.h>
+#endif
+
+// LIVE-FU-03 (c): ArduinoJson 7 documents are elastic; when the heap cannot
+// grow them they set overflowed() and silently drop members. A document that
+// is longer than its output buffer is truncated by serializeJson(). Both give
+// a wrong frame without any trace, so every builder asks jsonDocFits() and
+// does not emit a document that failed. Logs "[JSON];overflow;<site>" once
+// per site (warned = the site's own static flag).
+// cap = output buffer size including the terminating NUL.
+static inline bool jsonDocFits(const JsonDocument &doc, size_t cap, const char *site, bool &warned)
+{
+    if (!doc.overflowed() && measureJson(doc) < cap)
+        return true;
+    if (!warned)
+    {
+        warned = true;
+#ifdef NATIVE_BUILD
+        printf("[JSON];overflow;%s\n", site);
+#else
+        Serial.printf("[JSON];overflow;%s\n", site);
+#endif
+    }
+    return false;
+}
 
 // Serialisiert ein JSON-Dokument in einen BLE-Rahmenpuffer: buf[0] ist das
 // Typbyte (z.B. 0x44 'D'), das JSON beginnt bei buf+1.
@@ -41,6 +68,16 @@ static inline uint16_t bleJsonFrame(const JsonDocument &doc, uint8_t *buf, size_
 // (src/mh_phone.h, MeshCom 5 wave 4).
 static inline uint16_t bleJsonFrameFailSoft(JsonDocument &doc, uint8_t *buf, size_t bufsize, size_t payload_max)
 {
+    static bool warned_doc = false;
+    if (doc.overflowed())
+    {
+        // members were lost while building: do not send a partial document
+        bool w = warned_doc;
+        jsonDocFits(doc, 0, "ble_failsoft", w);
+        warned_doc = w;
+        return 0;
+    }
+
     JsonObject obj = doc.as<JsonObject>();
 
     while (measureJson(doc) > payload_max && obj.size() > 1)

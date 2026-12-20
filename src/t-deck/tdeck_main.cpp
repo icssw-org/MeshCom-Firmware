@@ -417,7 +417,8 @@ void addMessage(const char *str)
  */
 bool checkKb()
 {
-    Wire.requestFrom(0x55, 1);
+    if (Wire.requestFrom(0x55, 1) != 1)
+        return false;   // no answer from the keyboard
     return Wire.read() != -1;
 }
 
@@ -823,9 +824,12 @@ static uint32_t keypad_get_key(void)
         Serial.printf("[KEY];%02lx;ms;%lu;src;inject\n", (unsigned long)code, (unsigned long)millis());
         return code;
     }
-    Wire.requestFrom(0x55, 1);
+    Wire.requestFrom(0x55, 1);   // a failed request leaves available() == 0: key_ch stays 0, no retry
     while (Wire.available() > 0) {
-        key_ch = Wire.read();
+        int rd = Wire.read();
+        if (rd < 0)
+            break;   // bus error: keep key_ch (0 or the last good byte)
+        key_ch = (char)rd;
 
         /*
         if (key_ch != (char)0x00) {
@@ -850,7 +854,15 @@ static void kbdRawMode(bool on)
 {
     Wire.beginTransmission(0x55);
     Wire.write(on ? 0x03 : 0x04);
-    Wire.endTransmission();
+    if (Wire.endTransmission() != 0)
+    {
+        static bool bLogged = false;   // log once, the caller already degrades on a failed raw read
+        if (!bLogged)
+        {
+            bLogged = true;
+            Serial.println("[KBD ]...raw mode write failed");
+        }
+    }
 }
 
 // Reads the 5-byte raw matrix frame; false unless exactly 5 bytes arrived
@@ -864,8 +876,16 @@ static bool kbdRawRead(uint8_t *frame)
             Wire.read();
         return false;
     }
+    uint8_t tmp[KBD_RAW_FRAME_LEN];
     for (uint8_t i = 0; i < KBD_RAW_FRAME_LEN; i++)
-        frame[i] = (uint8_t)Wire.read();
+    {
+        int v = Wire.read();
+        if (v < 0)
+            return false;   // frame untouched: caller keeps the previous matrix
+        tmp[i] = (uint8_t)v;
+    }
+    for (uint8_t i = 0; i < KBD_RAW_FRAME_LEN; i++)
+        frame[i] = tmp[i];
     return true;
 }
 

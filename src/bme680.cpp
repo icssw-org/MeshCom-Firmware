@@ -2,6 +2,7 @@
 #include "loop_functions_extern.h"
 #include "gps_functions.h"
 #include "alt_qnh.h"
+#include "sens_valid.h"   // APP-SENS-01
 
 #if defined (ENABLE_BMX680)
 
@@ -147,21 +148,61 @@ void getBME680()
     return;
   }
 
-  meshcom_settings.node_temp = bme.temperature + meshcom_settings.node_tempi_off;
-  node_temp_ok = true;   // concept B.8: endReading() succeeded above
-  meshcom_settings.node_hum = bme.humidity;
-  meshcom_settings.node_press = bme.pressure / 100.0;
+  // APP-SENS-01: endReading() succeeded, but a value can still be NaN or 0: a bad value never overwrites a quantity that a
+  // good read of any sensor stamped within the limit (sensMayWrite), and only a good one stamps
+  const uint32_t t_now = (uint32_t)millis();
+  const float temp680 = bme.temperature + meshcom_settings.node_tempi_off;
+  const float press680 = bme.pressure / 100.0;
+  const bool temp_good = isfinite(temp680);
+  const bool hum_good = isfinite(bme.humidity);
+  const bool press_good = isfinite(press680) && press680 > 0.0f;   // a pressure of 0 is no reading
+  if (sensMayWrite(SENSQ_TEMP, temp_good, t_now))
+  {
+    meshcom_settings.node_temp = temp680;
+    node_temp_ok = temp_good;   // concept B.8: endReading() succeeded above
+    if (temp_good)
+      sensStamp(SENSQ_TEMP, t_now);
+  }
+  if (sensMayWrite(SENSQ_HUM, hum_good, t_now))
+  {
+    meshcom_settings.node_hum = bme.humidity;
+    if (hum_good)
+      sensStamp(SENSQ_HUM, t_now);
+  }
+  if (sensMayWrite(SENSQ_PRES, press_good, t_now))
+  {
+    meshcom_settings.node_press = press680;
+    if (press_good)
+      sensStamp(SENSQ_PRES, t_now);
+  }
   // ALT-QNH wave 6b: QNH from QFE, temperature and the current altitude (0 = unknown); the barometric
   // altitude exists only against a base altitude (bme680BaseSet), else 0 and the page decides.
-  float qnh680 = qnhFromQfe(meshcom_settings.node_press, meshcom_settings.node_temp, nodeAltNow());
-  meshcom_settings.node_press_asl = isfinite(qnh680) ? qnh680 : 0.0f;
+  float qnh680 = qnhFromQfe(press680, temp680, nodeAltNow());
+  if (sensMayWrite(SENSQ_QNH, press_good && isfinite(qnh680), t_now))
+  {
+    meshcom_settings.node_press_asl = isfinite(qnh680) ? qnh680 : 0.0f;
+    if (press_good && isfinite(qnh680))
+      sensStamp(SENSQ_QNH, t_now);
+  }
   baroBaseEnsure();   // a stored altitude anchors the base here (no GPS needed)
-  if (fBasePress680 == 0.0f && fBaseSet680 && meshcom_settings.node_press > 0.0f)
-    fBasePress680 = meshcom_settings.node_press;
-  const float bme_altf = baroAltFromBase(meshcom_settings.node_press, fBasePress680, fBaseAltidude680);
+  if (fBasePress680 == 0.0f && fBaseSet680 && press_good)
+    fBasePress680 = press680;
+  const float bme_altf = baroAltFromBase(press680, fBasePress680, fBaseAltidude680);
   int bme_alt = isfinite(bme_altf) ? (int)lroundf(bme_altf) : 0;
-  meshcom_settings.node_press_alt = bme_alt;
-  meshcom_settings.node_gas_res = bme.gas_resistance / 1000.0;
+  if (sensMayWrite(SENSQ_ALT, press_good && bme_alt != 0, t_now))   // 0 = no base yet
+  {
+    meshcom_settings.node_press_alt = bme_alt;
+    if (press_good && bme_alt != 0)
+      sensStamp(SENSQ_ALT, t_now);
+  }
+  const float gas680 = bme.gas_resistance / 1000.0;
+  const bool gas_good = isfinite(gas680);
+  if (sensMayWrite(SENSQ_GAS, gas_good, t_now))
+  {
+    meshcom_settings.node_gas_res = gas680;
+    if (gas_good)
+      sensStamp(SENSQ_GAS, t_now);
+  }
   // QFE not ready implemented
 
   if (Serial && bWXDEBUG)

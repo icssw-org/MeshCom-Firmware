@@ -317,7 +317,13 @@ void setKeyboardBacklight(uint8_t value)
     Wire.beginTransmission(0x55);
     Wire.write(0x01);
     Wire.write(value);
-    Wire.endTransmission();
+    uint8_t err = Wire.endTransmission();
+    static bool bLogged = false;   // log once per boot, no retry
+    if (err != 0 && !bLogged)
+    {
+        bLogged = true;
+        Serial.printf("[KBD ]...backlight write failed (%u)\n", (unsigned)err);
+    }
 }
 
 /**
@@ -354,7 +360,7 @@ String escape_json(const String &s)
 /**
  * Appends a JSON object to a JSON array file on SD card
  */
-void log_json_to_sd(const char* filename, const String& json_object_str)
+static void log_json_to_sd_locked(const char* filename, const String& json_object_str)
 {
     #ifdef HEAP_TEST
     
@@ -452,4 +458,28 @@ void log_json_to_sd(const char* filename, const String& json_object_str)
     f.close();
 
     #endif
+}
+
+/* LIVE-FU-03: SD shares SPI2 with the TFT (disp_flush() holds xSemaphore).
+ * Bounded take (200 ms) like esp32_audio.cpp; a failed take prints one line
+ * naming the skipped access and returns false. Give on every path with
+ * tdeck_sd_bus_give(). Callers run in LVGL/loop context, never under xSemaphore. */
+bool tdeck_sd_bus_take(const char *what)
+{
+    if(xSemaphore != NULL && xSemaphoreTake(xSemaphore, pdMS_TO_TICKS(200)) == pdTRUE)
+        return true;
+    Serial.printf("[SD]...SPI bus busy, %s skipped\n", what);
+    return false;
+}
+
+void tdeck_sd_bus_give()
+{
+    xSemaphoreGive(xSemaphore);
+}
+
+void log_json_to_sd(const char* filename, const String& json_object_str)
+{
+    if(!tdeck_sd_bus_take(filename)) return;
+    log_json_to_sd_locked(filename, json_object_str);
+    tdeck_sd_bus_give();
 }

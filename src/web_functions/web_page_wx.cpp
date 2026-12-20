@@ -2,7 +2,9 @@
 #include "web_page_common.h"
 #include "gps_functions.h"   // nodeAltNow()
 #include "alt_qnh.h"   // ALT_UNSET, altKnown()
+#include "pos_temp_slots.h"   // TEMP-DISP-01: tempReadingText
 #include "web_page_cards.h"   // webTelemetryCard(), webAprsWxCard()
+#include "sensor_refresh.h"   // SENS-07: sensorRefreshNow()
 
 /**
  * one sensor row of the WX table, in the order of the setup Sensors card: only an enabled sensor gets a row, its value is
@@ -22,6 +24,7 @@ static bool _wx_sensor_row(const char *label, bool on, bool found)
  */
 void sub_page_wx()
 {
+    sensorRefreshNow(millis());   // SENS-07: one fresh read of every present sensor (rate-limited); BMx280 and DS18B20 are only armed (value 1-2 s later)
     _create_meshcom_subheader("WX Information");
     web_client.println("<div id=\"content_inner\">");
     web_client.println("<table class=\"table mw-600\">");
@@ -91,10 +94,12 @@ void sub_page_wx()
     const bool wxTemp  = wxPress || wxSht || wxAht;
     const bool wxHum   = bBMEON || bBME680ON || wxSht || wxAht;
     // the air format carries one I2C and one 1-Wire temperature; the offsets are --tempoff in / out
+    // TEMP-DISP-01: "--" after a failed read, not the stale value
+    char ct[12], ct2[12];
     if (wxTemp)
-        web_client.printf("<tr><td>Temperature (I2C)</td><td>%.1f &deg;C</td></tr>\n", meshcom_settings.node_temp);
+        web_client.printf("<tr><td>Temperature (I2C)</td><td>%s &deg;C</td></tr>\n", tempReadingText(ct, sizeof(ct), node_temp_ok, meshcom_settings.node_temp));
     if (bONEWIRE)
-        web_client.printf("<tr><td>Tout (1-Wire)</td><td>%.1f &deg;C</td></tr>\n", meshcom_settings.node_temp2);
+        web_client.printf("<tr><td>Tout (1-Wire)</td><td>%s &deg;C</td></tr>\n", tempReadingText(ct2, sizeof(ct2), node_temp2_ok, meshcom_settings.node_temp2));
     if (wxHum)
         web_client.printf("<tr><td>Humidity</td><td>%.1f%% rH</td></tr>\n", meshcom_settings.node_hum);
     if (wxPress)

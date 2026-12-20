@@ -1098,7 +1098,7 @@ uint16_t encodeStartAPRS(uint8_t msg_buffer[UDP_TX_BUF_SIZE], struct aprsMessage
     return ilng+6;
 }
 
-uint16_t encodePayloadAPRS(uint8_t msg_buffer[MAX_MSG_LEN_PHONE], struct aprsMessage &aprsmsg)
+uint16_t encodePayloadAPRS(uint8_t *msg_buffer, uint16_t room, struct aprsMessage &aprsmsg)
 {
     auto ilng = strlen(aprsmsg.msg_payload);
     if(ilng >= UDP_TX_BUF_SIZE)
@@ -1115,6 +1115,10 @@ uint16_t encodePayloadAPRS(uint8_t msg_buffer[MAX_MSG_LEN_PHONE], struct aprsMes
     memcpy(cFiltered, aprsmsg.msg_payload, ilng);
     size_t filtered_len = charset_filter_apply(cFiltered, ilng, CHARSET_FILTER_PLAIN);
 
+    // ENC-ROOM-01: never past the caller's buffer; encodeAPRS() cuts the frame further down for the trailer
+    if(filtered_len > room)
+        filtered_len = room;
+
     memcpy(msg_buffer, cFiltered, filtered_len);
     return static_cast<uint16_t>(filtered_len);
 }
@@ -1125,7 +1129,7 @@ uint16_t encodeAPRS(uint8_t msg_buffer[UDP_TX_BUF_SIZE], struct aprsMessage &apr
 {
     uint16_t inext = encodeStartAPRS(msg_buffer, aprsmsg);
 
-    uint16_t inext_payload = encodePayloadAPRS(msg_buffer+inext, aprsmsg);
+    uint16_t inext_payload = encodePayloadAPRS(msg_buffer+inext, UDP_TX_BUF_SIZE - inext, aprsmsg);
         
     if(inext_payload == 0)
         return 0;

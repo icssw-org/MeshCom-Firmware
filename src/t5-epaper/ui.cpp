@@ -5,6 +5,7 @@
 #include "ui.h"
 #include "ui_port.h"
 #include "t5-src/assets.h"
+#include "fw_expiry_runtime.h"   // IDEE-08 firmware-age banner
 
 /* clang-format off */
 
@@ -278,6 +279,20 @@ static lv_obj_t *menu_screen2;
 // taskbar
 static lv_obj_t *menu_taskbar = NULL;
 static lv_obj_t *menu_taskbar_time = NULL;
+static lv_obj_t *menu_taskbar_fw = NULL;   // IDEE-08: firmware expired / expires soon
+static void menu_taskbar_fw_refresh(void)
+{
+    if(menu_taskbar_fw == NULL)
+        return;
+    const char *t = fwExpiryBannerText();
+    if(t != NULL)
+    {
+        lv_label_set_text(menu_taskbar_fw, t);
+        lv_obj_clear_flag(menu_taskbar_fw, LV_OBJ_FLAG_HIDDEN);
+    }
+    else
+        lv_obj_add_flag(menu_taskbar_fw, LV_OBJ_FLAG_HIDDEN);
+}
 static lv_obj_t *menu_taskbar_charge = NULL;
 static lv_obj_t *menu_taskbar_battery = NULL;
 static lv_obj_t *menu_taskbar_battery_percent = NULL;
@@ -398,6 +413,13 @@ static void create0(lv_obj_t *parent)
     lv_obj_set_style_border_width(menu_taskbar_time, 0, 0);
     lv_obj_set_style_text_font(menu_taskbar_time, &Font_Mono_Bold_25, LV_PART_MAIN);
     lv_obj_align(menu_taskbar_time, LV_ALIGN_LEFT_MID, 20, 0);
+
+    menu_taskbar_fw = lv_label_create(menu_taskbar);
+    lv_obj_set_style_border_width(menu_taskbar_fw, 0, 0);
+    lv_label_set_long_mode(menu_taskbar_fw, LV_LABEL_LONG_CLIP);
+    lv_obj_set_width(menu_taskbar_fw, 200);
+    lv_obj_align(menu_taskbar_fw, LV_ALIGN_CENTER, 0, 0);
+    menu_taskbar_fw_refresh();
 
     lv_obj_t *status_parent = lv_obj_create(menu_taskbar);
     lv_obj_set_size(status_parent, lv_pct(80)-4, status_bar_height-10);
@@ -557,6 +579,7 @@ static void entry0(void) {
     uint8_t h, m, s;
     ui_clock_get_time(&h, &m, &s);
     lv_label_set_text_fmt(menu_taskbar_time, "%02d:%02d", h, m);
+    menu_taskbar_fw_refresh();
 
     lv_label_set_text_fmt(menu_taskbar_battery, "%s", ui_battert_27220_get_percent_level());
 
@@ -2572,6 +2595,7 @@ void menu_taskbar_update_timer_cb(lv_timer_t *t)
     
     if(sec % 10 == 0)
     {
+        menu_taskbar_fw_refresh();
         ui_clock_get_time(&h, &m, &s);
         finish = ui_battery_27220_get_charge_finish();
         percent = ui_battery_27220_get_percent();

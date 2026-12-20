@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <ArduinoJson.h>
+#include "ble_json_frame.h"   // jsonDocFits (LIVE-FU-03)
 
 // Size of the c_json buffer in sendExtern() for the "pos"/"msg" datagram.
 // The bound that matters is what the AIR can deliver, not what a peer may
@@ -98,6 +99,13 @@ static inline size_t externMsgJson(char *out, size_t out_len,
     cJson["hw_id"] = hw_id;
     cJson["lora_mod"] = mod_byte & 0x0F;
     cJson["max_hop"] = max_hop;
+
+    static bool warned = false;
+    if(!jsonDocFits(cJson, out_len, "extern_msg", warned))
+    {
+        out[0] = 0;
+        return 0;
+    }
 
     return serializeJson(cJson, out, out_len);
 }

@@ -11,6 +11,18 @@
 #include <math.h>
 #include <stdlib.h>
 
+// Checked parse (LIVE-FU-03 g): atof() turned garbage into 0.0, which "matched" a stored 0.
+// Anything that is not a complete number (trailing blanks allowed) never matches.
 static inline bool webCoordMatches(double stored, const char *typed){
-    return fabs(stored - fabs(atof(typed))) < 1e-7;
+    if (typed == nullptr)
+        return false;
+    char *end = nullptr;
+    const double v = strtod(typed, &end);
+    if (end == typed)
+        return false;
+    while (*end == ' ' || *end == '\t')
+        ++end;
+    if (*end != '\0')
+        return false;
+    return fabs(stored - fabs(v)) < 1e-7;
 }

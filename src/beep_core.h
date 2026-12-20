@@ -21,9 +21,22 @@ struct BeepStep { uint16_t hz; uint16_t ms; };   // hz 0 = silence
 // Output change of one pass: change == false means "leave the output as it is".
 struct BeepOut { bool change; uint16_t hz; };
 
+// One code byte per step: an index into kBeepSteps (flash), or BEEP_CODE_CUSTOM = the single
+// BeepStep `custom` held in the sequence (the --beeptest tone). Zero-initialised = empty.
+#define BEEP_CODE_CUSTOM      0xFF
+
+static const BeepStep kBeepSteps[] = {
+    { 3400, 30 }, { 3400, 50 }, { 3400, 100 }, { 3400, 120 }, { 3400, 150 }, { 3400, 200 },
+    { 0, 50 }, { 0, 100 }, { 0, 400 }, { 0, BEEP_ALARM_DM_PAUSE_MS },
+    { 3000, 200 }, { 2600, 150 },
+};
+#define BEEP_NSTEPS (sizeof(kBeepSteps) / sizeof(kBeepSteps[0]))
+
 struct BeepSeq
 {
-    BeepStep step[BEEP_MAX_STEPS];
+    uint8_t  code[BEEP_MAX_STEPS];
+    BeepStep custom;      // valid while has_custom
+    bool     has_custom;
     uint8_t  n;
     uint8_t  i;
     bool     run;
@@ -49,15 +62,30 @@ struct BeepIdRing { uint32_t ids[BEEP_ID_RING]; uint8_t head; uint8_t count; };
 
 // ---- sequencer ---------------------------------------------------------------------------
 
-inline void beepSeqClear(BeepSeq &s) { s.n = 0; }
+inline void beepSeqClear(BeepSeq &s) { s.n = 0; s.has_custom = false; }
+
+inline BeepStep beepSeqStep(const BeepSeq &s, uint8_t i)
+{
+    return s.code[i] == BEEP_CODE_CUSTOM ? s.custom : kBeepSteps[s.code[i]];
+}
 
 inline void beepSeqAdd(BeepSeq &s, uint16_t hz, uint16_t ms)
 {
     if(s.n < BEEP_MAX_STEPS)
     {
-        s.step[s.n].hz = hz;
-        s.step[s.n].ms = ms;
-        s.n++;
+        uint8_t c = BEEP_CODE_CUSTOM;
+        for(uint8_t k = 0; k < BEEP_NSTEPS; k++)
+            if(kBeepSteps[k].hz == hz && kBeepSteps[k].ms == ms) { c = k; break; }
+        if(c == BEEP_CODE_CUSTOM)
+        {
+            // One custom slot: a second, different pair is dropped rather than played wrong.
+            if(s.has_custom && (s.custom.hz != hz || s.custom.ms != ms))
+                return;
+            s.custom.hz = hz;
+            s.custom.ms = ms;
+            s.has_custom = true;
+        }
+        s.code[s.n++] = c;
     }
 }
 
@@ -69,9 +97,10 @@ inline BeepOut beepSeqBegin(BeepSeq &s, uint32_t now)
     s.i = 0;
     s.run = true;
     s.start = now;
-    s.dur = s.step[0].ms;
+    BeepStep st = beepSeqStep(s, 0);
+    s.dur = st.ms;
     o.change = true;
-    o.hz = s.step[0].hz;
+    o.hz = st.hz;
     return o;
 }
 
@@ -90,12 +119,14 @@ inline BeepOut beepSeqTick(BeepSeq &s, uint32_t now)
     {
         s.run = false;
         s.n = 0;
+        s.has_custom = false;
         o.hz = 0;
         return o;
     }
     s.start = now;
-    s.dur = s.step[s.i].ms;
-    o.hz = s.step[s.i].hz;
+    BeepStep st = beepSeqStep(s, s.i);
+    s.dur = st.ms;
+    o.hz = st.hz;
     return o;
 }
 
@@ -196,7 +227,7 @@ inline void beepBuildAlarmCycle(BeepSeq &s, BeepAlarmKind kind, const char *call
 }
 
 // --beep test: one DM cycle with the own call, then one emergency cycle; no timeout, no alarm state.
-// Appended straight to s: no second BeepSeq (~524 B) on the nRF52 loop stack.
+// Appended straight to s: no second BeepSeq (144 B) on the nRF52 loop stack.
 inline void beepBuildTest(BeepSeq &s, const char *call)
 {
     beepBuildAlarmCycle(s, BEEP_ALARM_DM, call);
@@ -207,7 +238,7 @@ inline void beepBuildTest(BeepSeq &s, const char *call)
 
 inline bool beepAlarmActive(const BeepCore &c) { return c.alarm.kind != BEEP_ALARM_NONE; }
 
-inline uint16_t beepCurrentHz(const BeepCore &c) { return c.seq.run ? c.seq.step[c.seq.i].hz : (uint16_t)0; }
+inline uint16_t beepCurrentHz(const BeepCore &c) { return c.seq.run ? beepSeqStep(c.seq, c.seq.i).hz : (uint16_t)0; }
 
 // A single tone is ignored while another sequence runs and while an alarm is active (T114
 // behaviour plus V9). SLEEP is the exception: it drops whatever runs and ends an alarm.

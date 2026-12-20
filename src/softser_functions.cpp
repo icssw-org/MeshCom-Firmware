@@ -19,6 +19,10 @@ SoftwareSerial SOFTSER;
 #include "Wire.h"
 #endif
 
+static SoftserRecv softserRecv = { {{0}, 0, 0, false}, 0, false };   // LIVE-FU-03
+static void pollSOFTSER();
+static bool softserPending = false;   // an app/timer query arrived during a receive
+
 bool setupSOFTSER()
 {  
     if(!bSOFTSERON)
@@ -32,7 +36,8 @@ bool setupSOFTSER()
     }
 
 #ifdef ESP32
-    SOFTSER.begin((uint32_t)meshcom_settings.node_ss_baud, EspSoftwareSerial::SWSERIAL_8N1, (int8_t)meshcom_settings.node_ss_rx_pin, (int8_t)meshcom_settings.node_ss_tx_pin);
+    SOFTSER.begin((uint32_t)meshcom_settings.node_ss_baud, EspSoftwareSerial::SWSERIAL_8N1, (int8_t)meshcom_settings.node_ss_rx_pin, (int8_t)meshcom_settings.node_ss_tx_pin,
+                   false, SOFTSER_ESP_RXBUF, SOFTSER_ESP_ISRBUF);
     SOFTSER.setTimeout(50);
 #else
     Serial1.begin((unsigned long)meshcom_settings.node_ss_baud);
@@ -49,6 +54,14 @@ bool loopSOFTSER(int ID)
     if(!bSOFTSERON)
         return false;
         
+    // reply of the last query still being received: remember the query, appSOFTSER runs it afterwards
+    if(softserRecv.active)
+    {
+        softserPending = true;
+        Serial.println("[SOFTSER]...query deferred, receive still active");
+        return false;
+    }
+
     // last query running
     if(softserFunktion == 0 && strSOFTSER_BUF.length() > 0)
     {
@@ -137,6 +150,17 @@ bool appSOFTSER(int ID)
     if(!bSOFTSERON)
         return false;
 
+    pollSOFTSER();
+
+    // a query that arrived during the receive runs now (the finished reply belongs to the older query)
+    if(softserPending && !softserRecv.active)
+    {
+        softserPending = false;
+        strSOFTSER_BUF = "";
+        softserFunktion = 0;
+        return loopSOFTSER(ID);
+    }
+
     // no query running
     if(strSOFTSER_BUF.length() < 1)
         return false;
@@ -210,6 +234,57 @@ bool appSOFTSER(int ID)
     return true;
 }
 
+// LIVE-FU-03: non-blocking receive. getSOFTSER() only arms the receiver;
+// pollSOFTSER() (called every loop pass from appSOFTSER()) reads what is
+// available and hands the finished line to strSOFTSER_BUF.
+static int softserReadByte(void *)
+{
+#ifdef ESP32
+    if (!SOFTSER.available())
+        return -1;
+    int c = SOFTSER.read();
+#else
+    if (!Serial1.available())
+        return -1;
+    int c = Serial1.read();
+#endif
+    if (c >= 0 && bSOFTSERDEBUG)
+        Serial.print((char)c);
+    return c;
+}
+
+static void pollSOFTSER()
+{
+    if (!softserRecv.active)
+        return;
+
+    SoftserPollState st = softserRecvPoll(&softserRecv, millis(), softserReadByte, NULL, SOFTSER_POLL_MAX_BYTES);
+    if (st == SOFTSER_POLL_PENDING || st == SOFTSER_POLL_IDLE)
+        return;
+
+    if (softserRecv.rx.dropped > 0)
+        Serial.printf("[SOFTSER]...rx overflow, %u bytes dropped\n", (unsigned)softserRecv.rx.dropped);
+
+    strSOFTSER_BUF = "";
+    strSOFTSER_BUF.concat(softserRecv.rx.buf);
+    strSOFTSER_BUF.concat("\r\n");
+
+    if(bSOFTSERDEBUG)
+    {
+        Serial.println("------------Buffer filled-----------");
+        Serial.print(strSOFTSER_BUF);
+        Serial.println("------------Buffer filled-----------");
+    }
+}
+
+// drop stale bytes of an earlier, cut-off reply (bounded, never waits). Runs
+// before the command is written, never after: the reply may already be coming in.
+static void softserDrainStale()
+{
+    for (int i = 0; i < 512 && softserReadByte(NULL) >= 0; i++)
+        ;
+}
+
 bool getSOFTSER()
 {
     if(!bSOFTSERON)
@@ -222,57 +297,9 @@ bool getSOFTSER()
         return false;
     }
 
-    SoftserRx rx;
-    softserRxReset(&rx);
-
     strSOFTSER_BUF = "";
 
-    // For one second we parse SOFTSER data and report
-    //for (unsigned long start = millis(); millis() - start < 1000;)
-    bool bgrun=true;
-    unsigned long start = millis();
-
-    while(bgrun)
-    {
-#ifdef ESP32
-        while (SOFTSER.available())
-        {
-            char c = SOFTSER.read();
-#else
-        while (Serial1.available())
-        {
-            char c = Serial1.read();
-#endif
-
-            if(c == 0x00)
-            {
-                bgrun=false;
-                break;
-            }
-
-            if(bSOFTSERDEBUG)
-                Serial.print(c);
-
-            softserRxPush(&rx, (uint8_t)c);
-        }
-        
-        if((millis() - start) > 6000)
-            bgrun=false;
-    }
-
-    if(rx.dropped > 0)
-        Serial.printf("[SOFTSER]...rx overflow, %u bytes dropped\n", (unsigned)rx.dropped);
-
-    strSOFTSER_BUF.concat(rx.buf);
-    strSOFTSER_BUF.concat("\r\n");
-
-    if(bSOFTSERDEBUG)
-    {
-        Serial.println("------------Buffer filled-----------");
-        Serial.print(strSOFTSER_BUF);
-        Serial.println("------------Buffer filled-----------");
-    }
-
+    softserRecvStart(&softserRecv, millis());
     return true;
 }
 
@@ -302,6 +329,8 @@ bool sendSOFTSER(char cText[100])
 #endif
 
     delay(500);
+
+    softserDrainStale();
 
     snprintf(cSend, sizeof(cSend), "%s\r", cText);
 

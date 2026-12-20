@@ -9,6 +9,7 @@
 #include "onebutton_functions.h"
 #include "beep.h"   // NOTIFY-01: beepAlarmClear() in singleClick()
 #include "wx_btn_page.h"   // WXPAGE-01: gate and state of the E290 BOOT-button weather page
+#include "sensor_refresh.h"   // SENS-07
 #if defined(BOARD_E290)
 #include "pin_board.h"
 #endif
@@ -590,6 +591,7 @@ static void wxBtnApply(WxBtnAction a)
     if(a == WXB_ACT_OPEN)
     {
         pageHold = WX_BTN_HOLD_S + 1;   // our timeout fires first; the hold only blocks redraws meanwhile
+        sensorRefreshNow(millis());   // SENS-07: fresh values before the page is drawn (rate-limited)
         sendDisplayWX();
         Serial.println("[WXB]...weather page opened");
     }

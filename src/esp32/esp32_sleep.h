@@ -22,4 +22,11 @@ void esp32EnterDeepSleep();
 // configured (99) or the pin is not pressed (serial/BLE --deepsleep).
 void esp32WaitButtonRelease();
 
+// Pieces of esp32EnterDeepSleep() shared with the PWR-02 low-power relay profile
+// (lowpower_relay.cpp). esp32SleepOledPowerSave(): u8g2 display into power-save (no-op on
+// boards without the u8g2 object). esp32SleepConsoleDrain(): wait up to 100 ms for the UART0
+// console TX ring (no-op with USB-CDC on boot).
+void esp32SleepOledPowerSave(void);
+void esp32SleepConsoleDrain(void);
+
 #endif

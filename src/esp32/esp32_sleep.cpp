@@ -57,6 +57,29 @@ extern bool bButtonCheck;
 extern U8G2 *u8g2;
 #endif
 
+// (b) u8g2 part of the display-off step, shared with the PWR-02 low-power relay profile
+// (lowpower_relay.cpp). Same guard as the u8g2 declaration above; a no-op on every other board.
+void esp32SleepOledPowerSave(void)
+{
+    #if !defined(BOARD_E290) && !defined(BOARD_WIRELESS_PAPER) && !defined(BOARD_E213) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS) && !defined(BOARD_TRACKER) && !defined(BOARD_HELTEC_T114) && !defined(BOARD_T_ECHO) && !defined(BOARD_T5_EPAPER) && !defined(BOARD_T_DECK_PRO) && !defined(BOARD_T_CONNECT_PRO)
+    if (u8g2 != NULL)
+    {
+        u8g2->setPowerSave(1);
+    }
+    #endif
+}
+
+// Console drain before a sleep, shared by the deep sleep (g) and the PWR-02 light sleep.
+void esp32SleepConsoleDrain(void)
+{
+#if !ARDUINO_USB_CDC_ON_BOOT
+    // R2-F2/R1: esp_deep_sleep_start() does not run the shutdown handlers and only waits
+    // for the UART FIFO (flush_uarts, IDF 4.4.7 sleep_modes.c); give the console TX ring
+    // (UART0) up to 100 ms to drain. Without a driver ring this returns at once.
+    uart_wait_tx_done(UART_NUM_0, pdMS_TO_TICKS(100));
+#endif
+}
+
 void esp32WaitButtonRelease()
 {
     // PressLong() (onebutton_functions.cpp) is attached with
@@ -228,12 +251,7 @@ void esp32EnterDeepSleep()
     // share the same Vext-gated OLED design, see batt_functions.cpp's own
     // "#if defined(BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4)" pattern for
     // the same pin).
-    #if !defined(BOARD_E290) && !defined(BOARD_WIRELESS_PAPER) && !defined(BOARD_E213) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS) && !defined(BOARD_TRACKER) && !defined(BOARD_HELTEC_T114) && !defined(BOARD_T_ECHO) && !defined(BOARD_T5_EPAPER) && !defined(BOARD_T_DECK_PRO) && !defined(BOARD_T_CONNECT_PRO)
-    if (u8g2 != NULL)
-    {
-        u8g2->setPowerSave(1);
-    }
-    #endif
+    esp32SleepOledPowerSave();
 
     #if defined(BOARD_HELTEC) || defined(BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4) || defined(BOARD_STICK_V3)
     printlndeb(F("[INIT]...Disbling Vext for OLED power"));
@@ -368,11 +386,6 @@ void esp32EnterDeepSleep()
     chargeLedOverrideClear();  // LED-01: an RM `chgled` override does not outlive the node; stored mode is re-applied
     loopCrumbClear();   // INS-05: deliberate sleep, RTC memory survives it -- cleared last, after the
                         // bounded button wait above that could still trip the task WDT
-#if !ARDUINO_USB_CDC_ON_BOOT
-    // R2-F2/R1: esp_deep_sleep_start() does not run the shutdown handlers and only waits
-    // for the UART FIFO (flush_uarts, IDF 4.4.7 sleep_modes.c); give the console TX ring
-    // (UART0) up to 100 ms to drain. Without a driver ring this returns at once.
-    uart_wait_tx_done(UART_NUM_0, pdMS_TO_TICKS(100));
-#endif
+    esp32SleepConsoleDrain();
     esp_deep_sleep_start();
 }

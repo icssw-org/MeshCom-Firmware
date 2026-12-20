@@ -13,7 +13,7 @@ uint16_t encodeAPRS(uint8_t RcvBuffer[UDP_TX_BUF_SIZE], struct aprsMessage &aprs
 // reserve: extra bytes the frame may still grow by (sender: hops * MC_HOP_PATH_RESERVE)
 bool aprsFrameFits(struct aprsMessage &aprsmsg, uint16_t reserve = 0);
 uint16_t encodeStartAPRS(uint8_t msg_buffer[MAX_MSG_LEN_PHONE], struct aprsMessage &aprsmsg);
-uint16_t encodePayloadAPRS(uint8_t msg_buffer[MAX_MSG_LEN_PHONE], struct aprsMessage &aprsmsg);
+uint16_t encodePayloadAPRS(uint8_t *msg_buffer, uint16_t room, struct aprsMessage &aprsmsg);   // room = bytes left behind msg_buffer
 bool appendCallToPath(char *path, size_t cap, const char *call);
 bool appendHeySignalReport(struct aprsMessage &aprsMessage, int16_t rssi, int8_t snr, int ncnt_air);
 bool appendUploaderToPath(struct aprsMessage &aprsMessage, const char *own_call);

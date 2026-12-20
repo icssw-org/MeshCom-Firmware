@@ -29,3 +29,15 @@ static inline void bleWxFixedKeys(JsonDocument &wdoc, const S &s)
     wdoc["VAMP"] = jsonFinite(s.node_vcurrent);
     wdoc["VPOW"] = jsonFinite(s.node_vpower);
 }
+
+// APP-SENS-01: validity of the quantities, directly after the fixed keys (so the 244 byte limit drops the optional keys
+// below first). Both are integers, always sent. Bits (src/sens_valid.h): 0 TEMP, 1 TOUT, 2 HUM, 3 PRES, 4 QNH, 5 ALT,
+// 6 GAS, 7 CO2, 8 INA226 (VBUS, VSHUNT, VAMP, VPOW), 9 UVI, 10 wind (WSPD, WGST).
+//   VOK   quantities with a valid current reading (a real 0 included)
+//   VBAD  quantities a switched-on sensor should deliver but does not (the app shows the row as "sensor not responding")
+// A bit is never in both; neither = no sensor for it. The values above stay as they are.
+static inline void bleWxValidKeys(JsonDocument &wdoc, uint16_t vok, uint16_t vbad)
+{
+    wdoc["VOK"] = (unsigned)vok;
+    wdoc["VBAD"] = (unsigned)vbad;
+}

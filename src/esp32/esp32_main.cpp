@@ -12,6 +12,8 @@
 #include <Arduino.h>
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 #include "clock_valid.h"   // LIVE-HAZ-01: build-year clock validity
+#include "fw_expiry_runtime.h"   // IDEE-08: firmware-age check at boot
+#include "fw_expiry.h"   // IDEE-08: fwSourceTrusted() for the RTC write-back trust flag
 #include "ip_change_notify.h"   // SW JSON resend on IP change
 #include "beep.h"          // NOTIFY-01: unified beeper
 #include "posinfo_timer.h"   // POSINFO-LAG-01: beacon due / spacing decision
@@ -99,12 +101,14 @@ Timeout timerSerial;
 
 #include "gps_functions.h"
 #include "alt_qnh.h"
+#include "sens_valid.h"   // APP-SENS-01
 #if defined(ENABLE_GPS)
     extern GPSData gpsData;
 #endif
 
 #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
 #include <t-deck/tdeck_sdmap.h>
+#include "node_position.h"   // TD-38: signed node position for the map boundary poll
 #endif
 
 #if defined(HAS_TFT_CONNECT)
@@ -145,6 +149,7 @@ Arduino_GFX *gfx = new Arduino_ST7796(
 #include "aht20.h"
 #include "sht21.h"
 #include "bme680.h"
+#include "sensor_refresh.h"   // SENS-07
 #include "mcu811.h"
 #include "io_functions.h"
 #include "ina226_functions.h"
@@ -1175,6 +1180,7 @@ LLCC68 radio = MC_RADIO_MODULE(LORA_CS, LORA_DIO0, LORA_RST, LORA_DIO1);
 // Lora callback Function declarations
 int checkRX(bool bRadio);
 #include "lora_rx_park.h"
+#include "lora_web_wait.h"   // TDECK-LAG-01
 #if !defined(BOARD_T5_EPAPER)
 static void loraRxParkDrain(void);
 #endif
@@ -1184,6 +1190,7 @@ static void loraRxParkDrain(void);
 // (no publish/forward step as on nRF52). Counters always run; prints and chip reads only under --loradebug.
 #include "rx_silence.h"
 #include "esp32_radio_diag.h"
+#include "esp32/lowpower_relay.h"   // PWR-02: low-power relay profile (Heltec V3, runtime switch node_lowpower)
 static RxSilenceTracker g_rxs;
 static uint32_t g_rxs_cad_busy = 0, g_rxs_cad_scans = 0, g_rxs_restarts = 0;
 
@@ -1331,6 +1338,13 @@ static inline bool loraRssiIsSignal(float rssi)
 static bool loraPacketMidAir(void)
 {
     return loraIrqPacketActive(radio.getIrqFlags()) && loraRssiIsSignal(radio.getRSSI(false));
+}
+
+// PWR-02: the low-power relay sleep gate (src/esp32/lowpower_relay.cpp) reads it too; the function itself stays static
+// (test_spectral_sweep pins that).
+bool lowpowerPacketMidAir(void)
+{
+    return loraPacketMidAir();
 }
 
 #if !defined(BOARD_T5_EPAPER)
@@ -1887,6 +1901,8 @@ void esp32setup()
     msgstoreGlueInit();
     msgstoreSettingsLoad();
 #endif
+
+    fwExpiryRecompute();   // IDEE-08: firmware age from the stored trusted day, before any RX/TX
 
     // BLK-01: call blocklist from flash/NVS (independent of ENABLE_MSGSTORE).
     blockListLoad();
@@ -2965,10 +2981,23 @@ void esp32setup()
     printlndeb("==============");
     delay(500);
 
+    // PWR-02: latch the low-power profile once (setting node_lowpower, supported boards only), then apply it before
+    // the network starts: WiFi, display, GPS off, 80 MHz, POS hourly (RAM only, the stored settings stay)
+    lowpowerLatch(meshcom_settings.node_lowpower);
+#if defined(BOARD_HELTEC_V3)
+    if(lowpowerActive())
+        lowpowerRelaySetup();
+#endif
+
     ///////////////////////////////////////////////////////
     // WIFI
     // AU-05 (#1187): the firmware auto update needs the STA link on its own, independent of the gateway flag.
     // D15: for AU alone only with an SSID set and not in AP mode (wifi_start_gate.h)
+    if(lowpowerActive())
+    {
+        // PWR-02: the low-power profile keeps WiFi off (lowpowerRelaySetup), no boot-time start either for AU
+    }
+    else
     if(wifiStartWanted(bGATEWAY, bEXTUDP, bWEBSERVER, bNETCONSOLE, meshcom_settings.node_autoupd, bWIFIAP, meshcom_settings.node_ssid, bAPRSWX))
     {
         bAllStarted=false;
@@ -3865,6 +3894,580 @@ static void tftSpriteReconcile(void)
 }
 #endif
 
+#if !defined(BOARD_T5_EPAPER)
+// TX/CSMA half of the local-radio block of esp32loop(), moved here unchanged (TDECK-LAG-01) so the
+// web send wait can run it too (loraWebWaitService). fromWait == false is the loop call and behaves
+// exactly as the inline block did. fromWait == true skips the park drain and the RX processing
+// branch (checkRX/OnRxDone writes rings, mheard and neighbour tables the web page is iterating);
+// the transmittedFlag branch and the TX gate run in both.
+static void loraTxStep(bool fromWait)
+{
+    if(!bRadio)
+        return;
+    {
+        // TX-IRQ Watchdog: Wenn bEnableInterruptTransmit zu lange true bleibt
+        // (TX-Done-IRQ wurde nie gefeuert), ist die State Machine eingefroren.
+        // iReceiveTimeOutTime == 0 waehrend TX => normaler CSMA-Timeout greift nicht.
+        // Fix: nach TX_WATCHDOG_MS Zwangs-Recovery zurueck in RX.
+        {
+            unsigned long _tx_s = (unsigned long)ch_util_tx_start;
+            if(bEnableInterruptTransmit && _tx_s > 0 &&
+               (millis() - _tx_s) > TX_WATCHDOG_MS)
+            {
+                printfdeb("[MC-WDT] TX_WATCHDOG fired after %lums — forcing RX recovery\n",
+                    millis() - _tx_s);
+
+                // SL-05: abort counter for the STAT block's txfail=.
+                stat_txfail.fetch_add(1);
+
+                ch_util_tx_start = 0;
+                transmittedFlag   = false;
+                bEnableInterruptTransmit = false;
+                bEnableInterruptReceive  = false;
+
+                radio.clearPacketSentAction();
+                radio.clearPacketReceivedAction();
+                radio.finishTransmit();
+
+                #ifdef BOARD_HELTEC_V4
+                disablePATransmit();
+                #endif
+                #ifdef RADIO_CTRL
+                    digitalWrite(RADIO_CTRL, HIGH);  // RX Mode
+                    delay(2);
+                #endif
+
+                radio.startReceive(LORA_RX_ENDLESS,
+                    RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED),
+                    RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
+                radio.setPacketReceivedAction(setFlagReceive);
+                bEnableInterruptReceive = true;
+
+                iReceiveTimeOutTime = millis();
+                csma_reset();
+            }
+        }
+
+        if(iReceiveTimeOutTime > 0)
+        {
+            // Timeout csma_timeout (slot-basierter Backoff)
+            if((uint32_t)(millis() - iReceiveTimeOutTime) >= csma_timeout)
+            {
+                // Debug A: RX_TIMEOUT_FIRE
+                if(bLORADEBUG)
+                    printfdeb("[MC-DBG] RX_TIMEOUT_FIRE ts=%lu wait=%lu delta=%lu\n",
+                        millis(), csma_timeout, millis() - iReceiveTimeOutTime);
+
+                // FIX BUG #1: Do not reset radio if a received packet is pending
+                if(receiveFlag)
+                {
+                    // A packet arrived just before timeout — let the receiveFlag
+                    // handler process it. Just reset the timer.
+                    iReceiveTimeOutTime = millis();
+
+                    if(bLORADEBUG)
+                        printlndeb("[MC-DBG] RX_TIMEOUT_DEFERRED src=receiveFlag\n");
+                }
+                // FIX: Do not reset radio if a packet reception is in progress.
+                // Poll IRQ register for PREAMBLE_DETECTED or HEADER_VALID —
+                // if set, the radio is actively demodulating a packet and
+                // calling startReceive() would abort it.
+                // RSSI validation: stale IRQ flags with no signal are rejected early.
+                // Header valid: strong indicator, up to 3 deferrals allowed.
+                // Preamble only: weak indicator, max 1 deferral allowed.
+                else
+                {
+                    bool shouldDefer = false;
+                    uint32_t irqFlags = radio.getIrqFlags();
+                    bool irq_active = loraIrqPacketActive(irqFlags);
+
+                    if(irq_active)
+                    {
+                        bool header_valid = irqFlags & RADIOLIB_SX126X_IRQ_HEADER_VALID;
+                        float currentRSSI = radio.getRSSI(false);
+
+                        if(!loraRssiIsSignal(currentRSSI))
+                        {
+                            // No signal present — IRQ flags are stale
+                            if(bLORADEBUG)
+                                printfdeb("[MC-DBG] RX_IRQ_STALE_EARLY rssi=%.0f flags=%s cnt=%d\n",
+                                    currentRSSI, header_valid ? "HDR" : "PRE", rx_irq_defer_count);
+                        }
+                        else if(header_valid && rx_irq_defer_count < 3)
+                        {
+                            shouldDefer = true;
+                            if(bLORADEBUG)
+                                printfdeb("[MC-DBG] RX_TIMEOUT_DEFERRED src=header_valid rssi=%.0f cnt=%d\n",
+                                    currentRSSI, rx_irq_defer_count);
+                        }
+                        else if(!header_valid && rx_irq_defer_count < 1)
+                        {
+                            shouldDefer = true;
+                            if(bLORADEBUG)
+                                printfdeb("[MC-DBG] RX_TIMEOUT_DEFERRED src=preamble_only rssi=%.0f cnt=%d\n",
+                                    currentRSSI, rx_irq_defer_count);
+                        }
+                        else
+                        {
+                            if(bLORADEBUG)
+                                printfdeb("[MC-DBG] RX_IRQ_STALE rssi=%.0f flags=%s cnt=%d\n",
+                                    currentRSSI, header_valid ? "HDR" : "PRE", rx_irq_defer_count);
+                        }
+                    }
+
+                    if(shouldDefer)
+                    {
+                        rx_irq_defer_count++;
+                        iReceiveTimeOutTime = millis();
+                    }
+                    else
+                    {
+                        if(rx_irq_defer_count > 0 && bLORADEBUG)
+                            printfdeb("[MC-DBG] RX_IRQ_STALE forced restart after %d deferrals\n", rx_irq_defer_count);
+                        rx_irq_defer_count = 0;
+                        iReceiveTimeOutTime=0;
+
+                        // RX-DEAF-01: no read is in flight here (the read path runs in this loop task
+                        // and clears the flag itself), so a set is_receiving is stale: clear it with
+                        // the radio restart, or the node stays deaf.
+                        is_receiving = false;
+
+                        // FIX BUG #1: Call startReceive FIRST, then re-wire interrupts.
+                        // Disable interrupt gating while we reconfigure
+                        bEnableInterruptReceive = false;
+                        bEnableInterruptTransmit = false;
+
+                        #ifdef RADIO_CTRL
+                            digitalWrite(RADIO_CTRL, HIGH);  // RX Mode [OE1KBC]
+                            delay(2);
+                        #endif
+                        // LRF W2b: chip mode just before the restart (read-only; debug only)
+                        const char *rxs_mode_before = bLORADEBUG ? rxsChipModeName() : "na";
+                        int state = radio.startReceive(LORA_RX_ENDLESS, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
+                        g_rxs_restarts++;
+                        g_rxs.noteAction(RXS_BY_WATCHDOG, millis());
+
+                        // Now re-wire the interrupt callback
+                        radio.clearPacketReceivedAction();
+                        radio.clearPacketSentAction();
+                        radio.setPacketReceivedAction(setFlagReceive);
+
+                        bEnableInterruptReceive = true;
+
+                        // Flanken-Recovery
+                        #ifdef LORA_DIO1
+                        if(digitalRead(LORA_DIO1) == HIGH)
+                        {
+                            receiveFlag = true;
+                            if(bLORADEBUG)
+                                printlndeb(F("[MC-DBG] RX_TIMEOUT missed_edge recovery"));
+                        }
+                        #endif
+
+                        // Debug B: RX_RESTART after timeout
+                        if(bLORADEBUG)
+                        {
+                            printfdeb("[MC-SM] IDLE -> RX_LISTEN rc=%d\n", state);
+                            printfdeb("[MC-DBG] RX_RESTART src=timeout state=%d mode_before=%s\n", state, rxs_mode_before);
+                        }
+
+                        if(bLORADEBUG)
+                        {
+                            printdeb(getTimeString());
+                            if (state == RADIOLIB_ERR_NONE)
+                                printlndeb(F(" [LoRa]...Receive Timeout, startReceive again with sucess"));
+                            else
+                            {
+                                printdeb(F(" [LoRa]...Receive Timeout, startReceive again with error = "));
+                                printlndeb(state);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // WEB-RX-01: packets parked while the web send buffer blocked the loop go first (oldest first),
+        // also when receiveFlag is not set.
+        if(!fromWait && rxParkCount() > 0)   // TDECK-LAG-01: the wait parks, the loop drains
+        { INSTR_SECTION("lora_rx"); LOOP_SECTION(LSEC_LORA_RX); loraRxParkDrain(); }
+
+        if(receiveFlag || transmittedFlag)
+        {
+            // check ongoing reception (TDECK-LAG-01: never from the web wait, OnRxDone runs in the loop only)
+            if(receiveFlag && !fromWait)
+            {
+                // Debug C: RX_FLAG_PROCESS
+                if(bLORADEBUG)
+                {
+                    printlndeb("[MC-SM] RX_LISTEN -> RX_PROCESS rc=0\n");
+                    printfdeb("[MC-DBG] RX_FLAG_PROCESS ts=%lu\n", millis());
+                }
+
+                // reset flags first
+                bEnableInterruptReceive = false;
+                receiveFlag = false;
+                rx_irq_defer_count = 0;
+
+                // DIO triggered while reception is ongoing
+                // that means we got a packet
+
+                { INSTR_SECTION("lora_rx"); LOOP_SECTION(LSEC_LORA_RX); checkRX(bRadio); }
+
+                // FIX BUG #2: checkRX() now restarts RX internally.
+                // Remove redundant interrupt rewiring that would double-reconfigure.
+                // Only reset the timeout timers here.
+                inoReceiveTimeOutTime=millis();
+                iReceiveTimeOutTime = millis();
+                csma_timeout = csma_compute_timeout(cad_attempt);
+            }
+            else
+            if(transmittedFlag)
+            {
+                // reset flags first
+                bEnableInterruptTransmit = false;
+                bEnableInterruptReceive = false;
+
+                transmittedFlag = false;
+
+                // Debug G: TX_DONE
+                if(bLORADEBUG)
+                {
+                    printfdeb("[MC-SM] TX_ACTIVE -> TX_DONE rc=%d\n", transmissionState);
+                    printfdeb("[MC-DBG] TX_DONE state=%d ts=%lu\n", transmissionState, millis());
+                }
+
+                if (transmissionState == RADIOLIB_ERR_NONE)
+                {
+                    // packet was successfully sent
+                    if(bLORADEBUG)
+                        printlndeb("transmission finished!");
+                }
+                else
+                {
+                    if(bLORADEBUG)
+                    {
+                        printdeb("failed, code <3> ");
+                        printlndeb(transmissionState);
+                    }
+                }
+
+                // clean up after transmission is finished
+                // this will ensure transmitter is disabled,
+                // RF switch is powered down etc.
+                radio.finishTransmit();  // hat keine Wirkung, ist leere Definition [OE3WAS]
+
+                #ifdef BOARD_HELTEC_V4
+                disablePATransmit();
+                #endif
+
+                #ifndef BOARD_TLORA_OLV216
+                // reset MeshCom now
+                if(bSetLoRaAPRS)
+                {
+                    lora_setchip_meshcom();
+                    bSetLoRaAPRS = false;
+                }
+                #endif
+
+                OnTxDone();
+
+                // Atomarer RX-Restart: Radio in RX BEVOR ISR aktiv
+                bEnableInterruptTransmit = false;
+                bEnableInterruptReceive = false;
+                radio.clearPacketSentAction();
+                radio.clearPacketReceivedAction();
+                #ifdef RADIO_CTRL
+                    digitalWrite(RADIO_CTRL, HIGH);  // RX Mode [OE1KBC]
+                    delay(2);
+                #endif
+                int state = radio.startReceive(LORA_RX_ENDLESS, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);           // Radio in RX zuerst
+                radio.setPacketReceivedAction(setFlagReceive);
+                bEnableInterruptReceive = true;
+                radio.setPacketReceivedAction(setFlagReceive); //KBC 0801
+
+                // Verpasste Flanke erkennen: wenn DIO1 bereits HIGH ist, hat ein Paket
+                // waehrend der Umschaltung ausgeloest
+                #ifdef LORA_DIO1
+                if(digitalRead(LORA_DIO1) == HIGH)
+                {
+                    receiveFlag = true;
+                    if(bLORADEBUG)
+                        printlndeb(F("[MC-DBG] RX_RESTART missed_edge recovery"));
+                }
+                #endif
+
+                // Debug H: RX_RESTARTED after TX
+                if(bLORADEBUG)
+                {
+                    printfdeb("[MC-SM] TX_DONE -> RX_LISTEN rc=%d\n", state);
+                    printfdeb("[MC-DBG] RX_RESTARTED src=after_tx state=%d\n", state);
+                }
+
+                if (state != RADIOLIB_ERR_NONE)
+                {
+                    if(bLORADEBUG)
+                    {
+                        printdeb(F("[LoRa]...Starting to listen again (1)... "));
+                        printdeb(F("failed, code "));
+                        printlndeb(state);
+                    }
+                }
+
+                inoReceiveTimeOutTime=millis();
+
+                iReceiveTimeOutTime = millis(); // start to wait for next transmit
+                csma_reset();
+            }
+        }
+
+        // Check transmit now
+        if(iReceiveTimeOutTime == 0 && !bEnableInterruptTransmit && !(fromWait && receiveFlag))   // the wait never starts CAD/TX with an unread packet pending
+        {
+            // channel is free
+            // nothing was detected
+            // do not print anything, it just spams the console
+            // TXP W1b: "something sendable in the TX pool" (was iWrite != iRead); not
+            // txRingDepth() > 0: a parked own text waiting for its ACK is not sendable
+            if (getNextTxSlot() >= 0)
+            {
+                // Debug E: TX_GATE_ENTER
+                // BP-02: qlen is txRingDepth() (occupied slots), not the raw
+                // index distance -- see txRingDepth() doc comment.
+                if(bLORADEBUG)
+                {
+                    printfdeb("[MC-SM] IDLE -> TX_PREPARE rc=0\n");
+                    printfdeb("[MC-DBG] TX_GATE_ENTER qlen=%d cad_attempt=%d\n",
+                        txRingDepth(),
+                        cad_attempt);
+                }
+
+                // Header/Preamble-Check per IRQ-Register-Polling
+                // getIrqFlags() liest das SX1262 IRQ-Status-Register per SPI
+                // ohne Flags zu clearen. Wenn HEADER_VALID oder PREAMBLE_DETECTED
+                // gesetzt ist, ist ein Paket im Anflug -> TX abbrechen.
+                bool irq_rx_active = false;
+                {
+                    uint32_t irqStatus = radio.getIrqFlags();
+                    if(loraIrqPacketActive(irqStatus))
+                    {
+                        // RX-DEAF-01: the receive flag is not set here. irq_rx_active aborts the TX;
+                        // the flag is owned by the read path (checkRXRead() returns while it is set),
+                        // so setting it here kept every later read out until reboot.
+                        irq_rx_active = true;
+                        if(bLORADEBUG)
+                            printfdeb("[MC-DBG] IRQ_POLL hdr/pre=0x%04X -> TX_ABORT\n",
+                                          irqStatus);
+                        iReceiveTimeOutTime = millis();
+                        csma_timeout = csma_compute_timeout(cad_attempt);
+                    }
+                }
+
+                if(!irq_rx_active)
+                {
+                // Disable RX interrupt before CAD scan
+                bEnableInterruptReceive = false;
+                radio.clearPacketReceivedAction();
+
+                if(bLORADEBUG)
+                    printfdeb("[CHECK] radio.scanChannel() / 1\n");
+
+                // CAD Scan 1
+                #if defined(BOARD_T_ETH_ELITE)
+                int cad_result = RADIOLIB_CHANNEL_FREE; //!!!!!!!!!!!!!! ACHTUNG !!!!!!!!!!!!!!!! muss raus
+                if(bLORADEBUG)
+                    printfdeb("[CHECK] T_ETH_ELITE BUG please fixit\n");
+                #else
+                #if INSTRUMENT_ENABLED
+                g_csma04_cad_t0 = micros();   // CSMA-04 fork-only
+                #endif
+                int cad_result = radio.scanChannel();
+                #endif
+                g_rxs.noteAction(RXS_BY_CAD, millis());   // LRF W2b
+                g_rxs_cad_scans++;
+                if(cad_result == RADIOLIB_LORA_DETECTED) g_rxs_cad_busy++;   // scan errors are not busy
+                if(bLORADEBUG)
+                    printfdeb("[MC-DBG] CAD_SCAN result=%d\n", cad_result);
+
+                bool channel_free = false;
+                if(cad_result == RADIOLIB_CHANNEL_FREE)
+                {
+                    channel_free = true;
+                }
+                else
+                {
+                    // Double-Check: second scan to filter false positives
+                    if(bLORADEBUG)
+                        printfdeb("[MC-DBG] CAD_BUSY_1 attempt=%d, double-check...\n", cad_attempt);
+
+                    if(bLORADEBUG)
+                        printfdeb("[CHECK] radio.scanChannel() / 2\n");
+
+                    #if INSTRUMENT_ENABLED
+                    g_csma04_cad_t0 = micros();   // CSMA-04 fork-only: window of the scan that decided
+                    #endif
+                    cad_result = radio.scanChannel();
+                    g_rxs.noteAction(RXS_BY_CAD, millis());   // LRF W2b
+                    g_rxs_cad_scans++;
+                    if(cad_result == RADIOLIB_LORA_DETECTED) g_rxs_cad_busy++;   // scan errors are not busy
+                    if(bLORADEBUG)
+                        printfdeb("[MC-DBG] CAD_SCAN result=%d\n", cad_result);
+                    if(cad_result == RADIOLIB_CHANNEL_FREE)
+                    {
+                        if(bLORADEBUG)
+                            printfdeb("[MC-DBG] CAD_FALSE_POSITIVE\n");
+                        channel_free = true;
+                    }
+                }
+
+                if(channel_free)
+                {
+                    #if INSTRUMENT_ENABLED
+                    g_csma04_free_t = micros();   // CSMA-04 fork-only
+                    #endif
+                    if(bLORADEBUG)
+                        printfdeb("[MC-DBG] CAD_FREE attempt=%d\n", cad_attempt);
+
+                    tx_cad_attempt = cad_attempt; // honest cad= in the TX log (csma_reset zeroes it)
+                    csma_reset();
+
+                    // set Transmit Interrupt
+                    bEnableInterruptTransmit = true;
+                    radio.setPacketSentAction(setFlagSent);
+
+                #ifdef BOARD_HELTEC_V4
+                enablePATransmit();
+                #endif
+
+                    if(doTX())
+                    {
+                        ch_util_tx_start = millis();
+                        g_rxs.noteAction(RXS_BY_TX, ch_util_tx_start);   // LRF W2b
+                        // Debug F: TX_START
+                        // BP-02: qlen is txRingDepth() (occupied slots), not
+                        // the raw index distance -- see txRingDepth() doc.
+                        if(bLORADEBUG)
+                        {
+                            printfdeb("[MC-SM] TX_PREPARE -> TX_ACTIVE rc=0\n");
+                            printfdeb("[MC-DBG] TX_START qlen=%d\n",
+                                txRingDepth());
+                        }
+                    }
+                    else
+                    {
+                        #ifdef BOARD_HELTEC_V4
+                        disablePATransmit();
+                        #endif
+
+                        // doTX() returned false (no ready slot) — restore RX
+                        // and set timeout to prevent CAD spin loop
+                        if(bLORADEBUG)
+                            printfdeb("[MC-DBG] CAD_FREE_NO_TX restoring RX\n");
+                        bEnableInterruptTransmit = false;
+                        radio.clearPacketSentAction();
+
+                        bEnableInterruptReceive = true;
+                        radio.setPacketReceivedAction(setFlagReceive);
+                        #ifdef RADIO_CTRL
+                            digitalWrite(RADIO_CTRL, HIGH);  // RX Mode [OE1KBC]
+                            delay(2);
+                        #endif
+                        radio.startReceive(LORA_RX_ENDLESS, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
+                        iReceiveTimeOutTime = millis();
+                    }
+                }
+                else
+                {
+                    // Channel busy confirmed — backoff
+                    cad_attempt++;
+                    csma_timeout = csma_compute_timeout_nofloor(cad_attempt); // CAD_BUSY: no age floor
+
+                    if(bLORADEBUG)
+                    {
+                        printfdeb("[MC-SM] TX_PREPARE -> IDLE rc=-1\n");
+                        printfdeb("[MC-DBG] CAD_BUSY attempt=%d next_timeout=%lu\n",
+                            cad_attempt, csma_timeout);
+                    }
+
+                    // Restore RX
+                    bEnableInterruptReceive = true;
+                    radio.setPacketReceivedAction(setFlagReceive);
+                    #ifdef RADIO_CTRL
+                        digitalWrite(RADIO_CTRL, HIGH);  // RX Mode [OE1KBC]
+                        delay(2);
+                    #endif
+                    radio.startReceive(LORA_RX_ENDLESS, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
+
+                    iReceiveTimeOutTime = millis();
+                }
+                } // end if(!irq_rx_active)
+            }
+            else
+            {
+                // Nothing to send — restart timeout cycle
+                // CSMA-05: drop the armed priority and the shortened wait with the old anchor
+                csma_armed_prio = 0xFF;
+                csma_timeout = csmaIdleCeilingMs(cad_attempt) + relayNoiseCurrentPenaltyMs();   // RELAY-NOISE-HOLD-01
+                iReceiveTimeOutTime = millis();
+            }
+        }
+    }
+}
+
+// TDECK-LAG-01: armed only around a web call of the loop task (loopWebserver, head and body read).
+static bool s_webWaitArmed = false;
+static bool s_txStepBusy = false;
+static uint32_t s_webWaitLast = 0;
+static LoraWebWaitStats s_webWaitStats = {0, 0, 0};
+
+void loraWebWaitArm(bool armed)
+{
+    if(armed && !s_webWaitArmed)
+    {
+        s_webWaitStats = {0, 0, 0};
+        s_webWaitLast = (uint32_t)millis();
+    }
+    else if(!armed && s_webWaitArmed)
+    {
+        uint32_t g = (uint32_t)((uint32_t)millis() - s_webWaitLast);
+        if(g > s_webWaitStats.maxGapMs)
+            s_webWaitStats.maxGapMs = g;
+    }
+    s_webWaitArmed = armed;
+}
+
+void loraWebWaitStats(LoraWebWaitStats *out)
+{
+    *out = s_webWaitStats;
+}
+
+void loraWebWaitService(void)
+{
+    uint32_t now = (uint32_t)millis();
+    if(!webWaitShouldService(s_webWaitArmed, s_txStepBusy, now, s_webWaitLast, LORA_WEB_WAIT_MIN_GAP_MS))
+        return;
+    s_txStepBusy = true;
+    uint32_t gap = (uint32_t)(now - s_webWaitLast);
+    if(gap > s_webWaitStats.maxGapMs)
+        s_webWaitStats.maxGapMs = gap;
+    s_webWaitLast = now;
+    s_webWaitStats.svc++;
+    const bool txBefore = bEnableInterruptTransmit;
+    {
+        LOOP_SECTION(LSEC_LORA_RX);   // restored by the guard: a stall is attributed to the right section
+        loraRxParkService();
+        loraTxStep(true);
+    }
+    if(!txBefore && bEnableInterruptTransmit)
+        s_webWaitStats.tx++;   // a TX started inside the wait
+    s_txStepBusy = false;
+}
+#else
+void loraWebWaitArm(bool) {}
+void loraWebWaitService(void) {}
+void loraWebWaitStats(LoraWebWaitStats *out) { out->svc = out->tx = out->maxGapMs = 0; }
+#endif
+
 void esp32loop()
 {
     // Boot-Ende-Marke fuer den Bench-Harness: die Netzwerkphase ist vorbei,
@@ -4248,512 +4851,7 @@ void esp32loop()
             }
         }
 
-        // TX-IRQ Watchdog: Wenn bEnableInterruptTransmit zu lange true bleibt
-        // (TX-Done-IRQ wurde nie gefeuert), ist die State Machine eingefroren.
-        // iReceiveTimeOutTime == 0 waehrend TX => normaler CSMA-Timeout greift nicht.
-        // Fix: nach TX_WATCHDOG_MS Zwangs-Recovery zurueck in RX.
-        {
-            unsigned long _tx_s = (unsigned long)ch_util_tx_start;
-            if(bEnableInterruptTransmit && _tx_s > 0 &&
-               (millis() - _tx_s) > TX_WATCHDOG_MS)
-            {
-                printfdeb("[MC-WDT] TX_WATCHDOG fired after %lums — forcing RX recovery\n",
-                    millis() - _tx_s);
-
-                // SL-05: abort counter for the STAT block's txfail=.
-                stat_txfail.fetch_add(1);
-
-                ch_util_tx_start = 0;
-                transmittedFlag   = false;
-                bEnableInterruptTransmit = false;
-                bEnableInterruptReceive  = false;
-
-                radio.clearPacketSentAction();
-                radio.clearPacketReceivedAction();
-                radio.finishTransmit();
-
-                #ifdef BOARD_HELTEC_V4
-                disablePATransmit();
-                #endif
-                #ifdef RADIO_CTRL
-                    digitalWrite(RADIO_CTRL, HIGH);  // RX Mode
-                    delay(2);
-                #endif
-
-                radio.startReceive(LORA_RX_ENDLESS,
-                    RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED),
-                    RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
-                radio.setPacketReceivedAction(setFlagReceive);
-                bEnableInterruptReceive = true;
-
-                iReceiveTimeOutTime = millis();
-                csma_reset();
-            }
-        }
-
-        if(iReceiveTimeOutTime > 0)
-        {
-            // Timeout csma_timeout (slot-basierter Backoff)
-            if((uint32_t)(millis() - iReceiveTimeOutTime) >= csma_timeout)
-            {
-                // Debug A: RX_TIMEOUT_FIRE
-                if(bLORADEBUG)
-                    printfdeb("[MC-DBG] RX_TIMEOUT_FIRE ts=%lu wait=%lu delta=%lu\n",
-                        millis(), csma_timeout, millis() - iReceiveTimeOutTime);
-
-                // FIX BUG #1: Do not reset radio if a received packet is pending
-                if(receiveFlag)
-                {
-                    // A packet arrived just before timeout — let the receiveFlag
-                    // handler process it. Just reset the timer.
-                    iReceiveTimeOutTime = millis();
-
-                    if(bLORADEBUG)
-                        printlndeb("[MC-DBG] RX_TIMEOUT_DEFERRED src=receiveFlag\n");
-                }
-                // FIX: Do not reset radio if a packet reception is in progress.
-                // Poll IRQ register for PREAMBLE_DETECTED or HEADER_VALID —
-                // if set, the radio is actively demodulating a packet and
-                // calling startReceive() would abort it.
-                // RSSI validation: stale IRQ flags with no signal are rejected early.
-                // Header valid: strong indicator, up to 3 deferrals allowed.
-                // Preamble only: weak indicator, max 1 deferral allowed.
-                else
-                {
-                    bool shouldDefer = false;
-                    uint32_t irqFlags = radio.getIrqFlags();
-                    bool irq_active = loraIrqPacketActive(irqFlags);
-
-                    if(irq_active)
-                    {
-                        bool header_valid = irqFlags & RADIOLIB_SX126X_IRQ_HEADER_VALID;
-                        float currentRSSI = radio.getRSSI(false);
-
-                        if(!loraRssiIsSignal(currentRSSI))
-                        {
-                            // No signal present — IRQ flags are stale
-                            if(bLORADEBUG)
-                                printfdeb("[MC-DBG] RX_IRQ_STALE_EARLY rssi=%.0f flags=%s cnt=%d\n",
-                                    currentRSSI, header_valid ? "HDR" : "PRE", rx_irq_defer_count);
-                        }
-                        else if(header_valid && rx_irq_defer_count < 3)
-                        {
-                            shouldDefer = true;
-                            if(bLORADEBUG)
-                                printfdeb("[MC-DBG] RX_TIMEOUT_DEFERRED src=header_valid rssi=%.0f cnt=%d\n",
-                                    currentRSSI, rx_irq_defer_count);
-                        }
-                        else if(!header_valid && rx_irq_defer_count < 1)
-                        {
-                            shouldDefer = true;
-                            if(bLORADEBUG)
-                                printfdeb("[MC-DBG] RX_TIMEOUT_DEFERRED src=preamble_only rssi=%.0f cnt=%d\n",
-                                    currentRSSI, rx_irq_defer_count);
-                        }
-                        else
-                        {
-                            if(bLORADEBUG)
-                                printfdeb("[MC-DBG] RX_IRQ_STALE rssi=%.0f flags=%s cnt=%d\n",
-                                    currentRSSI, header_valid ? "HDR" : "PRE", rx_irq_defer_count);
-                        }
-                    }
-
-                    if(shouldDefer)
-                    {
-                        rx_irq_defer_count++;
-                        iReceiveTimeOutTime = millis();
-                    }
-                    else
-                    {
-                        if(rx_irq_defer_count > 0 && bLORADEBUG)
-                            printfdeb("[MC-DBG] RX_IRQ_STALE forced restart after %d deferrals\n", rx_irq_defer_count);
-                        rx_irq_defer_count = 0;
-                        iReceiveTimeOutTime=0;
-
-                        // RX-DEAF-01: no read is in flight here (the read path runs in this loop task
-                        // and clears the flag itself), so a set is_receiving is stale: clear it with
-                        // the radio restart, or the node stays deaf.
-                        is_receiving = false;
-
-                        // FIX BUG #1: Call startReceive FIRST, then re-wire interrupts.
-                        // Disable interrupt gating while we reconfigure
-                        bEnableInterruptReceive = false;
-                        bEnableInterruptTransmit = false;
-
-                        #ifdef RADIO_CTRL
-                            digitalWrite(RADIO_CTRL, HIGH);  // RX Mode [OE1KBC]
-                            delay(2);
-                        #endif
-                        // LRF W2b: chip mode just before the restart (read-only; debug only)
-                        const char *rxs_mode_before = bLORADEBUG ? rxsChipModeName() : "na";
-                        int state = radio.startReceive(LORA_RX_ENDLESS, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
-                        g_rxs_restarts++;
-                        g_rxs.noteAction(RXS_BY_WATCHDOG, millis());
-
-                        // Now re-wire the interrupt callback
-                        radio.clearPacketReceivedAction();
-                        radio.clearPacketSentAction();
-                        radio.setPacketReceivedAction(setFlagReceive);
-
-                        bEnableInterruptReceive = true;
-
-                        // Flanken-Recovery
-                        #ifdef LORA_DIO1
-                        if(digitalRead(LORA_DIO1) == HIGH)
-                        {
-                            receiveFlag = true;
-                            if(bLORADEBUG)
-                                printlndeb(F("[MC-DBG] RX_TIMEOUT missed_edge recovery"));
-                        }
-                        #endif
-
-                        // Debug B: RX_RESTART after timeout
-                        if(bLORADEBUG)
-                        {
-                            printfdeb("[MC-SM] IDLE -> RX_LISTEN rc=%d\n", state);
-                            printfdeb("[MC-DBG] RX_RESTART src=timeout state=%d mode_before=%s\n", state, rxs_mode_before);
-                        }
-
-                        if(bLORADEBUG)
-                        {
-                            printdeb(getTimeString());
-                            if (state == RADIOLIB_ERR_NONE)
-                                printlndeb(F(" [LoRa]...Receive Timeout, startReceive again with sucess"));
-                            else
-                            {
-                                printdeb(F(" [LoRa]...Receive Timeout, startReceive again with error = "));
-                                printlndeb(state);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // WEB-RX-01: packets parked while the web send buffer blocked the loop go first (oldest first),
-        // also when receiveFlag is not set.
-        if(rxParkCount() > 0)
-        { INSTR_SECTION("lora_rx"); LOOP_SECTION(LSEC_LORA_RX); loraRxParkDrain(); }
-
-        if(receiveFlag || transmittedFlag)
-        {
-            // check ongoing reception
-            if(receiveFlag)
-            {
-                // Debug C: RX_FLAG_PROCESS
-                if(bLORADEBUG)
-                {
-                    printlndeb("[MC-SM] RX_LISTEN -> RX_PROCESS rc=0\n");
-                    printfdeb("[MC-DBG] RX_FLAG_PROCESS ts=%lu\n", millis());
-                }
-
-                // reset flags first
-                bEnableInterruptReceive = false;
-                receiveFlag = false;
-                rx_irq_defer_count = 0;
-
-                // DIO triggered while reception is ongoing
-                // that means we got a packet
-
-                { INSTR_SECTION("lora_rx"); LOOP_SECTION(LSEC_LORA_RX); checkRX(bRadio); }
-
-                // FIX BUG #2: checkRX() now restarts RX internally.
-                // Remove redundant interrupt rewiring that would double-reconfigure.
-                // Only reset the timeout timers here.
-                inoReceiveTimeOutTime=millis();
-                iReceiveTimeOutTime = millis();
-                csma_timeout = csma_compute_timeout(cad_attempt);
-            }
-            else
-            if(transmittedFlag)
-            {
-                // reset flags first
-                bEnableInterruptTransmit = false;
-                bEnableInterruptReceive = false;
-
-                transmittedFlag = false;
-
-                // Debug G: TX_DONE
-                if(bLORADEBUG)
-                {
-                    printfdeb("[MC-SM] TX_ACTIVE -> TX_DONE rc=%d\n", transmissionState);
-                    printfdeb("[MC-DBG] TX_DONE state=%d ts=%lu\n", transmissionState, millis());
-                }
-
-                if (transmissionState == RADIOLIB_ERR_NONE)
-                {
-                    // packet was successfully sent
-                    if(bLORADEBUG)
-                        printlndeb("transmission finished!");
-                }
-                else
-                {
-                    if(bLORADEBUG)
-                    {
-                        printdeb("failed, code <3> ");
-                        printlndeb(transmissionState);
-                    }
-                }
-
-                // clean up after transmission is finished
-                // this will ensure transmitter is disabled,
-                // RF switch is powered down etc.
-                radio.finishTransmit();  // hat keine Wirkung, ist leere Definition [OE3WAS]
-
-                #ifdef BOARD_HELTEC_V4
-                disablePATransmit();
-                #endif
-
-                #ifndef BOARD_TLORA_OLV216
-                // reset MeshCom now
-                if(bSetLoRaAPRS)
-                {
-                    lora_setchip_meshcom();
-                    bSetLoRaAPRS = false;
-                }
-                #endif
-
-                OnTxDone();
-
-                // Atomarer RX-Restart: Radio in RX BEVOR ISR aktiv
-                bEnableInterruptTransmit = false;
-                bEnableInterruptReceive = false;
-                radio.clearPacketSentAction();
-                radio.clearPacketReceivedAction();
-                #ifdef RADIO_CTRL
-                    digitalWrite(RADIO_CTRL, HIGH);  // RX Mode [OE1KBC]
-                    delay(2);
-                #endif
-                int state = radio.startReceive(LORA_RX_ENDLESS, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);           // Radio in RX zuerst
-                radio.setPacketReceivedAction(setFlagReceive);
-                bEnableInterruptReceive = true;
-                radio.setPacketReceivedAction(setFlagReceive); //KBC 0801
-
-                // Verpasste Flanke erkennen: wenn DIO1 bereits HIGH ist, hat ein Paket
-                // waehrend der Umschaltung ausgeloest
-                #ifdef LORA_DIO1
-                if(digitalRead(LORA_DIO1) == HIGH)
-                {
-                    receiveFlag = true;
-                    if(bLORADEBUG)
-                        printlndeb(F("[MC-DBG] RX_RESTART missed_edge recovery"));
-                }
-                #endif
-
-                // Debug H: RX_RESTARTED after TX
-                if(bLORADEBUG)
-                {
-                    printfdeb("[MC-SM] TX_DONE -> RX_LISTEN rc=%d\n", state);
-                    printfdeb("[MC-DBG] RX_RESTARTED src=after_tx state=%d\n", state);
-                }
-
-                if (state != RADIOLIB_ERR_NONE)
-                {
-                    if(bLORADEBUG)
-                    {
-                        printdeb(F("[LoRa]...Starting to listen again (1)... "));
-                        printdeb(F("failed, code "));
-                        printlndeb(state);
-                    }
-                }
-
-                inoReceiveTimeOutTime=millis();
-
-                iReceiveTimeOutTime = millis(); // start to wait for next transmit
-                csma_reset();
-            }
-        }
-
-        // Check transmit now
-        if(iReceiveTimeOutTime == 0 && !bEnableInterruptTransmit)
-        {
-            // channel is free
-            // nothing was detected
-            // do not print anything, it just spams the console
-            // TXP W1b: "something sendable in the TX pool" (was iWrite != iRead); not
-            // txRingDepth() > 0: a parked own text waiting for its ACK is not sendable
-            if (getNextTxSlot() >= 0)
-            {
-                // Debug E: TX_GATE_ENTER
-                // BP-02: qlen is txRingDepth() (occupied slots), not the raw
-                // index distance -- see txRingDepth() doc comment.
-                if(bLORADEBUG)
-                {
-                    printfdeb("[MC-SM] IDLE -> TX_PREPARE rc=0\n");
-                    printfdeb("[MC-DBG] TX_GATE_ENTER qlen=%d cad_attempt=%d\n",
-                        txRingDepth(),
-                        cad_attempt);
-                }
-
-                // Header/Preamble-Check per IRQ-Register-Polling
-                // getIrqFlags() liest das SX1262 IRQ-Status-Register per SPI
-                // ohne Flags zu clearen. Wenn HEADER_VALID oder PREAMBLE_DETECTED
-                // gesetzt ist, ist ein Paket im Anflug -> TX abbrechen.
-                bool irq_rx_active = false;
-                {
-                    uint32_t irqStatus = radio.getIrqFlags();
-                    if(loraIrqPacketActive(irqStatus))
-                    {
-                        // RX-DEAF-01: the receive flag is not set here. irq_rx_active aborts the TX;
-                        // the flag is owned by the read path (checkRXRead() returns while it is set),
-                        // so setting it here kept every later read out until reboot.
-                        irq_rx_active = true;
-                        if(bLORADEBUG)
-                            printfdeb("[MC-DBG] IRQ_POLL hdr/pre=0x%04X -> TX_ABORT\n",
-                                          irqStatus);
-                        iReceiveTimeOutTime = millis();
-                        csma_timeout = csma_compute_timeout(cad_attempt);
-                    }
-                }
-
-                if(!irq_rx_active)
-                {
-                // Disable RX interrupt before CAD scan
-                bEnableInterruptReceive = false;
-                radio.clearPacketReceivedAction();
-
-                if(bLORADEBUG)
-                    printfdeb("[CHECK] radio.scanChannel() / 1\n");
-
-                // CAD Scan 1
-                #if defined(BOARD_T_ETH_ELITE)
-                int cad_result = RADIOLIB_CHANNEL_FREE; //!!!!!!!!!!!!!! ACHTUNG !!!!!!!!!!!!!!!! muss raus
-                if(bLORADEBUG)
-                    printfdeb("[CHECK] T_ETH_ELITE BUG please fixit\n");
-                #else
-                #if INSTRUMENT_ENABLED
-                g_csma04_cad_t0 = micros();   // CSMA-04 fork-only
-                #endif
-                int cad_result = radio.scanChannel();
-                #endif
-                g_rxs.noteAction(RXS_BY_CAD, millis());   // LRF W2b
-                g_rxs_cad_scans++;
-                if(cad_result == RADIOLIB_LORA_DETECTED) g_rxs_cad_busy++;   // scan errors are not busy
-                if(bLORADEBUG)
-                    printfdeb("[MC-DBG] CAD_SCAN result=%d\n", cad_result);
-
-                bool channel_free = false;
-                if(cad_result == RADIOLIB_CHANNEL_FREE)
-                {
-                    channel_free = true;
-                }
-                else
-                {
-                    // Double-Check: second scan to filter false positives
-                    if(bLORADEBUG)
-                        printfdeb("[MC-DBG] CAD_BUSY_1 attempt=%d, double-check...\n", cad_attempt);
-
-                    if(bLORADEBUG)
-                        printfdeb("[CHECK] radio.scanChannel() / 2\n");
-
-                    #if INSTRUMENT_ENABLED
-                    g_csma04_cad_t0 = micros();   // CSMA-04 fork-only: window of the scan that decided
-                    #endif
-                    cad_result = radio.scanChannel();
-                    g_rxs.noteAction(RXS_BY_CAD, millis());   // LRF W2b
-                    g_rxs_cad_scans++;
-                    if(cad_result == RADIOLIB_LORA_DETECTED) g_rxs_cad_busy++;   // scan errors are not busy
-                    if(bLORADEBUG)
-                        printfdeb("[MC-DBG] CAD_SCAN result=%d\n", cad_result);
-                    if(cad_result == RADIOLIB_CHANNEL_FREE)
-                    {
-                        if(bLORADEBUG)
-                            printfdeb("[MC-DBG] CAD_FALSE_POSITIVE\n");
-                        channel_free = true;
-                    }
-                }
-
-                if(channel_free)
-                {
-                    #if INSTRUMENT_ENABLED
-                    g_csma04_free_t = micros();   // CSMA-04 fork-only
-                    #endif
-                    if(bLORADEBUG)
-                        printfdeb("[MC-DBG] CAD_FREE attempt=%d\n", cad_attempt);
-
-                    tx_cad_attempt = cad_attempt; // honest cad= in the TX log (csma_reset zeroes it)
-                    csma_reset();
-
-                    // set Transmit Interrupt
-                    bEnableInterruptTransmit = true;
-                    radio.setPacketSentAction(setFlagSent);
-
-                #ifdef BOARD_HELTEC_V4
-                enablePATransmit();
-                #endif
-
-                    if(doTX())
-                    {
-                        ch_util_tx_start = millis();
-                        g_rxs.noteAction(RXS_BY_TX, ch_util_tx_start);   // LRF W2b
-                        // Debug F: TX_START
-                        // BP-02: qlen is txRingDepth() (occupied slots), not
-                        // the raw index distance -- see txRingDepth() doc.
-                        if(bLORADEBUG)
-                        {
-                            printfdeb("[MC-SM] TX_PREPARE -> TX_ACTIVE rc=0\n");
-                            printfdeb("[MC-DBG] TX_START qlen=%d\n",
-                                txRingDepth());
-                        }
-                    }
-                    else
-                    {
-                        #ifdef BOARD_HELTEC_V4
-                        disablePATransmit();
-                        #endif
-
-                        // doTX() returned false (no ready slot) — restore RX
-                        // and set timeout to prevent CAD spin loop
-                        if(bLORADEBUG)
-                            printfdeb("[MC-DBG] CAD_FREE_NO_TX restoring RX\n");
-                        bEnableInterruptTransmit = false;
-                        radio.clearPacketSentAction();
-
-                        bEnableInterruptReceive = true;
-                        radio.setPacketReceivedAction(setFlagReceive);
-                        #ifdef RADIO_CTRL
-                            digitalWrite(RADIO_CTRL, HIGH);  // RX Mode [OE1KBC]
-                            delay(2);
-                        #endif
-                        radio.startReceive(LORA_RX_ENDLESS, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
-                        iReceiveTimeOutTime = millis();
-                    }
-                }
-                else
-                {
-                    // Channel busy confirmed — backoff
-                    cad_attempt++;
-                    csma_timeout = csma_compute_timeout_nofloor(cad_attempt); // CAD_BUSY: no age floor
-
-                    if(bLORADEBUG)
-                    {
-                        printfdeb("[MC-SM] TX_PREPARE -> IDLE rc=-1\n");
-                        printfdeb("[MC-DBG] CAD_BUSY attempt=%d next_timeout=%lu\n",
-                            cad_attempt, csma_timeout);
-                    }
-
-                    // Restore RX
-                    bEnableInterruptReceive = true;
-                    radio.setPacketReceivedAction(setFlagReceive);
-                    #ifdef RADIO_CTRL
-                        digitalWrite(RADIO_CTRL, HIGH);  // RX Mode [OE1KBC]
-                        delay(2);
-                    #endif
-                    radio.startReceive(LORA_RX_ENDLESS, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
-
-                    iReceiveTimeOutTime = millis();
-                }
-                } // end if(!irq_rx_active)
-            }
-            else
-            {
-                // Nothing to send — restart timeout cycle
-                // CSMA-05: drop the armed priority and the shortened wait with the old anchor
-                csma_armed_prio = 0xFF;
-                csma_timeout = csmaIdleCeilingMs(cad_attempt) + relayNoiseCurrentPenaltyMs();   // RELAY-NOISE-HOLD-01
-                iReceiveTimeOutTime = millis();
-            }
-        }
+        loraTxStep(false);
     } // bRadio active
 
     #endif
@@ -4849,7 +4947,7 @@ void esp32loop()
                 //only every minute
                 // RTC haelt UTC, node_date_* sind Knotenzeit (RTC-1)
                 DateTime wutc((uint32_t)rtcUtcFromLocalFields(meshcom_settings.node_date_year, meshcom_settings.node_date_month, meshcom_settings.node_date_day, meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second, meshcom_settings.node_utcoff));
-                setRTCNow(wutc.year(), wutc.month(), wutc.day(), wutc.hour(), wutc.minute(), wutc.second());
+                setRTCNow(wutc.year(), wutc.month(), wutc.day(), wutc.hour(), wutc.minute(), wutc.second(), fwSourceTrusted(cTimeSource, meshcom_settings.node_rtctrust));   // IDEE-08: GPS/NTP trusted, an RTC-derived clock keeps the flag
                 rtc_refresh_timer = millis() | 1;   // 0 = noch nie geschrieben
             }
         }
@@ -4934,7 +5032,7 @@ void esp32loop()
             {
                 //only every minute
                 DateTime wutc((uint32_t)rtcUtcFromLocalFields(meshcom_settings.node_date_year, meshcom_settings.node_date_month, meshcom_settings.node_date_day, meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second, meshcom_settings.node_utcoff));
-                setRTCNow(wutc.year(), wutc.month(), wutc.day(), wutc.hour(), wutc.minute(), wutc.second());
+                setRTCNow(wutc.year(), wutc.month(), wutc.day(), wutc.hour(), wutc.minute(), wutc.second(), true);   // IDEE-08: GPS/NTP-sourced, trusted
 
                 rtc_refresh_timer = millis() | 1;   // 0 = noch nie geschrieben
             }
@@ -5462,6 +5560,8 @@ void esp32loop()
             // SD-Kartenmodus: alle 30 Sekunden pruefen, ob die eigene Position die
             // aktuell geladene Kachel verlassen hat, und bei Bedarf nachladen -
             // nur solange der Kartenbildschirm auch tatsaechlich sichtbar ist.
+            sdmap_view_tick(millis(), false);   // TD-38: debounced write of the map zoom/centre
+
             static unsigned long sdmap_boundary_timer = 0;
             if ((uint32_t)(millis() - sdmap_boundary_timer) >= 30000UL)   // N-08 idiom, rollover-safe
             {
@@ -5477,8 +5577,8 @@ void esp32loop()
 
                         if (sdmap_lastKnownLat == 0.0 && sdmap_lastKnownLon == 0.0)
                         {
-                            sdmap_lastKnownLat = meshcom_settings.node_lat;
-                            sdmap_lastKnownLon = meshcom_settings.node_lon;
+                            sdmap_lastKnownLat = nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c);   // TD-38
+                            sdmap_lastKnownLon = nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c);
                         }
 
                         sdmap_refresh(map_ta, sdmap_lastKnownLat, sdmap_lastKnownLon, "boundary");
@@ -5496,6 +5596,10 @@ void esp32loop()
     // POSINFO-LAG-01: no position beacon on a neighbour count change. The beacon follows the configured
     // interval; neighbour count and signal go out in the HEY frames. (The old 60 s NCNT trigger never fired:
     // posinfo_timer_min was refreshed on every idle pass.)
+
+    // PWR-02: the low-power profile keeps POS at most hourly; the GPS block above, --postime and the GPS commands
+    // all write posinfo_interval, so the minimum is applied right before the test (no-op without the profile).
+    posinfo_interval = lpEffectivePosIntervalS(lowpowerActive(), posinfo_interval);
 
     // posinfo_interval in Seconds
     if (posinfoDue(millis(), posinfo_timer, posinfo_interval, (millis() > 100000 && millis() < 130000 && bPosFirst), posinfo_shot))
@@ -5798,20 +5902,7 @@ void esp32loop()
 
             if (tx_is_active == false && is_receiving == false)
             {
-                if(one_found)
-                {
-                    if(loop_onewire_ds18())
-                    {
-                        one_start = 0;
-                    }
-                    else
-                    {
-                        if(one_start > 0)
-                            lreduction = 29000;
-                    }
-                }
-
-                loop_onewire_dht();   // DHT-PROBE-01: gates itself (found or probe tries left)
+                lreduction = sensorReadOneWire();   // SENS-07: shared with sensorRefreshNow()
 
                 onewireTimeWait = millis() - lreduction;
 
@@ -5828,21 +5919,11 @@ void esp32loop()
     // WX-01: UV sample on its own 60 s gate, wind on its own 1 s gate (both non-blocking)
     #if defined(ENABLE_LTR390)
     {
-        static unsigned long uvTimeWait = 0;
+        // uvTimeWait lives in sensor_refresh.cpp (SENS-07: a refresh restarts it)
         if(bUVON && ltr390_found && (uint32_t)(millis() - uvTimeWait) >= POS_UV_READ_MS)
         {
             uvTimeWait = millis();
-            uint32_t uvRaw = 0;
-            float uvi = 0.0f;
-            if(ltr390Read(&uvRaw, &uvi))
-            {
-                wx_uv_raw = uvRaw;
-                wx_uv_last = uvi;
-                posUvSampled(&wx_uv_state, (uint32_t)millis());   // POS-CFG-01 w3: /S= may go on air from this reading
-                wxMeanAdd(&wx_uv_mean, uvi);
-            }
-            else
-                posUvInvalidate(&wx_uv_state);   // a failed read keeps no old value alive for /S=
+            sensorReadUv();   // SENS-07: shared with sensorRefreshNow()
         }
     }
     #endif
@@ -5865,6 +5946,8 @@ void esp32loop()
                 float kmh = windKmh(pulses, seconds, meshcom_settings.node_wind_cal);
                 wx_wind_last_kmh = kmh;
                 wxMeanAdd(&wx_wind_mean, kmh);
+                if(isfinite(kmh))
+                    sensStamp(SENSQ_WIND, (uint32_t)millis());   // APP-SENS-01
                 wxGustAdd(&wx_wind_gust, kmh);
                 wxAprsWindAdd(&wx_aprs_wind, kmh);   // POS-CFG-01: own APRS-IS window
                 if(bWXDEBUG)
@@ -5878,70 +5961,13 @@ void esp32loop()
 
     // read BMP Sensor
     #if defined(ENABLE_BMX280) || defined(ENABLE_AHT20) || defined(ENABLE_SHT21)
-    if(((bBMPON || bBMEON) && bmx_found) || (bAHT20ON && aht20_found) || (bSHT21ON && sht21_found))
+    if(sensorBmxGroupPresent())
     {
         unsigned long lreduction = 0;
 
         if ((uint32_t)(millis() - BMXTimeWait) >= 60000)   // 60 sec
         {
-            #if defined(ENABLE_BMX280)
-                if(loopBMX280())
-                {
-                    if(!aht20_found && !bmp3_found)
-                    {
-                        meshcom_settings.node_temp = getTemp();
-                        node_temp_ok = getTempOk();   // concept B.8: a NaN read is the 0.0 fallback, not a reading
-                    }
-
-                    if(!aht20_found)
-                    {
-                        meshcom_settings.node_hum = getHum();
-                    }
-
-                    if(!bmp3_found)
-                    {
-                        meshcom_settings.node_press = getPress();
-                        // ALT-QNH wave 6b: one QNH formula; 0.0 = unknown (no altitude). node_press_alt is the
-                        // barometric altitude against the base (bmxBaseSet, baroBaseEnsure) and stays 0 until a base exists.
-                        {
-                            const float qnh_bmx = qnhFromQfe(meshcom_settings.node_press, getTemp(), nodeAltNow());
-                            meshcom_settings.node_press_asl = isfinite(qnh_bmx) ? qnh_bmx : 0.0f;
-                        }
-                        baroBaseEnsure();   // a stored altitude anchors the base before the altitude is read
-                        meshcom_settings.node_press_alt = getPressALT();
-                    }
-
-                    bmx_start = 0;
-                }
-                else
-                {
-                    if(bmx_start > 0)
-                        lreduction = 58000;
-                }
-            #endif
-
-
-            #if defined(ENABLE_AHT20)
-                if(loopAHT20())
-                {
-                    meshcom_settings.node_temp = getAHT20Temp();
-                    node_temp_ok = true;   // concept B.8: loopAHT20() delivered
-                    meshcom_settings.node_hum = getAHT20Hum();
-                }
-                else if(bAHT20ON && aht20_found)
-                    node_temp_ok = false;   // concept B.8: failed read, the old value is no reading
-            #endif
-
-            #if defined(ENABLE_SHT21)
-                if(loopSHT21())
-                {
-                    meshcom_settings.node_temp2 = getSHT21Temp();
-                    node_temp2_ok = true;   // concept B.8: loopSHT21() delivered
-                    meshcom_settings.node_hum = getSHT21Hum();
-                }
-                else if(bSHT21ON && sht21_found)
-                    node_temp2_ok = false;   // concept B.8: failed read, the old value is no reading
-            #endif
+            lreduction = sensorReadBmxGroup();   // SENS-07: shared with sensorRefreshNow()
 
             if(wx_shot)
             {
@@ -6225,6 +6251,11 @@ void esp32loop()
     ////////////////////////////////////////////////
 
     // WOR/KBC not necesary     delay(100);
+
+#if defined(BOARD_HELTEC_V3)
+    if(lowpowerActive())
+        lowpowerRelayLoopTail();   // PWR-02: light sleep until DIO1, UART or the next due job
+#endif
 
     // yield();
     delay(5); // Save power by allowing IDLE task to run

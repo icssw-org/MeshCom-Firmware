@@ -3,6 +3,82 @@
 #ifndef BQ27227_H
 #define BQ27227_H
 
+#include <stddef.h>
+#include <stdint.h>
+#include <i2c_bus.h>
+
+// IMPL-1217 W3 / LIVE-I2C-01: checked register helpers, pure (no Arduino types) so
+// a host test can run them against a fake bus. The gauge read stays stop-then-read
+// (endTransmission(true), then requestFrom), the sequence the driver always used;
+// i2c_bus.h's i2cReadReg uses a repeated start and is deliberately not used for reads.
+// Writes are exactly i2cWriteReg (reg byte, payload, stop).
+
+// False on NACK, on fewer than count bytes, or on any read() < 0. dest is unspecified on failure.
+template <class W>
+bool bq27220ReadBytes(W &w, uint8_t addr, uint8_t reg, uint8_t *dest, uint8_t count)
+{
+    w.beginTransmission(addr);
+    w.write(reg);
+    if (w.endTransmission(true) != 0)
+        return false;
+    if ((size_t)w.requestFrom(addr, count) != (size_t)count)
+        return false;
+    for (uint8_t i = 0; i < count; i++)
+    {
+        int v = w.read();
+        if (v < 0)
+            return false;
+        dest[i] = (uint8_t)v;
+    }
+    return true;
+}
+
+template <class W>
+bool bq27220WriteBytes(W &w, uint8_t addr, uint8_t reg, const uint8_t *src, uint8_t count)
+{
+    return i2cWriteReg(w, addr, reg, src, count);
+}
+
+// Last good value per command code, so a failed read shows the previous value
+// instead of stack garbage (the UI getters return plain uint16_t).
+#define BQ27220_CACHE_SLOTS 16
+struct Bq27220Cache {
+    uint8_t reg[BQ27220_CACHE_SLOTS];
+    uint16_t val[BQ27220_CACHE_SLOTS];
+    uint8_t n;
+};
+
+inline void bq27220CacheInit(Bq27220Cache *c) { c->n = 0; }
+
+// Little-endian 16-bit read. *ok (optional) tells whether the read succeeded; on failure the
+// last good value of that register is returned (0 when there is none).
+template <class W>
+uint16_t bq27220ReadU16(W &w, uint8_t addr, uint8_t reg, Bq27220Cache *c, bool *ok)
+{
+    uint8_t d[2];
+    uint8_t slot = c->n;
+    for (uint8_t i = 0; i < c->n; i++)
+        if (c->reg[i] == reg) { slot = i; break; }
+
+    if (bq27220ReadBytes(w, addr, reg, d, 2))
+    {
+        uint16_t v = (uint16_t)(((uint16_t)d[1] << 8) | d[0]);
+        if (slot == c->n && c->n < BQ27220_CACHE_SLOTS)
+        {
+            c->reg[c->n] = reg;
+            c->n++;
+        }
+        if (slot < c->n)
+            c->val[slot] = v;
+        if (ok) *ok = true;
+        return v;
+    }
+    if (ok) *ok = false;
+    return slot < c->n ? c->val[slot] : 0;
+}
+
+#ifndef BQ27220_PURE_ONLY
+
 #include "Arduino.h"
 #include <Wire.h>
 #include "bq27220_def.h"
@@ -167,10 +243,9 @@ public:
         *out = ((uint16_t) data[1] << 8) | data[0];
         return true;
     }
+    // On a failed read: last good value of this register (0 when none), see Bq27220Cache.
     uint16_t readRegU16(uint16_t reg) {
-        uint8_t data[2];
-        i2cReadBytes(reg, data, 2);
-        return ((uint16_t) data[1] << 8) | data[0];
+        return bq27220ReadU16(*wire, addr, (uint8_t)reg, &cache, NULL);
     }
 
     // uint16_t readCtrlWord(uint16_t fun) {
@@ -192,30 +267,15 @@ public:
         uint8_t msb = (sub_cmd >> 8);
         uint8_t lsb = (sub_cmd & 0x00FF);
         uint8_t buf[2] = { lsb, msb };
-        i2cWriteBytes(CommandControl, buf, 2);
-        return true;
+        return i2cWriteBytes(CommandControl, buf, 2);
     }
 
     bool i2cReadBytes(uint8_t reg, uint8_t * dest, uint8_t count) {
-        wire->beginTransmission(addr);
-        wire->write(reg);
-        wire->endTransmission(true);
-
-        wire->requestFrom(addr, count);
-        for(int i = 0; i < count; i++) {
-            dest[i] = wire->read();
-        }
-        return true;
+        return bq27220ReadBytes(*wire, addr, reg, dest, count);
     }
 
     bool i2cWriteBytes(uint8_t reg, uint8_t * src, uint8_t count) {
-        wire->beginTransmission(addr);
-        wire->write(reg);
-        for(int i = 0; i < count; i++) {
-            wire->write(src[i]);
-        }
-        wire->endTransmission(true);
-        return true;
+        return bq27220WriteBytes(*wire, addr, reg, src, count);
     }
 
 private:
@@ -224,7 +284,9 @@ private:
     int scl = -1;
     int sda = -1;
     BQ27220BatteryStatus bat_st;
+    Bq27220Cache cache = { {0}, {0}, 0 };
 };
 
-#endif
+#endif  // BQ27220_PURE_ONLY
 
+#endif

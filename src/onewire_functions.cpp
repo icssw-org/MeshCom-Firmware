@@ -2,6 +2,7 @@
 #include "loop_functions_extern.h"
 
 #include "onewire_functions.h"
+#include "sens_valid.h"         // APP-SENS-01: sensStamp() after a good read
 #include "settings_sanitize.h"   // SENS-04: dht_type_valid / sanitize_dht_type / dht_probe_step
 
 byte i;
@@ -14,6 +15,8 @@ float celsius, fahrenheit;
 // SENS-03: a DS18x20 delivered a CRC-valid reading (set with node_temp2). Unlike one_found, which only says
 // the pin was opened, this tells RM `sens` a DS18B20 really sits on the bus (a DHT leaves it false).
 bool ds18_found = false;
+#define DHT_TEMP_MIN_C (-40.0f)   // DHT22 range; the DHT11 (0..50 C) stays inside it
+#define DHT_TEMP_MAX_C 80.0f
 bool dht_ok = false;   // SENS-03: last DHT read gave valid T and H
 // DHT-PROBE-01: dht_found latches on the first valid read (dht_probe_step); until then up to DHT_PROBE_TRIES reads are tried.
 uint8_t dht_probe_left = 0;
@@ -121,18 +124,23 @@ bool loop_onewire_dht()
     // Get temperature event and print its value.
     sensors_event_t event;
     dht->temperature().getEvent(&event);
-    if (isnan(event.temperature))
+    // APP-SENS-01: a reading outside the DHT's range (-40..80 C, 0..100 %) is a bad read like a NaN
+    if (isnan(event.temperature) || event.temperature < DHT_TEMP_MIN_C || event.temperature > DHT_TEMP_MAX_C)
     {
         if(bWXDEBUG)
             Serial.println(F("Error reading temperature (DHT)!"));
 
         read_ok = false;
-        node_temp_ok = false;   // concept B.8: the DHT delivered nothing, the old node_temp is stale
+        // concept B.8: the DHT delivered nothing, the old node_temp is stale - unless another sensor's good temperature
+        // is current (sensMayWrite), which a failed DHT must not mark as stale
+        if(sensMayWrite(SENSQ_TEMP, false, (uint32_t)millis()))
+            node_temp_ok = false;
     }
     else
     {
         meshcom_settings.node_temp = event.temperature + meshcom_settings.node_tempi_off;
         node_temp_ok = true;    // concept B.8
+        sensStamp(SENSQ_TEMP, (uint32_t)millis());   // APP-SENS-01
 
         if(bWXDEBUG)
         {
@@ -144,7 +152,7 @@ bool loop_onewire_dht()
 
     // Get humidity event and print its value.
     dht->humidity().getEvent(&event);
-    if (isnan(event.relative_humidity))
+    if (isnan(event.relative_humidity) || event.relative_humidity < 0.0f || event.relative_humidity > 100.0f)
     {
         if(bWXDEBUG)
             Serial.println(F("Error reading humidity (DHT)!"));
@@ -154,6 +162,7 @@ bool loop_onewire_dht()
     else
     {
         meshcom_settings.node_hum = event.relative_humidity;
+        sensStamp(SENSQ_HUM, (uint32_t)millis());   // APP-SENS-01
 
         if(bWXDEBUG)
         {
@@ -237,6 +246,13 @@ void init_onewire_ds18(void)
     }
 }
 
+// concept B.8: a DS18 dropout makes node_temp2 stale, unless another sensor's good outdoor temperature (SHT21) is current
+static void ds18Dropout(void)
+{
+    if(sensMayWrite(SENSQ_TOUT, false, (uint32_t)millis()))
+        node_temp2_ok = false;
+}
+
 bool loop_onewire_ds18()
 {
     if(!one_found)
@@ -257,7 +273,7 @@ bool loop_onewire_ds18()
             }
             ds.reset_search();
             ds18_found = false;
-            node_temp2_ok = false;   // concept B.8: dropout
+            ds18Dropout();   // concept B.8: dropout
             return false;
         }
 
@@ -276,7 +292,7 @@ bool loop_onewire_ds18()
             Serial.println("OneWire CRC is not valid!");
             one_found=false;
             ds18_found = false;
-            node_temp2_ok = false;   // concept B.8: dropout
+            ds18Dropout();   // concept B.8: dropout
             return false;
         }
 
@@ -308,7 +324,7 @@ bool loop_onewire_ds18()
                     Serial.println("Device is not a DS18x20 family device.");
                 one_found=false;
                 ds18_found = false;
-                node_temp2_ok = false;   // concept B.8: dropout
+                ds18Dropout();   // concept B.8: dropout
                 return false;
         } 
 
@@ -402,11 +418,12 @@ bool loop_onewire_ds18()
         meshcom_settings.node_temp2 = celsius;
         node_temp2_ok = true;    // concept B.8
         ds18_found = true;
+        sensStamp(SENSQ_TOUT, (uint32_t)millis());   // APP-SENS-01 (a DS18B20 that never converted reads 85.0: not told apart)
     }
     else
     {
         ds18_found = false;
-        node_temp2_ok = false;   // concept B.8: dropout, the old node_temp2 is stale
+        ds18Dropout();   // concept B.8: dropout, the old node_temp2 is stale
         if(bWXDEBUG)
         {
             Serial.println("Temperature (DS18) = CRC ERROR");
