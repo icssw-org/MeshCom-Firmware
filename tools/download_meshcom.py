@@ -10,10 +10,11 @@
 #
 # An ESP32 board folder gets the files the online flasher writes:
 #   firmware.bin    the board's app image          -> 0xC0000
-#   bootloader.bin  bootloader-s3.bin, bootloader-s3-4.bin or bootloader.bin
-#                   (0x0 on ESP32-S3, 0x1000 on classic ESP32)
+#   bootloader.bin  bootloader-s3.bin, bootloader-s3-4.bin, bootloader-s3-16.bin
+#                   or bootloader.bin (0x0 on ESP32-S3, 0x1000 on classic ESP32)
 #   safeboot.bin    safeboot-s3.bin or safeboot.bin -> 0x10000
-#   partitions.bin  the shared partition table      -> 0x8000
+#   partitions.bin  partitions.bin (4 MB layout) or partitions-16MB.bin
+#                   (16 MB layout)                  -> 0x8000
 #   otadata.bin                                     -> 0xE000
 # An nRF52 board folder gets the .uf2 or .zip file only.
 # Files that already exist are not downloaded again.
@@ -34,11 +35,13 @@
 #   - bootloader or safeboot is built for another chip than the app
 #     (ESP32 vs. ESP32-S3)
 #   - the bootloader declares a larger flash than the app
-#   - the partition table ends beyond the flash, or firmware.bin / safeboot.bin
-#     is larger than its partition
+#   - the partition table ends beyond the flash of the app or of the
+#     bootloader (the app takes the flash size from the bootloader header),
+#     or firmware.bin / safeboot.bin is larger than its partition
 # Warning (the board is delivered anyway):
 #   - a board built with the 16 MB partition layout gets the shared 4 MB
-#     partitions.bin (no spiffs partition after a web flash)
+#     partitions.bin, because the release has no partitions-16MB.bin
+#     (releases before it; no spiffs partition after a web flash)
 #
 # A board folder with an error is moved to ./meshcom_fw/invalid/<tag>/<board>/,
 # so the online flasher never offers a broken combination and the files stay
@@ -102,6 +105,10 @@ def download_asset(assets,filename,target_filename):
                     fetch(asset_url, target_filename)
 
 
+def has_asset(assets, filename):
+    return any(asset["name"] == filename for asset in assets)
+
+
 def get_target_hardware(asset):
 
     filename = asset["name"]
@@ -129,6 +136,7 @@ def get_target_hardware(asset):
     "ttgo_tbeam_SX1268.bin" : "tbeamSX1268",
     "ttgo_tbeam_supreme.bin" : "tbeam_supreme",
     "T-Beam-1W.bin" : "tbeam1w",
+    "T-ETH-ELITE_1262.bin" : "t_eth_elite_1262",
     "T3_S3_V13.bin" : "lilygo_t3_s3",
     "t_connect_pro.bin" : "t_connect_pro",
     "ttgo-lora32-v21.bin" : "tlora",
@@ -168,12 +176,13 @@ def get_target_hardware(asset):
     "ttgo_tbeam_SX1268.bin" : "bootloader.bin",
     "ttgo_tbeam_supreme.bin" : "bootloader-s3.bin",
     "T-Beam-1W.bin" : "bootloader-s3.bin",
+    "T-ETH-ELITE_1262.bin" : "bootloader-s3-16.bin",
     "T3_S3_V13.bin" : "bootloader-s3-4.bin",
-    "t_connect_pro.bin" : "bootloader-s3.bin",
+    "t_connect_pro.bin" : "bootloader-s3-16.bin",
     "ttgo-lora32-v21.bin" : "bootloader.bin",
-    "t_deck.bin" : "bootloader-s3.bin",
-    "t_deck_plus.bin" : "bootloader-s3.bin",
-    "t_deck_pro.bin" : "bootloader-s3.bin",
+    "t_deck.bin" : "bootloader-s3-16.bin",
+    "t_deck_plus.bin" : "bootloader-s3-16.bin",
+    "t_deck_pro.bin" : "bootloader-s3-16.bin",
     "wiscore_rak4631.uf2" : "wiscore_rak4631.uf2",
     "wiscore_rak4631.zip" : "wiscore_rak4631.zip",
     "heltec_t114.uf2" : "heltec_t114.uf2",
@@ -207,6 +216,7 @@ def get_target_hardware(asset):
     "ttgo_tbeam_SX1268.bin" : "safeboot.bin",
     "ttgo_tbeam_supreme.bin" : "safeboot-s3.bin",
     "T-Beam-1W.bin" : "safeboot-s3.bin",
+    "T-ETH-ELITE_1262.bin" : "safeboot-s3.bin",
     "T3_S3_V13.bin" : "safeboot-s3.bin",
     "t_connect_pro.bin" : "safeboot-s3.bin",
     "ttgo-lora32-v21.bin" : "safeboot.bin",
@@ -241,9 +251,15 @@ NRF_TARGETS = {
     "faketecv4_uf2", "faketecv4_zip",
 }
 
-# Boards built with partitions-16MB-safeboot.csv; the release only publishes
-# the 4 MB partitions.bin, so they are reported with a warning.
-BOARDS_16MB_PARTITIONS = {"t_deck", "t_deck_plus", "t_deck_pro", "t_connect_pro"}
+# Boards built with partitions-16MB-safeboot.csv. They get partitions-16MB.bin
+# and bootloader-s3-16.bin (bootloader_dict). A release published before these
+# two files gets the shared partitions.bin and bootloader-s3.bin instead, and
+# the board is reported with a warning.
+BOARDS_16MB_PARTITIONS = {"t_deck", "t_deck_plus", "t_deck_pro", "t_connect_pro", "t_eth_elite_1262"}
+PARTITIONS_4MB = "partitions.bin"
+PARTITIONS_16MB = "partitions-16MB.bin"
+BOOTLOADER_S3 = "bootloader-s3.bin"
+BOOTLOADER_S3_16MB = "bootloader-s3-16.bin"
 
 REQUIRED_FILES = ["firmware.bin", "bootloader.bin", "safeboot.bin", "partitions.bin", "otadata.bin"]
 
@@ -307,6 +323,8 @@ def verify_board(board_dir):
 
     for name in ("bootloader.bin", "safeboot.bin"):
         hdr = read_image_header(board_dir / name)
+        if name == "bootloader.bin":
+            boot_flash_mb = hdr["flash_mb"] if hdr else None
         if hdr is None:
             errors.append(name + " is no ESP image")
         elif hdr["chip"] != app["chip"]:
@@ -326,6 +344,9 @@ def verify_board(board_dir):
     if table_end > flash_bytes:
         errors.append("partitions.bin ends at %d KB, the board has %d MB flash"
                       % (table_end // 1024, app["flash_mb"]))
+    elif boot_flash_mb is not None and table_end > boot_flash_mb * 1024 * 1024:
+        errors.append("partitions.bin ends at %d KB, bootloader.bin declares %d MB flash"
+                      % (table_end // 1024, boot_flash_mb))
 
     for image, subtype, label in (("firmware.bin", PART_SUBTYPE_OTA_0, "app (ota_0)"),
                                   ("safeboot.bin", PART_SUBTYPE_FACTORY, "safeboot (factory)")):
@@ -338,7 +359,8 @@ def verify_board(board_dir):
                           % (image, image_size // 1024, label, slot[0][4] // 1024))
 
     if board_dir.name in BOARDS_16MB_PARTITIONS and table_end <= 4 * 1024 * 1024:
-        warnings.append("built with the 16 MB partition layout, gets the shared 4 MB partitions.bin")
+        warnings.append("built with the 16 MB partition layout, gets the shared 4 MB partitions.bin"
+                        " (release has no " + PARTITIONS_16MB + ")")
 
     return errors, warnings
 
@@ -433,10 +455,19 @@ def download_releases():
                     fetch(asset_url, target_filename)
 
                 if target_hw not in NRF_TARGETS:
-                    # Download corresponding bootloader + safeboot + partitions + otadata
+                    # Download corresponding bootloader + safeboot + partitions + otadata.
+                    # A 16 MB board gets partitions-16MB.bin and bootloader-s3-16.bin; a release
+                    # published before them has neither, the board then gets the 4 MB/8 MB pair
+                    # (verify_board warns).
+                    target_partitions = PARTITIONS_4MB
+                    if target_hw in BOARDS_16MB_PARTITIONS:
+                        if has_asset(release['assets'], PARTITIONS_16MB) and has_asset(release['assets'], BOOTLOADER_S3_16MB):
+                            target_partitions = PARTITIONS_16MB
+                        else:
+                            target_bootloader = BOOTLOADER_S3
                     download_asset(release['assets'],target_bootloader,target_asset_path + "bootloader.bin")
                     download_asset(release['assets'],target_safeboot,target_asset_path + "safeboot.bin")
-                    download_asset(release['assets'],"partitions.bin",target_asset_path + "partitions.bin")
+                    download_asset(release['assets'],target_partitions,target_asset_path + "partitions.bin")
                     download_asset(release['assets'],"otadata.bin",target_asset_path + "otadata.bin")
                     esp32_board_dirs.append((target_hw, target_asset_path))
 

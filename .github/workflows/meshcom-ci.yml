@@ -115,7 +115,23 @@ jobs:
       mv .pio/build/faketec_v4/firmware.zip .pio/build/faketec_v4/faketec_v4.zip &
       mv .pio/build/esp32-S3-safeboot/bootloader.bin .pio/build/esp32-S3-safeboot/bootloader-s3.bin &
       mv .pio/build/LilyGo_T3_S3_V1_3/bootloader.bin .pio/build/LilyGo_T3_S3_V1_3/bootloader-s3-4.bin &
+      mv .pio/build/LilyGo_T_Connect_Pro/bootloader.bin .pio/build/LilyGo_T_Connect_Pro/bootloader-s3-16.bin &
       wait"
+
+    - name: 16 MB partition table and bootloader (partitions-16MB.bin, bootloader-s3-16.bin)
+      # The boards built with partitions-16MB-safeboot.csv get these two files from the online flasher
+      # (tools/download_meshcom.py) instead of the shared 4 MB partitions.bin and the 8 MB bootloader-s3.bin.
+      # All of them must have built the identical table, else one shared file would be wrong for a board.
+      # The bootloader header must declare 16 MB: the app takes the flash size from it, and with less the
+      # spiffs partition at 13056K is out of reach.
+      run: |
+        set -e
+        ref=.pio/build/LilyGo_T_Connect_Pro/partitions.bin
+        for env in t_deck t_deck_plus t_deck_pro T-ETH-ELITE_1262; do
+          cmp "$ref" ".pio/build/$env/partitions.bin" || { echo "::error::$env built another 16 MB partition table than LilyGo_T_Connect_Pro"; exit 1; }
+        done
+        cp "$ref" .pio/build/partitions-16MB.bin
+        python3 -c "import sys; d=open(sys.argv[1],'rb').read(4); sys.exit(0 if d[0]==0xE9 and d[3]>>4==4 else 'bootloader-s3-16.bin does not declare 16 MB flash')" .pio/build/LilyGo_T_Connect_Pro/bootloader-s3-16.bin
 
     - name: Firmware update assets (.autoupdate)
       # One zlib twin <name>.autoupdate per ESP32 app image (#1187); the node downloads it and Safeboot
@@ -123,7 +139,7 @@ jobs:
       # make_autoupdate.py refuses any input without the 0xE9 app image magic.
       run: |
         set -e
-        apps=$(ls .pio/build/*/*.bin | grep -v -E '/firmware\.bin$|/(bootloader|bootloader-s3|partitions|otadata|safeboot|safeboot-s3)\.bin$|/esp32-(S3-)?safeboot/')
+        apps=$(ls .pio/build/*/*.bin | grep -v -E '/firmware\.bin$|/(bootloader|bootloader-s3|bootloader-s3-4|bootloader-s3-16|partitions|otadata|safeboot|safeboot-s3)\.bin$|/esp32-(S3-)?safeboot/')
         echo "$apps"
         n=$(echo "$apps" | wc -l)
         echo "ESP32 app images: $n"
@@ -179,8 +195,10 @@ jobs:
         .pio/build/esp32-safeboot/safeboot.bin,
         .pio/build/esp32-S3-safeboot/bootloader-s3.bin,
         .pio/build/LilyGo_T3_S3_V1_3/bootloader-s3-4.bin,
+        .pio/build/LilyGo_T_Connect_Pro/bootloader-s3-16.bin,
         .pio/build/esp32-safeboot/bootloader.bin,
         .pio/build/esp32-safeboot/partitions.bin,
+        .pio/build/partitions-16MB.bin,
         otadata.bin"
 
         bodyFile: "release.md"
