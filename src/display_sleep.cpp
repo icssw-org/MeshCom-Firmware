@@ -30,28 +30,16 @@ static void setPanelSleep(bool sleep)
     delay(5);
 }
 
-#elif defined(HAS_TFT_CONNECT)   // T-Connect Pro: ST7796S, Arduino_GFX
+#elif defined(HAS_TFT_CONNECT)   // T-Connect Pro: backlight only
 
-#include <Arduino_GFX_Library.h>
 #include "pin_config.h"
-
-extern Arduino_GFX *gfx;   // esp32_main.cpp
 
 static void setBacklight(bool on)
 {
     ledcAttachPin(SCREEN_BL, on ? 1 : 0);
 }
 
-static void setPanelSleep(bool sleep)
-{
-    // Arduino_GFX 1.6.0, Arduino_ST7796: displayOff() sends SLPIN (0x10), displayOn() sends
-    // SLPOUT (0x11), each followed by delay(120). Loop task, once per sleep/wake edge.
-    // The 120 ms after sleep-out also covers the 120 ms sleep-out -> sleep-in minimum.
-    if(sleep)
-        gfx->displayOff();
-    else
-        gfx->displayOn();
-}
+static void setPanelSleep(bool) {}
 
 #else
 
