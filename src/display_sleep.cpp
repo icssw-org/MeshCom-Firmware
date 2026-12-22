@@ -6,7 +6,39 @@
 
 #include "display_sleep.h"
 
-#if defined(BOARD_HELTEC_T114)   // ST7789, Adafruit library
+#if defined(BOARD_TRACKER) && defined(HAS_TFT)   // Heltec Wireless Tracker: ST7735S, TFT_eSPI
+
+#include <TFT_eSPI.h>
+#include "tft_display_functions.h"   // tftBacklight()
+
+extern TFT_eSPI tft;   // tft_display_functions.cpp
+
+// ST7735S commands 10.1.11 SLPIN and 10.1.12 SLPOUT. TFT_eSPI defines no common name for them.
+static const uint8_t ST7735_CMD_SLPIN  = 0x10;
+static const uint8_t ST7735_CMD_SLPOUT = 0x11;
+
+static void setBacklight(bool on)
+{
+    if(on)
+    {
+        tftBacklight();   // node_contrast, or 0 while bDisplayIsOff (#1182)
+    }
+    else
+    {
+        // Same duty 0 as tftBacklight() uses for "off", but without depending on bDisplayIsOff:
+        // the backlight must be dark before the panel is put to sleep.
+        pinMode(TFT_BL, OUTPUT);
+        analogWrite(TFT_BL, 0);
+    }
+}
+
+static void setPanelSleep(bool sleep)
+{
+    tft.writecommand(sleep ? ST7735_CMD_SLPIN : ST7735_CMD_SLPOUT);
+    delay(120);   // loop task, once per sleep/wake edge. Also covers the 120 ms sleep-out -> sleep-in minimum.
+}
+
+#elif defined(BOARD_HELTEC_T114)   // ST7789, Adafruit library
 
 #include <Adafruit_ST7789.h>
 #include "nrf52/t114_backlight.h"

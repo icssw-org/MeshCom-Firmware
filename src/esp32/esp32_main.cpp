@@ -5803,9 +5803,7 @@ void esp32loop()
             {
                 bDisplayIsOff=true;
 
-                #if defined(BOARD_T_CONNECT_PRO)
-                displaySleep();   // TFT OFF (backlight via SCREEN_BL, see display_sleep.cpp)
-                #endif
+                displaySleep();   // T-Connect Pro, Wireless Tracker: TFT off; a no-op on every other board (display_sleep.cpp)
 
                 sendDisplay1306(true, true, 0, 0, (char*)"#C");
             }
