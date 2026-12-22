@@ -148,7 +148,7 @@ int g_dispRotOffset = 0;
 // GARANTIERT dieselbe Ausrichtung. setRotation() rechnet intern die Fenster-Bounds (setWindow) neu.
 void applyDisplayRotation()
 {
-    #if defined(BOARD_E213)
+    #if defined(BOARD_E213) or defined(BOARD_E290)
     epaper_display.setRotation((90 + g_dispRotOffset) % 360);    // E213-Basis 90° (OE1KBC, ef998aa)
     #else  // BOARD_WIRELESS_PAPER  (WP_DISP = WP || E213)
     epaper_display.setRotation((270 + g_dispRotOffset) % 360);   // WP-Basis 270°
@@ -158,6 +158,12 @@ void applyDisplayRotation()
 
 void initDisplay()
 {
+#if defined(BOARD_E290)
+    // Persistenten Display-Dreh-Offset (--rotate) aus den bereits geladenen Settings uebernehmen
+    // (init_flash() lief in esp32setup() VOR initDisplay()). Greift in startDisplay() + Live-Handler.
+    g_dispRotOffset = meshcom_settings.node_disp_rot;
+#endif
+
 #if defined(WP_DISP)
     // Persistenten Display-Dreh-Offset (--rotate) aus den bereits geladenen Settings uebernehmen
     // (init_flash() lief in esp32setup() VOR initDisplay()). Greift in startDisplay() + Live-Handler.
