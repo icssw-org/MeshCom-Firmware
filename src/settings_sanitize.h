@@ -110,3 +110,10 @@ inline bool mcPinReservedNrf52840(int pin)
     return pin == 0 || pin == 1 || pin == 18;
 }
 
+// OW-PIN-01: the stored OneWire pin of an nRF52840 node: 0 = the pin of the board. A reserved pin or one the chip does
+// not have (P0.00..P1.15 = 0..47) becomes 0. Pins above 7 were reset at every boot until 12/2026.
+inline int owGpioNrf52840(int pin)
+{
+    return (pin < 0 || pin > 47 || mcPinReservedNrf52840(pin)) ? 0 : pin;
+}
+

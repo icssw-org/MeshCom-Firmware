@@ -988,12 +988,7 @@ void nrf52setup()
         global_batt = meshcom_settings.node_maxv * 1000.0F;
     }
 
-	// Initialize onewire sensor
-    // check pin number in flash
-    if(meshcom_settings.node_owgpio > 7 || meshcom_settings.node_owgpio < 0){
-        meshcom_settings.node_owgpio = 0;
-        save_settings();
-    }
+	// Initialize onewire sensor (the stored pin was checked in sanitize_loaded_settings())
 
 #ifdef OneWire_GPIO
     if(bONEWIRE)

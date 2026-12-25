@@ -429,9 +429,9 @@ void sanitize_loaded_settings(void)
 		sanitize_log("node_analog_pin", "reserved", "99");
 		meshcom_settings.node_analog_pin = 99;
 	}
-	if(meshcom_settings.node_owgpio != 0 && mcPinReservedNrf52840(meshcom_settings.node_owgpio))
+	if(meshcom_settings.node_owgpio != owGpioNrf52840(meshcom_settings.node_owgpio))
 	{
-		sanitize_log("node_owgpio", "reserved", "0");
+		sanitize_log("node_owgpio", "reserved or invalid", "0");
 		meshcom_settings.node_owgpio = 0;
 	}
 
