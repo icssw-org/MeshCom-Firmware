@@ -36,4 +36,5 @@ unsigned long printfdebDroppedBytes(void);
 #if defined(NRF52_SERIES)
 // The counter behind printfdebDroppedBytes(); mlog() adds its own drops (mesh_log.cpp).
 extern volatile unsigned long g_cdcTxDropped;
+extern volatile bool g_consoleLineOpen;
 #endif

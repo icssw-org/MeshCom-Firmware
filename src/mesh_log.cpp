@@ -53,6 +53,11 @@ static void writeLine(const char *line, size_t len, bool canWait)
 {
     static MlogCdc state;
     CdcPort port;
+    if(g_consoleLineOpen)
+    {
+        g_consoleLineOpen = false;
+        state.torn = true;
+    }
     g_cdcTxDropped += (unsigned long)mlogWriteCdc(state, port, (const uint8_t *)line, len, canWait, CFG_TUD_CDC_TX_BUFSIZE);
 }
 #else
