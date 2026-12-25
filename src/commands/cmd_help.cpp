@@ -131,7 +131,11 @@ static CmdEnd cmdHelp(CmdCtx &ctx)
             printhelp("--gateway lab <host[:port]>  lab server (instrumentation), reboots; --gateway srv OE restores\n");
             #endif
         }
-        printhelp("--setudpcall <call>\tUDP callsign\n--setnet auto/inet/hamnet  gateway network (auto: Hamnet if own IP is 44.x)\n--setnet\tshow network mode\n--sethamnet on/off\tdeprecated alias of --setnet hamnet/inet\n--setinet on/off\tdeprecated alias of --setnet inet/hamnet\n--extudp on/off\texternal UDP\n--extudpip a.b.c.d/none external UDP peer\n--nopmother on/off\tforeign DMs reach no output (ext UDP, KISS)\n--posprec exact|0.01|0.1|1|10  own position rounded to this step (arc minutes)\n--webserver on/off\tweb server\n--webpwd <pwd>/none\tweb password\n--webtimer 0\treset web session timer\n");
+        printhelp("--setudpcall <call>\tUDP callsign\n--setnet auto/inet/hamnet  gateway network (auto: Hamnet if own IP is 44.x)\n--setnet\tshow network mode\n--sethamnet on/off\tdeprecated alias of --setnet hamnet/inet\n--setinet on/off\tdeprecated alias of --setnet inet/hamnet\n--extudp on/off\texternal UDP\n--extudpip a.b.c.d/none external UDP peer\n");
+        #if !defined(NRF52_SERIES)   // no resolver there
+        printhelp("--extudpip <name>\texternal UDP peer by DNS name\n");
+        #endif
+        printhelp("--nopmother on/off\tforeign DMs reach no output (ext UDP, KISS)\n--posprec exact|0.01|0.1|1|10  own position rounded to this step (arc minutes)\n--webserver on/off\tweb server\n--webpwd <pwd>/none\tweb password\n--webtimer 0\treset web session timer\n");
         #ifndef DISABLE_NET_CONSOLE
         printhelp("--netconsole on/off\tconsole on TCP 2323\n");
         #endif

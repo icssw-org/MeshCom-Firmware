@@ -833,7 +833,12 @@ void sub_page_setup()
     _create_setup_textinput_element("owngw", "Gateway", String(meshcom_settings.node_gw), "192.168.2.1", "setowngw", 50, false, true);
     _create_setup_textinput_element("owndns", "DNS", String(meshcom_settings.node_dns), "192.168.2.1", "setowndns", 50, false, true);
     _create_setup_textinput_element("ownntp", "NTP", String(meshcom_settings.node_ownntp), "192.168.2.1", "setownntp", 50, false, true);
-    _create_setup_textinput_element("extudpip", "ext. UDP IP", String(meshcom_settings.node_extern), "192.168.100.100", "extudpip", 50, false, false);
+    #if defined(NRF52_SERIES)
+    const char *const extLabel = "ext. UDP IP";   // no resolver
+    #else
+    const char *const extLabel = "ext. UDP host (IP or name)";
+    #endif
+    _create_setup_textinput_element("extudpip", extLabel, String(meshcom_settings.node_extern), "192.168.100.100", "extudpip", sizeof(meshcom_settings.node_extern) - 1, false, false);
     // WEB-UI-02: MTU sits in the IP network card. NMTU-01 / #1190: applies on change through setparam mtu (--mtu, read-back node_ethmtu).
     // A stored value outside the three presets (console --mtu 1350) gets its own selected "custom" option so the page never lies.
     {

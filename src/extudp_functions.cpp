@@ -236,8 +236,8 @@ void startExternUDP()
     return;
 
   // EXT-PEER-01: an empty field ("--extudpip none", or a refused target that was blanked) is no peer: no DNS lookup,
-  // no socket, no latch. Same threshold as the send path and resetExternUDP().
-  if((int)strlen(meshcom_settings.node_extern) <= 7)
+  // no socket, no latch. Same test as the send path and resetExternUDP().
+  if(!extudp_target_set(meshcom_settings.node_extern))
     return;
 
   #ifdef BOARD_T_ETH_ELITE
@@ -798,7 +798,7 @@ void getExternUDP()
 
   int len=0;
 
-  if(bEXTUDP && (int)strlen(meshcom_settings.node_extern) > 7)
+  if(bEXTUDP && extudp_target_set(meshcom_settings.node_extern))
   {
     // check if we received a UDP packet
     // ETH-03: prime suspect for the multi-second stall (docs/BACKLOG.md
@@ -1143,7 +1143,7 @@ void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen,
   else
     return;
 
-  if(bEXTUDP && hasExternIPaddress && (int)strlen(meshcom_settings.node_extern) > 7)
+  if(bEXTUDP && hasExternIPaddress && extudp_target_set(meshcom_settings.node_extern))
   {
     mlog('I', "ext.tx kind=out len=%u text=\"%s\"", (unsigned)strlen(c_json), c_json);
 
@@ -1263,7 +1263,7 @@ static void sendExternJson(const uint8_t *json, uint16_t jlen)
   if(!hasExternIPaddress)
     return;
 
-  if(!(bEXTUDP && hasExternIPaddress && (int)strlen(meshcom_settings.node_extern) > 7))
+  if(!(bEXTUDP && hasExternIPaddress && extudp_target_set(meshcom_settings.node_extern)))
     return;
 
   mlog('I', "ext.tx kind=ack len=%u text=\"%.*s\"", (unsigned)jlen, (int)jlen, (const char*)json);
@@ -1307,7 +1307,7 @@ static bool regPeerReady()
     if(bWIFIAP)
       return false;
   #endif
-  return bEXTUDP && hasExternIPaddress && (int)strlen(meshcom_settings.node_extern) > 7;
+  return bEXTUDP && hasExternIPaddress && extudp_target_set(meshcom_settings.node_extern);
 }
 
 static void regLog(const char *why)
@@ -1583,7 +1583,7 @@ void resetExternUDP()
 
   hasExternIPaddress = false;
   
-  if(bEXTUDP && (int)strlen(meshcom_settings.node_extern) > 7)
+  if(bEXTUDP && extudp_target_set(meshcom_settings.node_extern))
   {
     startExternUDP();
   }

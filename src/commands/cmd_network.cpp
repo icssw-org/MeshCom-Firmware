@@ -106,9 +106,9 @@ static CmdEnd cmdExtudpOn(CmdCtx &ctx)
     #if defined(NRF52_NO_ETH)
     printfdeb(NRF52_NO_ETH_MSG);
     #else
-    if((int)strlen(meshcom_settings.node_extern) < 7)
+    if(!extudp_target_set(meshcom_settings.node_extern))
     {
-        printfdeb("\nPlease set EXPUDP IP first\n");
+        cmdRefuse("Please set --extudpip first\n");
     }
     #if defined(NRF52_SERIES)
     else if(bAPPLINK)
@@ -118,6 +118,11 @@ static CmdEnd cmdExtudpOn(CmdCtx &ctx)
     #endif
     else
     {
+        // nRF52 opens the socket on request only, otherwise at the 15 minute tick. Not when it is already on: that
+        // would close and reopen a working socket.
+        if(!bEXTUDP)
+            extudpRequestPeerRefresh();
+
         bEXTUDP=true;
 
         meshcom_settings.node_sset = meshcom_settings.node_sset | 0x02000;   //
@@ -141,14 +146,17 @@ static CmdEnd cmdExtudpip(CmdCtx &ctx)
     printfdeb(NRF52_NO_ETH_MSG);
     return CMD_DONE;
     #endif
-    // max. 40 char
-    ctx.msg[50]=0x00;
-
     // EXT-01: "--extudpip" with no argument used to read past the terminator
     // into stale buffer content ("EXT IP 5 t=219029" seen on the bench);
     // an argument-less call clears the field like "none".
+    String arg = (strlen(ctx.msg) > 11) ? ctx.msg+11 : "none";
+    arg.trim();
+
+    if(cmdRefusedNoneSpelling(arg.c_str(), "extudpip"))
+        return CMD_DONE;
+
     char target[sizeof(meshcom_settings.node_extern)] = {};
-    snprintf(target, sizeof(target), "%s", (strlen(ctx.msg) > 11) ? ctx.msg+11 : "none");
+    snprintf(target, sizeof(target), "%s", arg.c_str());
 
     if(is_equ(target, "none"))
     {
@@ -156,6 +164,19 @@ static CmdEnd cmdExtudpip(CmdCtx &ctx)
     }
     else
     {
+        // #1252: a value that cannot work is refused here, not cut or found out when the socket starts
+        #if defined(NRF52_SERIES)
+        const bool names = false;   // no resolver
+        #else
+        const bool names = true;
+        #endif
+        const char *why = extudp_target_set(arg.c_str()) ? extudp_target_unusable(arg.c_str(), sizeof(target), names) : "write none to clear";
+        if(why != nullptr)
+        {
+            cmdRefuse("extudpip: not changed, %s\n", why);
+            return CMD_DONE;
+        }
+
         // EXT-03: no broadcast/multicast target (a 255.255.255.255 was seen in
         // the field: every heard frame went to the whole LAN); own IP as before
         // EXT-04: checked before it is stored, a refused target leaves the working one alone
