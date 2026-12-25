@@ -80,7 +80,9 @@ definitions for T-Beam-Supreme
 
 #define GPS_RX_PIN 9
 #define GPS_TX_PIN 8
-#define GPS_WAKEUP 7
+// L76K WAKEUP, LOW = standby (the u-blox M10 version has no such pin):
+// https://github.com/Xinyuan-LilyGO/LilyGo-LoRa-Series/blob/master/docs/en/t_beam_supreme/t_beam_supreme_hw.md
+#define GPS_STANDBY_PIN 7
 
 // R3-03 (2026-09-16): stand hier als 99. 99 ist auf diesem Board kein
 // gueltiger GPIO -- OneWire hat hier also nie funktioniert. -1 ist die

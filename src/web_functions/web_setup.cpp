@@ -116,6 +116,8 @@ static constexpr WsParam wsParams[] = {
     #if MC_LP_SUPPORTED
     WSP_ONOFF ("lowpower", "lowpower", meshcom_settings.node_lowpower),   // "--lowpower on|off"
     #endif
+    WSP_ONOFF ("rxamp", "rxamp", meshcom_settings.node_rxamp),   // "--rxamp on|off"
+    WSP_ONOFF ("ble", "ble", meshcom_settings.node_bleon),   // "--ble on|off"; the page confirms "off" first (mc.js setvalue)
     #if defined(ESP32)
     WSP_ONOFF ("wifi", "wifi", meshcom_settings.node_wifion),   // WIFI-OFF-01: "--wifi on|off"; the page confirms "off" first (mc.js setvalue)
     #endif

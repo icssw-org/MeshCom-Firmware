@@ -1,5 +1,6 @@
 // Console commands: time, restart, power saving, saving, status queries, debug switches. Table and calling rules: cmd_table.h.
 #include "cmd_common.h"
+#include "ble_policy.h"   // bleRadioRunning()
 
 static CmdEnd cmdUtcoff(CmdCtx &ctx)
 {
@@ -541,7 +542,8 @@ static CmdEnd cmdLowpowerOn(CmdCtx &ctx)
     save_settings();
     const char *cpu = lpCpuAnswer(on, MC_LP_CPU_FIXED, MC_LP_TWO_PLLS, lowpowerCpuMhz());
     const char *sleep = !on ? "light sleep off" : !MC_LP_LIGHT_SLEEP ? "no light sleep on this board"
-                      : WiFi.getMode() != WIFI_OFF ? "WiFi is on, the node cannot light sleep" : "light sleep between packets";
+                      : WiFi.getMode() != WIFI_OFF ? "WiFi is on, the node cannot light sleep"
+                      : MC_LP_TWO_PLLS && bleRadioRunning() ? "Bluetooth is on, the node cannot light sleep" : "light sleep between packets";
     printfdeb("[LPR];lowpower;%d;note;%s, %s\n", on ? 1 : 0, cpu, sleep);
     #else
     (void)ctx;
@@ -606,6 +608,12 @@ static CmdEnd cmdPersiststat(CmdCtx &ctx)
     #endif
 
     Serial.printf("[PERSIST];gw;gwrf;%d;gwrc;%s;gwlab;%s\n", meshcom_settings.node_gwrf, meshcom_settings.node_gwrc, meshcom_settings.node_gwlab);
+
+    Serial.printf("[PERSIST];radio;rxamp;%d;gpssleep;%d\n", meshcom_settings.node_rxamp ? 1 : 0, meshcom_settings.node_gpssleep ? 1 : 0);
+
+    #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS) && !defined(BOARD_T_DECK_PRO)
+    Serial.printf("[PERSIST];ble;bleon;%d\n", meshcom_settings.node_bleon ? 1 : 0);   // the T-Deck prints it in the ui line below
+    #endif
 
     #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS) && !defined(BOARD_T_DECK_PRO)
     Serial.printf("[PERSIST];wifi;wifion;%d\n", meshcom_settings.node_wifion ? 1 : 0);   // WIFI-OFF-01; the T-Deck prints it in the ui line below

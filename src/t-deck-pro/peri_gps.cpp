@@ -4,7 +4,8 @@
 #include "peripheral.h"
 #include "../gps_skyplot.h"
 
-// Guards the sky table: gps_task writes, LVGL loop reads. A spinlock, not a mutex: gps_task is
+// The GPS page reads the parser that the main loop feeds (WZ_GPS_Feed); gps_task stays suspended on this board, two
+// readers of one port would split the sentences. Should it run again: the lock guards the sky table, gps_task writes, LVGL loop reads. A spinlock, not a mutex: gps_task is
 // suspended from outside (exit3). A suspended mutex holder would block the loop forever; inside a
 // critical section the holder cannot be switched out before it leaves, so the lock is never held by
 // a suspended task. Sections are short (one GSV sentence or one 40-slot copy).

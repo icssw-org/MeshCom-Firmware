@@ -1,8 +1,10 @@
 // Light sleep part of --lowpower: ESP32 glue. Decision logic: lowpower_relay.h.
 // Compiled into the boards of MC_LP_LIGHT_SLEEP only (lowpower_profile.h); acts while lowpowerActive().
 //
-// Hardware facts this relies on (Heltec V3, ESP32-S3):
-// - Console is UART0 behind the CP2102 bridge (ARDUINO_USB_CDC_ON_BOOT unset in the env), so the
+// Board differences are values only: the list in lowpower_profile.h, the pins in lowpower_board.h.
+//
+// Hardware facts this relies on:
+// - Console is UART0 behind a USB bridge (ARDUINO_USB_CDC_ON_BOOT unset or 0 in the env), so the
 //   serial port survives every light sleep; there is no USB-CDC re-enumeration. Bytes arriving
 //   while the chip sleeps are lost (UART clock gated); the UART wake below wakes the node on the
 //   first edges and the console hold (LP_CONSOLE_HOLD_MS) then keeps it awake for typing.
@@ -10,15 +12,20 @@
 //   light sleep (IDF sleep_modes.c), so millis() keeps counting across the sleep. FreeRTOS tick
 //   count is NOT advanced by esp_light_sleep_start() (no tickless idle here): tick-based waits
 //   (vTaskDelay, xTaskGetTickCount) see no time pass while asleep.
-// - The SX1262 keeps receiving in continuous RX while the host sleeps. DIO1 is mapped to RX_DONE
+// - The radio keeps receiving in continuous RX while the host sleeps. Its interrupt pin (SX126x DIO1, SX127x DIO0)
+//   carries RX_DONE
 //   only (RADIOLIB_IRQ_RX_DEFAULT_MASK), so the first host-visible event of a packet is its end.
-// - BLE (NimBLE): the controller has no modem sleep in the prebuilt
+// - Radio outputs (chip select, reset, E22 RXEN/TXEN) keep their level: a light sleep leaves a pad as it is unless
+//   its sleep selection is on (sdkconfig has neither CONFIG_PM_ENABLE nor CONFIG_ESP_SLEEP_GPIO_RESET_WORKAROUND,
+//   which would isolate the pads); gpio_sleep_sel_dis() turns it off for these pins in any case.
+// - BLE (NimBLE, ESP32-S3; classic ESP32 see lowpower_relay.h): the controller has no modem sleep in the prebuilt
 //   sdkconfig, it advertises only while the chip is awake, host timers (FreeRTOS tick) stand still in a light sleep.
 //   Hence the duty cycle: sleep <= LP_SLEEP_CAP_MS, then awake >= LP_AWAKE_WINDOW_MS (lpCanSleep), and no sleep
 //   while a phone is connected. Default advertising interval 30-60 ms: no setting needed.
 
 #include "mesh_log.h"
 #include "lowpower_relay.h"   // pure header, MC_LP_LIGHT_SLEEP
+#include "ble_policy.h"
 #if MC_LP_LIGHT_SLEEP
 
 
@@ -27,10 +34,14 @@
 #include <esp_sleep.h>
 #include <driver/gpio.h>
 #include <driver/uart.h>
-#include <soc/gpio_struct.h>
+#include <soc/gpio_reg.h>
+#if defined(CONFIG_IDF_TARGET_ESP32)
+#include <esp_bt.h>
+#endif
 #include <atomic>
 
-#include "configuration.h"          // LORA_DIO1 (variants/heltec_wifi_lora_32_V3/configuration.h:59)
+#include "configuration.h"
+#include "lowpower_board.h"         // LP_RADIO_RX_IRQ_PIN, LP_RADIO_HELD_PINS
 #include "loop_functions_extern.h"  // tx_is_active, is_receiving, iReceiveTimeOutTime, csma_timeout, timers, b* flags
 #include "meshcom_settings.h"
 #include "beep.h"                   // beepBusy()
@@ -39,18 +50,13 @@
 #include "txring_functions.h"       // txRingDepth()
 #include "esp32_sleep.h"            // esp32SleepConsoleDrain()
 
-#if !defined(LORA_DIO1)
-#error "PWR-02: LORA_DIO1 (SX1262 DIO1/IRQ pin) is not defined for this board"
-#endif
-static_assert(LORA_DIO1 < 32, "PWR-02: the GPIO.status_w1tc clear below covers GPIO 0-31 only");
-
 // Radio state, all defined in esp32_main.cpp (radio block, lines 1245-1265).
-extern std::atomic<bool> receiveFlag;               // DIO1 fired, packet not read yet
+extern std::atomic<bool> receiveFlag;               // radio IRQ fired, packet not read yet
 extern std::atomic<bool> bEnableInterruptReceive;   // RX IRQ gate (false during CAD/scan/restart)
 extern std::atomic<bool> transmittedFlag;           // TX-done IRQ not yet handled
 extern std::atomic<bool> bEnableInterruptTransmit;  // TX started, TX-done IRQ pending
 extern volatile bool deviceConnected;               // BLE client connected (BLC-01)
-void setFlagReceive(void);                          // the DIO1 ISR RadioLib calls (esp32_main.cpp)
+void setFlagReceive(void);                          // the radio ISR RadioLib calls (esp32_main.cpp)
 
 bool lowpowerPacketMidAir(void);                    // a preamble/header is in the air (esp32_main.cpp, wraps loraPacketMidAir)
 
@@ -75,7 +81,7 @@ static char   s_keptShares[160];   // machine line
 static LpAcct s_prev;              // last finished period, kept to refresh the "N min ago" text
 static uint32_t s_prevTotalMs = 0, s_prevEndMs = 0;
 static bool   s_prevValid = false;
-static bool   s_hintInit = false, s_hintPhone = false, s_hintWifi = false;
+static bool   s_hintInit = false, s_hintPhone = false, s_hintBt = false, s_hintWifi = false;
 static uint32_t s_hintAge = 0, s_hintSerial = 0, s_prevSerial = 0;
 
 static void lpFillState(LpState &s, uint32_t now)
@@ -89,12 +95,18 @@ static void lpFillState(LpState &s, uint32_t now)
     s.rxFlagPending = receiveFlag;
     s.rxReading = is_receiving;
     s.rxParked = rxParkCount() > 0;
-    s.dio1High = digitalRead(LORA_DIO1) == HIGH;
+    s.rxPinHigh = digitalRead(LP_RADIO_RX_IRQ_PIN) == HIGH;
     s.txRingBusy = txRingDepth() > 0
         ;
     s.csmaGatePending = iReceiveTimeOutTime == 0 && !bEnableInterruptTransmit;
     s.serialInput = Serial.available() > 0;
     s.phoneConnected = deviceConnected;
+#if defined(CONFIG_IDF_TARGET_ESP32)
+    // the controller itself: a failed NimBLE deinit leaves it running while bleRadioRunning() says stopped
+    s.btControllerOn = esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED;
+#else
+    s.btControllerOn = false;
+#endif
     s.wifiOn = WiFi.getMode() != WIFI_OFF;
 #if defined(HAS_ETHERNET)
     s.ethernetOn = meshcom_settings.node_netmode == 1;
@@ -109,7 +121,7 @@ static void lpFillState(LpState &s, uint32_t now)
 #endif
     s.softSerialOn = bSOFTSERON;
     s.beeping = beepBusy();
-    s.bleOff = false;   // Bluetooth always runs on these boards
+    s.bleOff = !bleRadioRunning();
     s.buttonSeen = s_buttonSeen;
     s.lastButtonMs = s_lastButtonMs;
     s.consoleSeen = s_consoleSeen;
@@ -134,7 +146,7 @@ void lowpowerRelayLoopTail(void)
 
     const uint32_t now = millis();
 
-    const bool btnWake = lpButtonWakeArm(bButtonCheck, GPIO_IS_VALID_GPIO(iButtonPin), iButtonPin, LORA_DIO1);
+    const bool btnWake = lpButtonWakeArm(bButtonCheck, GPIO_IS_VALID_GPIO(iButtonPin), iButtonPin, LP_RADIO_RX_IRQ_PIN);
     const bool btnDown = btnWake && digitalRead(iButtonPin) == LOW;
     if (btnDown)
     {
@@ -184,19 +196,22 @@ void lowpowerRelayLoopTail(void)
 
     if (LP_LIGHT_SLEEP_ENABLED)
     {
-        // Stored hint (--lowpower, --info, web Info): a phone or WiFi that holds the sleep off shows at once, else the
+        // Stored hint (--lowpower, --info, web Info): a phone, Bluetooth or WiFi that holds the sleep off shows at once, else the
         // last finished period with its age (refreshed once a minute). Written only when its inputs change.
         const bool phone = deviceConnected;
+        // switched off already = it ends by itself after the boot window: nothing to tell
+        const bool bt = MC_LP_TWO_PLLS && bleRadioRunning() && meshcom_settings.node_bleon;
         const bool wifi = WiFi.getMode() != WIFI_OFF;
         const uint32_t age = s_prevValid ? (uint32_t)(now - s_prevEndMs) / 60000UL : 0;
-        if (!s_hintInit || phone != s_hintPhone || wifi != s_hintWifi || age != s_hintAge || s_prevSerial != s_hintSerial)
+        if (!s_hintInit || phone != s_hintPhone || bt != s_hintBt || wifi != s_hintWifi || age != s_hintAge || s_prevSerial != s_hintSerial)
         {
             s_hintInit = true;
             s_hintPhone = phone;
+            s_hintBt = bt;
             s_hintWifi = wifi;
             s_hintAge = age;
             s_hintSerial = s_prevSerial;
-            lpComposeHint(phone, wifi, s_prev, s_prevValid ? s_prevTotalMs : 0, age, s_keptText, sizeof(s_keptText));
+            lpComposeHint(phone, bt, wifi, s_prev, s_prevValid ? s_prevTotalMs : 0, age, s_keptText, sizeof(s_keptText));
             lowpowerSetKeptReason(s_keptText);
         }
     }
@@ -244,16 +259,20 @@ void lowpowerRelayLoopTail(void)
 
     esp32SleepConsoleDrain();
 
-    // DIO1 wake. gpio_wakeup_enable() rewrites the pin's interrupt type to HIGH_LEVEL
+    for (int pin : { LP_RADIO_HELD_PINS })
+        gpio_sleep_sel_dis((gpio_num_t)pin);
+
+    // Radio wake. gpio_wakeup_enable() rewrites the pin's interrupt type to HIGH_LEVEL
     // (gpio_ll_wakeup_enable: hw->pin[n].int_type = intr_type), replacing the RISING edge RadioLib
     // attached through attachInterrupt(). With the ISR still enabled a packet ending before the
     // sleep starts would fire the level ISR without end. So: ISR off, level wake on, sleep, then
     // the edge type back and the ISR on. The wake itself does not need the ISR enabled (IDF
     // examples/system/light_sleep: GPIO wake with no ISR installed).
-    const gpio_num_t dio1 = (gpio_num_t)LORA_DIO1;
-    gpio_intr_disable(dio1);
-    gpio_wakeup_enable(dio1, GPIO_INTR_HIGH_LEVEL);
+    const gpio_num_t rxPin = (gpio_num_t)LP_RADIO_RX_IRQ_PIN;
+    gpio_intr_disable(rxPin);
+    gpio_wakeup_enable(rxPin, GPIO_INTR_HIGH_LEVEL);
     // Button, active low. It is polled by OneButton, so its pin has no interrupt handler: only the wake level is set.
+    // No pull calls: the T-Beam button (38) is input-only with its own resistor.
     const gpio_num_t btnPin = (gpio_num_t)iButtonPin;
     if (btnWake)
     {
@@ -270,14 +289,15 @@ void lowpowerRelayLoopTail(void)
     const uint32_t t1 = millis();
     // read the lines before the radio edge is restored: they tell which pin ended the sleep
     const bool buttonWoke = lpButtonWoke(btnWake, rc == ESP_OK && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO,
-                                         btnWake && digitalRead(iButtonPin) == LOW, digitalRead(LORA_DIO1) == HIGH);
+                                         btnWake && digitalRead(iButtonPin) == LOW, digitalRead(LP_RADIO_RX_IRQ_PIN) == HIGH);
 
     // Disarm every wake source again: a later --deepsleep (esp32EnterDeepSleep) must find the same
     // state as in a build without the profile (no stray timer wake turning it into a reboot).
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
-    gpio_wakeup_disable(dio1);
-    gpio_set_intr_type(dio1, GPIO_INTR_POSEDGE);   // RadioLib's RISING (Arduino RISING = 0x01 = POSEDGE)
-    GPIO.status_w1tc = (1UL << LORA_DIO1);           // drop the status latched under the level type (GPIO 0-31)
+    gpio_wakeup_disable(rxPin);
+    gpio_set_intr_type(rxPin, GPIO_INTR_POSEDGE);   // RadioLib's RISING (Arduino RISING = 0x01 = POSEDGE)
+    const LpIntrClear clr = lpIntrClear(LP_RADIO_RX_IRQ_PIN);   // drop the status latched under the level type
+    REG_WRITE(clr.high ? GPIO_STATUS1_W1TC_REG : GPIO_STATUS_W1TC_REG, clr.mask);
     if (btnWake)
     {
         gpio_wakeup_disable(btnPin);
@@ -290,12 +310,12 @@ void lowpowerRelayLoopTail(void)
         s_lastButtonMs = t1;   // stay awake until the click is decoded
         s_wakeButton++;
     }
-    gpio_intr_enable(dio1);
+    gpio_intr_enable(rxPin);
 
     // A packet that ended during the sleep, or between the disable and the re-enable above, left
-    // DIO1 high without a rising edge the ISR could see: raise the flag the ISR would have raised.
+    // the pin high without a rising edge the ISR could see: raise the flag the ISR would have raised.
     // Same recovery as the RX-timeout path's "Flanken-Recovery" in esp32_main.cpp (loraTxStep).
-    if (digitalRead(LORA_DIO1) == HIGH)
+    if (digitalRead(LP_RADIO_RX_IRQ_PIN) == HIGH)
         setFlagReceive();
 
     // No task-WDT feed here: esp32loop() feeds it at the top of every pass (the loop task is subscribed, setup end)

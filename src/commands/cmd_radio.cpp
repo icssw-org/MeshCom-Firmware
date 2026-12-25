@@ -1,5 +1,6 @@
 // Console commands: radio parameters, country, hop limit, spectrum, --lora. Table and calling rules: cmd_table.h.
 #include "cmd_common.h"
+#include "esp32/pa_control.h"
 
 // Radio commands: write the chip now. Not during a send, the end of every send applies the settings.
 static void applyRadioSettings(void)
@@ -109,6 +110,46 @@ static CmdEnd cmdSetboostedgainOff(CmdCtx &ctx)
     return CMD_TAIL;
 }
 #endif
+
+// --rxamp on|off: receive amplifier of the Heltec V4.3 (src/esp32/pa_control.h).
+static void rxAmpAnswer(const CmdCtx &ctx)
+{
+    snprintf(print_buff, sizeof(print_buff), "--rxamp %s\n",
+             !paHasRxBypass() ? "n/a" : meshcom_settings.node_rxamp ? "on" : "off");
+    if(ctx.ble)
+        addBLECommandBack(print_buff);
+    else
+        printdeb(print_buff);
+}
+
+static CmdEnd cmdRxamp(CmdCtx &ctx)
+{
+    rxAmpAnswer(ctx);
+    return CMD_DONE;
+}
+
+static void rxAmpSet(const CmdCtx &ctx, bool on)
+{
+    if(paHasRxBypass())
+    {
+        meshcom_settings.node_rxamp = on;
+        save_settings();
+        paApplyRxAmp();
+    }
+    rxAmpAnswer(ctx);
+}
+
+static CmdEnd cmdRxampOn(CmdCtx &ctx)
+{
+    rxAmpSet(ctx, true);
+    return CMD_DONE;
+}
+
+static CmdEnd cmdRxampOff(CmdCtx &ctx)
+{
+    rxAmpSet(ctx, false);
+    return CMD_DONE;
+}
 
 // RELAY-NOISE-HOLD-01 (decision 20 P8): --relaynoise on|off, default on; the state is in --info (RELAYNOISE).
 static CmdEnd cmdRelaynoiseOn(CmdCtx &ctx)
@@ -551,6 +592,9 @@ extern const CmdRow CMD_ROWS_RADIO[] = {
     {"setboostedgain on", cmdSetboostedgainOn},
     {"setboostedgain off", cmdSetboostedgainOff},
 #endif
+    {"rxamp on", cmdRxampOn},
+    {"rxamp off", cmdRxampOff},
+    {"rxamp", cmdRxamp},
     {"relaynoise on", cmdRelaynoiseOn},
     {"relaynoise off", cmdRelaynoiseOff},
     {"setctry ", cmdSetctry},

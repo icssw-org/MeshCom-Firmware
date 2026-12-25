@@ -6,6 +6,7 @@
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
 #include "display_sleep.h"
+#include "command_functions.h"
 
 void deckproKeyLight(bool on);   // tdeck_pro_refresh.cpp
 #include "mesh_log.h"
@@ -253,7 +254,7 @@ void keypad_loop(void)
                 else
                 if(c == 'G' || c == 'g') // ALT + G
                 {
-                    bGPSON = ! bGPSON;
+                    commandAction((char*)(bGPSON ? "--gps off" : "--gps on"), false);
 
                     bNORM = true;
                 }

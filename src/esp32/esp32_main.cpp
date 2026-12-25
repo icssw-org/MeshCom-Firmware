@@ -16,6 +16,7 @@
 #include "fw_expiry.h"   // IDEE-08: fwSourceTrusted() for the RTC write-back trust flag
 #include "ip_change_notify.h"   // SW JSON resend on IP change
 #include "beep.h"          // NOTIFY-01: unified beeper
+#include "ble_policy.h"   // when Bluetooth runs
 #include "gps_interval.h"     // #1327: --postime while GPS gives no position
 #include <atomic>
 #include <configuration.h>
@@ -256,6 +257,7 @@ bool bDEEP_SLEEP = false;
 
 #if defined(BOARD_T_DECK_PRO)
 #include <t-deck-pro/tdeck_pro.h>
+#include "ui_common/peri_gps.h"   // gps_values_update()
 #endif
 
 #if defined(BOARD_T5_EPAPER)
@@ -570,15 +572,23 @@ static uint8_t s_bleRetries = 0;   // loop retry budget for a pending resume; re
 static volatile bool s_bleGuard = false;           // BLE guard (spec 7): set/cleared by the loop task only; esp32BleResume() refuses while set
 static char s_bleManuf[60] = {0};                  // manufacturer data string, built once at boot
 
-// TD-30: the user's BLE on/off intent (T-Deck header icon / "--ble on|off"). Every advertising start
-// below asks this; AU pause/resume must not turn BLE back on after the user switched it off.
+static BleRun s_bleRun;   // src/ble_policy.h: restart window and forced off
+
+// May a new phone come: stored on ("--ble on|off", T-Deck icon), or the window after the restart. Every advertising
+// start asks this, and so does the resume after an update job.
 static inline bool bleAdvWanted(void)
 {
-#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
-    return meshcom_settings.node_bleon;
-#else
-    return true;
-#endif
+    return bleWanted(s_bleRun, meshcom_settings.node_bleon, false, millis());
+}
+
+uint32_t bleBootLeftMs()
+{
+    return bleWindowLeftMs(s_bleRun, millis());
+}
+
+bool bleRadioRunning()
+{
+    return s_bleLife != NULL && !s_bleDown;   // NULL: a build without Bluetooth
 }
 
 // AU-33: "a phone holds the BLE stack" = a BLE central is linked. NOT isPhoneReady: an AppLink LAN session sets that too
@@ -924,8 +934,8 @@ bool esp32BleResume(void)
         return true;   // never paused (or already back)
     if(!bleAdvWanted())
     {
-        // TD-30: the user switched BLE off (header icon, "--ble off", or boot with it off): an AU job's resume keeps
-        // the stack down; esp32SetBleEnabled(true) is what brings it back.
+        // TD-30: switched off and past the restart window: an AU job's resume keeps the stack down;
+        // esp32SetBleEnabled(true) is what brings it back.
         s_bleResumeFailed = false;   // a pending resume (deferred "on", failed retry) is void: the user wants it off
         mlog('I', "ble.state what=resume to=off why=user");
         return true;
@@ -978,7 +988,8 @@ bool esp32BleResume(void)
 
 
 
-// TD-30: BLE on/off at runtime, no reboot. off = drop a linked phone (advertiseOnDisconnect off, terminate, bounded
+// TD-30: BLE on/off at runtime, no reboot. During the window after the restart "off" only takes effect when the
+// window ends (the loop). off = drop a linked phone (advertiseOnDisconnect off, terminate, bounded
 // wait) and stop the whole stack like the AU plain pause (deinit only with no link, never with one); the stack stays down
 // while node_bleon is false (esp32BleResume() skips). on = esp32BleResume(), or advertise again when the stack never
 // went down. The caller has already stored node_bleon.
@@ -996,6 +1007,11 @@ void esp32SetBleEnabled(bool on)
 #if !defined(DISABLE_BLE)
     if(s_bleLife == NULL)
         return;
+    if(!bleSwitch(s_bleRun, on, millis()))
+    {
+        mlog('I', "ble.state enabled=0 why=boot");
+        return;
+    }
     if(on)
     {
         if(s_bleDown)
@@ -1033,6 +1049,12 @@ void esp32SetBleEnabled(bool on)
     if(s_bleDown || pServer == NULL)
     {
         mlog('I', "ble.state enabled=0 stack=down");
+        return;
+    }
+    if(deviceConnected)
+    {
+        // the loop drops the link BLE_OFF_DELAY_MS later: the command may have come over it and its answer is queued
+        mlog('I', "ble.state enabled=0 stack=up");
         return;
     }
     if(!bleDropAndPause(1500, pdMS_TO_TICKS(500)))
@@ -2111,7 +2133,6 @@ void esp32setup()
     #if defined(BOARD_T_DECK_PRO)
         bWEBSERVER=false;
         bDEBUG=true;
-        bGPSON=false;
     #endif
 
 
@@ -2899,17 +2920,8 @@ void esp32setup()
     const bool bleAdvNow = true;
     #endif
     instrument_heapmark("boot:ble-pre");
-    if(!bleAdvWanted())
-    {
-        // TD-30: the user had BLE off at the last shutdown: no NimBLE stack at all (its heap stays free). The state is the
-        // one esp32BlePause() leaves (lock exists, stack down, no rings), so esp32SetBleEnabled(true) -> esp32BleResume()
-        // brings it up later.
-        s_bleDown = true;
-        phoneRingsDetach();
-        mlog('I', "ble.state what=boot to=off why=user");
-    }
-    else
-        bleStackStart(bleAdvNow);   // the same function the AU-10 resume uses
+    // also with Bluetooth stored off: it runs for the window after every restart, the loop stops it then
+    bleStackStart(bleAdvNow);   // the same function the AU-10 resume uses
     heapMarkBle();
     instrument_heapmark("boot:ble");
     #else
@@ -5212,6 +5224,8 @@ void esp32loop()
             if(!s_bleDown)
                 s_bleRetries = 0;
 
+            const bool advWanted = bleAdvWanted();   // asked on every pass: it latches the end of the window
+
             // AU-10: the lock fails while BLE is paused or being resumed (and pServer is NULL then)
             if(!deviceConnected && pServer != NULL && pService != NULL
                #if defined(BENCH_BLE_ADV_LATE)
@@ -5221,18 +5235,18 @@ void esp32loop()
               )
             {
                 NimBLEAdvertising *pAdv = NimBLEDevice::getAdvertising();
-                if(pAdv != NULL && !bleAdvWanted())
+                if(pAdv != NULL && !advWanted)
                 {
-                    // TD-30 backstop: the user switched BLE off, nothing may advertise (or stay linked)
+                    // switched off: the window has ended, or the setter's drop did not finish
                     if(pAdv->isAdvertising())
                         pAdv->stop();
-                    // TD-30 backstop: user off, stack still up (the setter's drop timed out, or a late link has dropped
-                    // since): no BLE link now, so stop the stack like the setter would have. Not under an AU job or the
+                    // TD-30 backstop: user off, stack still up (window over, or the setter's drop timed out) and no BLE
+                    // link: stop it like the setter would have. Not under an AU job or the
                     // BLE guard (they own the stack state); bleStopStack() re-checks the link before the deinit.
                     FwNetStatus _ost;
                     fwNetGetStatus(_ost);
                     if(_ost.state != FWS_BUSY && !s_bleGuard && bleStopStack())
-                        mlog('W', "ble.state to=off why=backstop");
+                        mlog('I', "ble.state to=off why=user");
                 }
                 else if(pAdv != NULL && !pAdv->isAdvertising())
                 {
@@ -5243,13 +5257,17 @@ void esp32loop()
                 }
                 bleLifeUnlock();
             }
-            // TD-30 backstop, linked side: BLE switched off while a central is still linked (the
-            // disconnect in esp32SetBleEnabled() timed out on s_bleLife) -> drop it now
-            else if(deviceConnected && pServer != NULL && !bleAdvWanted() && bleLifeLock())
+            // Linked side: a phone keeps the stack up past the window but gets no successor. Switched off by hand
+            // while it is still linked (the disconnect in esp32SetBleEnabled() timed out on s_bleLife) -> drop it now.
+            else if(deviceConnected && pServer != NULL && bleLifeLock())
             {
-                std::vector<uint16_t> peers = pServer->getPeerDevices();
-                for(size_t i = 0; i < peers.size(); i++)
-                    pServer->disconnect(peers[i]);
+                pServer->advertiseOnDisconnect(advWanted);
+                if(!bleWanted(s_bleRun, meshcom_settings.node_bleon, true, millis()))
+                {
+                    std::vector<uint16_t> peers = pServer->getPeerDevices();
+                    for(size_t i = 0; i < peers.size(); i++)
+                        pServer->disconnect(peers[i]);
+                }
                 bleLifeUnlock();
             }
         }
@@ -5408,9 +5426,6 @@ void esp32loop()
             
         if(!bGPSON)
         {
-            // T-Deck Pro: no loop-side suspend of gps_task. bGPSON is forced false at boot, so this ran
-            // every 3 s and froze GPS screen 3 (GPS-SKY W4). entry3/exit3 start and stop the task.
-
             if(meshcom_settings.node_postime > 0)
             {
                 igps = (unsigned int)meshcom_settings.node_postime;
@@ -5430,6 +5445,11 @@ void esp32loop()
                 if(gpsDetected)
                 {
                     { INSTR_SECTION("gps"); LOOP_SECTION(LSEC_GPS); igps = WZ_GPS_Loop(); }
+
+                    #if defined(BOARD_T_DECK_PRO)
+                    // values of the GPS page; after WZ_GPS_Loop(), because reading them clears TinyGPS++'s "updated" flags
+                    gps_values_update();
+                    #endif
                     
                     if(iGPSDEBUG > 0)
                     {
@@ -5445,13 +5465,6 @@ void esp32loop()
                     }
                 }
                 
-            #else
-
-                #if defined (BOARD_T_DECK_PRO)
-                    tdeck_set_gps(true);
-                    igps = tdeck_get_gps();
-                #endif
-
             #endif // ENABLE_GPS
         }
 

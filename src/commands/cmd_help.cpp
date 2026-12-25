@@ -36,9 +36,11 @@ static CmdEnd cmdHelp(CmdCtx &ctx)
         #ifndef DISABLE_NET_CONSOLE
         printhelp("--netconsole\tnet console status\n");
         #endif
-        printhelp("--lowpower on/off\tESP32: CPU at 80 MHz (not T-Deck), light sleep on Heltec V3 (saved; older ESP32 boards after a reboot; --lowpower shows state)\n");
+        printhelp("--lowpower on/off\tESP32: CPU at 80 MHz (not T-Deck; older ESP32 boards after a reboot), light sleep where the board can (needs WiFi and GPS off, older ESP32 boards also Bluetooth). Saved; --lowpower shows state\n");
+        printhelp("--ble on/off\tBluetooth (saved; off: still runs 5 min after every restart)\n--ble off confirm\talso when no other way in is left\n");
         #if defined(ESP32)
-        printhelp("--wifi on/off\tWiFi radio (saved; off: no web page, back on over Bluetooth or serial)\n--ble on/off\tBLE advertising (T-Deck, saved)\n--wifistat\tWiFi link/counters\n--udpstat\tMeshCom UDP RX/TX counters\n");
+        printhelp("--wifi off confirm\talso when no other way in is left\n");
+        printhelp("--wifi on/off\tWiFi radio (saved; off: no web page, back on over Bluetooth or serial)\n--wifistat\tWiFi link/counters\n--udpstat\tMeshCom UDP RX/TX counters\n");
         #endif
         #if defined(NRF52_SERIES)
         printhelp("--ethstat\tEthernet link/counters\n--dumpsettings\tdump settings store (secrets masked)\n");
@@ -94,6 +96,7 @@ static CmdEnd cmdHelp(CmdCtx &ctx)
             defined(SX1262_V3) || defined(USING_SX1262) || defined(BOARD_RAK4630)
         printhelp("--setboostedgain on/off boosted RX gain\n");
         #endif
+        printhelp("--rxamp on/off\treceive amplifier (Heltec V4.3)\n");
         printhelp("--sendpos\tsend position now\n--sendtrack\tsend track/APRS beacon now\n--sendhey\tsend HEY beacon now\n--sendtele\tsend telemetry now\n--posshot\tone-shot position now\n--postime 300..86400\tposition interval s (0 = default)\n--posvalues <list>\tposition frame values in send order: press,hum,temp,onewire,baroalt,qnh,gasres,co2,vbus,vcurrent,uvindex,digital; none = mandatory parts only, off = classic frame\n");
         delay(100);
 

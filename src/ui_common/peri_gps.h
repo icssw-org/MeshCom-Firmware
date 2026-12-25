@@ -21,6 +21,7 @@ bool gps_init(const GpsBoard &board);
 void gps_task_create(void);
 void gps_task_suspend(void);                        // no-op without a task
 void gps_task_resume(void);                         // no-op without a task
+void gps_values_update(void);                       // takes the values of the getters below from the parser
 uint32_t gps_get_charsProcessed(void);
 void gps_get_coord(double *lat, double *lng, double *alt);
 void gps_get_data(uint16_t *year, uint8_t *month, uint8_t *day);

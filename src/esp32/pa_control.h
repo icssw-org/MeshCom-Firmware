@@ -19,7 +19,7 @@
 
 #if defined(BOARD_HELTEC_V4) && defined(HELTEC_V4_HAS_PA)
 
-/** Finds the front end and sets its pins for receive. Call once during setup, before the radio starts. */
+/** Finds the front end and sets its pins for receive. Call once during setup, after the settings are loaded and before the radio starts. */
 void initPAControl();
 
 /** Call before radio.startTransmit(). */
@@ -27,5 +27,16 @@ void enablePATransmit();
 
 /** Back to receive. Call after radio.finishTransmit(). */
 void disablePATransmit();
+
+/** True on a V4.3: its receive amplifier can be bypassed (--rxamp off). */
+bool paHasRxBypass(void);
+
+/** Takes node_rxamp over now; during a transmission it waits for disablePATransmit(). */
+void paApplyRxAmp(void);
+
+#else
+
+static inline bool paHasRxBypass(void) { return false; }
+static inline void paApplyRxAmp(void) {}
 
 #endif

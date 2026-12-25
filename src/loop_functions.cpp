@@ -4408,7 +4408,7 @@ void DisplayPong(char line1[20], char line2[20], char line3[20], char line4[20])
             u8g2->drawStr(36, 52, cvers);
             u8g2->drawStr(36, 62, "icssw.org");
         #else
-            u8g2->setFont(u8g2_font_10x20_mf);
+            u8g2->setFont(u8g2_font_10x20_mr);   // ASCII only: call signs and numbers, 2.2 KB smaller than _mf
             u8g2->drawStr(5, 18, line1);
             u8g2->drawStr(5, 34, line2);
             u8g2->drawStr(5, 50, line3);
@@ -4442,7 +4442,7 @@ int oledShotSource(const uint8_t **buf, size_t *len, int *w, int *h)
 }
 
 // --oledtext: the message path's fold (text_fold -> Latin-1) and fonts (6x10_tf as sendDisplay1306,
-// 10x20_mf as DisplayPong), drawn straight into the panel like DisplayPong. Nothing is transmitted.
+// 10x20 as DisplayPong, here with umlauts), drawn straight into the panel like DisplayPong. Nothing is transmitted.
 // DisplayOffWait holds the frame; when it runs out esp32_main/nrf52_main resume the normal pages.
 int oledTextTest(const char *utf8, int font, int hold_s)
 {
@@ -6366,7 +6366,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
 
                 do
                 {
-                    u8g2->setFont(u8g2_font_10x20_mf);
+                    u8g2->setFont(u8g2_font_10x20_mr);
                     u8g2->drawStr(5, 16, MESHCOM_TITLE);
                     u8g2->setFont(u8g2_font_6x10_mf);
                     u8g2->drawStr(5, 30, (char*)"");

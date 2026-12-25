@@ -3,6 +3,7 @@
 
 #include <Arduino.h>
 #include <configuration.h>
+#include "gps_power.h"
 
 #ifdef ENABLE_GPS
 
@@ -86,8 +87,9 @@ void nodeAltLiveSet(int alt_m, bool settled);
 void nodeAltEmaFeed(int sample_m);
 void nodeAltLiveReset(void);
 
-// GPS power switching: generic, on every board (a board without a switch only logs [GPS];power;off;none)
+// GPS power switching: generic, on every board. WZ_GPS_OffState() says what the last WZ_GPS_Deactivate() reached.
 void WZ_GPS_Deactivate();
+GpsOffState WZ_GPS_OffState();
 void WZ_GPS_Reset();
 void gpsBootApplyPower();   // once at boot: WZ_GPS_Deactivate() when GPS is off
 

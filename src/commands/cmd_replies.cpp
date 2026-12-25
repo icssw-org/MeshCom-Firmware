@@ -1,5 +1,6 @@
 // What a command answers after its handler: the status blocks for the console and the JSON registers for the phone.
 #include "cmd_common.h"
+#include "ble_policy.h"
 
 // Not merged into cmdReply(): its stack frame would then hold the locals of all replies, on top of replyInfo().
 static void replyTelemetry(CmdCtx &ctx) __attribute__((noinline));
@@ -435,8 +436,8 @@ static void replyInfo(CmdCtx &ctx)
                 printfdeb("...%s\n", _alst);
         }
 
-        printfdeb("...APRSMC: %s\n...ATXT: %s\n...NAME: %s\n...BLE : %s %s\n...DISPLAY %s\n...CTRY %s\n...FREQ %.4f MHz TXPWR %i dBm RXBOOST %s\n",
-                meshcom_settings.node_aprsmc, meshcom_settings.node_atxt, meshcom_settings.node_name, (bBLElong?"long":"short"), bleTxStats, (bDisplayOff?"off":"on"),
+        printfdeb("...APRSMC: %s\n...ATXT: %s\n...NAME: %s\n...BLE : %s, %s %s\n...DISPLAY %s\n...CTRY %s\n...FREQ %.4f MHz TXPWR %i dBm RXBOOST %s\n",
+                meshcom_settings.node_aprsmc, meshcom_settings.node_atxt, meshcom_settings.node_name, bleStateText(meshcom_settings.node_bleon, bleRadioRunning()), (bBLElong?"long":"short"), bleTxStats, (bDisplayOff?"off":"on"),
                 getCountry(meshcom_settings.node_country).c_str() , getFreq(), getPower(), (bBOOSTEDGAIN?"on":"off"));
 
         #if defined(BOARD_TBEAM_1W)

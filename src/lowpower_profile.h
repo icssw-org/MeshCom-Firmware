@@ -5,8 +5,12 @@
 // on the classic ESP32 partly after a restart (MC_LP_TWO_PLLS).
 // nRF52 sleeps between tasks in every mode and has no clock switch: nothing to switch there.
 
-// The one list of boards that can light sleep (ESP32, radio interrupt on a GPIO below 32).
-#if defined(BOARD_HELTEC_V3)
+// The one list of boards that can light sleep: ESP32 boards with the console on a UART bridge; their pins are in
+// esp32/lowpower_board.h. Out: boards with the console on the chip's own USB, which a light sleep drops (Heltec V4,
+// Wireless Tracker, E290, E213, T-Deck, T-Deck Plus, T-Deck Pro, T5, T-Beam Supreme, T3-S3, T-Connect Pro,
+// T-ETH Elite, EoRa). Not checked yet: Heltec V2, T-Beam 1W and the classic ESP32 E22 and loraprs boards.
+#if defined(BOARD_HELTEC_V3) || defined(BOARD_STICK_V3) || defined(BOARD_WIRELESS_PAPER) || defined(BOARD_E22_S3) || \
+    defined(BOARD_TLORA_OLV216) || defined(BOARD_TBEAM) || defined(BOARD_SX1262) || defined(BOARD_SX1268)
 #define MC_LP_LIGHT_SLEEP 1
 #else
 #define MC_LP_LIGHT_SLEEP 0
@@ -91,52 +95,6 @@ static inline const char *lpStatus(bool active, bool fixedClock, bool twoPlls, u
 
 // The running CPU clock in MHz where the answers depend on it (MC_LP_TWO_PLLS), else 0.
 uint32_t lowpowerCpuMhz(void);
-
-// lpRailCutAllowed, lpI2cDeviceName and lpFormatFound have no caller yet: the sensor rail switch of the RAK4631
-// (`--gps off`, wave 4) uses them.
-// RAK4631: the switched 3V3_S rail feeds the WisBlock slot modules. Cutting it under a present I2C device lets the loop
-// poll a dead chip; the Adafruit nRF52 Wire has no timeout, so the node could hang with no BLE or serial way back.
-// The decision rests on an I2C scan taken while the rail is still on (a hand-kept device list missed the MCP23017):
-// the rail is cut only when no device answered.
-static inline bool lpRailCutAllowed(unsigned found_count)
-{
-    return found_count == 0;
-}
-
-// Typical WisBlock / MeshCom I2C devices by address; a hint, not an identification (addresses are shared).
-static inline const char *lpI2cDeviceName(uint8_t a)
-{
-    if (a >= 0x20 && a <= 0x27) return "MCP23017 IO";
-    switch (a)
-    {
-        case 0x3C: case 0x3D: return "OLED";
-        case 0x52: return "RTC";
-        case 0x38: return "AHT20";
-        case 0x40: return "SHT21/INA226";
-        case 0x41: case 0x44: case 0x45: return "INA226";
-        case 0x53: return "LTR390";
-        case 0x5A: case 0x5B: return "CCS811";
-        case 0x5C: case 0x5D: return "LPS22/LPS33";
-        case 0x76: case 0x77: return "BME/BMP";
-        case 0x55: return "fuel gauge";
-        default: return "I2C device";
-    }
-}
-
-// "RTC (0x52), OLED (0x3C)" into out (always terminated, truncated to cap).
-static inline void lpFormatFound(const uint8_t *addrs, size_t n, char *out, size_t cap)
-{
-    if (cap == 0) return;
-    out[0] = 0;
-    size_t len = 0;
-    for (size_t i = 0; i < n && len + 1 < cap; i++)
-    {
-        int w = snprintf(out + len, cap - len, "%s%s (0x%02X)", i ? ", " : "", lpI2cDeviceName(addrs[i]), (unsigned)addrs[i]);
-        if (w < 0) break;
-        len += (size_t)w;
-        if (len >= cap) { out[cap - 1] = 0; break; }
-    }
-}
 
 // Power hint: what holds the light sleep off, in plain words. Set by the platform glue, read by --lowpower, --info and
 // the web Info page; "" while the profile is off.

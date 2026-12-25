@@ -7,8 +7,10 @@
 #if defined(BOARD_HELTEC_V4) && defined(HELTEC_V4_HAS_PA)
 
 #include "mesh_log.h"
+#include "meshcom_settings.h"
 
 static bool s_v43 = false;
+static bool s_sending = false;
 
 void initPAControl() {
     pinMode(P_LORA_PA_POWER, OUTPUT);
@@ -29,11 +31,24 @@ void initPAControl() {
 }
 
 void enablePATransmit() {
+    s_sending = true;
     digitalWrite(s_v43 ? P_LORA_PA_CTX : P_LORA_PA_TX_EN, HIGH);
 }
 
 void disablePATransmit() {
-    digitalWrite(s_v43 ? P_LORA_PA_CTX : P_LORA_PA_TX_EN, LOW);   // V4.3: receive with the amplifier
+    s_sending = false;
+    // V4.3: low = receive with the amplifier, high = around it
+    if(s_v43)
+        digitalWrite(P_LORA_PA_CTX, meshcom_settings.node_rxamp ? LOW : HIGH);
+    else
+        digitalWrite(P_LORA_PA_TX_EN, LOW);
+}
+
+bool paHasRxBypass(void) { return s_v43; }
+
+void paApplyRxAmp(void) {
+    if(!s_sending)
+        disablePATransmit();
 }
 
 #endif

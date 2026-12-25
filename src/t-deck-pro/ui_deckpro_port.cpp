@@ -14,6 +14,8 @@
 #include <TouchDrvCSTXXX.hpp>
 #include "mesh_log.h"
 #include "loop_functions.h"   // flushDeferredCounters()
+#include "loop_functions_extern.h"   // bGPSON
+#include "command_functions.h"
 
 
 // extern 
@@ -23,7 +25,6 @@ extern TouchDrvCSTXXX touch;
 volatile int default_language = DEFAULT_LANGUAGE_EN;
 volatile bool default_keypad_light = false;
 volatile bool default_motor_status = false;
-volatile bool default_gps_status = true;
 volatile bool default_lora_status = true;
 volatile bool default_gyro_status = true;
 volatile bool default_a7682_status = true;
@@ -84,9 +85,7 @@ void ui_setting_set_motor_status(bool on)
 }
 void ui_setting_set_gps_status(bool on)
 {
-    // enable GPS module power
-    digitalWrite(BOARD_GPS_EN, on);
-    default_gps_status = on;
+    commandAction((char*)(on ? "--gps on" : "--gps off"), false);   // stored, and switches the module
 }
 void ui_setting_set_lora_status(bool on)
 {
@@ -123,7 +122,7 @@ bool ui_setting_get_motor_status(void)
 }
 bool ui_setting_get_gps_status(void)
 {
-    return default_gps_status;
+    return bGPSON;
 }
 bool ui_setting_get_lora_status(void)
 {

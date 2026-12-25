@@ -169,6 +169,9 @@
     M(uint32_t, node_gpsbaud, 38400) /* CFG_U32 range 1200..921600 needs 32 bit */                       \
     M(uint32_t, node_fwtday, 0) /* IDEE-08: last trusted day (days since 2000-01-01), GPS/NTP/RTC only, forward only; persisted, not exported (src/fw_expiry.h) */ \
     M(bool, node_lowpower, false) /* --lowpower on|off: CPU cap on ESP32, light sleep where supported; takes effect at once */ \
+    M(bool, node_bleon, true) /* --ble on|off (header icon on the T-Decks) */                     \
+    M(bool, node_gpssleep, false) /* the last --gps off put a GPS module to sleep: do it again after a restart */ \
+    M(bool, node_rxamp, true) /* --rxamp on|off: receive amplifier of the Heltec V4.3 (src/esp32/pa_control.h) */ \
     M(bool, node_rtctrust, false) /* IDEE-08: RTC chip last written from GPS or NTP; persisted, not exported (src/fw_expiry_runtime.cpp) */ \
     M(int, node_cleanflash, 0)                                                                           \
     M(int, node_netmode, 0)  /* 0 WiFi, 1 Ethernet */                                                    \
@@ -301,8 +304,6 @@
         M(bool, node_persist_to_sd, false)                                                           \
         M(bool, node_immediate_save, false)                                                          \
         M(bool, node_kbl_sync, true)                                                                 \
-        /* TD-30: BLE advertising intent (header icon / ble on|off); stack stays initialised */    \
-        M(bool, node_bleon, true)                                                                    \
         /* TD-23 backlight: day and night level 1..16 (SYM+B), auto day/night switch */             \
         M(int, node_bl_day, 16)                                                                      \
         M(int, node_bl_night, 4)                                                                     \

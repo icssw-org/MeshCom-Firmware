@@ -23,8 +23,6 @@ static uint8_t gps_hour=0, gps_minute=0, gps_second=0;
 static uint32_t gps_vsat=0;
 static int gps_hdop=0;
 
-static void displayInfo(void);
-
 bool gps_init(const GpsBoard &board)
 {
     gps_board = board;
@@ -66,7 +64,7 @@ static void gps_task(void *param)
             if(gps_board.feed)
                 gps_board.feed((char)c, millis());
             if (gps.encode(c)) {
-                displayInfo();
+                gps_values_update();
             }
         }
 
@@ -146,7 +144,7 @@ void ui_gps_get_data(uint16_t *year, uint8_t *month, uint8_t *day) { gps_get_dat
 void ui_gps_get_time(uint8_t *hour, uint8_t *minute, uint8_t *second) { gps_get_time(hour, minute, second); }
 void ui_gps_get_speed(double *speed) { gps_get_speed(speed); }
 
-static void displayInfo(void)
+void gps_values_update(void)
 {
     gps_fix = 1;
 

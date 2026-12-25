@@ -1,5 +1,6 @@
 // Console commands: WiFi, Ethernet, addresses, Hamnet/Internet choice, EXTUDP. Table and calling rules: cmd_table.h.
 #include "cmd_common.h"
+#include "ble_policy.h"
 #include "ipv4_check.h"   // CMD-06
 
 // CMD-06: the restart armed by cmdOwnNetRebootCheck(), and the last refused address
@@ -635,7 +636,16 @@ static CmdEnd cmdUdplogOn(CmdCtx &ctx)
 static CmdEnd cmdWifiOn(CmdCtx &ctx)
 {
     // WIFI-OFF-01: every ESP32 board (HL-01/TD-30: was T-Deck only); shared with the web switch and the T-Deck UI
-    esp32SetWifiEnabled(commandMatches(ctx.msg+2, "wifi on"));
+    const bool on = commandMatches(ctx.msg+2, "wifi on");
+    const bool confirmed = commandMatchesBare(ctx.msg+2, "wifi off confirm");
+    if(!on && !confirmed && meshcom_settings.node_wifion && !netWayInLeft(meshcom_settings.node_bleon, true))
+    {
+        cmdRefuse("WiFi stays on: no other way in over the network. To switch it off anyway: --wifi off confirm\n");
+        return CMD_DONE;
+    }
+    if(confirmed)
+        cmdTell("%s", CMD_WAYS_BACK);
+    esp32SetWifiEnabled(on);
     return CMD_DONE;
 }
 #endif

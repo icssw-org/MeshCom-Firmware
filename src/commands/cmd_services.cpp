@@ -1,5 +1,7 @@
 // Console commands: gateway, network console, KISS, App Link, web server, passwords, BLE. Table and calling rules: cmd_table.h.
 #include "cmd_common.h"
+#include "ble_policy.h"
+#include "wifi_start_gate.h"   // wifiSsidMissingBlocksStart()
 
 // "--applink on" refusal reason, NULL when it would go through. One text for the console and the web switch
 // (setparam "why"), so the web page can say why instead of "Value could not be set."
@@ -657,22 +659,67 @@ static CmdEnd cmdBtcode(CmdCtx &ctx)
     return CMD_TAIL;
 }
 
-#if defined(ESP32)
+void cmdTell(const char *fmt, ...)
+{
+    char buf[120];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+
+    printfdeb("%s", buf);
+    cmdRefusePhone(buf);   // the phone half of an answer, refusal or not
+}
+
+bool netWayInLeft(bool bleStored, bool wifiGoingOff)
+{
+    bool wifiStored = false;   // nRF52 has no WiFi and no such setting
+    NetWays w = {};
+#if defined(NRF52_SERIES)
+    (void)wifiGoingOff;
+    w.ethernet = true;
+    w.ethUp = meshcom_settings.node_hasIPaddress;
+    w.service = bWEBSERVER;
+#else
+    wifiStored = meshcom_settings.node_wifion && !wifiGoingOff;
+    #if defined(HAS_ETHERNET)
+    w.ethernet = meshcom_settings.node_netmode == 1;
+    w.ethUp = meshcom_settings.node_hasIPaddress;
+    #endif
+    w.wifiSetUp = !wifiSsidMissingBlocksStart(bWIFIAP, meshcom_settings.node_ssid);
+    w.service = bWEBSERVER || bNETCONSOLE || bAPPLINK;
+#endif
+    return netWayLeft(bleStored, wifiStored, w);
+}
+
 static CmdEnd cmdBleOn(CmdCtx &ctx)
 {
-    // TD-30: BLE advertising on/off at runtime, persisted (T-Deck; the stack stays initialised)
-    bool on = (commandMatches(ctx.msg+2, "ble on"));
-    #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
+    const bool on = commandMatches(ctx.msg+2, "ble on");
+    const bool confirmed = commandMatchesBare(ctx.msg+2, "ble off confirm");
+    if(!on && !confirmed && meshcom_settings.node_bleon && !netWayInLeft(false, false))
+    {
+        cmdRefuse("Bluetooth stays on: no other way in over the network. To switch it off anyway: --ble off confirm\n");
+        return CMD_DONE;
+    }
+
     meshcom_settings.node_bleon = on;
     save_settings();
     Serial.printf("[BLE ];bleon;%d\n", on ? 1 : 0);
+
+    // a linked phone still gets these: the link is dropped BLE_OFF_DELAY_MS later
+    const unsigned left = on ? 0 : (unsigned)(bleBootLeftMs() / 1000);
+    if(left > 0)
+        cmdTell("Bluetooth off is stored. It runs %u:%02u min longer, until 5 minutes after the restart.\n", left / 60, left % 60);
+    if(confirmed)
+        cmdTell("%s", CMD_WAYS_BACK);
+
+#if defined(ESP32)
     esp32SetBleEnabled(on);
-    #else
-    Serial.printf("[BLE ];bleon;n/a;note;only the T-Deck gates BLE on node_bleon (requested %d)\n", on ? 1 : 0);
-    #endif
+#else
+    nrf52BleSetEnabled(on);
+#endif
     return CMD_DONE;
 }
-#endif
 
 extern const CmdRow CMD_ROWS_SERVICES[] = {
     {"bleshort", cmdBleshort},
@@ -708,9 +755,7 @@ extern const CmdRow CMD_ROWS_SERVICES[] = {
     {"passwd ", cmdPasswd},
     {"passwd", cmdPasswdShow},
     {"btcode ", cmdBtcode},
-#if defined(ESP32)
     {"ble on", cmdBleOn},
     {"ble off", cmdBleOn},
-#endif
     {nullptr, nullptr}
 };

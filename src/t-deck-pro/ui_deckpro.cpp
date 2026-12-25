@@ -1010,13 +1010,10 @@ static void entry3(void)
 {
     scr3_GPS_updata();
 
-    ui_gps_task_resume();
-
     GPS_loop_timer = lv_timer_create(GPS_loop_timer_event, 3000, NULL);
     ui_disp_full_refr();
 }
 static void exit3(void) {
-    ui_gps_task_suspend();
     if(GPS_loop_timer) {
         lv_timer_del(GPS_loop_timer);
         GPS_loop_timer = NULL;

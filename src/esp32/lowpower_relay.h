@@ -1,5 +1,5 @@
 // Light sleep part of --lowpower, ESP32 (boards in MC_LP_LIGHT_SLEEP, src/lowpower_profile.h). The loop sleeps between
-// passes, woken by the SX1262 DIO1 line (packet received), the button, the console or a timer. The node stays a relay:
+// passes, woken by the radio's receive interrupt (packet received), the button, the console or a timer. The node stays a relay:
 // the radio keeps receiving in continuous RX while the host sleeps, and every frame is processed, deduplicated and
 // re-sent by the normal loop after the wake.
 //
@@ -16,8 +16,11 @@
 #include "lowpower_profile.h"   // MC_LP_LIGHT_SLEEP, lowpowerActive()
 
 // Sleep constants.
+// Classic ESP32: the Bluetooth controller does not survive a light sleep. Its modem sleep runs from the main crystal
+// (sdkconfig CONFIG_BTDM_CTRL_LPCLK_SEL_MAIN_XTAL, no 32 kHz crystal), which a light sleep stops, so the node sleeps
+// only with the controller off. The rule below is for the ESP32-S3.
 // BLE duty cycle (advertising stays on, the phone must find the node): the controller has no modem sleep here
-// (prebuilt sdkconfig CONFIG_BT_CTRL_SLEEP_MODE_EFF 0, internal RC clock, no 32 kHz crystal on the Heltec V3), so
+// (prebuilt sdkconfig CONFIG_BT_CTRL_SLEEP_MODE_EFF 0, internal RC clock, no 32 kHz crystal), so
 // it advertises only while the chip is awake, and the FreeRTOS tick (NimBLE host timers) does not advance in a light
 // sleep. Rule: one light sleep of at most LP_SLEEP_CAP_MS, then at least LP_AWAKE_WINDOW_MS awake. NimBLE's default
 // advertising interval for a connectable undirected advertiser is 30-60 ms (ble_gap_adv_dflt_itvls, no setting
@@ -49,11 +52,12 @@ struct LpState
     bool     rxReading;        // is_receiving: a read/process is in flight
     bool     rxParked;         // rxParkCount() > 0: packets parked by the web wait, not drained yet
     bool     packetMidAir;     // preamble/header IRQ with a real signal: a packet is arriving
-    bool     dio1High;         // DIO1 line already high: an IRQ the loop has not seen yet
+    bool     rxPinHigh;        // the radio's receive interrupt pin already high: an IRQ the loop has not seen yet
     bool     txRingBusy;       // txRingDepth() > 0: relay/ACK/beacon pending or awaiting its retry
     bool     csmaGatePending;  // iReceiveTimeOutTime == 0 and no TX armed: TX gate runs next pass
     bool     serialInput;      // Serial.available() > 0
     bool     phoneConnected;   // BLE client connected
+    bool     btControllerOn;   // classic ESP32: the Bluetooth controller is enabled
     bool     wifiOn;           // WiFi.getMode() != WIFI_OFF: the radio's real state, not the setting
     bool     ethernetOn;       // the node's network runs over Ethernet
     bool     gpsOn;            // GPS on and detected: its characters are lost while asleep
@@ -70,6 +74,14 @@ struct LpState
     bool     haveSlept;        // at least one light sleep ran (lastWakeMs valid)
     uint32_t lastWakeMs;       // millis() at the end of the last light sleep (awake window)
 };
+
+// Where a GPIO's latched interrupt status is cleared: pins 32 and up are in a second register.
+struct LpIntrClear { bool high; uint32_t mask; };
+static inline LpIntrClear lpIntrClear(int pin)
+{
+    LpIntrClear c = { pin >= 32, (uint32_t)1u << (pin & 31) };
+    return c;
+}
 
 // The button is a wake source only when enabled, on a usable GPIO that is not the radio interrupt.
 static inline bool lpButtonWakeArm(bool enabled, bool pinValid, int pin, int radioPin)
@@ -168,6 +180,7 @@ enum LpBlocker : uint8_t
     LP_B_CSMA_WAIT,        // TX gate runs next pass
     LP_B_CONSOLE_INPUT,    // serial bytes waiting
     LP_B_PHONE,            // BLE client connected
+    LP_B_BLUETOOTH,        // classic ESP32: Bluetooth on
     LP_B_WIFI,             // WiFi on
     LP_B_ETHERNET,
     LP_B_GPS,
@@ -203,7 +216,7 @@ static inline LpBlocker lpFirstBlocker(const LpState &s)
         return LP_B_RADIO_RECEIVING;
     if (s.packetMidAir)
         return LP_B_RADIO_RECEIVING;
-    if (s.dio1High)
+    if (s.rxPinHigh)
         return LP_B_PACKET_WAITING;
     if (s.txRingBusy)
         return LP_B_TX_QUEUE;
@@ -213,6 +226,8 @@ static inline LpBlocker lpFirstBlocker(const LpState &s)
         return LP_B_CONSOLE_INPUT;
     if (s.phoneConnected)
         return LP_B_PHONE;
+    if (s.btControllerOn)
+        return LP_B_BLUETOOTH;
     if (s.wifiOn)
         return LP_B_WIFI;
     if (s.ethernetOn)
@@ -258,6 +273,7 @@ static inline const char *lpBlockerName(LpBlocker b)
         case LP_B_CSMA_WAIT:        return "CSMA wait";
         case LP_B_CONSOLE_INPUT:    return "console input";
         case LP_B_PHONE:            return "phone connected";
+        case LP_B_BLUETOOTH:        return "Bluetooth on";
         case LP_B_WIFI:             return "WiFi on";
         case LP_B_ETHERNET:         return "Ethernet in use";
         case LP_B_GPS:              return "GPS on";
@@ -289,6 +305,7 @@ static inline const char *lpBlockerMachine(LpBlocker b)
         case LP_B_CSMA_WAIT:        return "csma_wait";
         case LP_B_CONSOLE_INPUT:    return "console_input";
         case LP_B_PHONE:            return "phone_connected";
+        case LP_B_BLUETOOTH:        return "bluetooth_on";
         case LP_B_WIFI:             return "wifi_on";
         case LP_B_ETHERNET:         return "ethernet";
         case LP_B_GPS:              return "gps_on";
@@ -315,6 +332,7 @@ enum LpPlain : uint8_t
     LP_PL_RADIO,        // radio sending / receiving / paused, packet waiting, TX queue, CSMA wait
     LP_PL_CONSOLE,      // console input and the hold after it
     LP_PL_PHONE,
+    LP_PL_BLUETOOTH,
     LP_PL_WIFI,
     LP_PL_ETHERNET,
     LP_PL_GPS,
@@ -336,6 +354,7 @@ static inline LpPlain lpPlainGroup(LpBlocker b)
             return LP_PL_RADIO;
         case LP_B_CONSOLE_INPUT: case LP_B_CONSOLE_HOLD: return LP_PL_CONSOLE;
         case LP_B_PHONE:           return LP_PL_PHONE;
+        case LP_B_BLUETOOTH:       return LP_PL_BLUETOOTH;
         case LP_B_WIFI:            return LP_PL_WIFI;
         case LP_B_ETHERNET:        return LP_PL_ETHERNET;
         case LP_B_GPS:             return LP_PL_GPS;
@@ -356,6 +375,7 @@ static inline const char *lpPlainName(LpPlain g)
         case LP_PL_RADIO:      return "radio traffic";
         case LP_PL_CONSOLE:    return "console activity";
         case LP_PL_PHONE:      return "phone connected";
+        case LP_PL_BLUETOOTH:  return "Bluetooth on (--ble off)";
         case LP_PL_WIFI:       return "WiFi on";
         case LP_PL_ETHERNET:   return "Ethernet in use";
         case LP_PL_GPS:        return "GPS on";
@@ -547,29 +567,31 @@ static inline void lpFormatKept(const LpAcct &a, uint32_t total_ms, uint32_t age
     lpPutStr(out, cap, len, tail);
 }
 
-// Live part of the hint: the two blockers a person can end right now. A sentence, "" when neither holds.
-static inline size_t lpFormatLive(bool phone, bool wifi, char *out, size_t cap)
+// Live part of the hint: the blockers a person can end right now. A sentence, "" when none holds.
+static inline size_t lpFormatLive(bool phone, bool bluetooth, bool wifi, char *out, size_t cap)
 {
     if (cap == 0) return 0;
     out[0] = 0;
-    if (!phone && !wifi)
+    const bool on[3] = { phone, bluetooth, wifi };
+    static const char *const what[3] = { "phone connected", "Bluetooth on", "WiFi on" };
+    static const char *const todo[3] = { "disconnect the app", "switch Bluetooth off (--ble off)", "switch WiFi off" };
+    if (!phone && !bluetooth && !wifi)
         return 0;
     size_t len = lpPutStr(out, cap, 0, "Light sleep is held off right now: ");
-    if (phone) len = lpPutStr(out, cap, len, "phone connected");
-    if (phone && wifi) len = lpPutStr(out, cap, len, ", ");
-    if (wifi) len = lpPutStr(out, cap, len, "WiFi on");
-    len = lpPutStr(out, cap, len, ". ");
-    if (phone && wifi) len = lpPutStr(out, cap, len, "Disconnect the app and switch WiFi off");
-    else if (phone) len = lpPutStr(out, cap, len, "Disconnect the app");
-    else len = lpPutStr(out, cap, len, "Switch WiFi off");
-    return lpPutStr(out, cap, len, " to let the node sleep.");
+    const char *sep = "";
+    for (int i = 0; i < 3; i++)
+        if (on[i]) { len = lpPutStr(out, cap, len, sep); len = lpPutStr(out, cap, len, what[i]); sep = ", "; }
+    sep = ". To let the node sleep: ";
+    for (int i = 0; i < 3; i++)
+        if (on[i]) { len = lpPutStr(out, cap, len, sep); len = lpPutStr(out, cap, len, todo[i]); sep = ", "; }
+    return lpPutStr(out, cap, len, ".");
 }
 
 // The stored hint: a persistent blocker active right now wins (also in the first 15 min after boot, when no period is
 // finished yet); else the last finished period; else "" (idle = normal operation).
-static inline void lpComposeHint(bool phone, bool wifi, const LpAcct &a, uint32_t total_ms, uint32_t ageMin, char *out, size_t cap)
+static inline void lpComposeHint(bool phone, bool bluetooth, bool wifi, const LpAcct &a, uint32_t total_ms, uint32_t ageMin, char *out, size_t cap)
 {
-    if (lpFormatLive(phone, wifi, out, cap) > 0)
+    if (lpFormatLive(phone, bluetooth, wifi, out, cap) > 0)
         return;
     lpFormatKept(a, total_ms, ageMin, out, cap);
 }

@@ -115,6 +115,12 @@ size_t fieldCount();
     X("node_fwtday",    CFG_U32, node_fwtday,     CFG_NORANGE, CFG_NOESC)                        \
     /* --lowpower: CPU cap and light sleep, takes effect at once. */                              \
     X("node_lowpower",  CFG_BOOL, node_lowpower,  CFG_NORANGE, CFG_NOESC)                        \
+    /* --ble on|off, every board. */                                                              \
+    X("node_bleon",     CFG_BOOL, node_bleon,     CFG_NORANGE, CFG_NOESC)                        \
+    /* the last --gps off put a GPS module to sleep. */                                        \
+    X("node_gpssleep",  CFG_BOOL, node_gpssleep,  CFG_NORANGE, CFG_NOESC)                        \
+    /* --rxamp: receive amplifier of the Heltec V4.3. */                                          \
+    X("node_rxamp",     CFG_BOOL, node_rxamp,     CFG_NORANGE, CFG_NOESC)                        \
     /* IDEE-08: RTC chip last written from GPS or NTP (trusted time source); persisted, never exported/imported. */ \
     X("node_rtctrust",  CFG_BOOL, node_rtctrust,  CFG_NORANGE, CFG_NOESC)                        \
     /* SENS-04: one-wire DHT type (11 or 22), --dht; persisted, not exported. */                  \
@@ -130,10 +136,10 @@ size_t fieldCount();
     X("node_beepemg",   CFG_INT, node_beep_emgrp, 0.0, 99999.0,    CFG_NOESC)                        \
     SETTINGS_PERSIST_ONLY_LIST_PLATFORM(X)
 
-/* Platform-only persisted-but-not-exported fields: the 13 T-Deck device
+/* Platform-only persisted-but-not-exported fields: the T-Deck device
  * UI/behaviour rows from the triage's S4(b) list that are NOT already
  * covered by the 4 "both platforms" rows above, plus TD-23's three
- * backlight rows (node_blday/node_blnight/node_blauto). These 16 struct members
+ * backlight rows (node_blday/node_blnight/node_blauto). These struct members
  * exist ONLY when BOARD_T_DECK / BOARD_T_DECK_PLUS / BOARD_T_DECK_PRO is
  * defined (src/esp32/esp32_flash.h's own `#if` guard) -- narrower than plain
  * `#ifdef ESP32`, unlike CFG_FIELD_LIST_PLATFORM's ESP32 block (node_disp_rot
@@ -180,7 +186,6 @@ size_t fieldCount();
             X("node_persd",    CFG_BOOL, node_persist_to_sd,    CFG_NORANGE, CFG_NOESC)          \
             X("node_immsave",  CFG_BOOL, node_immediate_save,   CFG_NORANGE, CFG_NOESC)          \
             X("node_kblsync",  CFG_BOOL, node_kbl_sync,         CFG_NORANGE, CFG_NOESC)          \
-            X("node_bleon",    CFG_BOOL, node_bleon,            CFG_NORANGE, CFG_NOESC)          \
             X("node_blday",    CFG_INT,  node_bl_day,           CFG_NORANGE, CFG_NOESC)          \
             X("node_blnight",  CFG_INT,  node_bl_night,         CFG_NORANGE, CFG_NOESC)          \
             X("node_blauto",   CFG_BOOL, node_bl_auto,          CFG_NORANGE, CFG_NOESC)          \

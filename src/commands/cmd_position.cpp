@@ -194,7 +194,10 @@ static CmdEnd cmdGpsOff(CmdCtx &ctx)
     
     init_loop_function();
 
-    WZ_GPS_Deactivate();    // GPS off, as the variant's configuration.h describes (no-op log on boards without a switch)
+    WZ_GPS_Deactivate();    // GPS off, as the variant's configuration.h describes
+    const char *state = gpsOffText(WZ_GPS_OffState());
+    printfdeb("%s\n", state);
+    meshcom_settings.node_gpssleep = WZ_GPS_OffState() == GPS_OFF_ASLEEP;   // again after a restart, gpsBootApplyPower()
     
     meshcom_settings.node_sset &= ~0x0040;
 
@@ -204,6 +207,7 @@ static CmdEnd cmdGpsOff(CmdCtx &ctx)
 
     if(ctx.ble)
     {
+        addBLECommandBack((char*)state);
         ctx.wantNode=true;
     }
 

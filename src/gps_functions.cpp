@@ -13,18 +13,24 @@
 #include "configuration.h"
 
 #include "gps_functions.h"
+#include "pin_board.h"   // pinBoardClaimed()
 #include "clock_valid.h"   // LIVE-HAZ-01: build-year clock validity
 #include "cet_restamp.h"   // CET-RESTAMP-01: gpsStampFromSentence(), gpsStampNowMs(), GPS_NMEA_LATENCY_MS
 
-// GSV (satellites in view) feeds the graphic GPS page: Heltec T114 and T-Deck / T-Deck Plus
-#if defined(BOARD_HELTEC_T114) || defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+// The three T-Decks: GSV on and a larger receive buffer
+#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
+#define GPS_TDECK 1
+#endif
+
+// GSV (satellites in view) feeds the graphic GPS page: Heltec T114 and the T-Decks
+#if defined(BOARD_HELTEC_T114) || defined(GPS_TDECK)
 #define GPS_SKY_FEED 1
 #include "gps_skyplot.h"   // GSV parser for the GPS page
 #endif
 
-// T-Deck / T-Deck Plus: with GSV on, the default 256 B UART RX buffer overflows within ~70 ms at 38400 baud
+// T-Decks: with GSV on, the default 256 B UART RX buffer overflows within ~70 ms at 38400 baud
 // while LVGL renders. setRxBufferSize() only works on a stopped port, hence end() first (no-op if not started).
-#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+#if defined(GPS_TDECK)
 #define GPS_RXBUF_PREPARE() do { GPSSerial.end(); GPSSerial.setRxBufferSize(2048); } while(0)
 #else
 #define GPS_RXBUF_PREPARE() do { } while(0)
@@ -388,6 +394,12 @@ static int gpsScanBauds()
         GPSSerial.flush();
         #endif
 
+        if (iGpsBaud == 0)
+        {
+            GPS_UART.write(0xFF);   // a module left in backup (--gps off, deep sleep) wakes on this edge
+            delay(500);
+        }
+
         uint32_t start = millis();
 
         NMEAlineIndex = 0;
@@ -701,7 +713,7 @@ void SetupUBLOX()
   }
 
   // 1. Alle Nachrichten (GSV) ausschalten, um Flut an Daten zu reduzieren
-  #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+  #if defined(GPS_TDECK)
   // T-Deck: GSV on (UART1 rate 1) for the sky plot. GSV is ~1 kB/s and would saturate 9600 baud; the
   // guard follows the compile-time new_baud (38400 today). If the module stays at 9600 it cannot decode
   // this 38400 command, so GSV is never enabled on a slow link.
@@ -886,21 +898,16 @@ bool GPSprobe() {
 // GPS power switching, generic. Each variant describes in its configuration.h how its GPS is switched off
 // (any subset of the following):
 //   GPS_POWER_PIN + GPS_POWER_ON   dedicated enable switch; GPS_POWER_ON is the level for "on"
-//   GPS_STANDBY_PIN                LOW = standby, released (INPUT) = run (L76K WAKEUP); never driven HIGH
+//   GPS_STANDBY_PIN                LOW = standby, released (INPUT) = run (L76K WAKEUP)
 //   GPS_POWER_PMU 1                GPS rail on the PMU, chosen by chip model in pmuGpsRail()
 // optional extras: GPS_WAKE_PIN (HIGH = run, LOW when off), GPS_RESET_PIN / RST_GPS (active LOW reset pulse of
 // GPS_RESET_MS), GPS_POWER_SETTLE_MS (warm-up after power on, default 100), GPS_POWER_CYCLE_MS (opt-in: off-pulse
 // before power on, WZ_GPS_Reset() only; T-Beam 1W 200 ms). GPS_TX_PIN and the reset pin are released (INPUT) while
 // off so the unpowered module is not fed through its clamp diodes.
 //
-// No define, deliberately (a GPS that cannot be cut cleanly stays on):
-//   RAK4631          WB_IO2 also powers Ethernet and the whole WisBlock
-//   T-Echo           standby pin unconfirmed; VEXT also powers the display
-//   T-Beam Supreme   ALDO4 may be shared with the M.2 slot
-//   T-Deck, T-Deck Plus, Wireless Tracker   rail shared (LoRa, keyboard, TFT)
-//   T-Deck Pro       the UI manages BOARD_GPS_EN
-//   Heltec V3 and UART-only boards   no switch
-//   Vision Master    GPS_SWITCH is handled in the main loop
+// Without a supply switch the rail is shared (LoRa, display, keyboard, WisBlock slots) or always on: a u-blox is
+// sent to backup over its UART instead. An L76K without the WAKEUP pin keeps running, its protocol specification
+// names no sleep command. Vision Master (GPS_SWITCH) is switched in the main loop.
 #if defined(GPS_POWER_PMU)
     #include "esp32/esp32_pmu.h"
 #endif
@@ -918,10 +925,60 @@ bool GPSprobe() {
 #elif defined(RST_GPS)
     #define GPS_RESET_LINE RST_GPS
 #endif
+#if defined(GPS_POWER_PIN) || defined(GPS_POWER_PMU) || defined(GPS_SWITCH)
+    #define GPS_SUPPLY_SWITCHED 1
+#endif
+#if !defined(GPS_SUPPLY_SWITCHED) && (defined(ENABLE_GPS) || defined(ENABLE_RAK_GPS))
+    #define GPS_SLEEP_BY_UART 1
+#endif
+#if defined(ENABLE_RAK_GPS) && !defined(ENABLE_GPS)
+    #define GPS_UART Serial1
+    extern bool on_UBLOX;   // nrf52_main.cpp
+    extern bool GPSprobe();
+#endif
+#ifdef ENABLE_GPS
+static void gpsDetectModule();
+#endif
+
+static bool s_gpsAsleep = false;   // the u-blox took the sleep command
+static GpsOffState s_gpsOffState = GPS_OFF_RUNS;
+
+GpsOffState WZ_GPS_OffState() { return s_gpsOffState; }
+
+#if defined(GPS_SLEEP_BY_UART)
+// u-blox does not acknowledge the sleep command: a module that took it stops sending (it reports every second).
+static bool gpsSleepUblox()
+{
+    if (!GPS_UART)
+        return false;
+
+    uint8_t frame[GPS_PMREQ_LEN];
+    gpsUbloxPmreq(frame);
+    GPS_UART.write(frame, sizeof(frame));
+    GPS_UART.flush();
+
+    const uint32_t start = millis();
+    while ((uint32_t)(millis() - start) < GPS_QUIET_MS)
+    {
+        meshcom_wdt_feed();
+        if (!GPS_UART.available())
+            delay(2);
+        else if (gpsStillSends((char)GPS_UART.read(), millis() - start))
+            return false;
+    }
+    return true;
+}
+#endif
 
 void WZ_GPS_Deactivate() {
 
     const char *how = "none";
+    bool cut = false, standbyPin = false, ublox = false;
+
+    #if defined(GPS_SLEEP_BY_UART)
+    ublox = on_UBLOX;
+    if (ublox && !s_gpsAsleep) s_gpsAsleep = gpsSleepUblox();   // before the UART is closed
+    #endif
 
     // Every power cut: close the nRF52 UART (FakeTec opens Serial1 at boot, T114 in WZ_GPS_Init()), so its TX line
     // does not feed the dead module. Serial1.end() only on an open port: on a closed one it hangs, because
@@ -938,6 +995,7 @@ void WZ_GPS_Deactivate() {
         pinMode(GPS_STANDBY_PIN, OUTPUT);
         digitalWrite(GPS_STANDBY_PIN, LOW);
         how = "standby";
+        standbyPin = true;
     #endif
 
     #if defined(GPS_POWER_PIN)
@@ -957,8 +1015,8 @@ void WZ_GPS_Deactivate() {
     #endif
 
     #if defined(GPS_POWER_PMU)
-        pmuGpsRail(false);
-        if (how[0] == 'n') how = "pmu";
+        cut = pmuGpsRail(false);
+        if (cut) how = "pmu";
     #endif
 
     // Release the UART TX line into the unpowered module (it idles HIGH), so the module is not fed through its
@@ -967,6 +1025,15 @@ void WZ_GPS_Deactivate() {
     #if defined(GPS_TX_PIN) && !defined(NRF52_SERIES) && (defined(GPS_POWER_PIN) || defined(GPS_POWER_PMU))
         pinMode(GPS_TX_PIN, INPUT);
     #endif
+
+    #if defined(GPS_POWER_PIN) || defined(GPS_SWITCH)
+    cut = true;
+    if (how[0] == 'n') how = "pin";
+    #endif
+
+    s_gpsOffState = gpsOffState(cut, standbyPin, ublox, s_gpsAsleep);
+    if (s_gpsOffState == GPS_OFF_RUNS) how = "none";
+    else if (ublox && s_gpsAsleep) how = "sleep";
 
     mlog('I', "gps.power to=off how=%s", how);
 }
@@ -979,6 +1046,17 @@ void WZ_GPS_Reset() {
         WZ_GPS_Deactivate();
         return;
     }
+
+    #if defined(GPS_SLEEP_BY_UART) && !defined(ENABLE_GPS)
+    // no WZ_GPS_Init() on this board: wake the module and repeat the boot-time setup
+    if (s_gpsAsleep && GPS_UART)
+    {
+        GPS_UART.write(0xFF);
+        delay(500);
+        GPSprobe();
+    }
+    #endif
+    s_gpsAsleep = false;
 
     #if defined(GPS_POWER_PIN)
         #if defined(ARDUINO_ARCH_ESP32)
@@ -1040,8 +1118,37 @@ void WZ_GPS_Reset() {
 // Boot with GPS off: the module would run unmanaged otherwise. Called once by the platform mains after the
 // settings are loaded and the PMU / GPS probe is done.
 void gpsBootApplyPower() {
-    if(!bGPSON)
-        WZ_GPS_Deactivate();
+    if(bGPSON)
+        return;
+
+    bool heard = false, l76k = false;
+
+    // Without a supply switch the module runs again since the restart: find it once, so it can be put to sleep.
+    // Where the GPS is an add-on only if the last --gps off put one to sleep and its pins have no other user now:
+    // the pins may drive something else.
+    #if defined(ENABLE_GPS) && !defined(GPS_SUPPLY_SWITCHED) && !defined(PIN_VEXT_CTL)
+        #if defined(BOARD_T_DECK_PLUS) || defined(BOARD_TRACKER) || defined(BOARD_TBEAM_V3)
+    const bool builtIn = true;
+        #else
+    const bool builtIn = false;
+        #endif
+    if (gpsSearchAtBoot(builtIn, meshcom_settings.node_gpssleep, pinBoardClaimed(PIN_FN_COUNT), {GPS_RX_PIN, GPS_TX_PIN},
+                        bSOFTSERON, {meshcom_settings.node_ss_rx_pin, meshcom_settings.node_ss_tx_pin}))
+    {
+        gpsDetectModule();
+        heard = detectedBaud > 0;
+        l76k = on_L76K;
+        gpsDetected = false;
+    }
+    #endif
+
+    WZ_GPS_Deactivate();
+
+    if (meshcom_settings.node_gpssleep && !gpsKeepSleepMark(s_gpsOffState == GPS_OFF_ASLEEP, heard, l76k))
+    {
+        meshcom_settings.node_gpssleep = false;   // module gone or replaced: no search at the next start
+        save_settings();
+    }
 }
 
 #ifdef ENABLE_GPS
@@ -1077,6 +1184,12 @@ void WZ_GPS_Init()
   // GPS-11: new session, new position filter.
   posPipelineReset(&s_pos);
 
+  gpsDetectModule();
+}
+
+// Open the UART, find the baud rate, identify and set up the module.
+static void gpsDetectModule()
+{
   mlog('I', "gps.detect what=pins rx_pin=%d tx_pin=%d", GPS_RX_PIN, GPS_TX_PIN);
   
   #if defined(USE_HELTEC_T114) or defined(BOARD_T_ECHO)

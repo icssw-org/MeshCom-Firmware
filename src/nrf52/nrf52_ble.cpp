@@ -13,6 +13,7 @@
 #include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "WisBlock-API.h"
 #include "ble_adv_ident.h"
+#include "ble_policy.h"
 #include "ble_settings_v1.h"
 #include "ble_settings_stage.h"
 #include <loop_functions.h>
@@ -106,6 +107,55 @@ BleStats g_bleStats;
 static volatile uint8_t s_discReason = 0;
 static volatile uint32_t s_connMs = 0;	// connect time of the current central
 static volatile bool s_discPending = false;
+
+static BleRun s_bleRun;   // src/ble_policy.h: restart window and forced off
+
+static bool bleAdvWanted(void)
+{
+	return bleWanted(s_bleRun, meshcom_settings.node_bleon, false, millis());
+}
+
+uint32_t bleBootLeftMs()
+{
+	return bleWindowLeftMs(s_bleRun, millis());
+}
+
+bool bleRadioRunning()
+{
+	return Bluefruit.Advertising.isRunning() || Bluefruit.connected() > 0;
+}
+
+// Brings advertising and the link in line with the setting. Loop task only.
+static void nrf52BleApply(void)
+{
+	const bool adv = bleAdvWanted();
+	Bluefruit.Advertising.restartOnDisconnect(adv);
+	if(Bluefruit.connected() > 0)
+	{
+		if(!bleWanted(s_bleRun, meshcom_settings.node_bleon, true, millis()))
+			Bluefruit.disconnect(Bluefruit.connHandle());
+	}
+	else if(!adv && Bluefruit.Advertising.isRunning())
+	{
+		Bluefruit.Advertising.stop();
+		mlog('I', "ble.state to=off why=user");
+	}
+	else if(adv && !g_ble_uart_is_connected && !Bluefruit.Advertising.isRunning())
+	{
+		Bluefruit.Advertising.start(0);
+		bleStatsOnAdvRestart(g_bleStats);
+		if(DBG_BLE)
+			mlog('D', "ble.adv");
+	}
+}
+
+void nrf52BleSetEnabled(bool on)
+{
+	if(bleSwitch(s_bleRun, on, millis()))
+		nrf52BleApply();
+	else
+		mlog('I', "ble.state enabled=0 why=boot");
+}
 
 /**
  * @brief Initialize BLE and start advertising
@@ -326,9 +376,10 @@ void disconnect_callback(uint16_t conn_handle, uint8_t reason)
  * from nrf52loop() (src/nrf52/nrf52_main.cpp).
  *
  * 1. Prints the disconnect reason that disconnect_callback() recorded.
- * 2. Advertising self-check: every 5 s while no central is connected, if the
- *    stack is not advertising (restartOnDisconnect() missed it, or a failed
- *    connect left it stopped), start it again and count it.
+ * 2. Every 5 s: stop advertising once Bluetooth is off and the window after the
+ *    restart is over. While it is wanted and the stack is not advertising
+ *    (restartOnDisconnect() missed it, or a failed connect left it stopped),
+ *    start it again and count it.
  * 3. With --bledebug on, a ble.stat line every 15 min.
  * Log lines go through mlog(): no Print::printf malloc next to the BLE stack.
  */
@@ -372,13 +423,7 @@ void nrf52BleTick(void)
 	if((uint32_t)(now - lastAdvCheck) >= 5000UL)
 	{
 		lastAdvCheck = now;
-		if(!g_ble_uart_is_connected && Bluefruit.connected() == 0 && !Bluefruit.Advertising.isRunning())
-		{
-			Bluefruit.Advertising.start(0);
-			bleStatsOnAdvRestart(g_bleStats);
-			if(DBG_BLE)
-				mlog('D', "ble.adv");
-		}
+		nrf52BleApply();
 	}
 
 	if(DBG_BLE && (uint32_t)(now - lastStat) >= 900000UL)

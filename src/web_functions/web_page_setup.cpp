@@ -4,6 +4,7 @@
 #include "alt_qnh.h"   // ALT_UNSET, altKnown()
 #include "tbeam1w_pa_cap.h"   // TBEAM1W-PWR-02: T-Beam 1W power text; lost in the page split (7eee254d)
 #include "lowpower_profile.h"   // MC_LP_SUPPORTED (the "Low power" switch)
+#include "esp32/pa_control.h"   // paHasRxBypass()
 #include "pos_precision.h"   // WEB-UI-02 D2: POSPRE_NAMES for the position precision select
 #include "web_page_cards.h"   // webTelemetryCard(), webAprsWxCard()
 #include "aprs_wx_fields.h"   // aprsWxFieldsMaskOrDefault(): the effective APRS-IS field list for data-fields
@@ -633,10 +634,13 @@ void sub_page_setup()
     }
     #if MC_LP_SUPPORTED
     // --lowpower
-    _create_setup_switch_element("lowpower", "Low power", MC_LP_LIGHT_SLEEP ? "cap CPU clock, light sleep (not while WiFi is on)"
+    _create_setup_switch_element("lowpower", "Low power", MC_LP_LIGHT_SLEEP && MC_LP_TWO_PLLS ? "cap CPU clock at 80 MHz after a reboot, light sleep (not while WiFi, GPS or Bluetooth is on)"
+        : MC_LP_LIGHT_SLEEP ? "cap CPU clock, light sleep (not while WiFi or GPS is on)"
         : MC_LP_CPU_FIXED ? "no effect on the T-Deck yet"
         : MC_LP_TWO_PLLS ? "cap CPU clock at 80 MHz after a reboot" : "cap CPU clock at 80 MHz", meshcom_settings.node_lowpower);
     #endif
+    if(paHasRxBypass())
+        _create_setup_switch_element("rxamp", "Receive amplifier", "Off saves about 8 mA, for solar nodes. The node then hears weak stations less well.", meshcom_settings.node_rxamp);
     #if defined(BAT_UVLO_SUPPORT) && defined(ESP32)
     // TBEAM1W-UVLO-01 (--lowbattsleep): deep sleep below the cut-off voltage, timer wake until the pack is recharged
     _create_setup_switch_element("lowbattsleep", "Low battery sleep", "deep sleep when the battery is low, wakes by itself once recharged", meshcom_settings.node_lowbattsleep == 1);
@@ -861,9 +865,10 @@ void sub_page_setup()
     _create_setup_switch_element("netmode", "Ethernet Mode", "switch between WiFi and Ethernet", meshcom_settings.node_netmode == 1);
     #endif
     #if defined(ESP32)
-    // WIFI-OFF-01 (--wifi): switching off is confirmed in mc.js setvalue() before "off" is posted
+    // --wifi and --ble: switching off is confirmed in mc.js setvalue(), which then posts "off confirm"
     _create_setup_switch_element("wifi", "WiFi", "off saves power; this page is then not reachable over WiFi", meshcom_settings.node_wifion);
     #endif
+    _create_setup_switch_element("ble", "Bluetooth", "Off saves power. Bluetooth still runs for 5 minutes after every restart.", meshcom_settings.node_bleon);
     _create_setup_switch_element("extudp", "Enable external UDP", "", bEXTUDP);
     setupCardClose();
 
@@ -997,7 +1002,7 @@ void sub_page_setup()
     // rendering it. uploadconfig() lives in the scaffold's script block
     // (this page is injected with innerHTML, an inline <script> would not run).
     setupCardOpen("Config backup / restore", "Open this to save the whole node configuration to a file, or to restore it.", false, "grid2");
-    web_client.println("<span><b>The file contains secrets in clear text</b> &ndash; the WiFi password, the web password and the BT code. Keep it like a password store.</span><i></i>");
+    web_client.println("<span><b>The file contains secrets in clear text</b> &ndash; the WiFi password, the web password, and the BT code. Keep it like a password store.</span><i></i>");
     web_client.println("<span>Download the configuration as JSON</span>");
     web_client.println("<button onclick=\"window.location='/config.json';\">download</button>");
     web_client.println("<span>Restore a configuration file. The node checks the layout version and the checksum, applies all values at once and then reboots.</span><i></i>");
