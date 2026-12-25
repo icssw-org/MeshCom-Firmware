@@ -88,8 +88,8 @@ public:
     static const uint16_t DATA_HDR         = 36;     // "DATA"+ID+call+ver+rssi+snr+"03"
     static const uint8_t  TYPE_TEXT_BYTE    = 0x3A;   // first byte of the raw LoRa frame
     static const uint16_t LORA_TEXT_HDR    = 6;      // type(1)+msg id(4)+hop/flags(1), then "SRC>DEST:payload"
-    static const uint16_t MAX_FRAME        = 255;    // UDP_TX_BUF_SIZE
-    static const uint16_t ENTRY_OVERHEAD   = 5;      // stamp(4) + len(1)
+    static const uint16_t MAX_FRAME        = DATA_HDR + 255;   // UDP_UPLOAD_MAX
+    static const uint16_t ENTRY_OVERHEAD   = 6;      // stamp(4) + len(2)
 
     enum { EV_OUTAGE_START = 1, EV_OUTAGE_END = 2, EV_REPLAY_START = 4,
            EV_REPLAY_DONE = 8, EV_DROP_AGE = 16 };
@@ -169,7 +169,7 @@ public:
     }
 
     // Copy a frame in. Returns true if held. Refused: not text, empty,
-    // larger than 255, or bigger than the whole buffer. Drops the oldest
+    // larger than MAX_FRAME, or bigger than the whole buffer. Drops the oldest
     // entries until it fits.
     bool push(const uint8_t *f, uint16_t len, uint32_t now, bool sent = true)
     {
@@ -185,9 +185,9 @@ public:
             droppedFull_++;
             if (replayLeft_) replayLeft_--;
         }
-        uint8_t hdr[5] = { (uint8_t)now, (uint8_t)(now >> 8), (uint8_t)(now >> 16),
-                           (uint8_t)(now >> 24), (uint8_t)len };
-        wr(hdr, 5);
+        uint8_t hdr[ENTRY_OVERHEAD] = { (uint8_t)now, (uint8_t)(now >> 8), (uint8_t)(now >> 16),
+                           (uint8_t)(now >> 24), (uint8_t)len, (uint8_t)(len >> 8) };
+        wr(hdr, ENTRY_OVERHEAD);
         wr(f, len);
         used_ += len + ENTRY_OVERHEAD;
         count_++;
@@ -273,7 +273,7 @@ public:
         }
     }
 
-    // Next frame due for replay: copies it to out (outmax >= 255 for all),
+    // Next frame due for replay: copies it to out (outmax >= MAX_FRAME for all),
     // removes it from the hold. false if none is due now.
     bool nextReplay(uint32_t now, uint8_t *out, uint16_t outmax, uint16_t *len)
     {
@@ -354,7 +354,7 @@ private:
         return (uint32_t)rdAt(0) | ((uint32_t)rdAt(1) << 8) | ((uint32_t)rdAt(2) << 16) |
                ((uint32_t)rdAt(3) << 24);
     }
-    uint16_t frontLen() const { return rdAt(4); }
+    uint16_t frontLen() const { return (uint16_t)(rdAt(4) | (rdAt(5) << 8)); }
     void rdFront(uint8_t *out, uint16_t n) const
     {
         for (uint16_t i = 0; i < n; i++)
@@ -521,7 +521,7 @@ inline void udpHoldStatusLine(char *out, size_t n)
 
 // Main-loop tick, gateway on only. timerVal = last_upd_timer (ESP32) or
 // neth.last_upd_timer (nRF52), now = millis(). ipUp = the node has an IP
-// address; without one nothing is replayed (frames stay held). The 256-byte
+// address; without one nothing is replayed (frames stay held). The
 // replay buffer is on the stack: the tick runs in the Arduino loop task only
 // (ESP32 8 kB+, nRF52 8 kB "mcloop"), shallow, and a static buffer would cost
 // .bss on every board, gateway or not.

@@ -1473,6 +1473,7 @@ static portMUX_TYPE s_udpHoldMux = portMUX_INITIALIZER_UNLOCKED;
 static void udpHoldLock()   { portENTER_CRITICAL(&s_udpHoldMux); }
 static void udpHoldUnlock() { portEXIT_CRITICAL(&s_udpHoldMux); }
 #endif
+static_assert(UdpHold::MAX_FRAME == UDP_UPLOAD_MAX, "the outage hold must take the longest upload");
 static void udpHoldSink(uint8_t *b, uint16_t n) { addUdpOutBuffer(b, n); }
 static void *udpHoldAlloc(size_t n) { return malloc(n); }
 
@@ -1486,15 +1487,15 @@ void udpHoldEnsure(uint32_t) {}
 
 void addUdpOutBuffer(uint8_t* buffer, uint16_t len)
 {
-    if (len > UDP_TX_BUF_SIZE)
-        len = UDP_TX_BUF_SIZE; // just for safety
+    if (len > UDP_UPLOAD_MAX)
+        len = UDP_UPLOAD_MAX; // just for safety
 
     // CONC-16: addUdpOutBuffer() is reachable from OnRxDone via addNodeData()
     // (lora_functions.cpp) — the FreeRTOS timer-service task on nRF52,
     // priority 2, see C-01 — while sendMeshComUDP() drains the same ring
     // from the Main Loop task. Der Byte-Ring sperrt sich selbst.
     // WF-01: genau len Bytes, kein Byte hinter der Nutzlast des Aufrufers.
-    int lost = bf_push(&udpOutRing, buffer, (uint8_t)len);
+    int lost = bf_push(&udpOutRing, buffer, len);
 
     // DR-21 (Sichtbarkeitsklausel, 2026-09-12 entschieden): der Ausgangsring
     // war der EINZIGE, dessen Ueberlauf stumm blieb. Der Byte-Ring meldet,
@@ -1647,7 +1648,7 @@ void addNodeData(uint8_t msg_buffer[UDP_TX_BUF_SIZE], uint16_t size, int16_t rss
   bool held_class = false;
   #if UDP_HOLD_BYTES > 0
   if(bGATEWAY)
-    held_class = udpHoldCapture(dt_buffer, (uint16_t)((dt_buffer_size+size) > UDP_TX_BUF_SIZE ? UDP_TX_BUF_SIZE : (dt_buffer_size+size)), millis(),
+    held_class = udpHoldCapture(dt_buffer, (uint16_t)(dt_buffer_size+size), millis(),
       #ifdef ESP32
       hasIPaddress);
       #else

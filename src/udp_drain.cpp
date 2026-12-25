@@ -31,14 +31,12 @@ void udpDrainOne(const UdpDrainPort &port, bool busy)
 
     // CONC-16: work on a copy. addUdpOutBuffer() can evict this frame while the
     // (slow) send runs (on nRF52 from OnRxDone in the _lora_task, C-01).
-    // Byte 0 holds the length, the payload starts at offset 1. Larger than a
-    // frame and zero-filled, so the decode copy below is deterministic.
-    static uint8_t udpSnapshot[UDP_TX_BUF_SIZE+64];
+    // Larger than a frame and zero-filled, so the decode copy below is deterministic.
+    static uint8_t udpSnapshot[UDP_UPLOAD_MAX + 28];
     memset(udpSnapshot, 0, sizeof(udpSnapshot));
     uint16_t myGen;
     // F2-5: generation and frame under ONE lock.
-    uint16_t msg_len = bf_peek_gen(&udpOutRing, udpSnapshot + 1, sizeof(udpSnapshot) - 1, &myGen);
-    udpSnapshot[0] = (uint8_t)msg_len;
+    uint16_t msg_len = bf_peek_gen(&udpOutRing, udpSnapshot, sizeof(udpSnapshot), &myGen);
 
     // Bench outage (--udphold outage on, INSTRUMENT builds): behave as if the
     // server were dead, the frame is consumed without being sent. The flag is
@@ -51,7 +49,7 @@ void udpDrainOne(const UdpDrainPort &port, bool busy)
 
     // DR-24: one send result, never a retry. A failed frame is still decoded,
     // logged (DR-22) and dropped.
-    if(port.send(udpSnapshot + 1, msg_len))
+    if(port.send(udpSnapshot, msg_len))
     {
         err_cnt_udp_tx = 0;   // MAX_ERR_UDP_TX counts CONSECUTIVE failures
     }
@@ -68,10 +66,9 @@ void udpDrainOne(const UdpDrainPort &port, bool busy)
         }
     }
 
-    // The slot holds msg_len bytes: a 36 byte UDP DATA header, then the APRS
-    // frame. The APRS length is therefore msg_len-36.
-    uint16_t aprs_len = (msg_len > 36) ? (uint16_t)(msg_len - 36) : 0;
-    memcpy(convBuffer, udpSnapshot + 1 + 36, aprs_len);
+    // The slot holds the UDP DATA header, then the APRS frame.
+    uint16_t aprs_len = (msg_len > UDP_DATA_HDR_LEN) ? (uint16_t)(msg_len - UDP_DATA_HDR_LEN) : 0;
+    memcpy(convBuffer, udpSnapshot + UDP_DATA_HDR_LEN, aprs_len);
 
     if(aprs_len > 0 && (convBuffer[0] == 0x3A || convBuffer[0] == 0x21 || convBuffer[0] == 0x40))
     {

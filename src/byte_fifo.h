@@ -68,21 +68,25 @@ struct byte_fifo_t
 // Alles auf leer, Speicher bleibt.
 void bf_reset(byte_fifo_t *f);
 
+// Length field in front of each frame: one byte up to 254, else 255 and a second byte with the rest. A server
+// upload (36 byte header + radio frame) reaches 291 bytes.
+#define BF_MAX_FRAME (255 + 255)
+
 // Einen Frame aus zwei Teilen anhaengen (b darf NULL/0 sein). alen+blen muss
-// 1..255 sein und in den Ring passen, sonst -1 und nichts passiert.
+// 1..BF_MAX_FRAME sein und in den Ring passen, sonst -1 und nichts passiert.
 // Rueckgabe sonst: Anzahl UNGELESENER Frames, die verdraengt wurden (0 im
 // Normalfall). Verdraengte, schon gelesene Frames zaehlen nicht -- die sind
 // nur Verlauf.
-int bf_push2(byte_fifo_t *f, const uint8_t *a, uint8_t alen, const uint8_t *b, uint8_t blen);
+int bf_push2(byte_fifo_t *f, const uint8_t *a, uint16_t alen, const uint8_t *b, uint16_t blen);
 
-static inline int bf_push(byte_fifo_t *f, const uint8_t *a, uint8_t alen)
+static inline int bf_push(byte_fifo_t *f, const uint8_t *a, uint16_t alen)
 {
     return bf_push2(f, a, alen, NULL, 0);
 }
 
 // Aeltesten ungelesenen Frame kopieren, ohne ihn zu entnehmen. Kopiert
 // hoechstens outmax Byte, liefert die VOLLE Frame-Laenge (0 = nichts da).
-uint8_t bf_peek(byte_fifo_t *f, uint8_t *out, uint16_t outmax);
+uint16_t bf_peek(byte_fifo_t *f, uint8_t *out, uint16_t outmax);
 
 // Aeltesten ungelesenen Frame entnehmen (er bleibt als Verlauf liegen).
 void bf_pop(byte_fifo_t *f);
@@ -91,7 +95,7 @@ void bf_pop(byte_fifo_t *f);
 // ein Schreiber (nRF52: OnRxDone im LORA-Task) zwischen beiden den Frame
 // verdraengen -- der Leser haelt dann Frame A mit der Generation von B und
 // pop()t spaeter B, der nie gesendet wurde.
-uint8_t bf_peek_gen(byte_fifo_t *f, uint8_t *out, uint16_t outmax, uint16_t *gen);
+uint16_t bf_peek_gen(byte_fifo_t *f, uint8_t *out, uint16_t outmax, uint16_t *gen);
 
 // pop() nur, wenn der aelteste Frame noch der mit Generation gen ist -- Vergleich
 // und Entnahme unter einer Sperre. false: er wurde inzwischen verdraengt oder
@@ -112,10 +116,10 @@ uint32_t bf_seq_tail(byte_fifo_t *f);
 // seq, die der naechste erfolgreiche Push bekommt.
 uint32_t bf_seq_next(byte_fifo_t *f);
 // bf_peek_gen plus die seq dieses Frames, in EINER Sperre (*seq bleibt unveraendert, wenn 0).
-uint8_t bf_peek_gen_seq(byte_fifo_t *f, uint8_t *out, uint16_t outmax, uint16_t *gen, uint32_t *seq);
+uint16_t bf_peek_gen_seq(byte_fifo_t *f, uint8_t *out, uint16_t outmax, uint16_t *gen, uint32_t *seq);
 // Frame mit dieser seq kopieren, gelesen oder ungelesen; volle Laenge, 0 wenn verdraengt, noch
 // nicht angehaengt oder ohne Speicher.
-uint8_t bf_read_seq(byte_fifo_t *f, uint32_t seq, uint8_t *out, uint16_t outmax);
+uint16_t bf_read_seq(byte_fifo_t *f, uint32_t seq, uint8_t *out, uint16_t outmax);
 #ifdef BF_TEST_LOCK_HOOK
 // Host-Test: Frame-Schritte, die bf_read_seq seit dem letzten Nullsetzen gegangen ist.
 extern uint32_t bf_test_scan_steps;
@@ -143,7 +147,7 @@ struct bf_iter_t
 };
 
 void bf_iter_begin(const byte_fifo_t *f, bf_iter_t *it);
-uint8_t bf_iter_next(byte_fifo_t *f, bf_iter_t *it, uint8_t *out, uint16_t outmax);
+uint16_t bf_iter_next(byte_fifo_t *f, bf_iter_t *it, uint8_t *out, uint16_t outmax);
 
 // Speicher loesen / anbinden (BLE-Pause, AU-17): der Ring gibt seinen Puffer her
 // und verhaelt sich danach wie ein leerer Ring ohne Platz -- push liefert -1

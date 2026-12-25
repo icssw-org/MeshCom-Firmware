@@ -12,7 +12,7 @@
 #elif defined(ARDUINO_ARCH_ESP32) && !defined(NATIVE_BUILD)
 // ESP32: producers (loop task, LoRa task, web, BLE) and the AU job task (bf_detach, core 1
 // prio 1 next to the loop task) share the rings. A spinlock critical section is enough: every
-// section below is a few index updates and at most one 255 B memcpy (two with wrap), nothing
+// section below is a few index updates and at most one memcpy of a frame (two with wrap), nothing
 // inside allocates, logs, blocks or calls out.
 #include <freertos/FreeRTOS.h>
 #include <freertos/portmacro.h>
@@ -60,6 +60,31 @@ static inline uint16_t bf_adv(const byte_fifo_t *f, uint16_t pos, uint16_t n)
     return (uint16_t)p;
 }
 
+static inline uint16_t bf_hdr(uint16_t len) { return len < 255 ? 1 : 2; }
+
+// Length of the frame at pos (its length field, see BF_MAX_FRAME).
+static inline uint16_t bf_len_at(const byte_fifo_t *f, uint16_t pos)
+{
+    const uint8_t l = f->buf[pos];
+    return l < 255 ? l : (uint16_t)(255 + f->buf[bf_adv(f, pos, 1)]);
+}
+
+static inline uint16_t bf_next(const byte_fifo_t *f, uint16_t pos)
+{
+    const uint16_t len = bf_len_at(f, pos);
+    return bf_adv(f, pos, (uint16_t)(bf_hdr(len) + len));
+}
+
+// Copies at most outmax bytes of the frame at pos, returns its full length.
+static uint16_t bf_copy_at(const byte_fifo_t *f, uint16_t pos, uint8_t *out, uint16_t outmax)
+{
+    const uint16_t len = bf_len_at(f, pos);
+    const uint16_t n = len < outmax ? len : outmax;
+    if (n)
+        bf_read_at(f, bf_adv(f, pos, bf_hdr(len)), out, n);
+    return len;
+}
+
 void bf_reset(byte_fifo_t *f)
 {
     BF_LOCK();
@@ -71,10 +96,10 @@ void bf_reset(byte_fifo_t *f)
     BF_UNLOCK();
 }
 
-int bf_push2(byte_fifo_t *f, const uint8_t *a, uint8_t alen, const uint8_t *b, uint8_t blen)
+int bf_push2(byte_fifo_t *f, const uint8_t *a, uint16_t alen, const uint8_t *b, uint16_t blen)
 {
-    uint16_t len = (uint16_t)alen + blen;
-    if (len == 0 || len > 255)
+    const uint32_t len = (uint32_t)alen + blen;
+    if (len == 0 || len > BF_MAX_FRAME)
         return -1;
 
     int lost = 0;
@@ -82,20 +107,20 @@ int bf_push2(byte_fifo_t *f, const uint8_t *a, uint8_t alen, const uint8_t *b, u
 
     // cap is read under the lock: bf_detach() on another task sets it to 0 (and buf to NULL)
     // under the same lock, so a push either completes on the old storage or drops.
-    if ((uint16_t)(len + 1) > f->cap)
+    const uint16_t need = (uint16_t)(bf_hdr((uint16_t)len) + len);
+    if (need > f->cap)
     {
         BF_UNLOCK();
         return -1;
     }
 
-    // Platz schaffen: aelteste Frames weg, bis len+1 Byte frei sind.
-    uint16_t need = (uint16_t)(len + 1);
+    // Platz schaffen: aelteste Frames weg, bis need Byte frei sind.
     while ((uint16_t)(f->cap - f->used) < need)
     {
-        uint8_t l = f->buf[f->oldest];
+        const uint16_t l = bf_len_at(f, f->oldest);
         bool was_unread = (f->frames == f->unread);
-        f->oldest = bf_adv(f, f->oldest, (uint16_t)(1 + l));
-        f->used = (uint16_t)(f->used - (1 + l));
+        f->oldest = bf_next(f, f->oldest);
+        f->used = (uint16_t)(f->used - (bf_hdr(l) + l));
         f->frames--;
         if (was_unread)
         {
@@ -107,8 +132,13 @@ int bf_push2(byte_fifo_t *f, const uint8_t *a, uint8_t alen, const uint8_t *b, u
         f->evict_gen++;
     }
 
-    f->buf[f->head] = (uint8_t)len;
+    f->buf[f->head] = (uint8_t)(len < 255 ? len : 255);
     uint16_t p = bf_adv(f, f->head, 1);
+    if (len >= 255)
+    {
+        f->buf[p] = (uint8_t)(len - 255);
+        p = bf_adv(f, p, 1);
+    }
     if (alen)
     {
         bf_write_at(f, p, a, alen);
@@ -127,47 +157,38 @@ int bf_push2(byte_fifo_t *f, const uint8_t *a, uint8_t alen, const uint8_t *b, u
     return lost;
 }
 
-uint8_t bf_peek(byte_fifo_t *f, uint8_t *out, uint16_t outmax)
+uint16_t bf_peek(byte_fifo_t *f, uint8_t *out, uint16_t outmax)
 {
-    uint8_t l = 0;
+    uint16_t l = 0;
     BF_LOCK();
     if (f->cap && f->unread)
     {
-        l = f->buf[f->tail];
-        uint16_t n = (l < outmax) ? l : outmax;
-        if (n)
-            bf_read_at(f, bf_adv(f, f->tail, 1), out, n);
+        l = bf_copy_at(f, f->tail, out, outmax);
     }
     BF_UNLOCK();
     return l;
 }
 
-uint8_t bf_peek_gen(byte_fifo_t *f, uint8_t *out, uint16_t outmax, uint16_t *gen)
+uint16_t bf_peek_gen(byte_fifo_t *f, uint8_t *out, uint16_t outmax, uint16_t *gen)
 {
-    uint8_t l = 0;
+    uint16_t l = 0;
     BF_LOCK();
     if (f->cap && f->unread)
     {
-        l = f->buf[f->tail];
-        uint16_t n = (l < outmax) ? l : outmax;
-        if (n)
-            bf_read_at(f, bf_adv(f, f->tail, 1), out, n);
+        l = bf_copy_at(f, f->tail, out, outmax);
     }
     *gen = f->tail_gen;
     BF_UNLOCK();
     return l;
 }
 
-uint8_t bf_peek_gen_seq(byte_fifo_t *f, uint8_t *out, uint16_t outmax, uint16_t *gen, uint32_t *seq)
+uint16_t bf_peek_gen_seq(byte_fifo_t *f, uint8_t *out, uint16_t outmax, uint16_t *gen, uint32_t *seq)
 {
-    uint8_t l = 0;
+    uint16_t l = 0;
     BF_LOCK();
     if (f->cap && f->unread)
     {
-        l = f->buf[f->tail];
-        uint16_t n = (l < outmax) ? l : outmax;
-        if (n)
-            bf_read_at(f, bf_adv(f, f->tail, 1), out, n);
+        l = bf_copy_at(f, f->tail, out, outmax);
         *seq = f->pushed - f->unread + 1u;
     }
     *gen = f->tail_gen;
@@ -205,8 +226,7 @@ bool bf_pop_if(byte_fifo_t *f, uint16_t gen)
     BF_LOCK();
     if (f->cap && f->unread && f->tail_gen == gen)
     {
-        uint8_t l = f->buf[f->tail];
-        f->tail = bf_adv(f, f->tail, (uint16_t)(1 + l));
+        f->tail = bf_next(f, f->tail);
         f->unread--;
         f->tail_gen++;
         popped = true;
@@ -220,8 +240,7 @@ void bf_pop(byte_fifo_t *f)
     BF_LOCK();
     if (f->cap && f->unread)
     {
-        uint8_t l = f->buf[f->tail];
-        f->tail = bf_adv(f, f->tail, (uint16_t)(1 + l));
+        f->tail = bf_next(f, f->tail);
         f->unread--;
         f->tail_gen++;
     }
@@ -243,17 +262,14 @@ void bf_iter_begin(const byte_fifo_t *f, bf_iter_t *it)
     BF_UNLOCK();
 }
 
-uint8_t bf_iter_next(byte_fifo_t *f, bf_iter_t *it, uint8_t *out, uint16_t outmax)
+uint16_t bf_iter_next(byte_fifo_t *f, bf_iter_t *it, uint8_t *out, uint16_t outmax)
 {
-    uint8_t l = 0;
+    uint16_t l = 0;
     BF_LOCK();
     if (f->cap && it->left && it->gen == f->evict_gen)
     {
-        l = f->buf[it->pos];
-        uint16_t n = (l < outmax) ? l : outmax;
-        if (n)
-            bf_read_at(f, bf_adv(f, it->pos, 1), out, n);
-        it->pos = bf_adv(f, it->pos, (uint16_t)(1 + l));
+        l = bf_copy_at(f, it->pos, out, outmax);
+        it->pos = bf_next(f, it->pos);
         it->left--;
     }
     else
@@ -275,15 +291,15 @@ uint32_t bf_test_scan_steps = 0;
 // returned last, so AppLink resume reading seq = from..to walks O(1) per call. Without a usable hint
 // (first call, seq before the hint, any eviction/reset/attach/detach: they all bump evict_gen) the walk
 // starts at the oldest frame, as before. pop never moves frames, so it leaves the hint alone.
-uint8_t bf_read_seq(byte_fifo_t *f, uint32_t seq, uint8_t *out, uint16_t outmax)
+uint16_t bf_read_seq(byte_fifo_t *f, uint32_t seq, uint8_t *out, uint16_t outmax)
 {
-    uint8_t l = 0;
+    uint16_t l = 0;
     BF_LOCK();
     uint32_t first = f->pushed - f->frames + 1u;
     uint32_t skip = seq - first; // unsigned: seq < first wraps to a huge value
     if (f->cap && f->frames && skip < f->frames)
     {
-        // Same step as bf_iter_next (length byte, then 1+len), under the lock taken here.
+        // Same step as bf_iter_next (length field, then the frame), under the lock taken here.
         uint16_t pos = f->oldest;
         uint32_t cur = first;
         // hint_seq >= first also rules out a stale hint after the 16-bit evict_gen wrapped.
@@ -296,13 +312,10 @@ uint8_t bf_read_seq(byte_fifo_t *f, uint32_t seq, uint8_t *out, uint16_t outmax)
         for (; cur != seq; cur++)
         {
             BF_SCAN_STEP();
-            pos = bf_adv(f, pos, (uint16_t)(1 + f->buf[pos]));
+            pos = bf_next(f, pos);
         }
-        l = f->buf[pos];
-        uint16_t n = (l < outmax) ? l : outmax;
-        if (n)
-            bf_read_at(f, bf_adv(f, pos, 1), out, n);
-        f->hint_pos = bf_adv(f, pos, (uint16_t)(1 + l));
+        l = bf_copy_at(f, pos, out, outmax);
+        f->hint_pos = bf_next(f, pos);
         f->hint_seq = seq + 1u;
         f->hint_gen = f->evict_gen;
     }

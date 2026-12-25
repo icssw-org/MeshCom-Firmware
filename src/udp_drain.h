@@ -9,6 +9,10 @@
 // test_udp_send_twin.
 
 #include <stdint.h>
+#include "configuration_global.h"   // UDP_TX_BUF_SIZE
+
+#define UDP_DATA_HDR_LEN 36   // "DATA" + id + call + version + rssi + snr + "03", see addNodeData()
+#define UDP_UPLOAD_MAX (UDP_DATA_HDR_LEN + UDP_TX_BUF_SIZE)
 
 struct UdpDrainPort
 {
