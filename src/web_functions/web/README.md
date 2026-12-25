@@ -18,7 +18,7 @@ The firmware does not read these files. It serves gzip copies that are compiled 
 Regenerate the header and commit both:
 
 ```bash
-python3 tools/gen_web_assets.py
+uv run --with zopfli python tools/gen_web_assets.py
 ```
 
 Check whether the header matches the sources (exit code 1 when it is out of date):
