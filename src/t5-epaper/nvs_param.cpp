@@ -22,7 +22,6 @@ void nsv_param_init(void)
     /* clang-format off */
     if(tpInit == false)
     {
-        Serial.println("nvsInit");
         for(int i = 0; i < NVS_ID_MAX; i++)
         {
             switch (nvs_default[i].type)
@@ -49,8 +48,6 @@ void nsv_param_init(void)
         int currentBrightness = prefs.getUChar("blacklight"); //
         int tChannel = prefs.getUShort("eps_vcom");        //  The LHS variables were defined
 
-        Serial.printf("blacklight = %d\n", currentBrightness);
-        Serial.printf("eps_vcom = %d\n", tChannel);
     }
 
     prefs.end();

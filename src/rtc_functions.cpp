@@ -1,4 +1,5 @@
 #include "configuration.h"
+#include "mesh_log.h"
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
 
@@ -44,14 +45,14 @@ bool setupRTC()
 
     if (!rtc.begin(&Wire))
     {
-        Serial.println("[INIT]...RTC not found");
+        mlog('W', "clock.fail what=rtc why=not_found");
         Serial.flush();
         return false;
     }
 
     if (rtc.lostPower())
     {
-        Serial.println("[INIT]...RTC lost power, let's set the time!");
+        mlog('W', "clock.fail what=rtc why=lost_power");
         // When time needs to be set on a new device, or after a power loss, the
         // following line sets the RTC to the date & time this sketch was compiled
         rtc.adjust(DateTime(2014, 1, 1, 0, 0, 0));
@@ -67,7 +68,6 @@ bool setupRTC()
     // January 21, 2014 at 3am you would call:
     // rtc.adjust(DateTime(2014, 1, 21, 3, 0, 0));
 
-    Serial.println("[INIT]...RTC set");
 
     bRTCON = true;
 
@@ -104,7 +104,7 @@ void setRTCNow(String strDate, bool fromGpsNtp)
     McDateTime dt;
     if(!mcParseDotDateTime(ds, dn, &dt))
     {
-        Serial.println("[RTC]...setrtc rejected, expected d.m.yyyy h:m:s");
+        mlog('W', "clock.skip src=rtc why=format");
         return;
     }
 

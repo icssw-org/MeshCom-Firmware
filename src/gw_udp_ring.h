@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <mesh_log.h>
 #ifndef UNIT_TEST
 #ifndef CET_AGE_WITH_CLOCK
 #define CET_AGE_WITH_CLOCK   // cetDeviceClock()/cetAgeText() fuer das Gate unten
@@ -53,7 +54,7 @@ static inline int gwUdpRxEnqueue(const uint8_t *frame, uint16_t len, char payloa
     // Dieselbe NEED-Zeile wie beim rx_relay (lora_functions.cpp), damit ein
     // spaeteres CANCEL?/CANCEL/REFUSE per msg_id dem GWI-Frame zugeordnet
     // werden kann; die stat_nbr_relay_a/b-Zaehler bleiben reine Relay-Zaehler.
-    if(slot >= 0 && nbrLog != NULL)
+    if(slot >= 0 && bNBRDEBUG)
     {
         char nbr_case = !nn.known ? 'U' : (!nbrMaskEmpty(nn.alone)) ? 'A' : 'B';
         char need_hex[NBR_MASK_HEX_LEN + 1];
@@ -62,12 +63,8 @@ static inline int gwUdpRxEnqueue(const uint8_t *frame, uint16_t len, char payloa
         nbrMaskHex(nn.need, need_hex, sizeof(need_hex));
         nbrMaskHex(nn.alone, alone_hex, sizeof(alone_hex));
         nbrMaskHex(nn.inferred, inferred_hex, sizeof(inferred_hex));
-        char nbr_line[64 + 3 * (NBR_MASK_HEX_LEN + 1)];
-        snprintf(nbr_line, sizeof(nbr_line),
-                 "[NBR]|NEED|%u|%08X|T|%c|%s|%s|%d|%s",
-                 (unsigned)now_min, (unsigned)msg_id, nbr_case,
-                 need_hex, alone_hex, slot, inferred_hex);
-        nbrLog(nbr_line);
+        mlog('D', "nbr.rec kind=NEED up=%u msg=%08lX type=T class=%c need=%s alone=%s slot=%d inferred=%s",
+             (unsigned)now_min, (unsigned long)msg_id, nbr_case, need_hex, alone_hex, slot, inferred_hex);
     }
 
     return slot;

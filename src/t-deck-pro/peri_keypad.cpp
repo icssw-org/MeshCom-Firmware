@@ -5,6 +5,7 @@
 
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
+#include "mesh_log.h"
 
 #define KEYPAD_ROWS 4
 #define KEYPAD_COLS 10
@@ -153,7 +154,7 @@ void keypad_loop(void)
         }
 
         if(bTDECKDEBUG)
-            Serial.printf("state=%d k=%d, v=%d, layer:%i/%i press:%d, %d, %c\n", state, k, v, ikeypad_layer, ikeypad_layer_save, row, col, c);
+                        mlog('D', "ui.key what=keypad keystate=%d layer=%d", state, ikeypad_layer);
 
         keypad_curr_val = 0x00;
 

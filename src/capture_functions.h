@@ -77,17 +77,30 @@ extern bool bTXCAPTURE;
  */
 void captureFrame(char dir, const uint8_t *buf, uint16_t len, int16_t rssi, int8_t snr);
 
+// captureNext(): what it delivers.
+enum CaptureKind : uint8_t { CAPTURE_NONE, CAPTURE_FRAME, CAPTURE_DROPPED };
+
+// CAPTURE_FRAME sets dir, len, rssi, snr; CAPTURE_DROPPED sets dropped, serial_bytes.
+struct CaptureRecord
+{
+    char          dir;
+    uint16_t      len;
+    int16_t       rssi;
+    int8_t        snr;
+    uint32_t      dropped;
+    unsigned long serial_bytes;
+};
+
 /**
- * @brief Formatiert den naechsten gepufferten Satz nach `out`.
+ * @brief Holt den naechsten gepufferten Satz, die Bytes als Hex nach `hex`.
  *
- * Trennt das Formatieren vom Drucken, damit der Ring nativ testbar ist
- * (test/test_capture_ring): der printfdeb-Stub des Testbuilds ist ein No-Op
- * und koennte die Ausgabe sonst nicht pruefen.
+ * Trennt das Lesen vom Drucken, damit der Ring nativ testbar ist
+ *. Ein zu kleiner Puffer kuerzt das Hex, der Satz ist
+ * trotzdem verbraucht.
  *
- * @return true, wenn eine Zeile geschrieben wurde. Bei leerem Ring wird eine
- *         etwaige Verlustmeldung ausgegeben, danach false.
+ * @return CAPTURE_NONE bei leerem Ring ohne Verlustmeldung.
  */
-bool captureFormatNext(char *out, size_t outsz);
+CaptureKind captureNext(CaptureRecord &rec, char *hex, size_t hexsz);
 
 /**
  * @brief Gibt hoechstens einen gepufferten Frame aus.
@@ -101,10 +114,6 @@ void captureDrain(void);
 
 inline void captureFrame(char, const uint8_t *, uint16_t, int16_t, int8_t)
 {
-}
-inline bool captureFormatNext(char *, size_t)
-{
-    return false;
 }
 inline void captureDrain(void)
 {

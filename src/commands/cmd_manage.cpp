@@ -531,8 +531,8 @@ static CmdEnd cmdStorShow(CmdCtx &ctx)
 
 static CmdEnd cmdMbox(CmdCtx &ctx)
 {
-    // F3 (fable-dm-stage4-verdict-20260914.md): matches the STAT path's
-    // dmbuf[200] (loop_functions.cpp) -- msgstoreFormatLine() now carries
+    // F3 (fable-dm-stage4-verdict-20260914.md): 200 bytes,
+    // msgstoreFormatLine() carries
     // 15 numbers behind 94 bytes of literals, and 128 clamps the trailing
     // sto= field first on a store node that has been up for weeks.
     char line[200];

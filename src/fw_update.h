@@ -435,7 +435,7 @@ inline bool fwShouldInstall(const FwVersion &running, const FwVersion &cand, con
 // ---------------------------------------------------------------------------
 // The plan is computed from the newest release the last CHECK saw (tag date) and the three settings
 // node_audelay / node_auday / node_autime. It is shown and logged. AU_AUTO_INSTALL stays 0: when the plan is due the
-// firmware logs "[AU];sched;due;blocked;auto_install_off" once and does nothing else.
+// firmware logs "au.state step=sched_due why=auto_off" once and does nothing else.
 #if defined(ESP32)
 struct FwSchedView
 {
@@ -1075,7 +1075,7 @@ enum FwGuardAct : uint8_t
 {
     FWG_HOLD = 0,        // nothing to do
     FWG_CHAIN_DOWNLOAD,  // the CHECK found an installable newer release and a chain was requested: start the DOWNLOAD
-    FWG_REL_DONE,        // release: [AU];bleguard;off;done
+    FWG_REL_DONE,        // release: au.guard to=off why=done
     FWG_REL_FAIL,        // release: failed
     FWG_REL_REFUSED,     // release: refused (lowheap token)
     FWG_REL_WATCHDOG     // release: cap reached without a job
@@ -1296,7 +1296,7 @@ inline const char *fwTlsFailToken(uint32_t allocFails)
 }
 
 // mc_ssl_connect returns the socket fd (>= 0) on success and a negative code on failure. Only a negative value is a
-// TLS error; storing the fd made a later HTTP failure log "[AU];tls;51" (51 = the socket) instead of "conn <code>".
+// TLS error; storing the fd made a later HTTP failure log TLS error 51 (the socket) instead of "conn <code>".
 inline int fwTlsConnectErr(int connectRet)
 {
     return connectRet < 0 ? connectRet : 0;
@@ -1310,7 +1310,7 @@ inline bool fwTftSpriteWanted(bool displayOffSetting, bool shedHeld, bool jobBus
     return !displayOffSetting && !shedHeld && !jobBusy;
 }
 
-// "[AU];notify;<tag>" for a finished CHECK: notify mode (effective 1), a newer release, not announced before.
+// "au.state step=notify ver=<tag>" for a finished CHECK: notify mode (effective 1), a newer release, not announced before.
 inline bool fwNotifyDue(bool checkDoneOk, bool availNewer, int effMode, bool alreadyNotified)
 {
     return checkDoneOk && availNewer && effMode == 1 && !alreadyNotified;

@@ -8,6 +8,7 @@
 #include <configuration.h>
 #include <capture_functions.h>
 #include <loop_functions.h>
+#include <mesh_log.h>
 
 #ifdef ESP32
   #include <esp32/esp32_main.h>
@@ -35,10 +36,8 @@
 void setup()
 {
   #if defined(BOARD_T5_EPAPER)
-  if (psramInit()) {
-      Serial.println("\nThe PSRAM is correctly initialized");
-  } else {
-      Serial.println("\nPSRAM does not work");
+  if (!psramInit()) {
+      mlog('E', "sys.fail what=psram");
   }
   #endif
 
@@ -68,12 +67,12 @@ void setup()
       // core's 4 kB loop keeps running and the boot log says so.
       if(Scheduler.startLoop(nrf52LoopBody, NRF52_LOOP_STACK_WORDS, TASK_PRIO_LOW, "mcloop"))
       {
-        Serial.printf("[BOOT];loopstack;words;%u\n", (unsigned)NRF52_LOOP_STACK_WORDS);
+        mlog('I', "sys.boot loopstack_words=%u", (unsigned)NRF52_LOOP_STACK_WORDS);
         suspendLoop();   // suspends the calling task: setup() never returns
       }
       else
       {
-        Serial.println("[BOOT];loopstack;FAILED;core 4 kB loop task stays");
+        mlog('E', "sys.fail what=loopstack");   // the core's 4 kB loop task stays
       }
     #endif
 

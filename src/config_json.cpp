@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <mesh_log.h>
 
 /* BOARD_HARDWARE lives in loop_functions.cpp; declared here instead of pulling
  * in loop_functions_extern.h, which drags the whole firmware in and does not
@@ -348,11 +349,11 @@ size_t configExportJson(char *out, size_t cap)
     if (!ok)
     {
         out[0] = '\0';
-        Serial.printf("[CONFIG];export;len;0;crc;00000000\n");
+        mlog('E', "store.config op=export len=0 crc=00000000");
         return 0;
     }
 
-    Serial.printf("[CONFIG];export;len;%u;crc;%08x\n", (unsigned int)len, (unsigned int)crc);
+    mlog('I', "store.config op=export len=%u crc=%08x", (unsigned int)len, (unsigned int)crc);
 
     return len;
 }
@@ -612,7 +613,7 @@ int configImportJson(const char *in, size_t len, char *err, size_t errcap)
         cfg_err(err, errcap, "%d fields applied, %d unknown key(s) ignored", applied, unknown);
     }
 
-    Serial.printf("[CONFIG];import;rc;%d;fields;%d;unknown;%d\n", rc, applied, unknown);
+    mlog('I', "store.config op=import rc=%d fields=%d unknown=%d", rc, applied, unknown);
 
     return rc;
 }

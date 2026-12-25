@@ -15,6 +15,7 @@
 #include "gw_link_status.h"   // gwLinkRxCount()
 #include "gw_reg_runtime.h"   // gwRegBlocked()
 #include "test_inject.h"      // --inject portrot
+#include <mesh_log.h>
 
 // C4 carve-out of the gateway service block out of nrf52_main.cpp; see
 // gateway_service.h for why it is carved but not unified. Moved unchanged.
@@ -91,9 +92,6 @@ if(bGATEWAY)
         else
         {
             bUDPReceived=true;
-
-            if(DBG_GEN)
-                Serial.println("LOOP GATEWAY actions UDP received");
         }
         bSPI_ETH_Active = false;  // SPI guard: release bus
         if(bPendingRadioRx) { bPendingRadioRx = false; startRadioReceive(); }
@@ -149,7 +147,7 @@ if(bGATEWAY)
 
             if(hb_age > (uint32_t)(HB_WARN_TIME * 1000) && !hb_warn_logged)
             {
-                printfdeb("[UDP] Server not responding for %lus - ETH %s\n",
+                mlog('W', "udp.fail what=eth why=server_silent age_s=%lu link=%s",
                           (unsigned long)(hb_age / 1000),
                           neth.hasIPaddress ? "UP" : "DOWN");
                 hb_warn_logged = true;
@@ -164,9 +162,6 @@ if(bGATEWAY)
             // gesetzt und die Warnung erschiene nie wieder.
             hb_warn_logged = false;
 
-            if(DBG_GEN)
-                Serial.println("LOOP GATEWAY last_upd_timer actions");
-
             neth.last_upd_timer = millis();
             udpHoldNoteSynthetic((uint32_t)neth.last_upd_timer);   // watchdog rewrite, not a server frame
 
@@ -180,16 +175,14 @@ if(bGATEWAY)
                 {
                     if(DBG_GEN)
                     {
-                        Serial.print(getTimeString());
-                        Serial.println(" [MAIN] initethETH fix-IP");
+                        mlog('W', "eth.reset why=init mode=fixip");
                     }
 
                     neth.initethfixIP();
                 }
                 else
                 {
-                    Serial.print(getTimeString());
-                    Serial.println(" [MAIN] resetDHCP (retry)");
+                    mlog('W', "eth.reset why=server_silent mode=dhcp");
 
                     // N-20: initethDHCP() wuerde den W5100S bei jedem
                     // Retry per initETH_HW() hardware-resetten — danach

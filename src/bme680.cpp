@@ -4,6 +4,7 @@
 #include "gps_functions.h"
 #include "alt_qnh.h"
 #include "sens_valid.h"   // APP-SENS-01
+#include <mesh_log.h>
 
 #if defined (ENABLE_BMX680)
 
@@ -39,13 +40,11 @@ static bool fBaseSet680 = false;   // a base altitude was handed in by bme680Bas
 void setupBME680()
 {
 
-	if(DBG_WX && bDisplayCont)	
-		Serial.printf("bBME680ON:%i\n", bBME680ON);
 
   // Don't mix BME280 or BMP280 and BME680 they share same addresses
   if(bBME680ON && (bBMEON || bBMPON))
   {
-    Serial.println("[INIT]...BME680 and BMx280 can't be used together!");
+    mlog('W', "wx.fail chip=bme680 why=conflict");
     bBME680ON=false;
     bme680_found=false;
   }
@@ -60,24 +59,20 @@ void setupBME680()
   int error = Wire.endTransmission();
 
   if (error == 0) {
-    Serial.println("[INIT]...BME680 sensor found at 0x76");
+    mlog('I', "wx.sensor chip=bme680 i2c=76");
     foundAddr = 1;
-  } else {
-    Serial.println("[INIT]...BME680 sensor not found at 0x76");
   }
   Wire.beginTransmission(I2C_ADDRESS_BME680_2);
   error = Wire.endTransmission();
   if (error == 0) {
-    Serial.println("[INIT]...BME680 sensor found at 0x77");
+    mlog('I', "wx.sensor chip=bme680 i2c=77");
     foundAddr += 2;
-  } else {
-    Serial.println("[INIT]...BME680 sensor not found at 0x77");
   }
 
   // if none found or there is another sensor on the other address return for now!!! TODO: fix this
   if (foundAddr == 0 || foundAddr == 3)
   {
-    Serial.println("[INIT]...Could not find BME680 sensor or Address conflict!");
+    mlog('W', "wx.fail chip=bme680 why=not_found");
     return;
   }
 
@@ -105,9 +100,9 @@ void setupBME680()
 
   if(!bme680_begin_ok)
   {
-    Serial.printf("[INIT]...BME680 an 0x%02X antwortet, ist aber keiner (Chip-ID passt nicht) - BME680 aus\n",
-                  (foundAddr == 1) ? I2C_ADDRESS_BME680_1 : I2C_ADDRESS_BME680_2);
-    Serial.println("[INIT]...Vermutlich ein BME280/BMP280 - mit --bme on bzw. --bmp on aktivieren");
+    mlog('W', "wx.fail chip=bme680 why=chip_id i2c=%02X",
+         (foundAddr == 1) ? I2C_ADDRESS_BME680_1 : I2C_ADDRESS_BME680_2);
+    mlog('W', "wx.fail chip=bme680 why=wrong_chip");
 
     bme680_found = false;
     bBME680ON = false;   // wie im Konflikt-Zweig oben: nur Laufzeit, nicht gespeichert
@@ -145,7 +140,7 @@ void getBME680()
     return;
 
   if (!bme.endReading()) {
-    Serial.println(F("Failed to complete reading :("));
+    mlog('W', "wx.fail chip=bme680 why=read");
     return;
   }
 
@@ -208,28 +203,9 @@ void getBME680()
 
   if (Serial && DBG_WX)
   {
-    Serial.print("BME680: ");
-    Serial.print(F("Temperature = "));
-    Serial.print(meshcom_settings.node_temp);
-    Serial.println(F(" °C"));
-
-    Serial.print(F("Pressure = "));
-    Serial.print(meshcom_settings.node_press);
-    Serial.println(F(" hPa"));
-
-    Serial.print(F("Humidity = "));
-    Serial.print(meshcom_settings.node_hum);
-    Serial.println(F(" %rH"));
-
-    Serial.print(F("Gas = "));
-    Serial.print(meshcom_settings.node_gas_res);
-    Serial.println(F(" KOhm"));
-
-    Serial.print(F("Approx. Altitude = "));
-    Serial.print(bme_alt);
-    Serial.println(F(" m"));
-    
-    Serial.println();
+    mlog('D', "wx.read chip=bme680 t_c=%.2f press_hpa=%.2f hum=%.2f gas_kohm=%.2f alt_m=%d",
+         meshcom_settings.node_temp, meshcom_settings.node_press, meshcom_settings.node_hum,
+         meshcom_settings.node_gas_res, bme_alt);
   }
 }
 

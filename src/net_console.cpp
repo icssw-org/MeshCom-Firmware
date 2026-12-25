@@ -43,6 +43,7 @@ static auto& s_hwSerial = Serial;
 
 #include "net_console.h"
 #include "mesh_log_out.h"   // LOG-FORMAT-01: a log line starts at a line start
+#include "mesh_log.h"
 #include "net_console_gate.h"
 #include "net_console_slot.h"
 #include "instrument.h"
@@ -140,10 +141,10 @@ static void teardownClient()
     s_authenticated = false;
     s_peek_valid    = false;
     if (s_fd >= 0) { ::close(s_fd); s_fd = -1; }
-    s_hwSerial.printf("[CON ]...Client disconnected. free heap=%u\n",
-                      (unsigned)esp_get_free_heap_size());
-
     xSemaphoreGive(s_mutex);
+
+    // after the give: mlog() writes to this console itself
+    mlog('I', "io.console what=disconnect free=%u", (unsigned)esp_get_free_heap_size());
 }
 
 // Tear down only if fd is still the session socket: a takeover in authTask
@@ -199,7 +200,7 @@ static void authTask(void* arg)
         if (!mcRandomFill(nonce, sizeof(nonce)))
         {
             ::close(fd);
-            s_hwSerial.println("[CON ]...TRNG failed, connection refused.");
+            mlog('W', "io.console why=trng");
             freeSlot();
             vTaskDelete(nullptr);
             return;
@@ -240,8 +241,6 @@ static void authTask(void* arg)
         markRx();           // receive phase over (verify/deadline): never preempt from here
         if (readOk)
         {
-            Serial.printf("[CON ]...s_password:<***> lng:%i resoBuf:<***>\n", strlen(s_password));
-
             // 4. Compute expected HMAC-SHA256(password, nonce)
             uint8_t expected[32];
             const mbedtls_md_info_t* md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
@@ -265,7 +264,7 @@ static void authTask(void* arg)
     {
         ::send(fd, "FAIL\r\n", 6, 0);
         ::close(fd);
-        s_hwSerial.println("[CON ]...Authentication failed.");
+        mlog('W', "io.console why=auth");
         freeSlot();
         vTaskDelete(nullptr);
         return;
@@ -297,13 +296,13 @@ static void authTask(void* arg)
     if (!installed)
     {
         ::close(fd);
-        s_hwSerial.println("[CON ]...Console stopped, session dropped.");
+        mlog('I', "io.console what=stop why=dropped");
         freeSlot();
         vTaskDelete(nullptr);
         return;
     }
-    s_hwSerial.printf("[CON ]...Client authenticated on port %d. free heap=%u\n",
-                      NET_CONSOLE_PORT, (unsigned)esp_get_free_heap_size());
+    mlog('I', "io.console what=auth_ok port=%d free=%u",
+         NET_CONSOLE_PORT, (unsigned)esp_get_free_heap_size());
     freeSlot();
     vTaskDelete(nullptr);
 }
@@ -430,7 +429,6 @@ void startNetConsole()
     s_started        = true;
     if (!s_mutex) s_mutex = xSemaphoreCreateMutex();   // once: authTask may still hold it after a stop
     s_server_pending = true;   // open socket on next loopNetConsole() call
-    s_hwSerial.println("[CON ]...HMAC console init.");
 }
 
 void stopNetConsole()
@@ -451,7 +449,7 @@ void stopNetConsole()
         teardownClient();
     }
 
-    s_hwSerial.println("[CON ]...HMAC console stopped.");
+    mlog('I', "io.console what=stop why=hmac");
 }
 
 void loopNetConsole()
@@ -486,7 +484,7 @@ void loopNetConsole()
         s_listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
         if (s_listen_fd < 0)
         {
-            s_hwSerial.println("[CON ]...socket() failed.");
+            mlog('E', "io.console why=socket");
             return;
         }
         int opt = 1;
@@ -501,13 +499,13 @@ void loopNetConsole()
         if (::bind(s_listen_fd, (struct sockaddr*)&addr, sizeof(addr)) < 0 ||
             ::listen(s_listen_fd, 1) < 0)
         {
-            s_hwSerial.println("[CON ]...bind/listen failed.");
+            mlog('E', "io.console why=bind");
             ::close(s_listen_fd); s_listen_fd = -1;
             return;
         }
         int fl = fcntl(s_listen_fd, F_GETFL, 0);
         fcntl(s_listen_fd, F_SETFL, fl | O_NONBLOCK);
-        s_hwSerial.printf("[CON ]...Console started on port %d\n", NET_CONSOLE_PORT);
+        mlog('I', "io.console what=start port=%d", NET_CONSOLE_PORT);
     }
 
     if (s_listen_fd < 0) return;
@@ -540,13 +538,11 @@ void loopNetConsole()
             if ((int32_t)(now - s_acceptErrLogMs) >= 30000 || s_acceptErrLogMs == 0)
             {
                 s_acceptErrLogMs = now ? now : 1;
-                s_hwSerial.printf("[CON ]...accept() error: errno=%d\n", errno);
+                mlog('E', "io.console why=accept err=%d", errno);
             }
         }
         return;
     }
-
-    s_hwSerial.printf("[CON ]...accept() fd=%d free=%u\n", client_fd, (unsigned)esp_get_free_heap_size());
 
     if (s_hs_running)
     {
@@ -560,7 +556,7 @@ void loopNetConsole()
         portEXIT_CRITICAL(&s_hs_mux);
         if (preempt)
         {
-            s_hwSerial.println("[CON ]...Silent handshake peer dropped, slot taken over");
+            mlog('I', "io.console what=drop why=slot_taken");
             // Check-then-act: the holder may have got EOF and freed the slot (closing fd0) since the check
             // above. Re-check the generation right before shutdown() so we do not hit a reused fd number.
             // Residual window (a few instructions between this re-check and the syscall, same core, task
@@ -571,7 +567,7 @@ void loopNetConsole()
         }
         else
         {
-            s_hwSerial.println("[CON ]...Rejected: auth already in progress");
+            mlog('I', "io.console what=reject why=busy");
             ::close(client_fd);
             return;
         }
@@ -596,7 +592,7 @@ void loopNetConsole()
     BaseType_t rc = xTaskCreatePinnedToCore(authTask, "con_auth", 3072, args, 1, nullptr, 1);
     if (rc != pdPASS)
     {
-        s_hwSerial.printf("[CON ]...xTaskCreate failed: %d\n", rc);
+        mlog('E', "io.console why=task rc=%d", (int)rc);
         delete args; ::close(client_fd);
         portENTER_CRITICAL(&s_hs_mux);
         s_hs_running = false;

@@ -18,7 +18,6 @@
 #include "gw_ack_frame.h"   // GWACK-01: the gateway's double ACK, one id for both copies
 #include "capture_functions.h"
 #include "dedup_functions.h"
-#include "setlog_lines.h"
 #include "mesh_log.h"
 #include "nbr_matrix.h"
 #include "nbr_views.h"   // nbrNcntAir(): R<n> der HEY-Gruppe (MeshCom 5 Welle 4)
@@ -627,9 +626,8 @@ static bool handleACK(uint8_t *payload, uint16_t size, int rssi, int snr)
     if(bDisplayLog)
     {
         // ACK-Frames tragen keinen Pfad, deshalb OWN: immer '-'.
-        char tail[56];
-        setlogFormatRxTail(tail, sizeof(tail), (int16_t)rssi, (int8_t)snr, !bIsNew, false, (uint32_t)millis());
-        printBuffer_ack((char*)"[LOG]", payload, (int16_t)size, tail);
+        const PktRx rx = {(int16_t)rssi, (int8_t)snr, !bIsNew, false};
+        printBuffer_ack(payload, (int16_t)size, &rx);
     }
 
     // PN-Wiederholung (XOR, pn_retry.h): quittiert ein Relay oder Gateway eine
@@ -698,21 +696,12 @@ static bool handleACK(uint8_t *payload, uint16_t size, int rssi, int snr)
 }
 
 // --nbrdebug (24-h-Dauertest der Nachbarschaftsmatrix, docs/nbr-logformat.md):
-// Konsolen-Emitter fuer nbrLog. `line` ist eine fertig formatierte [NBR]-Zeile
-// ohne abschliessendes '\n' -- printfdeb() entfernt Semikolons ausserhalb von
-// --debug csv, deshalb NIE als Format-String durchreichen, nur als %s-Argument.
-static void nbrLogToConsole(const char *line)
-{
-    printfdeb("%s\n", line);
-}
-
-// Gleicht nbrLog an bNBRDEBUG an. Genau zwei Aufrufstellen: einmal beim Boot
-// (nach dem Zurueckziehen aus node_sset4) und einmal als post()-Hook der
-// --nbrdebug on/off-Toggle-Zeilen -- NICHT in OnRxDone() oder im Loop, damit
-// der Zeiger nicht bei jedem Frame neu gesetzt wird.
+// Gleicht nbrLogOn (Schalter der Matrix) an bNBRDEBUG an. Genau zwei
+// Aufrufstellen: einmal beim Boot (nach dem Zurueckziehen aus node_sset4) und
+// einmal als post()-Hook der --nbrdebug on/off-Toggle-Zeilen.
 void nbrDebugApply(void)
 {
-    nbrLog = bNBRDEBUG ? nbrLogToConsole : NULL;
+    nbrLogOn = bNBRDEBUG;
 
     // Beim Einschalten soll der erste Schnappschuss beim naechsten faelligen
     // 15-Minuten-Takt kommen, nicht erst 15 Minuten nach dem Boot -- also den
@@ -1276,7 +1265,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                     mlog('I', "ring.stop why=heard slot=%d status=%02X len=%d type=%c msg=%08lX",
                          rxSlot, (unsigned)dbg_status, (int)dbg_lng, (char)dbg_type, (unsigned long)dbg_msg_id);
                 if(bLORADEBUG)
-                    mlog('D', "ring.stop why=ack slot=%d msg=%08lX", rxSlot, (unsigned long)dbg_msg_id);
+                    mlog('D', "ring.debug why=ack slot=%d msg=%08lX", rxSlot, (unsigned long)dbg_msg_id);
             }
         }
 
@@ -1312,16 +1301,15 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
         {
             rx_own_echo = setlogPathHasCall(aprsmsg.msg_source_path, meshcom_settings.node_call);
 
-            char tail[56];
-            setlogFormatRxTail(tail, sizeof(tail), (int16_t)rssi, (int8_t)snr, rx_dup, rx_own_echo, (uint32_t)millis());
+            const PktRx rx = {(int16_t)rssi, (int8_t)snr, rx_dup, rx_own_echo};
 
             if(LogCallsign[0] != 0x00)
             {
                 if(is_equ((char*)LogCallsign, aprsmsg.msg_source_call))
-                    printBuffer_aprs((char*)"[LOG]", aprsmsg, tail);
+                    printBuffer_aprs(PKT_RX, "log", aprsmsg, &rx);
             }
             else
-                printBuffer_aprs((char*)"[LOG]", aprsmsg, tail);
+                printBuffer_aprs(PKT_RX, "log", aprsmsg, &rx);
         }
 #if INSTRUMENT_ENABLED
         INSTR_PH("log");
@@ -1468,16 +1456,13 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                             stat_nbr_refuse_alone++;
                             ringKind[nbr_i] |= RING_KIND_COUNTED;
 
-                            if(nbrLog != NULL)
+                            if(bNBRDEBUG)
                             {
                                 char alone_hex[NBR_MASK_HEX_LEN + 1];
                                 nbrMaskHex(ringAlone[nbr_i], alone_hex, sizeof(alone_hex));
-                                char nbr_line[64 + (NBR_MASK_HEX_LEN + 1)];
-                                snprintf(nbr_line, sizeof(nbr_line),
-                                         "[NBR]|REFUSE|%u|%08X|%c|%s|%s",
-                                         (unsigned)now_min_cover, (unsigned)nbr_mid, nbr_typ,
-                                         aprsmsg.msg_source_last, alone_hex);
-                                nbrLog(nbr_line);
+                                mlog('D', "nbr.rec kind=REFUSE up=%u msg=%08lX type=%c relayer=%s alone=%s",
+                                     (unsigned)now_min_cover, (unsigned long)nbr_mid, nbr_typ,
+                                     aprsmsg.msg_source_last, alone_hex);
                             }
                         }
                     }
@@ -1557,7 +1542,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                         taskEXIT_CRITICAL();
 #endif
 
-                        if((nbr_do_cancel || nbr_do_possible) && nbrLog != NULL)
+                        if((nbr_do_cancel || nbr_do_possible) && bNBRDEBUG)
                         {
                             char before_hex[NBR_MASK_HEX_LEN + 1];
                             char after_hex[NBR_MASK_HEX_LEN + 1];
@@ -1565,14 +1550,11 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                             nbrMaskHex(nbr_before, before_hex, sizeof(before_hex));
                             nbrMaskHex(nbr_after, after_hex, sizeof(after_hex));
                             nbrMaskHex(nbr_removed_inferred, removed_hex, sizeof(removed_hex));
-                            char nbr_line[64 + 3 * (NBR_MASK_HEX_LEN + 1)];
-                            snprintf(nbr_line, sizeof(nbr_line),
-                                     "[NBR]|%s|%u|%08X|%c|%s|%s|%s|%s",
-                                     nbr_do_cancel ? "CANCEL" : "CANCEL?",
-                                     (unsigned)now_min_cover, (unsigned)nbr_mid, nbr_typ,
-                                     aprsmsg.msg_source_last, before_hex, after_hex,
-                                     removed_hex);
-                            nbrLog(nbr_line);
+                            mlog('D', "nbr.rec kind=%s up=%u msg=%08lX type=%c relayer=%s before=%s after=%s inferred=%s",
+                                 nbr_do_cancel ? "CANCEL" : "CANCEL?",
+                                 (unsigned)now_min_cover, (unsigned long)nbr_mid, nbr_typ,
+                                 aprsmsg.msg_source_last, before_hex, after_hex,
+                                 removed_hex);
                         }
                     }
                 }
@@ -1582,7 +1564,12 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
         if(msg_type_b_lora == 0x00)
         {
             if(bDisplayCont)
-                mlog('W', "rx.drop why=bad_type len=%d text=\"%s\"", (int)size, (const char *)(RcvBuffer+6));
+            {
+                if(aprsmsg.msg_drop_logged)   // the decoder has written the rx.drop of this frame
+                    mlog('D', "rx.debug what=bad_type len=%d text=\"%s\"", (int)size, (const char *)(RcvBuffer+6));
+                else
+                    mlog('W', "rx.drop why=bad_type len=%d text=\"%s\"", (int)size, (const char *)(RcvBuffer+6));
+            }
         }
         else if(isUnconfiguredCall(aprsmsg.msg_source_call))
         {
@@ -1590,7 +1577,10 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
             // not identifying itself, so nothing it sends is legal to
             // relay -- drop it here, before the topology feed, display, phone/BLE out,
             // the gateway upload and the relay decision below.
-            logRxDropUnconfigured(aprsmsg.msg_source_call);
+            if(msg_type_b_lora == 0x41 && bLORADEBUG)
+                stat_rx_drop_unconfigured++;   // junk ACK: handleACK() has written the rx.drop of this frame
+            else
+                logRxDropUnconfigured(aprsmsg.msg_source_call);
 
             // SL-02: Ausstieg vor dem Relay-Block, gleiche Aussage "nicht
             // weitergesendet, Grund unconf". Nur fuer neue Frames.
@@ -1757,7 +1747,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                 // print aprs message
                 if(bDisplayInfo)
                 {
-                    printBuffer_aprs((char*)"MH-LoRa", aprsmsg);
+                    printBuffer_aprs(PKT_RX, "mh", aprsmsg);
                 }
 
 #if defined(ENABLE_MSGSTORE)
@@ -1903,7 +1893,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                     // print aprs message
                     if(bDisplayInfo)
                     {
-                        printBuffer_aprs((char*)"RX-LoRa2", aprsmsg);
+                        printBuffer_aprs(PKT_RX, "rf2", aprsmsg);
                     }
             
                     // we add now Longname (up to 20), ID - 4, RSSI - 2, SNR - 1 and MODE BYTE - 1
@@ -2545,14 +2535,14 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 ////////////////////////////////////////////////////////////
                                 //Next hop new via
                                 if(bDisplayVia)
-                                    mlog('D', "relay.queue dir=in dst=%s path=%s", aprsmsg.msg_destination_call, aprsmsg.msg_destination_path);
+                                    mlog('D', "relay.debug dir=in dst=%s path=%s", aprsmsg.msg_destination_call, aprsmsg.msg_destination_path);
 
                                 mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), aprsmsg.msg_destination_call);
 
                                 checkVia(aprsmsg);
 
                                 if(bDisplayVia)
-                                    mlog('D', "relay.queue dir=out path=%s dst=%s", aprsmsg.msg_source_path, aprsmsg.msg_destination_path);
+                                    mlog('D', "relay.debug dir=out path=%s dst=%s", aprsmsg.msg_source_path, aprsmsg.msg_destination_path);
                                 //
                                 ////////////////////////////////////////////////////////////
 
@@ -2626,7 +2616,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                     // Werte aus RcvBuffer statt aus dem Ring lesen: der Slot wird
                                     // erst innerhalb von addTxRingEntry() unter Lock gewaehlt/beschrieben.
                                     unsigned int relay_msg_id = (RcvBuffer[4]<<24) | (RcvBuffer[3]<<16) | (RcvBuffer[2]<<8) | RcvBuffer[1];
-                                    mlog('D', "relay.queue res=queued msg=%08X type=%c len=%d",
+                                    mlog('D', "relay.debug res=queued msg=%08X type=%c len=%d",
                                          relay_msg_id, RcvBuffer[0], (int)size);
                                 }
 
@@ -2672,7 +2662,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                         else
                                             stat_nbr_relay_b++;
 
-                                        if(nbrLog != NULL)
+                                        if(bNBRDEBUG)
                                         {
                                             char nbr_typ = (aprsmsg.payload_type == ':') ? 'T' :
                                                            (aprsmsg.payload_type == '!') ? 'P' : 'H';
@@ -2684,14 +2674,11 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                             nbrMaskHex(nn_relay.need, need_hex, sizeof(need_hex));
                                             nbrMaskHex(nn_relay.alone, alone_hex, sizeof(alone_hex));
                                             nbrMaskHex(nn_relay.inferred, inferred_hex, sizeof(inferred_hex));
-                                            char nbr_line[64 + 3 * (NBR_MASK_HEX_LEN + 1)];
-                                            snprintf(nbr_line, sizeof(nbr_line),
-                                                     "[NBR]|NEED|%u|%08X|%c|%c|%s|%s|%d|%s",
-                                                     (unsigned)now_min_relay, (unsigned)nbr_mid,
-                                                     nbr_typ, nbr_case,
-                                                     need_hex, alone_hex,
-                                                     rly_slot, inferred_hex);
-                                            nbrLog(nbr_line);
+                                            mlog('D', "nbr.rec kind=NEED up=%u msg=%08lX type=%c class=%c need=%s alone=%s slot=%d inferred=%s",
+                                                 (unsigned)now_min_relay, (unsigned long)nbr_mid,
+                                                 nbr_typ, nbr_case,
+                                                 need_hex, alone_hex,
+                                                 rly_slot, inferred_hex);
                                         }
                                     }
                                 }
@@ -3365,11 +3352,11 @@ bool doTX()
                     {
                         if(lora_tx_buffer[0] == MSG_TYPE_ACK)
                         {
-                            printBuffer_ack((char*)"TX-Lora ", lora_tx_buffer, sendlng);
+                            printBuffer_ack(lora_tx_buffer, sendlng);
                         }
                         else
                         {
-                            printBuffer_aprs((char*)"TX-LoRa ", aprsmsg);
+                            printBuffer_aprs(PKT_TX, "rf", aprsmsg);
                         }
                     }
 
@@ -3984,8 +3971,16 @@ void OnTxDone(void)
             ch_util_tx_accum.fetch_add(millis() - _tx_s);
     }
 
+    // One line per outcome: a send the radio reported as failed is tx.fail, not tx.done.
     if(bLORADEBUG)
+    {
+        #if defined(MC_HAS_RADIOLIB_RADIO) && !defined(BOARD_T5_EPAPER)
+        if(transmissionState != RADIOLIB_ERR_NONE)
+            mlog('W', "tx.fail why=radio rc=%d", (int)transmissionState);
+        else
+        #endif
         mlog('D', "tx.done");
+    }
 
 
     #if defined BOARD_RAK4630

@@ -4,6 +4,7 @@
 
 #include <LoRaWan-Arduino.h> // includes radio/radio.h which defines Radio
 
+#include <mesh_log.h>
 
 extern bool bBOOSTEDGAIN;
 

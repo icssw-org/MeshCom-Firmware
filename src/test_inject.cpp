@@ -32,6 +32,7 @@
 #include "mc_text.h"
 #include "test_inject.h"
 #include "hex_digit.h"
+#include <mesh_log.h>
 
 #if MC_INJECT_HOOKS
 
@@ -200,11 +201,11 @@ void serviceLoraTxBurst()
     if(slot >= 0)
     {
         burstQueued++;
-        Serial.printf("[INJ];loratx;q;%d;id;%08X\n", i, (unsigned)msgId);
+        mlog('I', "instr.loratx q=%d msg=%08X", i, (unsigned)msgId);
     }
 
     if(burstRemaining == 0)
-        Serial.printf("[INJ];loratx;done;%d/%d\n", burstQueued, burstTotal);
+        mlog('I', "instr.loratx done=%d total=%d", burstQueued, burstTotal);
 }
 
 } // namespace
@@ -418,7 +419,7 @@ void test_inject_raw_report(uint16_t len, uint16_t res)
 {
     if(!bInjectRawReporting)
         return;
-    Serial.printf("[INJ];raw;len;%u;res;%u\n", (unsigned)len, (unsigned)res);
+    mlog('I', "instr.raw_tx len=%u rc=%u", (unsigned)len, (unsigned)res);
 }
 
 namespace {

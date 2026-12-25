@@ -88,22 +88,15 @@ static bool pathNamesCall(const char *path, const char *call)
 
 bool checkMesh(struct aprsMessage &aprsmsg)
 {
-    if(bDisplayCont)
-        printfdeb("[MESH]...<%s>...Payload<%s>\n", bMESH?"true":"false", aprsmsg.msg_payload);
-
     // check ping
     if(mcStartsWith(aprsmsg.msg_payload, "ping"))
     {
-        if(bDisplayCont)
-            printlndeb("[MESH]...ping received, return MESH=false");
         return false;   // no MESH for own messages
     }
 
     // check source_call
     if(strcmp(aprsmsg.msg_source_call, meshcom_settings.node_call) == 0)
     {
-        if(bDisplayCont)
-            printlndeb("[MESH]...own call detected, return MESH=false");
         return false;   // no MESH for own messages
     }
 
@@ -111,8 +104,6 @@ bool checkMesh(struct aprsMessage &aprsmsg)
 
     if(is_equ(aprsmsg.msg_destination_path, aprsmsg.msg_destination_call) != 0)
     {
-        if((bDisplayInfo && bMESH) || bDisplayCont)
-            printfdeb("%s MESH    : <no via info>return MESH=%s\n", getTimeString().c_str(), bMESH?"true":"false");
         return meshTxAllowed(MESH_TX_FOREIGN_RELAY, bMESH);   // if no destination_path (vai) return bMESH 
     }
 
@@ -120,13 +111,8 @@ bool checkMesh(struct aprsMessage &aprsmsg)
     
     if(!pathNamesCall(aprsmsg.msg_destination_path, meshcom_settings.node_call))
     {
-        if(bDisplayCont)
-            printlndeb("[MESH]...<with via info no match>...return MESH=false");
         return false;   // if no own_call in source_path (vai) return bMESH
     }
-
-    if(bDisplayInfo)
-        printfdeb("%s MESH    : <with via info and match own-call>...return MESH=true\n", getTimeString().c_str());
 
     // Hier stand bis 2c96f11b-Nachfolge ein hartes "return true", waehrend der
     // Kommentar daneben schon "return bMESH" behauptete. Vor jenem Commit war

@@ -27,6 +27,7 @@
 #include <SPI.h>
 
 #include <debugconf.h>
+#include <mesh_log.h>
 #include <time.h>
 #include <nrf52_functions.h>
 #include <nrf52_radio.h>
@@ -156,7 +157,6 @@ void sendHeartbeat();
 #include <regex_functions.h>
 #include "onrx_stats.h" // OR-STAT
 #include "rx_silence.h" // LRF W1c: RX-silence tracker
-#include "setlog_lines.h"
 #include "dedup_functions.h"
 #include "nbr_matrix.h"    // --nbrdebug: nbrLogSnapshot()/nbrMatrix fuer den 15-Minuten-Takt
 #include <command_functions.h>
@@ -625,7 +625,7 @@ static void seedRandomFromHw()
         seed = millis() ^ (micros() << 7) ^ NRF_FICR->DEVICEADDR[0];   // last resort
 
     randomSeed(seed);
-    Serial.printf("[ETH];event;rng_seed;src;%s\n", src);
+    mlog('I', "sys.boot rng=%s", src);
 }
 
 ///////////////////////////////////////////
@@ -692,11 +692,10 @@ void nrf52setup()
         }
     }
 
-    Serial.println("=====================================");
-    Serial.println("[INIT] START CLIENT");
+    mlog('I', "sys.boot what=start");
     nrf52_heapMinFree = nrf52_getFreeHeap();
     nrf52_heapFree = nrf52_heapMinFree;
-    Serial.printf("%s;[HEAP];%lu;%lu;%lu;(init)\n", getTimeString().c_str(),
+    mlog('I', "sys.heap tag=init free=%lu min=%lu max_alloc=%lu",
         (unsigned long)nrf52_getFreeHeap(),
         (unsigned long)nrf52_heapMinFree,
         (unsigned long)nrf52_getMaxFreeBlock());
@@ -740,15 +739,15 @@ void nrf52setup()
     // Build-Datum. Siehe configuration_global.h.
     if(!flashLayoutCompatible(meshcom_settings.node_fversion) || bClear)
     {
-        Serial.printf("[INIT]...FLASH cleared, Settings-Layout %i -> %i\n",
-                      meshcom_settings.node_fversion, FLASH_STRUCT_VERSION);
+        mlog('W', "flash.clear why=layout old_layout=%i layout=%i",
+             meshcom_settings.node_fversion, FLASH_STRUCT_VERSION);
 
         flash_reset();
     }
     else
     {
-        Serial.printf("[INIT]...FLASH layout %i ok, build %i\n",
-                      meshcom_settings.node_fversion, FLASH_VERSION);
+        mlog('I', "sys.boot layout=%i build=%i",
+             meshcom_settings.node_fversion, FLASH_VERSION);
     }
 
     if(bClear)
@@ -788,7 +787,7 @@ void nrf52setup()
 
         if(normalizeOwnCall(sOwnCall) && strcmp(sOwnCall.c_str(), meshcom_settings.node_call) != 0)
         {
-            Serial.printf("[INIT]...Call <%s> -> <%s> (SSID kanonisch)\n", meshcom_settings.node_call, sOwnCall.c_str());
+            mlog('I', "flash.fix field=call old=%s new=%s", meshcom_settings.node_call, sOwnCall.c_str());
 
             snprintf(meshcom_settings.node_call, sizeof(meshcom_settings.node_call), "%s", sOwnCall.c_str());
             snprintf(meshcom_settings.node_short, sizeof(meshcom_settings.node_short), "%s", convertCallToShort(meshcom_settings.node_call).c_str());
@@ -824,7 +823,7 @@ void nrf52setup()
 
     // TRK-01: Warnhinweis einmal beim Boot, wenn Track aus den Settings aktiv geladen wurde
     if(bDisplayTrack)
-        Serial.printf("[INIT]..." TRACK_WARNING_SERIAL "\n");
+        mlog('W', "pos.track_on");
 
     bONEWIRE =  meshcom_settings.node_sset2 & 0x0001;
     bLPS33 =  meshcom_settings.node_sset2 & 0x0002;
@@ -876,10 +875,10 @@ void nrf52setup()
     if(bAPPLINK && bEXTUDP)
     {
         bAPPLINK = false;
-        Serial.println("[APPLINK] off: ext-UDP is on (RAK: one or the other)");
+        mlog('W', "app.state lan=off why=extudp");
     }
     if(bAPPLINK)
-        Serial.println("[APPLINK] on (port 8002)");   // visible: the setting may be a stale pair of old bits (applink.h)
+        mlog('I', "app.state lan=on port=8002");   // visible: the setting may be a stale pair of old bits (applink.h)
     applinkSetPassword(meshcom_settings.node_passwd);
     applinkApplySetting();
 
@@ -1026,7 +1025,7 @@ void nrf52setup()
 	
 	// initialize clock
 	boResult = MyClock.Init();
-	Serial.printf("[INIT]...Initialize clock: %s\n", (boResult) ? "ok" : "FAILED");
+	mlog('I', "sys.boot rtc=%s", (boResult) ? "ok" : "FAILED");
     snprintf(cTimeSource, sizeof(cTimeSource), (char*)"INIT");
 
     DisplayTimeWait=0;
@@ -1052,7 +1051,6 @@ void nrf52setup()
         delay(1000);
         #endif
         
-        Serial.println("=====================================");
 
         static const unsigned long GPS_BAUDS[] = {9600, 38400};
         static const size_t   GPS_BAUD_COUNT = sizeof(GPS_BAUDS) / sizeof(GPS_BAUDS[0]);
@@ -1061,8 +1059,6 @@ void nrf52setup()
 
         for(int iGpsBaud=0; iGpsBaud < (int)GPS_BAUD_COUNT; iGpsBaud++)
         {
-            Serial.printf("GPS: trying %lu baud\n", GPS_BAUDS[iGpsBaud]);
-            
             // Uart::begin() returns early when already begun, so end first to apply the next baud
             if(iGpsBaud > 0)
             {
@@ -1093,7 +1089,7 @@ void nrf52setup()
             Serial1.setTimeout(500);
             delay(100);
 
-            Serial.printf("[GPS ]...no L76K/UBLOX answer, UBLOX default setup\n");
+            mlog('W', "gps.fail why=no_answer");
             SetupUBLOX();
         }
 
@@ -1113,11 +1109,9 @@ void nrf52setup()
 
     if(bLPS33)
     {
-        Serial.println("Adafruit LPS33 check");
-
         if (!g_lps22hb.begin_I2C(0x5d)) 
         {
-            Serial.println("Failed to find LPS33 chip");
+            mlog('W', "wx.fail chip=lps33 why=not_found");
             //while (1) 
             { 
             //  delay(10); 
@@ -1125,7 +1119,7 @@ void nrf52setup()
         }
         else
         {
-            Serial.println("LPS33 sensor found");
+            mlog('I', "wx.sensor chip=lps33");
 
             g_lps22hb.setDataRate(LPS22_RATE_10_HZ);
 
@@ -1154,14 +1148,13 @@ void nrf52setup()
 
     #if defined(SHTC3)
 
-    Serial.println("[INIT]...Adafruit SHTC3 check");
     if (!shtc3.begin())
     {
-        Serial.println("[INIT]...Couldn't find SHTC3");
+        mlog('W', "wx.fail chip=shtc3 why=not_found");
     }
     else
     {
-        Serial.println("[INIT]...SHTC3 sensor found");
+        mlog('I', "wx.sensor chip=shtc3");
         shtc3_found = true;
     }
 
@@ -1178,7 +1171,6 @@ void nrf52setup()
 		// Init BLE
 		init_ble();
 
-        Serial.println("[INIT]...BLE init");
 	}
 	else
 	{
@@ -1274,7 +1266,7 @@ void nrf52setup()
     meshcom_settings.node_date_second = 0;
     meshcom_settings.node_date_hundredths = 0;
 
-    Serial.println("[INIT]...CLIENT STARTED");
+    mlog('I', "sys.ready what=client");
 
     // Reset-Ursache loggen (POWER->RESETREAS, vom Core beim Start gesichert):
     // 0x1 Reset-Pin, 0x2 Watchdog, 0x4 Soft-Reset (SREQ — auch der Weg, den
@@ -1283,13 +1275,13 @@ void nrf52setup()
     // Spannungsproblem — haette die N-22-Diagnose erheblich verkuerzt.
     {
         extern uint32_t readResetReason(void);
-        Serial.printf("[BOOT] RESETREAS=0x%08lX\n", (unsigned long)readResetReason());
+        mlog('I', "sys.boot resetreas=%08lX", (unsigned long)readResetReason());
     }
 
 
     Radio.SetModem(MODEM_LORA);
 
-    Serial.printf("[INIT]...Radio-Sync: %04X\n", Radio.GetSyncWord());
+    mlog('I', "radio.config sync=%04X", Radio.GetSyncWord());
 
     //  Set the LoRa Callback Functions
     RadioEvents.TxDone = OnTxDone;
@@ -1315,25 +1307,12 @@ void nrf52setup()
     DEBUG_MSG("RADIO", "Setting new LoRa Sync Word");
     Radio.SetCustomSyncWord(loraSyncWordSx126x(SYNC_WORD_SX127x));
 
-    // set bandwidth 
-    Serial.printf("[LoRa]...RF_BANDWIDTH: %.0f kHz\n", getBW());
-
-    // set spreading factor 
-    Serial.printf("[LoRa]...RF_SF: %i\n",  getSF());
-
-    // coding rate
-    Serial.printf("[LoRa]...RF_CR: 4/%i\n", getCR());
-
     // set carrier frequency
     uint32_t ifreq=(getFreq()*1000.)+0.5;
     ifreq = ifreq * 1000;
 
-    Serial.printf("[LoRa]...RF_FREQUENCY: %.4f %ld MHz\n", getFreq(), ifreq);
-
     //  Set the LoRa Frequency
     Radio.SetChannel(ifreq);
-
-    Serial.printf("[LoRa]...PREAMBLE: %i symbols\n", meshcom_settings.node_preamplebits);
 
     uint16_t preamble_length = meshcom_settings.node_preamplebits;
 
@@ -1357,7 +1336,6 @@ void nrf52setup()
 
     // Set Radio TX configuration
     meshcom_settings.node_power = resolve_tx_power(meshcom_settings.node_power, TX_OUTPUT_POWER); // #1132: normalize -20/0 sentinel like ESP32 does
-    Serial.printf("[LoRa]...RF_POWER: %i dBm\n", getPower());
 
     Radio.SetTxConfig(
         MODEM_LORA,
@@ -1374,7 +1352,8 @@ void nrf52setup()
         LORA_IQ_INVERSION_ON,
         TX_TIMEOUT_VALUE);
 
-    Serial.printf("[INIT]...Radio-Sync: %04X\n", Radio.GetSyncWord());
+    mlog('I', "radio.config freq=%.4f bw=%.0f sf=%i cr=%i power=%i preamble=%i sync=%04X",
+         getFreq(), getBW(), getSF(), getCR(), getPower(), meshcom_settings.node_preamplebits, Radio.GetSyncWord());
 
     //  Start receiving LoRa packets
     startRadioReceive();
@@ -1394,8 +1373,6 @@ void nrf52setup()
     //pinMode(RIGHT_BUTTON, INPUT);
     //attachInterrupt(RIGHT_BUTTON, interruptHandle3, FALLING);
 
-    Serial.println("=====================================");
-
     delay(100);
 
     seedRandomFromHw();   // ETH-04 F3: after init_ble() (SoftDevice up), before the DHCP xid
@@ -1408,15 +1385,11 @@ void nrf52setup()
    
         if(ethIsStaticConfigured())
         {
-            if(DBG_GEN)
-                Serial.println("[init] ETH FIX-IP init");
 
             neth.initethfixIP();
         }
         else
         {
-            if(DBG_GEN)
-                Serial.println("[init] ETH DHCP init");
 
             neth.initethDHCP();
         }
@@ -1427,9 +1400,7 @@ void nrf52setup()
             {
                 sendHeartbeat();
 
-                Serial.println("=====================================");
-                Serial.printf("GATEWAY 4.0 RUNNING %s\n", neth.hasIPaddress?"ETH connect":"ETH no connect");
-                Serial.println("=====================================");
+                mlog('I', "sys.ready what=gateway text=\"%s\"", neth.hasIPaddress?"ETH connect":"ETH no connect");
             }
 
             if(bWEBSERVER)
@@ -1446,9 +1417,7 @@ void nrf52setup()
         {
             meshcom_settings.node_hasIPaddress = false;
 
-            Serial.println("==================================");
-            Serial.println("CLIENT 4.0 RUNNING no ETH-Hardware");
-            Serial.println("==================================");
+            mlog('I', "sys.ready what=client why=no_hw");
         }
     }
     else
@@ -1474,8 +1443,8 @@ static void nrf52LoraTxStep(void)
         if((uint32_t)(millis() - iReceiveTimeOutTime) >= (uint32_t)csma_wait)
         {
             if(bLORADEBUG)
-                Serial.printf("[MC-DBG] RX_TIMEOUT_FIRE ts=%lu wait=%lu delta=%lu\n",
-                    millis(), csma_timeout, millis() - iReceiveTimeOutTime);
+                mlog('D', "rx.state what=timeout wait_ms=%lu delta_ms=%lu",
+                    csma_timeout, millis() - iReceiveTimeOutTime);
 
             // BUG #1 Aequivalent: Wenn Header erkannt, ist Empfang moeglicherweise
             // noch aktiv. Timer verlaengern statt zuruecksetzen.
@@ -1484,12 +1453,12 @@ static void nrf52LoraTxStep(void)
                 rx_irq_defer_count++;
                 iReceiveTimeOutTime = millis();
                 if(bLORADEBUG)
-                    Serial.printf("[MC-DBG] RX_TIMEOUT_DEFERRED src=is_receiving cnt=%d\n", rx_irq_defer_count);
+                    mlog('D', "rx.state what=deferred why=receiving cnt=%d", rx_irq_defer_count);
             }
             else
             {
                 if(rx_irq_defer_count >= 3 && bLORADEBUG)
-                    Serial.printf("[MC-DBG] RX_IRQ_STALE forced restart after %d deferrals\n", rx_irq_defer_count);
+                    mlog('D', "rx.state what=forced_restart cnt=%d", rx_irq_defer_count);
                 rx_irq_defer_count = 0;
                 iReceiveTimeOutTime = 0;
                 RadioDiag _rxs_before = {};
@@ -1508,11 +1477,8 @@ static void nrf52LoraTxStep(void)
                 is_receiving = false;
                 taskEXIT_CRITICAL();
                 if(bLORADEBUG)
-                {
-                    Serial.printf("[MC-SM] IDLE -> RX_LISTEN rc=0\n");
-                    Serial.printf("[MC-DBG] RX_RESTART src=timeout mode_before=%s\n",
+                    mlog('D', "radio.state from=IDLE to=RX_LISTEN why=timeout mode_before=%s",
                         radioChipModeName(_rxs_before.chip_mode));
-                }
                 g_rxs_restarts++;
                 g_rxs.noteAction(RXS_BY_WATCHDOG, millis());
             }
@@ -1552,8 +1518,7 @@ static void nrf52LoraTxStep(void)
                 // index distance -- see txRingDepth() doc comment.
                 if(bLORADEBUG)
                 {
-                    Serial.printf("[MC-SM] IDLE -> TX_PREPARE rc=0\n");
-                    Serial.printf("[MC-DBG] TX_GATE_ENTER qlen=%d cad_attempt=%d\n",
+                    mlog('D', "tx.gate from=IDLE to=TX_PREPARE rc=0 qlen=%d cad_attempt=%d",
                         txRingDepth(),
                         cad_attempt);
                 }
@@ -1583,7 +1548,7 @@ static void nrf52LoraTxStep(void)
                 g_rxs_cad_scans++;
                 if(_cad_cb) g_rxs_cad_busy++;
                 if(bLORADEBUG)
-                    Serial.printf("[MC-DBG] CAD_SCAN result=%d\n", _cad_cb ? -702 : 0);
+                    mlog('D', "radio.cad res=scan rc=%d", _cad_cb ? -702 : 0);
 
                 // CSMA-03: the CAD result is consumed here, up to a loop pass after OnCadDone().
                 // If it is older than CSMA_CAD_MAX_AGE_US the channel may have become busy in the
@@ -1593,7 +1558,7 @@ static void nrf52LoraTxStep(void)
                 if(!_cad_cb && csmaCadFreeNeedsRecheck(_cad_age_us, cad_recheck_used))
                 {
                     if(bLORADEBUG)
-                        Serial.printf("[MC-DBG] CAD_STALE_RECHECK age_us=%lu\n", (unsigned long)_cad_age_us);
+                        mlog('D', "radio.cad res=recheck age_us=%lu", (unsigned long)_cad_age_us);
                     taskENTER_CRITICAL();
                     cad_recheck_used = true;
                     cad_in_progress = true;
@@ -1613,7 +1578,7 @@ static void nrf52LoraTxStep(void)
                 if(!_cad_cb)
                 {
                     if(_cad_dc && bLORADEBUG)
-                        Serial.printf("[MC-DBG] CAD_FALSE_POSITIVE\n");
+                        mlog('D', "radio.cad res=false_positive");
                     // Channel free — transmit
                     //
                     // Marker-Paritaet mit dem ESP32 (esp32_main.cpp:2688 und 2709):
@@ -1625,7 +1590,7 @@ static void nrf52LoraTxStep(void)
                     // auf dem ESP32 auch den Fall "Kanal frei, aber nichts gesendet"
                     // (dort folgt CAD_FREE_NO_TX auf CAD_FREE), auf dem nRF52 nicht.
                     if(bLORADEBUG)
-                        Serial.printf("[MC-DBG] CAD_FREE attempt=%d\n", cad_attempt);
+                        mlog('D', "radio.cad res=free attempt=%d", cad_attempt);
 
                     tx_cad_attempt = cad_attempt; // honest cad= in the TX log (csma_reset zeroes it)
                     csma_reset();
@@ -1637,10 +1602,10 @@ static void nrf52LoraTxStep(void)
                         ch_util_tx_start = millis();
                         if(bLORADEBUG)
                         {
-                            Serial.printf("[MC-SM] TX_PREPARE -> TX_ACTIVE rc=0\n");
                             // BP-02: qlen ist txRingDepth() (belegte Slots), nicht der
                             // rohe Indexabstand -- siehe Doku-Kommentar von txRingDepth().
-                            Serial.printf("[MC-DBG] TX_START qlen=%d\n", txRingDepth());
+                            mlog('D', "radio.state from=TX_PREPARE to=TX_ACTIVE rc=0");
+                            mlog('D', "tx.debug what=queue qlen=%d", txRingDepth());
                         }
                     }
                     else
@@ -1648,7 +1613,7 @@ static void nrf52LoraTxStep(void)
                         // doTX() returned false (no ready slot) — restore RX
                         // to prevent CAD spin loop where radio stays in standby
                         if(bLORADEBUG)
-                            Serial.printf("[MC-DBG] CAD_FREE_NO_TX restoring RX\n");
+                            mlog('D', "radio.cad res=free_no_tx");
                         taskENTER_CRITICAL();
                         startRadioReceive();
                         taskEXIT_CRITICAL();
@@ -1659,7 +1624,7 @@ static void nrf52LoraTxStep(void)
                 {
                     // First scan busy — double-check
                     if(bLORADEBUG)
-                        Serial.printf("[MC-DBG] CAD_BUSY_1 attempt=%d, double-check...\n", cad_attempt);
+                        mlog('D', "radio.cad res=busy_first attempt=%d", cad_attempt);
 
                     taskENTER_CRITICAL();
                     cad_double_check = true;
@@ -1685,11 +1650,8 @@ static void nrf52LoraTxStep(void)
                     }
 
                     if(bLORADEBUG)
-                    {
-                        Serial.printf("[MC-SM] TX_PREPARE -> IDLE rc=-1\n");
-                        Serial.printf("[MC-DBG] CAD_BUSY attempt=%d next_timeout=%lu\n",
+                        mlog('D', "radio.cad from=TX_PREPARE to=IDLE rc=-1 res=busy attempt=%d next_ms=%lu",
                             cad_attempt, csma_timeout);
-                    }
 
                     taskENTER_CRITICAL();
                     startRadioReceive();
@@ -1701,7 +1663,7 @@ static void nrf52LoraTxStep(void)
             {
                 // Safety timeout: CadDone never fired
                 if(bLORADEBUG)
-                    Serial.printf("[MC-DBG] CAD_SAFETY_TIMEOUT\n");
+                    mlog('W', "radio.cad res=timeout");
 
                 taskENTER_CRITICAL();
                 cad_in_progress = false;
@@ -1804,7 +1766,7 @@ void nrf52loop()
     if (!s_bootReadyLogged)
     {
         s_bootReadyLogged = true;
-        Serial.printf("[BOOT];ready;ms;%lu;ip;%d;eth;%d\n", (unsigned long)millis(),
+        mlog('I', "sys.ready has_ip=%d eth=%d",
                       neth.hasIPaddress ? 1 : 0, neth.hasETHHardware ? 1 : 0);
     }
     #if defined(HAS_TFT_114) or defined(BOARD_T_ECHO)
@@ -2012,7 +1974,7 @@ void nrf52loop()
             // dist= fields are gone with the indices; retrying includes
             // INFLIGHT and parked SENT slots.
             int queued = pending + retrying + done;
-            Serial.printf("[MC-DBG] RING_STATUS queued=%d pending=%d retrying=%d done=%d\n",
+            mlog('D', "ring.state queued=%d pending=%d retrying=%d done=%d",
                 queued, pending, retrying, done);
         }
     }
@@ -2061,11 +2023,9 @@ void nrf52loop()
             if(util > 100) util = 100;
             if(bLORADEBUG)
             {
-                Serial.printf("[MC-DBG] CHANNEL_UTIL rx=%lums tx=%lums util=%u%%\n",
-                    rx_ms, tx_ms, util);
                 // ONRXDONE stats: report max and warn count, then reset
-                Serial.printf("[MC-DBG] ONRXDONE_STATS max=%lums warn=%u (>%dms)\n",
-                    onrxdone_max_ms, onrxdone_warn_count, ONRXDONE_WARN_MS);
+                mlog('D', "radio.util rx_ms=%lu tx_ms=%lu util=%u onrx_max_ms=%lu warn=%u limit_ms=%d",
+                    rx_ms, tx_ms, util, onrxdone_max_ms, onrxdone_warn_count, (int)ONRXDONE_WARN_MS);
                 onrxdone_max_ms = 0;
                 onrxdone_warn_count = 0;
             }
@@ -2101,11 +2061,7 @@ void nrf52loop()
             taskEXIT_CRITICAL();
 
             if(bDisplayLog)
-            {
-                char buf[400];
-                setlogFormatStat(buf, sizeof(buf), &f);
-                setlogPrint(buf);
-            }
+                logStatLine(f);
         }
     }
 
@@ -2127,10 +2083,10 @@ void nrf52loop()
                 rxSilenceFmtSince(st, sizeof(st), g_rxs.end_since_tx_ms);
                 rxSilenceFmtSince(sr, sizeof(sr), g_rxs.end_since_restart_ms);
                 if(_hq)
-                    Serial.printf("[MC-DBG] RX_SILENCE_END dur=%lu by=%s since_cad=%s since_tx=%s since_restart=%s rssi=%d snr=%d\n",
+                    mlog('D', "rx.silence ended=1 dur_s=%lu why=%s since_cad=%s since_tx=%s since_restart=%s rssi=%d snr=%d",
                         (unsigned long)g_rxs.end_dur_s, rxSilenceReasonName(g_rxs.end_reason), sc, st, sr, (int)_rssi, (int)_snr);
                 else
-                    Serial.printf("[MC-DBG] RX_SILENCE_END dur=%lu by=%s since_cad=%s since_tx=%s since_restart=%s rssi=na snr=na\n",
+                    mlog('D', "rx.silence ended=1 dur_s=%lu why=%s since_cad=%s since_tx=%s since_restart=%s",
                         (unsigned long)g_rxs.end_dur_s, rxSilenceReasonName(g_rxs.end_reason), sc, st, sr);
             }
         }
@@ -2141,7 +2097,7 @@ void nrf52loop()
             taskENTER_CRITICAL();
             radioDiagRead(&d);   // read-only SPI commands, RX stays armed; loop task only
             taskEXIT_CRITICAL();
-            Serial.printf("[MC-DBG] RX_SILENCE t=%lu mode=%s drv=%s st=0x%02X irq=0x%04X err=0x%04X rssi_inst=%d cad=%lu/%lu restarts=%lu boosted=%d\n",
+            mlog('D', "rx.silence dur_s=%lu mode=%s drv=%s st=0x%02X irq=0x%04X dev_err=0x%04X rssi=%d cad_busy=%lu cad_scans=%lu restarts=%lu boost=%d",
                 (unsigned long)_rxs_t, radioChipModeName(d.chip_mode), radioDrvModeName(d.drv_mode),
                 d.status, d.irq, d.err, (int)d.rssi_inst,
                 (unsigned long)g_rxs_cad_busy, (unsigned long)g_rxs_cad_scans,
@@ -2211,9 +2167,9 @@ void nrf52loop()
         }
         {
             uint32_t nd = bleQueueTakeDropped(g_bleQ), ns = bleQueueTakeStale(g_bleQ), no = bleQueueTakeOverflow(g_bleQ);
-            if(nd) Serial.printf("[BLE] %lu phone frame(s) dropped: queue full or missing\n", (unsigned long)nd);
-            if(no) Serial.printf("[BLE] %lu phone write(s) truncated: RX FIFO overflow\n", (unsigned long)no);
-            if(ns) Serial.printf("[BLE] %lu phone frame(s) dropped: earlier connection\n", (unsigned long)ns);
+            if(nd) mlog('W', "ble.drop what=queue why=full n=%lu", (unsigned long)nd);
+            if(no) mlog('W', "ble.drop what=rx_fifo why=full n=%lu", (unsigned long)no);
+            if(ns) mlog('W', "ble.drop why=old_link n=%lu", (unsigned long)ns);
         }
         // Auth failure: disconnect now, not on the phone's next write.
         extern void nrf52BleServiceDisconnect(void);
@@ -2255,7 +2211,6 @@ void nrf52loop()
     if(gKeyNum == 1)
     {
         INSTR_SECTION("key1");
-        Serial.println("gKeyNum == 1");
 
         //getTEMP();
 
@@ -2310,31 +2265,14 @@ void nrf52loop()
 
                     if(iGPSDEBUG > 0)
                     {
-                        Serial.printf("[GPS ]...fix:%s sat:%i hdop:%.1lf\n", (posinfo_fix?"yes":"no"), gpsData.satellites, gpsData.hdop);
-
-                        Serial.print("[GPS ]...Time <UTC>: ");
-                        if (gpsData.hour < 10) Serial.print(F("0"));
-                        Serial.print(gpsData.hour);
-                        Serial.print(F(":"));
-                        if (gpsData.minute < 10) Serial.print(F("0"));
-                        Serial.print(gpsData.minute);
-                        Serial.print(F(":"));
-                        if (gpsData.second < 10) Serial.print(F("0"));
-                        Serial.print(gpsData.second);
-
-                        Serial.print(F(" / Date: "));
-                        Serial.print(gpsData.year);
-                        Serial.print(F("."));
-                        if (gpsData.month < 10) Serial.print(F("0"));
-                        Serial.print(gpsData.month);
-                        Serial.print(F("."));
-                        if (gpsData.day < 10) Serial.print(F("0"));
-                        Serial.println(gpsData.day);
-
                         if(posinfo_fix)
-                        {
-                            Serial.printf("[GPS ]...position  : lat:%.6lf lon:%.6lf alt:%.1lf\n", gpsData.latitude, gpsData.longitude, gpsData.altitude);
-                        }
+                            mlog('D', "gps.fix fix=%s sats=%lu hdop=%.1f utc=%02i:%02i:%02i date=%i.%02i.%02i lat=%.6f lon=%.6f alt=%.1f",
+                                "yes", (unsigned long)gpsData.satellites, gpsData.hdop, gpsData.hour, gpsData.minute, gpsData.second,
+                                gpsData.year, gpsData.month, gpsData.day, gpsData.latitude, gpsData.longitude, gpsData.altitude);
+                        else
+                            mlog('D', "gps.fix fix=%s sats=%lu hdop=%.1f utc=%02i:%02i:%02i date=%i.%02i.%02i",
+                                "no", (unsigned long)gpsData.satellites, gpsData.hdop, gpsData.hour, gpsData.minute, gpsData.second,
+                                gpsData.year, gpsData.month, gpsData.day);
 
                     }
                 }
@@ -2376,7 +2314,6 @@ void nrf52loop()
     if(gKeyNum == 3)
     {
         INSTR_SECTION("key3");
-        Serial.println("Right button pressed");
 
         gKeyNum = 0;
     }
@@ -2464,8 +2401,7 @@ void nrf52loop()
         {
             if(bDisplayInfo)
             {
-                Serial.print(getTimeString());
-                Serial.printf(" [POS]...sendPostion initialized F:%i S:%i\n", bPosFirst, posinfo_shot);
+                mlog('D', "pos.send initial=%i shot=%i", bPosFirst, posinfo_shot);
             }
 
             bPosFirst = false;
@@ -2552,7 +2488,7 @@ void nrf52loop()
         if(heyTrickleSuppress(trickle_consistent_count, trickle_interval_ms, 0))
         {
             if(bDisplayInfo)
-                Serial.printf("[MC-TRICKLE] SUPPRESS consistent=%d interval=%lums\n",
+                mlog('D', "hey.trickle action=suppress consistent=%d interval_ms=%lu",
                     trickle_consistent_count, trickle_interval_ms);
         }
         else
@@ -2598,7 +2534,7 @@ void nrf52loop()
         {
             s_nbr_sweep_min = now_min_sweep;
             nbrSweep(nbrMatrix, now_min_sweep);
-            // Konsistenzpruefung Masken <-> Kantenpool (nbrLogCheck(), [NBR]|CHECK),
+            // Konsistenzpruefung Masken <-> Kantenpool (nbrLogCheck(), nbr.rec kind=CHECK),
             // einmal je Minute, nur bei --nbrdebug: auf nRF52 das Instrument fuer
             // Task-Wechsel mitten in einer Aenderung (Konzept 5).
             if(bNBRDEBUG)
@@ -2649,11 +2585,6 @@ void nrf52loop()
         // no need on static IPs
         if(!ethIsStaticConfigured())
         {
-            if(DBG_GEN)
-            {
-                Serial.print(getTimeString());
-                Serial.println(" [MAIN] checkDHCP");
-            }
 
             { INSTR_SECTION("eth_dhcp"); neth.checkDHCP(); }
         }
@@ -2706,8 +2637,7 @@ void nrf52loop()
             bool link = neth.hasETHlink();
             if(link)
             {
-                Serial.printf("[ETH];event;dhcp_acquire_retry;link;1;ms;%lu\n",
-                              (unsigned long)millis());
+                mlog('W', "eth.reset why=dhcp_retry link=1");
                 neth.resetDHCP();
                 // ETH-02b (bench 2026-09-18, DK5EN-90): when this retry is what
                 // finally gets the lease, nothing re-starts the services --
@@ -2721,8 +2651,7 @@ void nrf52loop()
                 // extern socket start, exactly what a first-try lease gets.
                 if(neth.hasIPaddress)
                 {
-                    Serial.printf("[ETH];event;dhcp_acquired_late;ms;%lu\n",
-                                  (unsigned long)millis());
+                    mlog('I', "eth.state what=dhcp_late");
                     web_timer = 0;
                 }
             }
@@ -2853,7 +2782,7 @@ void nrf52loop()
                     sd_power_gpregret_set(0, 0x57);   // DFU_MAGIC_UF2_RESET (cores/nRF5/wiring.c)
                     uint32_t gpr = 0;
                     sd_power_gpregret_get(0, &gpr);
-                    printfdeb("...GPREGRET=0x%02lX (0x57 -> UF2-Bootloader)\n", (unsigned long)gpr);
+                    mlog('I', "sys.reset why=uf2 gpregret=%02lX", (unsigned long)gpr);
                     // Ack/Log noch ueber die CDC rausschreiben, bevor der Reset die
                     // USB-Verbindung kappt. Ohne flush+Wartezeit kam das Board in
                     // einem Hardware-Test trotz korrekt gesetztem GPREGRET als App
@@ -2962,8 +2891,7 @@ void nrf52loop()
         {
             if(bDisplayCont)
             {
-                Serial.print(getTimeString());
-                Serial.printf(" [UDP] sending Heartbeat\n");
+                mlog('D', "udp.heartbeat");
             }
 
             { INSTR_SECTION("eth_heartbeat"); sendHeartbeat(); }
@@ -3061,7 +2989,7 @@ void nrf52loop()
         // A target cleared since the last send (--pingcall none) gets no verdict.
         if(bPingSend && meshcom_settings.node_pingcall[0] != 0x00)
         {
-            printfdeb("[PONG]...fail from %s\n", meshcom_settings.node_pingcall);
+            mlog('W', "msg.ping res=no_pong call=%s", meshcom_settings.node_pingcall);
             PongFail(meshcom_settings.node_pingcall);
         }
         bPingSend = false;
@@ -3074,14 +3002,14 @@ void nrf52loop()
             // PING-NRF-01: previous ping got no pong -> same fail path as ESP32
             if(bPingSend)
             {
-                printfdeb("[PONG]...fail from %s\n", meshcom_settings.node_pingcall);
+                mlog('W', "msg.ping res=no_pong call=%s", meshcom_settings.node_pingcall);
                 PongFail(meshcom_settings.node_pingcall);
             }
 
             resendPing = millis();
 
             if(bDisplayInfo)
-                printfdeb("[PING]...send Ping to %s\n", meshcom_settings.node_pingcall);
+                mlog('D', "msg.ping res=send call=%s", meshcom_settings.node_pingcall);
 
             PingResult pingResult = sendPing(meshcom_settings.node_pingcall);
 
@@ -3096,7 +3024,7 @@ void nrf52loop()
             // der Knoten für jeden, der mit Info aus läuft, ohne jede Meldung.
             // LRF W1a: PING_INVALID_TARGET logs its own notice in sendPing().
             if(pingResult != PING_QUEUED && pingResult != PING_INVALID_TARGET)
-                printfdeb("[PING]...FAILED Ping to %s\n", meshcom_settings.node_pingcall);
+                mlog('W', "msg.ping res=fail call=%s", meshcom_settings.node_pingcall);
 
             // TRACK / INVALID_TARGET are no send attempt: budget untouched (as ESP32).
             const int pingCountBefore = meshcom_settings.node_pingcount;
@@ -3178,8 +3106,7 @@ void getTEMP(void)
 
     if(DBG_WX)
     {
-        Serial.print("Temperature: "); Serial.print(temp.temperature); Serial.println(" degrees C");
-        Serial.print("Humidity: "); Serial.print(humidity.relative_humidity); Serial.println("% rH");
+        mlog('D', "wx.read chip=shtc3 t_c=%.2f hum=%.2f", temp.temperature, humidity.relative_humidity);
     }
 
     meshcom_settings.node_temp2 = temp.temperature + meshcom_settings.node_tempo_off;
@@ -3198,9 +3125,7 @@ void getPRESSURE(void)
 
     if(DBG_WX)
     {
-        Serial.print("Temperature: ");Serial.print(temp.temperature);Serial.println(" degrees C");
-        Serial.print("Pressure: ");Serial.print(pressure.pressure);Serial.println(" hPa");
-        Serial.println("");
+        mlog('D', "wx.read chip=lps33 t_c=%.2f press_hpa=%.2f", temp.temperature, pressure.pressure);
     }
     
     //double home_alt=meshcom_settings.node_alt;    // Höhe des Standorts
@@ -3306,8 +3231,6 @@ void WaitPause() {
   #else
   while ((!Serial1.available()) && ((int32_t)(millis() - startTimeout) < 0)) { delay(5); } // auf Block von Zeichen warten
   #endif
-  if(iGPSDEBUG >= 2)
-    Serial.printf("[GPS ]...wait");
   startTimeout = millis() + 50;  // für Serial Sync Zeichenblock lesen und Pause von 50ms abwarten
   while ((int32_t)(millis() - startTimeout) < 0) {
     #if defined(USE_HELTEC_T114) or defined(BOARD_T_ECHO)
@@ -3343,8 +3266,6 @@ uint8_t ubx_cfg_gnss [] = {// GPS + GALILEO + GLONASS wo / SBAS
 
 void sendUBX_MON_VER() {  // Binäres Paket senden
   
-  if(iGPSDEBUG >= 2)
-    Serial.println("[GPS ]...Sende UBX_MON_VER");
 
   for (size_t i = 0; i < sizeof(UBX_MON_VER_RAK); i++)
   {
@@ -3356,8 +3277,6 @@ void sendUBX_MON_VER() {  // Binäres Paket senden
 
 void sendUBX_SET_GNSS() {  // Binäres Paket senden
   
-  if(iGPSDEBUG >= 2)
-    Serial.println("[GPS ]...Sende UBX_SET_GNSS");
 
   for (size_t i = 0; i < sizeof(ubx_cfg_gnss); i++)
   {
@@ -3425,19 +3344,16 @@ bool GPSprobe() {
   on_L76K = false;
   on_UBLOX = false;
 
-  Serial.printf("[GPS ]...Try to init L76K/UBLOX\n");
   ver = "";
   ver.reserve(512);
   startTimeout = millis() + WAIT_DURATION;
-  if(iGPSDEBUG >= 2)
-    Serial.printf("[GPS ]...clear NMEA-Buffer\n");
   while (Serial1.available()) {  // clear RX-Buffer
     ver += (char)Serial1.read();
 
     //meshcom_wdt_feed();   // N-25: bis zu WAIT_DURATION = 2000 ms
 
     if ((int32_t)(millis() - startTimeout) > 0) { // RC-Buffer muss nach WAIT_DURATION leer sein
-      Serial.printf("[GPS_ERR] wait stop NMEA timeout!\n");
+      mlog('W', "gps.fail what=ublox_stop why=timeout");
       return false;
     }
   }
@@ -3447,7 +3363,7 @@ bool GPSprobe() {
   // dient dazu um einen GPS-Modul L76K fix zu setzen
   if (bGPSL76K)
   {
-    Serial.printf("[GPS ]...set L76K GNSS\n");
+    mlog('I', "gps.detect what=l76k why=setup");
     on_L76K = true;
     SetupL76K();
     return true;
@@ -3458,26 +3374,23 @@ bool GPSprobe() {
   if (bGPSUBLOX)
   {
     // getestet auf UBLOX
-    Serial.printf("[GPS ]...set UBLOX\n");
+    mlog('I', "gps.detect what=ublox why=setup");
     on_UBLOX = true;
     SetupUBLOX();
     return true;
   }
   
   // get device info
-  Serial.printf("[GPS ]>>> $PCAS06,0*1B\n");
   WaitPause(); // Pause zwischen Blöcken erreicht
   Serial1.write("$PCAS06,0*1B\r\n");
 
   ver = readUBX();
 
-  Serial.printf("[GPS ]<<< %s ...\n", ver.c_str());
-  Serial.printf("check Input\n");
   // bei L76K kommt: $GxTXT,01,01,02, ...
   // bei UBLOX kommt: $GxTXT,01,01,01,PCAS inv format (P || N)
 
   if (ver.indexOf("TXT,01,01,02") >= 0) {  // 02 = general information, zuvor startsWith
-    Serial.printf("[GPS ]...L76K GNSS erfolgreich getestet\n");
+    mlog('I', "gps.detect what=l76k why=test_ok");
     SetupL76K();
     on_L76K = true;
     return true;
@@ -3485,13 +3398,13 @@ bool GPSprobe() {
 
   if (ver.indexOf("TXT,01,01,01,PCAS") >= 0) {  // 01 = warning message => no PCAS
     // getestet auf UBLOX
-    Serial.printf("[GPS ]...UBLOX connected\n");
+    mlog('I', "gps.detect what=ublox why=connected");
     SetupUBLOX();
     on_UBLOX = true;
     return true;
   }
 
-  Serial.printf("[GPS_ERR] unbekanntes GPS Modul\n");
+  mlog('E', "gps.fail why=unknown");
   on_UBLOX = false;
   on_L76K = false;
 
@@ -3517,34 +3430,27 @@ void SetupUBLOX()
   sendUBX_MON_VER();
   ver = readUBXbin();
   if(iGPSDEBUG >= 2)
-    Serial.printf("[GPS_VER] %s\n", ver.c_str());
+    mlog('I', "gps.detect what=version text=\"%s\"", ver.c_str());
 
 }
 
 void SetupL76K()
 {
   // Initialize the L76K Chip, use GPS + GLONASS + GALILEO
-  Serial.printf("[GPS ]>>> $PCAS04,D,D,9*10\n");
   Serial1.write("$PCAS04,D,D,9*10\r\n");
   delay(250);
   // Wiederholrate 1s
-  Serial.printf("[GPS ]>>> $PCAS02,1000*2E\n");
   Serial1.write("$PCAS02,1000*2E\r\n");
   delay(250);
   // Switch to portable Mode
-  Serial.printf("[GPS ]>>> $PCAS11,0*1D\n");
   Serial1.write("$PCAS11,0*1D\r\n");
   delay(250);
   // ask for only RMC and GGA
-  Serial.printf("[GPS ]>>> $PCAS03,1,0,0,0,1,0,0,0,0,0,,,0,0*02\n");
   Serial1.write("$PCAS03,1,0,0,0,1,0,0,0,0,0,,,0,0*02\r\n");
-  Serial.printf("[GPS ]...L76K config finished\n");
 }
 
 unsigned int getGPS(void)
 {
-    if(iGPSDEBUG > 1)
-        Serial.println("-----------check GPS-----------");
 
     bool newData = false;
   
@@ -3573,7 +3479,11 @@ unsigned int getGPS(void)
     }
 
     if(iGPSDEBUG > 1)
-        Serial.printf("newData:%i SAT:%d Fix:%d UPD:%d VAL:%d HDOP:%i\n", newData, tinyGPSPlus.satellites.value(), tinyGPSPlus.sentencesWithFix(), tinyGPSPlus.location.isUpdated(), tinyGPSPlus.location.isValid(), tinyGPSPlus.hdop.value());
+    {
+        char sNmea[72];
+        snprintf(sNmea, sizeof(sNmea), "%i SAT:%d Fix:%d UPD:%d VAL:%d HDOP:%i", newData, (int)tinyGPSPlus.satellites.value(), (int)tinyGPSPlus.sentencesWithFix(), tinyGPSPlus.location.isUpdated(), tinyGPSPlus.location.isValid(), (int)tinyGPSPlus.hdop.value());
+        mlog('D', "gps.debug text=\"%s\"", sNmea);
+    }
 
     posinfo_satcount = tinyGPSPlus.satellites.value();
     fposinfo_hdop = tinyGPSPlus.hdop.value();
@@ -3624,12 +3534,6 @@ unsigned int getGPS(void)
         MyClock.setCurrentTime(meshcom_settings.node_utcoff, tinyGPSPlus.date.year(), tinyGPSPlus.date.month(), tinyGPSPlus.date.day(), tinyGPSPlus.time.hour(), tinyGPSPlus.time.minute(), tinyGPSPlus.time.second());
         snprintf(cTimeSource, sizeof(cTimeSource), (char*)"GPS");
 
-        if(iGPSDEBUG > 1)
-        {
-            Serial.printf("INT: LAT:%lf%c LON:%lf%c ALT:%i (%i-%02i-%02i %02i:%02i:%02i)\n", meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, nodeAltNow(),
-            meshcom_settings.node_date_year, meshcom_settings.node_date_month,  meshcom_settings.node_date_day,
-            meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second );
-        }
 
         return setSMartBeaconing(dlat, dlon);
     }

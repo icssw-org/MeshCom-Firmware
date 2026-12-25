@@ -18,6 +18,7 @@ SPIClass SPI_LORA(NRF_SPIM2, 2, 43, 47);
 #include "WisBlock-API.h"
 
 #include <debugconf.h>
+#include <mesh_log.h>
 
 // Define alternate pdMS_TO_TICKS that casts uint64_t for long intervals due to limitation in nrf52840 BSP
 #define mypdMS_TO_TICKS(xTimeInMs) ((TickType_t)(((uint64_t)(xTimeInMs)*configTICK_RATE_HZ) / 1000))
@@ -73,7 +74,7 @@ uint32_t lora_t114_init(void)
 	uint16_t readSyncWord = 0;
 	SX126xReadRegisters(REG_LR_SYNCWORD, (uint8_t *)&readSyncWord, 2);
 
-	Serial.printf("[BRD]...SyncWord = %04X\n", readSyncWord);
+	mlog('D', "radio.config sync=%04X", readSyncWord);
 
 	// There could be a custom syncword, better test for 0xFFFF
 	// if ((readSyncWord == 0x2414) || (readSyncWord == 0x4434))
@@ -131,7 +132,7 @@ uint32_t lora_t_echo_init(void)
 	uint16_t readSyncWord = 0;
 	SX126xReadRegisters(REG_LR_SYNCWORD, (uint8_t *)&readSyncWord, 2);
 
-	Serial.printf("[BRD]...SyncWord = %04X\n", readSyncWord);
+	mlog('D', "radio.config sync=%04X", readSyncWord);
 
 	// There could be a custom syncword, better test for 0xFFFF
 	// if ((readSyncWord == 0x2414) || (readSyncWord == 0x4434))
@@ -188,7 +189,7 @@ uint32_t lora_faketec_v4_init(void)
 	uint16_t readSyncWord = 0;
 	SX126xReadRegisters(REG_LR_SYNCWORD, (uint8_t *)&readSyncWord, 2);
 
-	Serial.printf("[FAKETEC]...LoRa SyncWord = %04X\n", readSyncWord);
+	mlog('D', "radio.config sync=%04X", readSyncWord);
 
 	if (readSyncWord != 0xFFFF && readSyncWord != 0x0000)
 	{

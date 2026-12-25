@@ -9,6 +9,7 @@
 #include "loop_functions_extern.h"
 #include "ltr390.h"
 #include "ltr390_calc.h"
+#include <mesh_log.h>
 
 static bool bLtr390Found = false;
 static bool bLtr390NotFoundLogged = false;
@@ -56,7 +57,7 @@ bool ltr390Begin(void)
 	}
 
 	if (DBG_WX && !bLtr390NotFoundLogged)
-		Serial.println("[LTR390] not found");
+		mlog('W', "wx.fail chip=ltr390 why=not_found");
 	bLtr390NotFoundLogged = true;
 
 	return false;
@@ -97,7 +98,7 @@ bool ltr390Read(uint32_t *raw, float *uvi)
 		*uvi = u;
 
 	if (DBG_WX)
-		Serial.printf("[LTR390] raw=%lu gain=18 res=20 uvi=%.1f\n", (unsigned long)r, u);
+		mlog('D', "wx.read chip=ltr390 raw=%lu uvi=%.1f", (unsigned long)r, u);
 
 	return true;
 }

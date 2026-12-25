@@ -166,7 +166,8 @@ static inline bool cetStepAllowed(long delta_s, bool have_last, unsigned long si
 // ---- Uhrseite: Includer definiert CET_AGE_WITH_CLOCK vor dem Include (die Firmware-
 // Dateien; der reine Test test_cet_age nicht, er braucht keine Globals). ----
 #include <stdio.h>
-#include <Arduino.h>                 // Serial, millis() fuer cetLogDrop()
+#include <Arduino.h>                 // millis()
+#include <mesh_log.h>
 #include "loop_functions_extern.h"   // bRTCON, posinfo_fix, bNTPDateTimeValid, meshcom_settings
 
 static inline bool cetDeviceTrusted(void)
@@ -203,7 +204,7 @@ static inline CetClock cetDeviceClock(void)
     return c;
 }
 
-// Fuer die [CET]-Logzeilen: schreibt Alter ("na" wenn Uhr nicht vertrauenswuerdig,
+// Fuer die clock.cet-Logzeilen: schreibt Alter ("na" wenn Uhr nicht vertrauenswuerdig,
 // Nutzlast nicht parsbar oder Uhr ungestellt) und liefert trusted (0/1).
 static inline int cetAgeText(char *buf, size_t n, bool payload_ok, uint32_t payload_utc)
 {
@@ -216,25 +217,25 @@ static inline int cetAgeText(char *buf, size_t n, bool payload_ok, uint32_t payl
     return trusted ? 1 : 0;
 }
 
-// TXP W0: [CET];rx-Zeile beim LoRa-Empfang eines {CET}-Beacons.
+// TXP W0: clock.cet what=rx Zeile beim LoRa-Empfang eines {CET}-Beacons.
 static inline void cetLogRx(const char *payload, const char *src, int hop, int path_cnt)
 {
     uint32_t cetUtc = 0;
     char cetAge[16];
     bool cetOk = cetParsePayload(payload, strlen(payload), &cetUtc);
     int cetTr = cetAgeText(cetAge, sizeof(cetAge), cetOk, cetUtc);
-    Serial.printf("[CET];rx;src;%s;age_s;%s;trusted;%d;hop;%d;path;%d;ms;%lu\n",
-                  src, cetAge, cetTr, hop, path_cnt, (unsigned long)millis());
+    mlog('I', "clock.cet what=rx src=%s age_s=%s trusted=%d hops=%d path_n=%d",
+         src, cetAge, cetTr, hop, path_cnt);
 }
 
-// TXP W1a: eine [CET];drop-Zeile fuer ein verworfenes Beacon (where: "relay", "gw").
+// TXP W1a: eine clock.cet res=drop Zeile fuer ein verworfenes Beacon (where: "relay", "gw").
 static inline void cetLogDrop(const char *where, const uint8_t *frame, uint16_t len)
 {
     char cetAge[16];
     uint32_t cetUtc = 0;
     bool cetOk = cetFindInFrame(frame, len, &cetUtc);
     int cetTr = cetAgeText(cetAge, sizeof(cetAge), cetOk, cetUtc);
-    Serial.printf("[CET];drop;where;%s;age_s;%s;trusted;%d;ms;%lu\n",
-                  where, cetAge, cetTr, (unsigned long)millis());
+    mlog('I', "clock.cet res=drop where=%s age_s=%s trusted=%d",
+         where, cetAge, cetTr);
 }
 #endif

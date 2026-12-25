@@ -1,43 +1,31 @@
-// AppLink login/session log lines (APPLINK-LOG-01, `--applinkdebug on`). Pure formatters, Arduino-free:
-// the glue prints the result with Serial.printf("%s\n", ...) only while bAPPLINKDEBUG is set.
-// Every formatter writes a terminated string into out[n] and returns its length (0 when n == 0).
+// AppLink login/session log lines (APPLINK-LOG-01, `--applinkdebug on`): app.state and app.auth_fail.
+// The glue calls these only while bAPPLINKDEBUG is set. Shared by ESP32 and nRF52.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
+#include <mesh_log.h>
 #include "applink_auth.h"
 
 #define APPLINK_LOG_COALESCE_MS 10000  // refusals inside this window after a printed one are only counted
 
-static inline size_t alLogFin(char *out, size_t n, int w)
+static inline void alLogLoginOk(const char *ip)
 {
-    if (!out || n == 0)
-        return 0;
-    if (w < 0)
-    {
-        out[0] = 0;
-        return 0;
-    }
-    return (size_t)w < n ? (size_t)w : n - 1;
+    mlog('I', "app.state to=auth if=lan ip=%s", ip);
 }
 
-static inline size_t alLogLoginOk(char *out, size_t n, const char *ip)
+static inline void alLogLoginFail(const char *ip)
 {
-    return alLogFin(out, n, snprintf(out, n, "[APPLINK] login ok from %s", ip));
+    mlog('W', "app.auth_fail why=bad_pw ip=%s", ip);
 }
 
-static inline size_t alLogLoginFail(char *out, size_t n, const char *ip)
-{
-    return alLogFin(out, n, snprintf(out, n, "[APPLINK] login failed from %s (wrong password)", ip));
-}
-
-static inline size_t alLogLockout(char *out, size_t n, const char *ip, bool global)
+static inline void alLogLockout(const char *ip, bool global)
 {
     if (global)
-        return alLogFin(out, n, snprintf(out, n, "[APPLINK] lockout all addresses for %u s (%u failures)",
-                                         (unsigned)(APPLINK_LOCK_MS / 1000), (unsigned)APPLINK_LOCK_GLOBAL_FAILS));
-    return alLogFin(out, n, snprintf(out, n, "[APPLINK] lockout %s for %u s (%u failures)", ip,
-                                     (unsigned)(APPLINK_LOCK_MS / 1000), (unsigned)APPLINK_LOCK_FAILS));
+        mlog('W', "app.auth_fail why=lockout wait_s=%u n=%u",
+             (unsigned)(APPLINK_LOCK_MS / 1000), (unsigned)APPLINK_LOCK_GLOBAL_FAILS);
+    else
+        mlog('W', "app.auth_fail why=lockout ip=%s wait_s=%u n=%u", ip,
+             (unsigned)(APPLINK_LOCK_MS / 1000), (unsigned)APPLINK_LOCK_FAILS);
 }
 
 // first refusal prints, further ones within APPLINK_LOG_COALESCE_MS are counted into the next printed line
@@ -55,38 +43,36 @@ static inline void alRefuseLogInit(AlRefuseLog *r)
     r->have = false;
 }
 
-// returns 0 (nothing to print) while coalescing
-static inline size_t alLogRefusedLocked(char *out, size_t n, AlRefuseLog *r, const char *ip, uint32_t ms_left,
-                                        uint32_t now_ms)
+static inline void alLogRefusedLocked(AlRefuseLog *r, const char *ip, uint32_t ms_left, uint32_t now_ms)
 {
     if (r->have && (uint32_t)(now_ms - r->last_ms) < APPLINK_LOG_COALESCE_MS)
     {
         if (r->skipped < 0xFFFF)
             r->skipped++;
-        if (out && n)
-            out[0] = 0;
-        return 0;
+        return;
     }
-    int w = snprintf(out, n, "[APPLINK] login refused from %s: locked, %u s left", ip, (unsigned)((ms_left + 999) / 1000));
-    if (r->skipped && w > 0 && (size_t)w < n)
-        w += snprintf(out + w, n - (size_t)w, " (+%u refused since last line)", (unsigned)r->skipped);
+    const unsigned wait_s = (unsigned)((ms_left + 999) / 1000);
+    if (r->skipped)
+        mlog('W', "app.auth_fail why=locked ip=%s wait_s=%u n=%u", ip, wait_s, (unsigned)r->skipped);
+    else
+        mlog('W', "app.auth_fail why=locked ip=%s wait_s=%u", ip, wait_s);
     r->have = true;
     r->last_ms = now_ms;
     r->skipped = 0;
-    return alLogFin(out, n, w);
 }
 
-static inline size_t alLogRefusedDisabled(char *out, size_t n, const char *ip)
+static inline void alLogRefusedDisabled(const char *ip)
 {
-    return alLogFin(out, n, snprintf(out, n, "[APPLINK] login refused from %s: no password set", ip));
+    mlog('W', "app.auth_fail why=no_pw ip=%s", ip);
 }
 
 // new_lan_ip NULL = taken over by the BLE phone
-static inline size_t alLogTakeover(char *out, size_t n, const char *old_ip, const char *new_lan_ip)
+static inline void alLogTakeover(const char *old_ip, const char *new_lan_ip)
 {
     if (new_lan_ip)
-        return alLogFin(out, n, snprintf(out, n, "[APPLINK] session %s taken over by LAN %s", old_ip, new_lan_ip));
-    return alLogFin(out, n, snprintf(out, n, "[APPLINK] session %s taken over by BLE", old_ip));
+        mlog('I', "app.state to=taken if=lan ip=%s by=%s", old_ip, new_lan_ip);
+    else
+        mlog('I', "app.state to=taken if=lan by=ble ip=%s", old_ip);
 }
 
 static inline const char *alCloseWord(uint16_t code)
@@ -101,10 +87,11 @@ static inline const char *alCloseWord(uint16_t code)
     }
 }
 
-static inline size_t alLogClosed(char *out, size_t n, const char *ip, uint16_t code)
+static inline void alLogClosed(const char *ip, uint16_t code)
 {
     const char *w = alCloseWord(code);
     if (w)
-        return alLogFin(out, n, snprintf(out, n, "[APPLINK] session closed %s (%u %s)", ip, (unsigned)code, w));
-    return alLogFin(out, n, snprintf(out, n, "[APPLINK] session closed %s (%u)", ip, (unsigned)code));
+        mlog('I', "app.state to=down if=lan ip=%s code=%u why=%s", ip, (unsigned)code, w);
+    else
+        mlog('I', "app.state to=down if=lan ip=%s code=%u", ip, (unsigned)code);
 }

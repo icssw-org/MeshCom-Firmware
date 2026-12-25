@@ -5,6 +5,7 @@
 #include "loop_functions.h"
 #include "command_functions.h"
 #include "gfx_charmap.h"
+#include "mesh_log.h"
 
 #include "onebutton_functions.h"
 #include "beep.h"   // NOTIFY-01: beepAlarmClear() in singleClick()
@@ -48,7 +49,7 @@ void singleClick()
   if(beepAlarmClear()) return;   // NOTIFY-01: the click that ends a beeper alarm does nothing else
 
   if(bDisplayCont)
-    Serial.println("SingleClick");
+    mlog('D', "ui.button gpio=%i action=single", iButtonPin);
 
     #ifdef BOARD_T5_EPAPER
         return;
@@ -146,8 +147,6 @@ void singleClick()
   // no oneclick on TRACK=on
   if(!bDisplayTrack)
   {
-    if(bDisplayCont)
-        Serial.printf("BUTTON single press last:%i pointer:%i lines:%i\n", pageLastPointer, pagePointer, pageLastLineAnz[pagePointer]);
 
     #if defined(BOARD_HELTEC_T114)
     {
@@ -273,8 +272,6 @@ void singleClick()
       WpBrowseState wpState = { wpStatusStep, wpLiveNewest, pagePointer, wpArrived };
       const WpBrowseResult wpRes = wpBrowseClick(pageLastLineAnz, PAGE_MAX, pageLastPointer, WP_MSG_BROWSE_MAX, wpState);
 
-      if(bDisplayCont)
-          Serial.printf("[WPBROWSE];slot;%d;rank;%d;live;%d\n", wpRes.status ? -1 : wpRes.slot, wpRes.rank, wpLiveNewest ? 1 : 0);
 
       wpStatusStep = wpRes.next.statusStep;
       pagePointer  = wpRes.next.pointer;
@@ -351,21 +348,8 @@ void singleClick()
     #else
       #if defined(HAS_LONG_PAGE_TEXT)
       strncpy(pageTextLong1, pageLastTextLong1[pagePointer], sizeof(pageTextLong1));
-      if(bDisplayCont && strlen(pageTextLong1) > 0)
-        Serial.println(pageTextLong1);
 
       strncpy(pageTextLong2, pageLastTextLong2[pagePointer], sizeof(pageTextLong2));
-      if(bDisplayCont && strlen(pageTextLong2) > 0)
-      {
-        #if defined(BOARD_E290) || defined(WP_DISP)
-        // the page buffer holds GFX font codes (gfx_charmap.h): print readable UTF-8
-        char echoUtf8[sizeof(pageTextLong2) * 2 + 1];
-        gfx_font_to_utf8(pageTextLong2, strnlen(pageTextLong2, sizeof(pageTextLong2)), echoUtf8, sizeof(echoUtf8));
-        Serial.println(echoUtf8);
-        #else
-        Serial.println(pageTextLong2);
-        #endif
-      }
       #endif
 
       sendDisplay1306(false, true, 0, 0, (char*)"#N");
@@ -381,7 +365,7 @@ void doubleClick()
 {
 
   if(bDisplayCont)
-    Serial.println("DoubleClick");
+    mlog('D', "ui.button gpio=%i action=double", iButtonPin);
 
   #ifdef BOARD_T5_EPAPER
       return;
@@ -410,7 +394,7 @@ void doubleClick()
 void tripleClick()
 {
   if(bDisplayCont)
-    Serial.println("TripleClick");
+    mlog('D', "ui.button gpio=%i action=triple", iButtonPin);
 
   #ifdef BOARD_T5_EPAPER
     return;
@@ -475,7 +459,7 @@ void TBeamDuringLongPress();
 void PressLong()
 {
   if(bDisplayCont)
-    Serial.println("LongPress Stop");
+    mlog('D', "ui.button gpio=%i action=long_stop", iButtonPin);
 
   bShowHead=false;
 
@@ -491,19 +475,19 @@ void PressLong()
       pageHold=0;
 
       #if defined(BOARD_TRACKER)
-        Serial.println("[BOARD_TRACKER]... GO to deepsleep");
+        mlog('I', "sys.sleep why=button board=tracker");
         commandAction((char*)"--deepsleep", isPhoneReady, false);
       #elif defined(BOARD_HELTEC_V2)
-        Serial.println("[BOARD_HELTEC_V2]... GO to deepsleep");
+        mlog('I', "sys.sleep why=button board=heltec_v2");
         commandAction((char*)"--deepsleep", isPhoneReady, false);
       #elif defined(BOARD_HELTEC_V3)
-        Serial.println("[BOARD_HELTEC_V3]... GO to deepsleep");
+        mlog('I', "sys.sleep why=button board=heltec_v3");
         commandAction((char*)"--deepsleep", isPhoneReady, false);
       #elif defined(BOARD_HELTEC_V4)
-        Serial.println("[BOARD_HELTEC_V4]... GO to deepsleep");
+        mlog('I', "sys.sleep why=button board=heltec_v4");
         commandAction((char*)"--deepsleep", isPhoneReady, false);
       #elif defined(BOARD_HELTEC_T114)
-        Serial.println("[BOARD_HELTEC_T114]... GO to deepsleep");
+        mlog('I', "sys.sleep why=button board=heltec_t114");
         // Visible feedback: otherwise the display just goes dark and a long press by
         // accident looks like a crash. The sleep sequence switches the TFT off afterwards.
         displayWake();
@@ -511,13 +495,13 @@ void PressLong()
         delay(1500);
         commandAction((char*)"--deepsleep", isPhoneReady, false);
       #elif defined(BOARD_TLORA_OLV216)
-        Serial.println("[BOARD_TLORA_OLV216]... GO to deepsleep");
+        mlog('I', "sys.sleep why=button board=tlora_olv216");
         bDisplayOff=true;
         bDisplayIsOff=true;
         sendDisplayHead(false);
         commandAction((char*)"--deepsleep", isPhoneReady, false);
       #elif defined(BOARD_T_ECHO)
-        Serial.println("[BOARD_T_ECHO]... PWR OFF");
+        mlog('I', "sys.sleep why=pwr_off board=t_echo");
         boardPWROff();
       #else
         #if defined(MC_TBEAM_VERYLONG_SLEEP)
@@ -551,7 +535,7 @@ void TBeamDuringLongPress()
   if(bTBeamSleepFired || btn.getPressedMs() < TBEAM_SLEEP_PRESS_MS)
     return;
   bTBeamSleepFired = true;
-  Serial.println("[BOARD_TBEAM]... very long press, GO to deepsleep");
+  mlog('I', "sys.sleep why=long_press board=tbeam");
   // Restore the pre-press display state directly: the display-on command would also force
   // posdisplay on (node_sset 0x0004) and change the user's setting.
   if(bDisplayOff != bTBeamDisplayOffBeforeLong)
@@ -593,18 +577,15 @@ static void wxBtnApply(WxBtnAction a)
         pageHold = WX_BTN_HOLD_S + 1;   // our timeout fires first; the hold only blocks redraws meanwhile
         sensorRefreshNow(millis());   // SENS-07: fresh values before the page is drawn (rate-limited)
         sendDisplayWX();
-        Serial.println("[WXB]...weather page opened");
     }
     else if(a == WXB_ACT_RELEASE)
     {
         pageHold = 0;   // a message was drawn over the page: no redraw, only drop the hold
-        Serial.println("[WXB]...weather page replaced by a new screen");
     }
     else if(a == WXB_ACT_CLOSE)
     {
         pageHold = 0;
         sendDisplayHead(true);
-        Serial.println("[WXB]...weather page closed");
     }
 }
 
@@ -617,7 +598,7 @@ static void wxBtnClick()
     {
         if(wxBtnState.shown)   // never leave the page up when the gate shuts
             wxBtnApply(wxBtnStep(wxBtnState, WXB_EV_PRESS, millis()));
-        Serial.printf("[WXB]...refused: %s\n", wxBtnGateText(gate));
+        mlog('W', "ui.reject what=weather text=\"%s\"", wxBtnGateText(gate));
         return;
     }
     wxBtnApply(wxBtnStep(wxBtnState, WXB_EV_PRESS, millis()));
@@ -643,7 +624,7 @@ static void wxBtnInit()
     // --analog check on re-inits the pin as INPUT (no pull-up) and the per-press gate refuses the click.
     if(wxBtnGateNow(bAnalogCheck) == WXB_PIN_CLASH)
     {
-        Serial.printf("[WXB]...BOOT weather page off: %s\n", wxBtnGateText(WXB_PIN_CLASH));
+        mlog('W', "ui.fail what=wx_page text=\"%s\"", wxBtnGateText(WXB_PIN_CLASH));
         return;
     }
     btnWx.setup(0, INPUT_PULLUP, true);
@@ -659,7 +640,7 @@ void init_onebutton()
   #endif
   if(bButtonCheck)
   {
-    Serial.printf("[OBUT]...One Button GPIO(%i) started\n", iButtonPin);
+    mlog('I', "ui.button gpio=%i action=start", iButtonPin);
 
 /* Initialize a new OneButton instance for a button connected to digital
 *  pin and GND, which is active low [2] and uses the internal pull-up resistor.
@@ -682,7 +663,7 @@ void init_onebutton()
   }
   else
   {
-      Serial.printf("[OBUT]...One Button GPIO(%i) not activated\n", iButtonPin);
+      mlog('D', "ui.button gpio=%i action=inactive", iButtonPin);
   }
 }
 
@@ -701,7 +682,7 @@ void deinit_onebutton()
     #endif
     btn.reset();   // drop a half-finished gesture
 
-    Serial.printf("[OBUT]...One Button GPIO(%i) detached\n", iButtonPin);
+    mlog('D', "ui.button gpio=%i action=detach", iButtonPin);
 }
 // setup
 

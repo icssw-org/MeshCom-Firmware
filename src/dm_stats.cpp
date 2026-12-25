@@ -1,7 +1,7 @@
 // dm_stats.cpp -- see dm_stats.h.
 #include "dm_stats.h"
 
-#include <stdio.h>
+#include <mesh_log.h>
 
 std::atomic<uint32_t> dmstat_sent{0};
 std::atomic<uint32_t> dmstat_echo{0};
@@ -74,34 +74,24 @@ bool dmStatNoteAck(uint16_t nnn, uint32_t now_ms)
     return false;
 }
 
-int dmStatFormat(char *buf, size_t n)
+void dmStatLog(void)
 {
-    if(buf == NULL || n == 0)
-        return 0;
-
     unsigned rtt[DMSTAT_RTT_BUCKETS];
     for(int i = 0; i < DMSTAT_RTT_BUCKETS; i++)
         rtt[i] = (unsigned)dmstat_rtt[i].exchange(0);
 
-    int len = snprintf(buf, n,
-                       "DM sent=%u echo=%u gwack=%u ack=%u giveup=%u giveuph=%u att=%u reack=%u/%u "
-                       "rtt=%u/%u/%u/%u/%u/%u ring=enq:%u ovw:%u",
-                       (unsigned)dmstat_sent.exchange(0),
-                       (unsigned)dmstat_echo.exchange(0),
-                       (unsigned)dmstat_gw_ack.exchange(0),
-                       (unsigned)dmstat_peer_ack.exchange(0),
-                       (unsigned)dmstat_giveup.exchange(0),
-                       (unsigned)dmstat_giveup_held.exchange(0),
-                       (unsigned)dmstat_attempts.exchange(0),
-                       (unsigned)dmstat_reack.exchange(0),
-                       (unsigned)dmstat_reack_limited.exchange(0),
-                       rtt[0], rtt[1], rtt[2], rtt[3], rtt[4], rtt[5],
-                       (unsigned)ringstat_enqueue.exchange(0),
-                       (unsigned)ringstat_parked_overwrite.exchange(0));
-
-    if(len < 0)
-        return 0;
-    if((size_t)len >= n)
-        return (int)(n - 1);
-    return len;
+    mlog('I', "msg.dm_stat sent=%u echo=%u gwack=%u acks=%u giveup=%u giveuph=%u att=%u reack=%u reack_lim=%u "
+              "rtt=%u/%u/%u/%u/%u/%u enq=%u ovw=%u",
+         (unsigned)dmstat_sent.exchange(0),
+         (unsigned)dmstat_echo.exchange(0),
+         (unsigned)dmstat_gw_ack.exchange(0),
+         (unsigned)dmstat_peer_ack.exchange(0),
+         (unsigned)dmstat_giveup.exchange(0),
+         (unsigned)dmstat_giveup_held.exchange(0),
+         (unsigned)dmstat_attempts.exchange(0),
+         (unsigned)dmstat_reack.exchange(0),
+         (unsigned)dmstat_reack_limited.exchange(0),
+         rtt[0], rtt[1], rtt[2], rtt[3], rtt[4], rtt[5],
+         (unsigned)ringstat_enqueue.exchange(0),
+         (unsigned)ringstat_parked_overwrite.exchange(0));
 }

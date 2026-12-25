@@ -10,6 +10,7 @@
 #include "instrument_heap.h"
 #include "fnv1a.h"
 #include "instrument_heaptrace.h"
+#include <mesh_log.h>
 
 #if INSTRUMENT_ENABLED && defined(ESP32)
 
@@ -38,7 +39,7 @@ static void hw_wdt_feed(void)
     if (e != ESP_OK && e != ESP_ERR_NOT_FOUND && !warned)
     {
         warned = true;
-        printfdeb("[INSTR-HW];wdt_reset;err;%d\n", (int)e);
+        mlog('W', "instr.wdt_fail rc=%d", (int)e);
     }
 }
 
@@ -1055,7 +1056,7 @@ void instrument_heap_tick(void)
         else
             snprintf(sid, sizeof(sid), "%u", (unsigned)e.site);
         s_step_mute_task = xTaskGetCurrentTaskHandle();   /* allocations made by this task's printing make no events */
-        printfdeb("[INSTR-STEP];t_ms;%lu;dir;%s;ifree;%lu;iblk;%lu;task;%s;site;%s;size;%lu;op;%s;own;%s\n",
+        mlog('I', "instr.heap_step at_ms=%lu step=%s ifree=%lu iblk=%lu task=%s site=%s size=%lu op=%s own=%s",
                   (unsigned long)e.ms, e.dir ? "up" : "down", (unsigned long)e.ifree, (unsigned long)e.iblk, tk, sid,
                   (unsigned long)e.size, e.op == 0 ? "alloc" : (e.op == 1 ? "free" : "blk"),
                   e.own < INSTR_OWN_COUNT ? kOwnName[e.own] : "-");

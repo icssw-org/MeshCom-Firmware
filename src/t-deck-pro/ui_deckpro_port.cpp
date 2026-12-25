@@ -12,6 +12,7 @@
 #include "meshcom_settings.h"   // node_wifion
 #include <ctype.h>
 #include <TouchDrvCSTXXX.hpp>
+#include "mesh_log.h"
 
 
 // extern 
@@ -157,14 +158,6 @@ void ui_setting_get_sd_capacity(uint64_t *total, uint64_t *used)
 
         printf("total=%lluMB, used=%lluMB\n", *total, *used);
 
-        uint64_t cardSize = SD.cardSize() / (1024 * 1024);
-        Serial.printf("SD Card Size: %lluMB\n", cardSize);
-
-        uint64_t totalSize = SD.totalBytes() / (1024 * 1024);
-        Serial.printf("SD Card Total: %lluMB\n", totalSize);
-
-        uint64_t usedSize = SD.usedBytes() / (1024 * 1024);
-        Serial.printf("SD Card Used: %lluMB\n", usedSize);
     }
 }
 
@@ -382,7 +375,7 @@ int ui_other_get_LTR(int *ch0, int *ch1, int *ps)
     }
     else
     {
-        Serial.printf("[%d] %s : Argument cannot be empty", __LINE__, __FILE__);
+        mlog('W', "ui.fail what=argument why=empty");
     }
     return 1;
 }
@@ -399,7 +392,7 @@ int ui_other_get_gyro(float *gyro_x, float *gyro_y, float *gyro_z)
     }
     else
     {
-        Serial.printf("[%d] %s : Argument cannot be empty", __LINE__, __FILE__);
+        mlog('W', "ui.fail what=argument why=empty");
     }
     return 1;
 }
@@ -449,7 +442,7 @@ void ui_a7682_loop_suspend(void)
 void ui_shutdown_on(void)
 {
     PPM.shutdown();
-    Serial.println("Shutdown .....");
+    mlog('I', "sys.sleep why=menu");
 }
 
 //************************************[ screen 10 ]****************************************** PCM5102
@@ -466,7 +459,7 @@ void ui_pcm5102_stop(void)
 
 // optional
 void audio_info(const char *info){
-    Serial.print("info        "); Serial.println(info);
+        (void)info;
 }
 // void audio_id3data(const char *info){  //id3 metadata
 //     Serial.print("id3data     ");Serial.println(info);

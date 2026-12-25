@@ -11,6 +11,7 @@
 #include <nrf_eth.h>
 #include "udp_frame_platform.h"   // handleUdpFrame()
 #include <debugconf.h>
+#include <mesh_log.h>
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
 #include "dedup_functions.h"
@@ -31,7 +32,6 @@
 #include "via_functions.h"
 #include "regex_functions.h"
 #include "conf_frame.h"
-#include "setlog_lines.h"
 #include "gw_link_status.h"
 #include "gw_servers.h"      // central gateway server table
 #include "eth_recovery.h"   // ETH-04: F1 reopen-UDP / F2 W5100S hw reset decision
@@ -89,7 +89,7 @@ struct EthStall
   {
     uint32_t d = (uint32_t)(millis() - t0);
     if(d >= ETH_STALL_MS)
-      Serial.printf("[ETH];stall;%s;ms;%lu;task;%s\n", site, (unsigned long)d, pcTaskGetName(NULL));
+      mlog('W', "sys.stall what=eth site=%s took_ms=%lu task=%s", site, (unsigned long)d, pcTaskGetName(NULL));
   }
 };
 
@@ -145,7 +145,7 @@ void ethLinkPoll()
     }
     s_ethLinkState = up;
     s_ethLinkSinceMs = millis();
-    Serial.printf("[ETH];event;link;%s;ip;%d;ms;%lu\n", up ? "up" : "down", neth.hasIPaddress ? 1 : 0, (unsigned long)millis());
+    mlog('I', "eth.state what=link link=%s has_ip=%d", up ? "up" : "down", neth.hasIPaddress ? 1 : 0);
   }
 }
 
@@ -153,7 +153,7 @@ static void ethLinkLog(const char *tag)
 {
   unsigned long now = millis();
   IPAddress ip = Ethernet.localIP();
-  Serial.printf("[ETH];%s;%s;link;%d;link_age_s;%lu;ip;%d.%d.%d.%d;dest;%s;hb_age_s;%lu;got_ip_n;%lu;downs;%lu;renews;%lu;renew_fail;%lu;resets;%lu;rx_n;%lu;rx_max_ms;%lu;tx_fail;%lu;tx_max_ms;%lu;ms;%lu\n",
+  mlog('I', "eth.stat what=%s state=%s phy_up=%d link_age_s=%lu ip=%d.%d.%d.%d dest=%s hb_age_s=%lu got_ip_n=%lu downs=%lu renews=%lu renew_fail=%lu resets=%lu rx_n=%lu rx_max_ms=%lu txfail=%lu tx_max_ms=%lu",
     tag, neth.hasIPaddress ? "up" : "down", s_ethLinkState,
     (unsigned long)(s_ethLinkSinceMs ? (now - s_ethLinkSinceMs) / 1000 : 0),
     ip[0], ip[1], ip[2], ip[3], s_node_hostip.c_str(),
@@ -161,7 +161,7 @@ static void ethLinkLog(const char *tag)
     (unsigned long)s_ethGotIpCount, (unsigned long)s_ethLinkDowns,
     (unsigned long)s_ethDhcpRenews, (unsigned long)s_ethDhcpFails, (unsigned long)s_ethResets,
     (unsigned long)s_ethUdpRx, (unsigned long)s_ethUdpRxMaxMs,
-    (unsigned long)s_ethUdpTxFail, (unsigned long)s_ethUdpTxMaxMs, now);
+    (unsigned long)s_ethUdpTxFail, (unsigned long)s_ethUdpTxMaxMs);
 }
 
 void ethLinkHeartbeat()
@@ -178,14 +178,14 @@ void ethLinkHeartbeat()
 void ethStat()
 {
   ethLinkLog("stat");
-  Serial.printf("[ETH];stat;hw;%d;hasip;%d;busy;%d;last_got_ip_ms;%lu;stall_ms;%d\n",
+  mlog('I', "eth.stat hw=%d has_ip=%d busy=%d last_got_ip_ms=%lu stall_ms=%d",
     neth.hasETHHardware ? 1 : 0, neth.hasIPaddress ? 1 : 0, neth.udp_is_busy ? 1 : 0,
     (unsigned long)s_ethLastGotIpMs, (int)ETH_STALL_MS);
 }
 
 // ETH-03 measurement (2026-09-17, docs/BACKLOG.md sec 3.8at): the fault is a
 // false hasIPaddress=false clear while the W5100S is demonstrably still up
-// (answers ARP/ICMP) -- --info and [ETH] both say "no IP" at the same
+// (answers ARP/ICMP) -- --info and the ETH log lines both say "no IP" at the same
 // instant the chip disagrees. Four sites clear the flag (:169 below,
 // :281/:294 in initethDHCP(), :567 in resetDHCP()); this is the raw,
 // unconditional marker fired at each one, carrying both sides of that
@@ -193,11 +193,11 @@ void ethStat()
 // (a DHCP/startETH() return code, or -1 for the one unconditional site) and
 // the chip's own linkStatus()/localIP() read at that exact instant.
 //
-// Raw Serial.printf, not printfdeb/DEBUG_MSG: the node under test runs with
+// Not behind a switch: the node under test runs with
 // --setlog and bDEBUG both off, so a gated line would never have appeared
 // here -- which is exactly why this bug needed a measurement pass instead of
 // a grep through the existing log. Left unconditional in shipping images
-// too, matching every other [ETH];event;.../[ETH];drop;... line already in
+// too, matching every other eth.reset line already in
 // this file (ethDrop() below, ethLinkPoll(), resetDHCP(), checkDHCP()), all
 // of which are already always-on -- one more raw line at these four sites
 // does not change that policy, it is consistent with it.
@@ -219,19 +219,18 @@ void ethStat()
 //
 // Counters: NOT extended for this pass. The existing s_ethResets/
 // s_ethLinkDowns/s_ethGotIpCount/s_ethDhcpFails feed the 60-s
-// [ETH];link;... heartbeat, but none of them increments at 169/281/294/567
+// eth.stat heartbeat, but none of them increments at 169/281/294/567
 // today, and folding a new counter into that heartbeat's fixed field list
-// risks breaking whatever already parses it. Each [ETH];clear;site;... line
+// risks breaking whatever already parses it. Each line written here
 // below is already its own countable, greppable event carrying the site
 // number, so a shared counter would be redundant with what these four lines
 // already give the next capture.
 static void ethClearLog(int site, int rc)
 {
-  Serial.printf("[ETH];clear;site;%d;rc;%d;linkst;%d;ip;%d.%d.%d.%d;ms;%lu\n",
+  mlog('W', "eth.state what=clear line=%d rc=%d linkst=%d ip=%d.%d.%d.%d",
                 site, rc, (int)Ethernet.linkStatus(),
                 Ethernet.localIP()[0], Ethernet.localIP()[1],
-                Ethernet.localIP()[2], Ethernet.localIP()[3],
-                (unsigned long)millis());
+                Ethernet.localIP()[2], Ethernet.localIP()[3]);
 }
 
 // Bench-/Feldhaken: der Wiederherstellungspfad der Firmware (resetDHCP), mit
@@ -243,7 +242,7 @@ void ethDrop(bool forceHwReset)
 {
   if(!neth.hasETHHardware)
   {
-    Serial.println("[ETH];drop;err;no ETH hardware");
+    mlog('E', "eth.fail what=drop why=no_hw");
     return;
   }
   if(forceHwReset)
@@ -254,15 +253,15 @@ void ethDrop(bool forceHwReset)
     s_leaseHeld = false;
     s_recov.dhcp_fail_streak = eth_recovery::kHwResetAfterFails;
     s_recov.hw_reset_done = false;
-    Serial.println("[ETH];drop;force_hw_reset");
+    mlog('I', "eth.reset why=drop mode=hw");
   }
   uint32_t t0 = millis();
-  Serial.printf("[ETH];drop;ms;%lu\n", (unsigned long)t0);
+  mlog('I', "eth.reset why=drop");
   ethClearLog(169, -1);   // -1: no decision value here, this clear is the unconditional
                           // operator trigger (--ethdrop), not a DHCP/init outcome
   neth.hasIPaddress = false;
   int rc = neth.resetDHCP();
-  Serial.printf("[ETH];drop;done;rc;%d;took_ms;%lu;ip;%d;ms;%lu\n", rc, (unsigned long)(millis() - t0), neth.hasIPaddress ? 1 : 0, (unsigned long)millis());
+  mlog('W', "eth.reset why=drop mode=done rc=%d took_ms=%lu has_ip=%d", rc, (unsigned long)(millis() - t0), neth.hasIPaddress ? 1 : 0);
 }
 // ------------------------------------------------------------------------------
 
@@ -311,7 +310,7 @@ void NrfETH::initethfixIP()
   while (Ethernet.linkStatus() == LinkOFF)
   {
     if(iWaitStatus == 1)
-      printfdeb("ERROR: Ethernet cable is not connected (%i).\n", iWaitStatus);
+      mlog('E', "eth.fail why=no_cable");
       
     delay(500);
     
@@ -322,15 +321,9 @@ void NrfETH::initethfixIP()
   }
 
   // diese Meldungen gehen nicht zu TELNET-Console
-  Serial.print("\nMy IP address: ");
-  Serial.println(ip); // Print your local IP address.
-  Serial.print("Default GW address: ");
-  Serial.println(gw);
-  Serial.print("DNS address: ");
-  Serial.println(dns);
-  Serial.print("SNM: ");
-  Serial.println(subnet);
-  Serial.println("");
+  mlog('I', "eth.state ip=%d.%d.%d.%d gw=%d.%d.%d.%d dns=%d.%d.%d.%d mask=%d.%d.%d.%d",
+       ip[0], ip[1], ip[2], ip[3], gw[0], gw[1], gw[2], gw[3],
+       dns[0], dns[1], dns[2], dns[3], subnet[0], subnet[1], subnet[2], subnet[3]);
 
   hasIPaddress = true;
   s_leaseHeld = false;   // ETH-04: statische IP, kein Lease
@@ -361,7 +354,7 @@ void NrfETH::initethDHCP()
 
   if(!hasETHHardware)
   {
-    printlndeb("no ETH hardware found");
+    mlog('E', "eth.fail why=no_hw");
     return;
   }
 
@@ -384,8 +377,7 @@ void NrfETH::initethDHCP()
   }
   else
   {
-    printlndeb("ERROR: DHCP No Answer");
-    printlndeb("ERROR: Set to fixed IP!");
+    mlog('E', "eth.fail what=dhcp why=timeout mode=fixip");
     ethClearLog(294, retStart);
     hasIPaddress = false;
   }
@@ -447,7 +439,7 @@ bool NrfETH::sendUDP(uint8_t buffer [UDP_TX_BUF_SIZE], uint16_t rx_buf_size)
   
   if(DBG_GEN)
   {
-    printdeb("UDP Out Buff:");
+    mlog('D', "udp.tx what=buf");
     printBuffer(buffer, rx_buf_size);
   }
 
@@ -462,10 +454,10 @@ bool NrfETH::sendUDP(uint8_t buffer [UDP_TX_BUF_SIZE], uint16_t rx_buf_size)
   // nRF52's IPAddress (Adafruit core) has no toString() -- format by octet,
   // same pattern as startUDP()/getMyMac() elsewhere in this file.
   if(bUDPLOG)
-    Serial.printf("[UDP];tx;ip;%d.%d.%d.%d;port;%u;len;%u;ok;%d;ms;%lu\n",
+    mlog('D', "udp.tx ip=%d.%d.%d.%d port=%u len=%u ok=%d",
                    udp_dest_addr[0], udp_dest_addr[1], udp_dest_addr[2], udp_dest_addr[3],
                    (unsigned)s_gwDestPort, (unsigned)rx_buf_size,
-                   ok ? 1 : 0, (unsigned long)millis());
+                   ok ? 1 : 0);
 
   return ok;
 }
@@ -476,7 +468,7 @@ int NrfETH::checkUDP()
 {
   if(Udp.check() < 0)
   {
-    printlndeb("[UDP ERROR] checkUDP");
+    mlog('W', "udp.fail why=check");
     return -1;
   }
 
@@ -488,7 +480,7 @@ int NrfETH::checkUDP()
  * node (nrf52_main.cpp only calls getUDP() from the bGATEWAY-on branch, so
  * without this the reply to timeClient's own sendRequest() never gets
  * read). Same socket, same NtpAsync instance -- but none of getUDP()'s
- * GATE/CONF/BEAT parsing or gateway bookkeeping (last_upd_timer, [GW];rx,
+ * GATE/CONF/BEAT parsing or gateway bookkeeping (last_upd_timer, gw.rx,
  * ...), since there is no gateway consumer for a non-NTP datagram here.
  */
 void NrfETH::harvestNTP()
@@ -513,7 +505,7 @@ int NrfETH::getUDP()
   // HEARTBEAT keine Ausgabe
   //if(packetSize != 22 && packetSize > 0 && bDEBUG)
   if(packetSize > 0 && DBG_GEN)
-    printfdeb("[UDP_ETH] UDP Packet received with length: %i\n", packetSize);
+    mlog('D', "udp.rx len=%i", packetSize);
 
   if (packetSize <= UDP_TX_BUF_SIZE && packetSize > 0)
   {
@@ -525,14 +517,14 @@ int NrfETH::getUDP()
     s_ethUdpRx++;
 
     // TM-38 follow-up: per-datagram parity marker with the ESP32/RAK-WiFi
-    // [UDP];rx (udp_functions.cpp getMeshComUDP()). Gated by the same
+    // udp.rx (udp_functions.cpp getMeshComUDP()). Gated by the same
     // bUDPLOG flag -- default false here too, but nRF52 has no --udplog
     // command yet (command_functions.cpp is not in this file set); see the
     // report for the 4-line command-table hook needed to toggle it.
     if(bUDPLOG)
-      Serial.printf("[UDP];rx;ip;%d.%d.%d.%d;port;%u;len;%d;ms;%lu\n",
+      mlog('D', "udp.rx ip=%d.%d.%d.%d port=%u len=%d",
                      remote_ip[0], remote_ip[1], remote_ip[2], remote_ip[3],
-                     (unsigned)remote_port, packetSize, (unsigned long)millis());
+                     (unsigned)remote_port, packetSize);
     { uint32_t d = (uint32_t)(millis() - t0); if(d > s_ethUdpRxMaxMs) s_ethUdpRxMaxMs = d; }
 
     // TM-35: the NTP reply shares this socket with the gateway traffic
@@ -553,7 +545,7 @@ int NrfETH::getUDP()
     }
     else
     {
-      printfdeb("[ERROR] UDP Message has too much Zeros\n");
+      mlog('W', "udp.fail why=zeros");
       resetDHCP();
     }
   }
@@ -686,7 +678,7 @@ static bool nrfStaticReapplyNoReset(const IPAddress &cfg, uint32_t link_wait_ms)
 int NrfETH::resetDHCP()
 {
   s_ethResets++;
-  Serial.printf("[ETH];event;reset;ms;%lu\n", (unsigned long)millis());
+  mlog('W', "eth.reset why=recovery");
   // stop UDP
   { EthStall st("udp_stop"); Udp.stop(); }
 
@@ -729,7 +721,7 @@ int NrfETH::resetDHCP()
       s_reopenArmed = true;          // Eskalation, falls bis zum naechsten Trigger kein UDP-RX kommt
       s_reopenArmedStatic = true;
       s_rxAtReopen = s_ethUdpRx;
-      Serial.printf("[ETH];event;reapply_static;mode;reopen;ip;%d;ms;%lu\n", hasIPaddress ? 1 : 0, (unsigned long)millis());
+      mlog('W', "eth.reset mode=reapply_reopen has_ip=%d", hasIPaddress ? 1 : 0);
       return 0;
     }
 
@@ -742,7 +734,7 @@ int NrfETH::resetDHCP()
         last_upd_timer = millis();
         udpHoldNoteSynthetic((uint32_t)last_upd_timer);   // not a server frame: no sign of life for the outage hold
         startServerLink();
-        Serial.printf("[ETH];event;reapply_static;mode;begin;stalled;%d;gap;%d;ip;%d;ms;%lu\n", si.reopen_stalled ? 1 : 0, si.hw_reset_allowed ? 0 : 1, hasIPaddress ? 1 : 0, (unsigned long)millis());
+        mlog('W', "eth.reset mode=reapply_begin stalled=%d gap=%d has_ip=%d", si.reopen_stalled ? 1 : 0, si.hw_reset_allowed ? 0 : 1, hasIPaddress ? 1 : 0);
         return 0;
       }
     }
@@ -755,7 +747,7 @@ int NrfETH::resetDHCP()
     // retried. initethfixIP() stays as is for boot and the gateway watchdog.
     if(!si.hw_reset_allowed)
     {
-      Serial.printf("[ETH];event;reapply_static;mode;begin;stalled;%d;gap;1;ip;0;ms;%lu\n", si.reopen_stalled ? 1 : 0, (unsigned long)millis());
+      mlog('W', "eth.reset mode=reapply_begin stalled=%d gap=1 has_ip=0", si.reopen_stalled ? 1 : 0);
       return 1;   // Reapply failed or the chip does not answer yet; the next trigger retries
     }
     eth_recovery::onHwReset(s_recov, millis());
@@ -769,7 +761,7 @@ int NrfETH::resetDHCP()
       udpHoldNoteSynthetic((uint32_t)last_upd_timer);   // not a server frame: no sign of life for the outage hold
       startServerLink();
     }
-    Serial.printf("[ETH];event;reapply_static;mode;hw_reset;stalled;%d;ip;%d;ms;%lu\n", si.reopen_stalled ? 1 : 0, hasIPaddress ? 1 : 0, (unsigned long)millis());
+    mlog('W', "eth.reset mode=reapply_hw stalled=%d has_ip=%d", si.reopen_stalled ? 1 : 0, hasIPaddress ? 1 : 0);
     return hasIPaddress ? 0 : 1;
   }
 
@@ -783,7 +775,7 @@ int NrfETH::resetDHCP()
       s_reopenArmed = true;          // Eskalation, falls bis zum naechsten Trigger kein UDP-RX kommt
       s_reopenArmedStatic = false;
       s_rxAtReopen = s_ethUdpRx;
-      Serial.printf("[ETH];event;reopen_udp;ip;%i.%i.%i.%i;ms;%lu\n", cur[0], cur[1], cur[2], cur[3], (unsigned long)millis());
+      mlog('W', "eth.reset mode=reopen_udp ip=%i.%i.%i.%i", cur[0], cur[1], cur[2], cur[3]);
       return 0;
     }
     act = eth_recovery::Action::FullDhcp;   // Chip hat keine IP -> doch volles DHCP
@@ -796,7 +788,7 @@ int NrfETH::resetDHCP()
     // W5100Class::init() hat einen statischen initialized-Guard: nach initETH_HW()
     // laeuft der Chip mit Reset-Defaults (gleiches 2-KB-Buffer-Layout), begin()
     // schreibt MAC/IP neu -- gewollt.
-    Serial.printf("[ETH];event;hw_reset;reason;dhcp_fail;n;%u;ms;%lu\n", (unsigned)s_recov.dhcp_fail_streak, (unsigned long)millis());
+    mlog('W', "eth.reset why=dhcp_fail mode=hw n=%u", (unsigned)s_recov.dhcp_fail_streak);
     initETH_HW();
     eth_recovery::onHwReset(s_recov, millis());
   }
@@ -864,7 +856,6 @@ int NrfETH::startETH()
   if(hasIPaddress)
     return 0;
 
-  printlndeb("\nInitialize Ethernet"); // start the Ethernet connection.
 
   // N-20: Ohne Link ist Ethernet.begin() ein blockierender DHCP-Versuch gegen
   // ein totes Kabel (10 s Timeout, in der W5100S-Bibliothek nichtdeterministisch
@@ -890,7 +881,7 @@ int NrfETH::startETH()
   }
   if (elink == LinkOFF)
   {
-    printlndeb("Ethernet link OFF - skip DHCP");
+    mlog('W', "eth.fail why=link_off");
     return 2;
   }
 
@@ -899,10 +890,10 @@ int NrfETH::startETH()
   { EthStall st("dhcp_begin"); dhcp_rc = Ethernet.begin(macaddr, 10000UL); }
   if (dhcp_rc == 0)
   {
-    printlndeb("Failed to configure Ethernet using FIX/DHCP");
+    mlog('E', "eth.fail why=config");
     if (Ethernet.hardwareStatus() == EthernetNoHardware) // Check for Ethernet hardware present.
     {
-      printlndeb("Ethernet shield was not found.\nGateway or WEBService can't run without ETH-hardware.");
+      mlog('E', "eth.fail why=no_hw");
 
       hasETHHardware=false;
       
@@ -918,21 +909,19 @@ int NrfETH::startETH()
   // IPAddress dezimal ausgeben — printlndeb(Ethernet.localIP()) lief ueber die
   // implizite uint32_t-Konvertierung in die int-Ueberladung und druckte den
   // Roh-Integer (z.B. "1145350336" statt "192.168.68.68").
-  printfdeb("Ethernet.localIP(): %i.%i.%i.%i\n",
-            Ethernet.localIP()[0], Ethernet.localIP()[1],
-            Ethernet.localIP()[2], Ethernet.localIP()[3]);
+  if (Ethernet.localIP() == IPAddress(0, 0, 0, 0))
+    mlog('I', "eth.state ip=%i.%i.%i.%i",
+              Ethernet.localIP()[0], Ethernet.localIP()[1],
+              Ethernet.localIP()[2], Ethernet.localIP()[3]);
 
   if (Ethernet.localIP() != IPAddress(0, 0, 0, 0))
   {
     // diese Meldungen gehen nicht zu TELNET-Console
-    Serial.print("\nMy IP address: ");
-    Serial.println(Ethernet.localIP()); // Print your local IP address.
-    Serial.print("Default GW address: ");
-    Serial.println(Ethernet.gatewayIP());
-    Serial.print("DNS address: ");
-    Serial.println(Ethernet.dnsServerIP());
-    Serial.print("SNM: ");
-    Serial.println(Ethernet.subnetMask());
+    mlog('I', "eth.state ip=%d.%d.%d.%d gw=%d.%d.%d.%d dns=%d.%d.%d.%d mask=%d.%d.%d.%d",
+         Ethernet.localIP()[0], Ethernet.localIP()[1], Ethernet.localIP()[2], Ethernet.localIP()[3],
+         Ethernet.gatewayIP()[0], Ethernet.gatewayIP()[1], Ethernet.gatewayIP()[2], Ethernet.gatewayIP()[3],
+         Ethernet.dnsServerIP()[0], Ethernet.dnsServerIP()[1], Ethernet.dnsServerIP()[2], Ethernet.dnsServerIP()[3],
+         Ethernet.subnetMask()[0], Ethernet.subnetMask()[1], Ethernet.subnetMask()[2], Ethernet.subnetMask()[3]);
 
     snprintf(meshcom_settings.node_ip, sizeof(meshcom_settings.node_ip), "%i.%i.%i.%i", Ethernet.localIP()[0], Ethernet.localIP()[1], Ethernet.localIP()[2], Ethernet.localIP()[3]);
     snprintf(meshcom_settings.node_gw, sizeof(meshcom_settings.node_gw), "%i.%i.%i.%i", Ethernet.gatewayIP()[0], Ethernet.gatewayIP()[1], Ethernet.gatewayIP()[2], Ethernet.gatewayIP()[3]);
@@ -945,7 +934,7 @@ int NrfETH::startETH()
     s_reopenArmed = false;
     s_ethGotIpCount++;
     s_ethLastGotIpMs = millis();
-    Serial.printf("[ETH];event;got_ip;%s;ms;%lu\n", meshcom_settings.node_ip, (unsigned long)millis());
+    mlog('I', "eth.debug what=got_ip ip=%s", meshcom_settings.node_ip);
 
     // update phone status
     if (isPhoneReady == 1)
@@ -972,8 +961,10 @@ int NrfETH::checkDHCP()
   else if(rc == 1 || rc == 3) s_ethDhcpFails++;
   if(rc != 0)
     s_lastMaintainRc = rc;   // ETH-04 (rc 4: neue IP, Lease bleibt gehalten)
-  if(rc != 0)
-    Serial.printf("[ETH];event;dhcp;rc;%d;ms;%lu\n", rc, (unsigned long)millis());
+  if(rc == 2 || rc == 4)   // renew / rebind succeeded
+    mlog('I', "eth.state what=dhcp rc=%d", rc);
+  else if(rc != 0)
+    mlog('W', "eth.state what=dhcp rc=%d", rc);
 
   switch (rc)
   {
@@ -1003,30 +994,27 @@ static const char *nrfApplyServerTarget(const uint8_t ownIp[4], uint8_t mode)
                     meshcom_settings.node_ownntp, false /* nRF52 has no DNS resolver */, &t,
                     meshcom_settings.node_gwlab))
   {
-    printlndeb("[UDP-DEST] gwResolveNode failed - destination unchanged");
+    mlog('W', "udp.fail why=resolve");
     return "inet";
   }
   s_gwDestPort = t.srv_port;
   if(t.lab_fallback)
   {
-    printlndeb("[UDP-DEST] LB not usable, using OE:");
-    printlndeb(t.lab_fallback);
+    mlog('I', "gw.server why=lb_bad server=OE text=\"%s\"", t.lab_fallback);
   }
 
   neth.udp_dest_addr = IPAddress(t.srv_ip[0], t.srv_ip[1], t.srv_ip[2], t.srv_ip[3]);
   timeClient.setPoolServerIP(IPAddress(t.ntp_ip[0], t.ntp_ip[1], t.ntp_ip[2], t.ntp_ip[3]));
 
-  char dbg[96];
-  snprintf(dbg, sizeof(dbg), "[UDP-DEST] %s UDP-DEST %u.%u.%u.%u NTP-DEST %u.%u.%u.%u%s", t.path,
-           t.srv_ip[0], t.srv_ip[1], t.srv_ip[2], t.srv_ip[3],
-           t.ntp_ip[0], t.ntp_ip[1], t.ntp_ip[2], t.ntp_ip[3],
-           t.ownntp_ignored ? " (own NTP ignored)" : "");
-  printlndeb(dbg);
+  mlog('I', "gw.server what=dest net=%s host=%u.%u.%u.%u ntp=%u.%u.%u.%u text=\"%s\"", t.path,
+       t.srv_ip[0], t.srv_ip[1], t.srv_ip[2], t.srv_ip[3],
+       t.ntp_ip[0], t.ntp_ip[1], t.ntp_ip[2], t.ntp_ip[3],
+       t.ownntp_ignored ? "own NTP ignored" : "");
   return t.path;
 }
 
 /**@brief Shared tail of startUDP() and startFIXUDP(): bench `--srvip` hook, the
- * TM-39 [GW];srv line and the gateway link destination. srv_path comes from
+ * TM-39 gw.server line and the gateway link destination. srv_path comes from
  * nrfApplyServerTarget().
  */
 static void nrfPublishServerLink(const char *srv_path)
@@ -1046,7 +1034,7 @@ static void nrfPublishServerLink(const char *srv_path)
       {
           neth.udp_dest_addr = bench_srvip;
           srv_path = "bench";
-          Serial.printf("[SRVIP];%i.%i.%i.%i;applied\n",
+          mlog('I', "gw.server what=srvip ip=%i.%i.%i.%i",
                         neth.udp_dest_addr[0], neth.udp_dest_addr[1],
                         neth.udp_dest_addr[2], neth.udp_dest_addr[3]);
       }
@@ -1058,10 +1046,10 @@ static void nrfPublishServerLink(const char *srv_path)
 
   // TM-39: raw & unconditional, once per (re)connect. nRF52 has no DNS
   // resolver on this path -- host is always the literal dotted-quad IP,
-  // never a hostname (unlike the ESP32 [GW];srv, which logs a hostname
+  // never a hostname (unlike the ESP32 gw.server line, which logs a hostname
   // for IT/DL and only falls back to a literal for the else-case).
-  Serial.printf("[GW];srv;%.2s;host;%s;path;%s;ms;%lu\n",
-                 meshcom_settings.node_gwsrv, s_node_hostip.c_str(), srv_path, (unsigned long)millis());
+  mlog('I', "gw.server server=%.2s host=%s net=%s",
+                 meshcom_settings.node_gwsrv, s_node_hostip.c_str(), srv_path);
   gwLinkSetDest(srv_path, sn);   // sn = dotted-quad of udp_dest_addr, same host as the line above
 }
 
@@ -1118,8 +1106,7 @@ String NrfETH::udpUpdateTimeClient()
 
   if(bDisplayInfo)
   {
-    printdeb("TimeClient now (UTC): ");
-    printlndeb(timeClient.getFormattedTime());
+    mlog('D', "clock.ntp res=ok utc=%s", timeClient.getFormattedTime().c_str());
   }
 
   return timeClient.getFormattedTime();
@@ -1159,7 +1146,7 @@ void NrfETH::reopenUDP(uint16_t port)
     local_port = port;
     if(btimeClient)
       timeClient.begin(port);   // the time client shares the socket; do not let it rebind to 1337
-    Serial.printf("[GW];port;%u;ms;%lu\n", (unsigned)port, (unsigned long)millis());
+    mlog('I', "gw.state port=%u", (unsigned)port);
     return;
   }
   startServerLink();
@@ -1192,8 +1179,7 @@ void NrfETH::startFIXUDP()
 
   Udp.begin(local_port); // Start UDP.
 
-  printdeb("[UDP_ETH]...UDP init successful - Port:");
-  printlndeb(local_port);
+  mlog('I', "gw.state to=up port=%u", (unsigned)local_port);
 
   timeClient.begin(local_port);   // same port as the server socket (NAT reconnect)
   timeClient.setUpdateInterval(3600000);   // the 15-min caller drives it; this is the safety net

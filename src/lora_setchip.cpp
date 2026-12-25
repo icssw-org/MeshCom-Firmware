@@ -4,6 +4,7 @@
 #include "loop_functions_extern.h"
 
 #include "lora_setchip.h"
+#include <mesh_log.h>
 #include "lora_syncword.h"   // one-byte -> SX126x two-byte sync word (nRF52)
 #include "radio_units.h"   // RF-01..RF-03 unit conversions
 #include "rf_pa.h"   // TBEAM1W-PWR-01: same PA setup as the boot path
@@ -171,16 +172,13 @@ void tbeam1wReapplyPower(void)
 {
     const int16_t st = rfApplyOutputPower(radio, tbeam1wCappedPower(getPower()));
     if (st == RADIOLIB_ERR_INVALID_OUTPUT_POWER)
-        Serial.println(F("[LoRa]...TX power re-apply failed (invalid output power)"));
+        mlog('E', "radio.config_fail what=power why=reapply");
 }
 #endif
 
 int8_t getPower()
 {
     int power = meshcom_settings.node_power;
-
-    if(bLORADEBUG)
-        Serial.printf("...POWER (FLASH): %i dBm\n", power);
 
     if(power > TX_POWER_MAX)
         power= TX_POWER_MAX;
@@ -323,7 +321,7 @@ bool lora_setchip_meshcom()
     Radio.SetCustomSyncWord(loraSyncWordSx126x(SYNC_WORD_SX127x));
 
     if(bLORADEBUG)
-        Serial.printf("[LoRa]...RF_FREQUENCY: %.4f kHz\n", getFreq());
+        mlog('D', "radio.config freq=%.4f", getFreq());
 
     uint32_t ifreq=(getFreq()*1000.)+0.5;
     ifreq = ifreq * 1000;
@@ -351,7 +349,7 @@ bool lora_setchip_meshcom()
 
     // Set Radio TX configuration
     if(bLORADEBUG)
-        Serial.printf("[LoRa]...RF_POWER: %d dBm\n", getPower());
+        mlog('D', "radio.config power=%d", getPower());
 
     Radio.SetTxConfig(
         MODEM_LORA,
@@ -415,7 +413,7 @@ bool lora_setchip_aprs()
     Radio.SetCustomSyncWord(loraSyncWordSx126x(SYNC_WORD_LORA_APRS));
 
     if(bLORADEBUG)
-        Serial.printf("[LoRa]...RF_FREQUENCY: %.4f kHz\n", meshcom_settings.node_track_freq/1000000.);
+        mlog('D', "radio.config freq=%.4f", meshcom_settings.node_track_freq/1000000.);
 
     //  Set the LoRa Frequency
     Radio.SetChannel((uint32_t)LORA_APRS_FREQUENCY);
@@ -440,7 +438,7 @@ bool lora_setchip_aprs()
 
     // Set Radio TX configuration
     if(bLORADEBUG)
-        Serial.printf("[LoRa]...RF_POWER: %d dBm\n", getPower());
+        mlog('D', "radio.config power=%d", getPower());
 
     // issue #902
     // "US" LoRa_APRS
@@ -535,51 +533,51 @@ bool lora_setchip_new(float rf_freq, float rf_bw, int rf_sf, int rf_cr, int rf_s
 #elif defined (ESP32)
 
     if(bLORADEBUG)
-        Serial.printf("[LoRa]...RF_FREQUENCY: %.3f MHz\n", rf_freq);
+        mlog('D', "radio.config freq=%.3f", rf_freq);
 
     if (radio.setFrequency(rf_freq) == RADIOLIB_ERR_INVALID_FREQUENCY)
     {
-        Serial.println(F("Selected frequency is invalid for this module!"));
+        mlog('E', "radio.config_fail what=freq why=invalid");
         return false;
     }
 
     if(bLORADEBUG)
-        Serial.printf("[LoRa]...RF_BANDWIDTH: %.0f kHz\n", rf_bw);
+        mlog('D', "radio.config bw=%.0f", rf_bw);
 
     if (radio.setBandwidth(rf_bw) == RADIOLIB_ERR_INVALID_BANDWIDTH)
     {
-        Serial.println(F("Selected bandwidth is invalid for this module!"));
+        mlog('E', "radio.config_fail what=bw why=invalid");
         return false;
     }
 
     if(bLORADEBUG)
-        Serial.printf("[LoRa]...RF_SF: %i\n", rf_sf);
+        mlog('D', "radio.config sf=%i", rf_sf);
 
     if (radio.setSpreadingFactor(rf_sf) == RADIOLIB_ERR_INVALID_SPREADING_FACTOR)
     {
-        Serial.println(F("Selected spreading factor is invalid for this module!"));
+        mlog('E', "radio.config_fail what=sf why=invalid");
         return false;
     }
 
     if(bLORADEBUG)
-        Serial.printf("[LoRa]...RF_CR: 4/%i\n", rf_cr);
+        mlog('D', "radio.config cr=%i", rf_cr);
 
     if (radio.setCodingRate(rf_cr) == RADIOLIB_ERR_INVALID_CODING_RATE)
     {
-        Serial.println(F("Selected coding rate is invalid for this module!"));
+        mlog('E', "radio.config_fail what=cr why=invalid");
         return false;
     }
 
     if (radio.setSyncWord(rf_syncword) != RADIOLIB_ERR_NONE)
     {
-        Serial.println(F("Unable to set sync word!"));
+        mlog('E', "radio.config_fail what=sync why=set_failed");
         return false;
     }
 
     // set LoRa preamble length to 15 symbols (accepted range is 6 - 65535)
     if (radio.setPreambleLength(rf_preamble_length) == RADIOLIB_ERR_INVALID_PREAMBLE_LENGTH)
     {
-        Serial.println(F("Selected preamble length is invalid for this module!"));
+        mlog('E', "radio.config_fail what=preamble why=invalid");
         return false;
     }
 
@@ -591,11 +589,11 @@ bool lora_setchip_new(float rf_freq, float rf_bw, int rf_sf, int rf_cr, int rf_s
     
     // Set Radio TX configuration
     if(bLORADEBUG)
-        Serial.printf("[LoRa]...RF_POWER: %d dBm\n", tx_power);
+        mlog('D', "radio.config power=%d", tx_power);
 
     if (rfApplyOutputPower(radio, tbeam1wCappedPower(tx_power)) == RADIOLIB_ERR_INVALID_OUTPUT_POWER)
     {
-        Serial.println(F("Selected output power is invalid for this module!"));
+        mlog('E', "radio.config_fail what=power why=invalid");
         return false;
     }
 
@@ -610,7 +608,7 @@ bool lora_setchip_new(float rf_freq, float rf_bw, int rf_sf, int rf_cr, int rf_s
     #endif
 
     if (radio.setCRC(icrc) == RADIOLIB_ERR_INVALID_CRC_CONFIGURATION) {
-        Serial.println(F("Selected CRC is invalid for this module!"));
+        mlog('E', "radio.config_fail what=crc why=invalid");
         return false;
     }
     #endif

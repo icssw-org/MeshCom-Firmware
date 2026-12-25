@@ -5,6 +5,7 @@
 #include "SensorBHI260AP.hpp"
 #include "utilities.h"
 #include "peripheral.h"
+#include "mesh_log.h"
 
 SensorBHI260AP bhy;
 struct bhy2_data_xyz accel_data;
@@ -45,7 +46,6 @@ void magn_process_callback(uint8_t sensor_id, uint8_t *data_ptr, uint32_t len, u
 {
     magn_factor = get_sensor_default_scaling(sensor_id);
     bhy2_parse_xyz(data_ptr, &magn_data);
-    Serial.print(bhy.getSensorName(sensor_id));
     // Serial.print(":");
     // Serial.printf("x: %f, y: %f, z: %f;\r\n",
     //               magn_data.x * magn_factor,
@@ -94,8 +94,7 @@ bool BHI260AP_init(void)
     bhy.setPins(BOARD_GYROSCOPDE_RST, BOARD_GYROSCOPDE_INT);
 
     if (!bhy.init(Wire, BOARD_I2C_SDA, BOARD_I2C_SCL, BHI260AP_SLAVE_ADDRESS_L)) {
-        Serial.print("Failed to init BHI260AP - ");
-        Serial.println(bhy.getError());
+        mlog('W', "ui.fail what=bhi260ap why=init text=\"%s\"", bhy.getError().c_str());
         return false;
     }
 

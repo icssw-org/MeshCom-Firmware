@@ -189,14 +189,6 @@ void ui_sd_get_capacity(uint64_t *total, uint64_t *used)
 
         printf("total=%lluMB, used=%lluMB\n", *total, *used);
 
-        uint64_t cardSize = SD.cardSize() / (1024 * 1024);
-        Serial.printf("SD Card Size: %lluMB\n", cardSize);
-
-        uint64_t totalSize = SD.totalBytes() / (1024 * 1024);
-        Serial.printf("SD Card Total: %lluMB\n", totalSize);
-
-        uint64_t usedSize = SD.usedBytes() / (1024 * 1024);
-        Serial.printf("SD Card Used: %lluMB\n", usedSize);
     }
 }
 //************************************[ screen 4 ]****************************************** setting

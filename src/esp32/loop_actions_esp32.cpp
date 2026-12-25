@@ -4,6 +4,7 @@
 // src/nrf52/loop_actions_nrf52.cpp.
 
 #include <Arduino.h>
+#include "mesh_log.h"
 #include <WiFi.h>
 #include <configuration.h>
 #include "loop_scheduler.h"
@@ -144,9 +145,9 @@ static uint8_t s_heapMarksDone = 0;
     do                                                                                     \
     {                                                                                      \
         s_heapMarksDone |= (bit);                                                          \
-        printfdeb("[HEAP];%s;%lu;%d;%d;(" label ")\n", getTimeString().c_str(),            \
-                  (unsigned long)ESP.getFreeHeap(), (int)ESP.getMinFreeHeap(),             \
-                  (int)ESP.getMaxAllocHeap());                                             \
+        mlog('I', "sys.heap free=%lu min=%d max_alloc=%d tag=%s",                              \
+             (unsigned long)ESP.getFreeHeap(), (int)ESP.getMinFreeHeap(),                          \
+             (int)ESP.getMaxAllocHeap(), label);                                                   \
     } while (0)
 
 void heapMarkBle(void)
@@ -206,16 +207,13 @@ void loopAction_heapMon(void)
         lFreeHeap = ESP.getFreeHeap();
         lFreePsram = ESP.getFreePsram();
 
-        printfdeb("[HEAP];%s;%lu;%d;%d;(mon)\n",
-            getTimeString().c_str(),
-            lFreeHeap,
-            ESP.getMinFreeHeap(),
-            ESP.getMaxAllocHeap());
-        #if defined(BOARD_HAS_PSRAM)
-        printfdeb("[PSRM];%s;%lu;(mon)\n",
-            getTimeString().c_str(),
-            lFreePsram);
-        #endif
+#if defined(BOARD_HAS_PSRAM)
+        mlog('I', "sys.heap free=%lu min=%u max_alloc=%u tag=mon psram=%lu",
+             (unsigned long)lFreeHeap, (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMaxAllocHeap(), (unsigned long)lFreePsram);
+#else
+        mlog('I', "sys.heap free=%lu min=%u max_alloc=%u tag=mon",
+             (unsigned long)lFreeHeap, (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+#endif
     }
 }
 
@@ -408,7 +406,7 @@ void loopAction_battCheck(void)
             if(pmu_proz < 0)
             {
                 if(bDisplayCont)
-                    printfdeb("[readBatteryVoltage]...no battery is connected\n");
+                    mlog('D', "batt.state why=no_pack");
 
                 // Fresh seed when a cell is plugged in later.
                 battEmaInit(&s_pmuEma, BATT_EMA_TAU_MS_DEFAULT);
@@ -452,7 +450,7 @@ void loopAction_battCheck(void)
             char chgtxt[40];
             const BattChargeInfo chg_snap = global_batt_charge;
             battChargeFormat(chgtxt, sizeof(chgtxt), chg_snap);
-            printfdeb("[readBatteryVoltage]...PMU.volt %.1f PMU.proz %i %i %s\n", global_batt, global_proz, pmu_proz, chgtxt);
+            mlog('D', "batt.state raw_v=%.1f pct=%d pmu_pct=%d text=\"%s\"", global_batt, global_proz, pmu_proz, chgtxt);
         }
     #else
 
@@ -500,7 +498,7 @@ void loopAction_battCheck(void)
             {
                 s_lastBattPrint = millis();
                 #if not defined(BOARD_T_DECK_PRO) and not defined(BOARD_TBEAM_1W)
-                printfdeb("[readBatteryVoltage] %s ... %.2f V %i %% max_batt %.3f V\n", getTimeString().c_str(), global_batt/1000., global_proz, meshcom_settings.node_maxv);
+                mlog('D', "batt.state v=%.2f pct=%d max_v=%.3f", global_batt/1000., global_proz, meshcom_settings.node_maxv);
                 #endif
             }
             #endif

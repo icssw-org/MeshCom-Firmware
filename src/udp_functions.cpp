@@ -30,7 +30,6 @@
 #include "via_functions.h"
 #include "regex_functions.h"
 #include "conf_frame.h"
-#include "setlog_lines.h"
 #include "wifi_start_gate.h"
 #include "gw_link_status.h"
 #include "gw_port_rotate.h"
@@ -1473,18 +1472,11 @@ static void udpHoldLock()   { portENTER_CRITICAL(&s_udpHoldMux); }
 static void udpHoldUnlock() { portEXIT_CRITICAL(&s_udpHoldMux); }
 #endif
 static void udpHoldSink(uint8_t *b, uint16_t n) { addUdpOutBuffer(b, n); }
-static void udpHoldLog(const char *l)
-{
-    if(strncmp(l, "[GW];hold;", 10) == 0)   // the event name says it
-        l += 10;
-    mlog('I', "gw.hold text=\"%.*s\"", (int)strcspn(l, "\r\n"), l);
-}
-
 static void *udpHoldAlloc(size_t n) { return malloc(n); }
 
 void udpHoldEnsure(uint32_t now)
 {
-    udpHoldAttachHeap(UDP_HOLD_BYTES, now, udpHoldAlloc, udpHoldSink, udpHoldLog, udpHoldLock, udpHoldUnlock);
+    udpHoldAttachHeap(UDP_HOLD_BYTES, now, udpHoldAlloc, udpHoldSink, udpHoldLock, udpHoldUnlock);
 }
 #else
 void udpHoldEnsure(uint32_t) {}
@@ -1677,7 +1669,7 @@ void addNodeData(uint8_t msg_buffer[UDP_TX_BUF_SIZE], uint16_t size, int16_t rss
 
   if(bLORADEBUG)
   {
-    mlog('D', "gw.pkt dir=up text=\"%s\"", data_buffer);
+    mlog('D', "gw.debug dir=up text=\"%s\"", data_buffer);
   }
 }
 

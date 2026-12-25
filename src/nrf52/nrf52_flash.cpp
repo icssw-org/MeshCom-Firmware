@@ -11,6 +11,7 @@
 #ifdef NRF52_SERIES
 
 #include <debugconf.h>
+#include <mesh_log.h>
 #include <settings_sanitize.h>
 #include <prod_lock.h>   // prodLockNormalise(): production-locked settings
 #include <instrument.h>  // INSTRUMENT_ENABLED
@@ -220,7 +221,7 @@ bool countersSave()
 	{
 		// Cannot happen for one I32 field in a 64 B buffer today, but handled rather than assumed --
 		// see settings_store_nrf52.cpp's own overflow branch for the same discipline.
-		Serial.printf("[SETST];counters;save;overflow\n");
+		mlog('E', "flash.fail what=counters why=full");
 		return false;
 	}
 	return writeFileAtomic(kCountersPath, kCountersTmpPath, buf, (size_t)written);
@@ -377,7 +378,7 @@ static bool rmNodesWipeChecked()
 			ok = false;
 	}
 	if (!ok)
-		Serial.printf("[RMNODES];wipe_failed\n");
+		mlog('E', "flash.fail what=rmnodes why=wipe");
 	return ok;
 }
 
@@ -394,7 +395,7 @@ void flash_int_reset(void);
 // Terminierung pruefen, bevor irgendetwas damit rechnet oder druckt.
 static void sanitize_log(const char *field, const char *oldv, const char *newv)
 {
-	Serial.printf("[FLASH]...sanitized %s: %s -> %s\n", field, oldv, newv);
+	mlog('W', "flash.fix why=string field=%s old=%s new=%s", field, oldv, newv);
 }
 
 // SENS-05: values the keyed store's decode() replaced (allowed-value set, e.g. node_dht 15 -> 11).
@@ -462,10 +463,15 @@ void sanitize_loaded_settings(void)
 	{
 		ProdLockClamps clamps;
 		const int locked = prodLockNormalise(meshcom_settings, INSTRUMENT_ENABLED != 0, false, &clamps);
-		prodLockLogClamps(clamps, [](const char *k, double o, double n) { Serial.printf("[CFG];clamp;%s;%g;%g\n", k, o, n); });
+		prodLockLogClamps(clamps, [](const char *k, double o, double n) {
+			char was[24], is[24];   // mlog() has no %g
+			snprintf(was, sizeof(was), "%g", o);
+			snprintf(is, sizeof(is), "%g", n);
+			mlog('W', "flash.fix why=clamp field=%s old=%s new=%s", k, was, is);
+		});
 		if(locked > 0)
 		{
-			Serial.printf("[FLASH]...%d locked/range setting(s) normalised\n", locked);
+			mlog('W', "flash.fix why=locked n=%d", locked);
 			fixed += locked;
 		}
 	}
@@ -473,7 +479,7 @@ void sanitize_loaded_settings(void)
 	// Die Struktur wird roh aus der Datei gelesen -- ein fehlender Terminator
 	// laesst strlen()/printf ueber das Feld hinauslesen.
 	int strings = 0;
-	#define SANITIZE_STR(f) do { if(sanitize_cstring(meshcom_settings.f, sizeof(meshcom_settings.f))) { strings++; Serial.printf("[FLASH]...sanitized %s: terminator missing\n", #f); } } while(0)
+	#define SANITIZE_STR(f) do { if(sanitize_cstring(meshcom_settings.f, sizeof(meshcom_settings.f))) { strings++; mlog('W', "flash.fix why=no_end field=%s", #f); } } while(0)
 	SANITIZE_STR(node_call); SANITIZE_STR(node_short); SANITIZE_STR(node_ossid); SANITIZE_STR(node_opwd);
 	SANITIZE_STR(node_extern); SANITIZE_STR(node_atxt); SANITIZE_STR(node_passwd); SANITIZE_STR(node_ownip);
 	SANITIZE_STR(node_owngw); SANITIZE_STR(node_ownms); SANITIZE_STR(node_name); SANITIZE_STR(node_webpwd); SANITIZE_STR(node_webhost);
@@ -497,7 +503,7 @@ void sanitize_loaded_settings(void)
 
 	if(fixed > 0 || strings > 0)
 	{
-		Serial.printf("[FLASH]...%d setting(s), %d string(s) corrected\n", fixed, strings);
+		mlog('W', "flash.fix why=corrected n=%d strings=%d", fixed, strings);
 		// One write only when there was something to correct: this file's settings save is no longer
 		// unconditional on every boot now that the message-id write-back (the other half of the old
 		// "always" reasoning) moved to countersSave() above, which does its own unconditional
@@ -632,7 +638,7 @@ void init_flash(void)
 		// Permanent diagnostic (not gated by DO_DEBUG, see debugconf.h): which load path this boot
 		// took, plus the DecodeStats a keyed load produced -- see docs/w3-settings-verdict.md's
 		// "sharpest open lead", which this line exists to make reproducible on the console.
-		Serial.printf("[SETST];path;keyed;fields_set=%u;unknown_keys=%u;malformed_lines=%u;lines_total=%u\n",
+		mlog('I', "flash.load store=keyed fields=%u unknown=%u bad=%u lines=%u",
 					  (unsigned)keyed.stats.fields_set, (unsigned)keyed.stats.unknown_keys,
 					  (unsigned)keyed.stats.malformed_lines, (unsigned)keyed.stats.lines_total);
 		s_store_substituted = (unsigned)keyed.stats.values_substituted;
@@ -649,7 +655,7 @@ void init_flash(void)
 		// Printed whether or not the keyed store would otherwise have passed its own sanity gate --
 		// it is the reason the fast path above was refused, distinct from (and possibly alongside)
 		// the sanity-gate-rejected / keyed_absent lines just below.
-		Serial.printf("[SETST];path;legacy_rewritten\n");
+		mlog('I', "flash.load store=rewritten");
 	}
 
 	if (keyed.file_found)
@@ -658,14 +664,13 @@ void init_flash(void)
 				  "*** Keyed settings store present but failed the sanity gate (read_ok=%d fields_set=%u "
 				  "node_call=\"%s\") -- falling back to legacy load ***",
 				  keyed.read_ok ? 1 : 0, (unsigned)keyed.stats.fields_set, meshcom_settings.node_call);
-		Serial.printf("[SETST];path;sanity_gate_rejected;read_ok=%d;fields_set=%u;unknown_keys=%u;"
-					  "malformed_lines=%u;node_call_empty=%d\n",
+		mlog('E', "flash.fail what=settings why=sanity read_ok=%d fields=%u unknown=%u bad=%u call_empty=%d",
 					  keyed.read_ok ? 1 : 0, (unsigned)keyed.stats.fields_set, (unsigned)keyed.stats.unknown_keys,
 					  (unsigned)keyed.stats.malformed_lines, meshcom_settings.node_call[0] == '\0' ? 1 : 0);
 	}
 	else
 	{
-		Serial.printf("[SETST];path;keyed_absent\n");
+		mlog('I', "flash.load store=no_keyed");
 	}
 
 	// -------------------------------------------------------------------------------------------
@@ -680,7 +685,7 @@ void init_flash(void)
 	if (!lora_file)
 	{
 		DEBUG_MSG("FLASH", "File doesn't exist, force format");
-		Serial.printf("[SETST];flash_reset_reason;legacy_file_missing\n");
+		mlog('W', "flash.clear why=no_file");
 		delay(1000);
 		flash_reset();
 		lora_file.open(settings_name, FILE_O_READ);
@@ -705,7 +710,7 @@ void init_flash(void)
 		DEBUG_MSG("FLASH",
 				  "*** File has pre-compat structure (marker 0x57); no firmware can read this layout any "
 				  "more, resetting to defaults ***");
-		Serial.printf("[SETST];flash_reset_reason;precompat_marker\n");
+		mlog('W', "flash.clear why=old_marker");
 		lora_file.close();
 		flash_reset();
 		lora_file.open(settings_name, FILE_O_READ);
@@ -743,7 +748,7 @@ void init_flash(void)
 		// nicht noetig und wuerde auch keine Rekursion ausloesen -- wir lesen direkt die frisch
 		// geschriebene Default-Datei zurueck (einmaliger Reset, kein Retry-Loop).
 		DEBUG_MSG("FLASH", "Invalid data set or size mismatch, resetting to defaults");
-		Serial.printf("[SETST];flash_reset_reason;invalid_marker_or_size;stored_size=%lu;expected=%u\n",
+		mlog('W', "flash.clear why=bad_marker size=%lu expect=%u",
 					  (unsigned long)stored_size, (unsigned)sizeof(s_ble_settings_v1));
 		flash_reset();
 		lora_file.open(settings_name, FILE_O_READ);
@@ -775,14 +780,14 @@ void init_flash(void)
 	{
 		altMigMarkerWrite(); // ALT-QNH: the migrated altitude is saved; mark it now, not on the next boot
 		DEBUG_MSG("FLASH", "*** Migrated legacy settings into the keyed store ***");
-		Serial.printf("[SETST];path;legacy_migrated\n");
+		mlog('I', "flash.load store=migrated");
 	}
 	else
 	{
 		DEBUG_MSG("FLASH",
 				  "*** Migration of legacy settings into the keyed store FAILED -- still running on the "
 				  "legacy struct blob this boot ***");
-		Serial.printf("[SETST];path;legacy_migration_failed\n");
+		mlog('E', "flash.fail what=settings why=migration");
 	}
 
 	// Task 7 (addendum): legacy_v1_image at this point is exactly what is now on disk at
@@ -848,10 +853,10 @@ boolean save_settings(void)
 // Finding 2), init_flash() itself on a missing/pre-compat/invalid legacy file, and command
 // handlers. flash_reset()'s own signature (WisBlock-API.h, out of this wave's file set) carries no
 // reason argument, so the reason is logged by each call site immediately before calling this, in
-// the same [SETST] marker style; this function logs only that it was entered and what it did.
+// a flash.clear why= line; this function logs only that it was entered and what it did.
 void flash_reset(void)
 {
-	Serial.printf("[SETST];flash_reset;enter\n");
+	mlog('W', "flash.clear step=begin");
 
 	// Targeted removal instead of InternalFS.format() (Fable verdict, docs/w3-settings-verdict.md,
 	// Finding 2): format() erases EVERY file on the internal flash filesystem, not just this
@@ -919,7 +924,7 @@ void flash_reset(void)
 	// suspect enough that starting over is safer than continuing to poke at it file-by-file.
 	if (!legacy_removed || !keyed_removed || !rmnodes_removed || !wrote_defaults)
 	{
-		Serial.printf("[SETST];flash_reset;fallback_format;legacy_removed=%d;keyed_removed=%d;rmnodes_removed=%d;wrote_defaults=%d\n",
+		mlog('W', "flash.clear why=fallback legacy=%d keyed=%d rmnodes=%d defaults=%d",
 					  legacy_removed ? 1 : 0, keyed_removed ? 1 : 0, rmnodes_removed ? 1 : 0, wrote_defaults ? 1 : 0);
 		InternalFS.format();
 		if (lora_file.open(settings_name, FILE_O_WRITE))
@@ -939,7 +944,7 @@ void flash_reset(void)
 		}
 	}
 
-	Serial.printf("[SETST];flash_reset;done;wrote_defaults=%d\n", wrote_defaults ? 1 : 0);
+	mlog('W', "flash.clear ok=%d", wrote_defaults ? 1 : 0);
 
 	// Cache invalidieren: ohne dies ist der naechste init_flash()-Aufruf ein No-Op (Guard oben),
 	// und save_settings() wuerde die alte RAM-Kopie zurueckschreiben, obwohl das Log einen

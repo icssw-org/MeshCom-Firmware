@@ -44,11 +44,15 @@ String getTimeString();
 
 void printBuffer(uint8_t *buffer, int len);
 void printAsciiBuffer(uint8_t *buffer, int len);
-// SL-01: `tail` wird VOR dem `\n` angehaengt (Pegel-/Dedup-Anhang der
-// RX-Zeile, siehe setlogFormatRxTail()); leer heisst Zeile wie bisher.
-void printBuffer_aprs(char *msg_source, struct aprsMessage &aprsMessage, const char *tail = "");
+// Packet lines (rx.pkt / tx.pkt). PKT_TX: the node sends or has just made the frame.
+enum PktDir : uint8_t { PKT_RX, PKT_TX };
+// Reception values of the log line (via=log); dup: msg id already seen, own: own call in the path.
+struct PktRx { int16_t rssi; int8_t snr; bool dup; bool own; };
+// via: the word of the line ("log", "mh", "rf", "rf2", "udp", "new_pos", ..). With rx the line is rx.pkt.
+void printBuffer_aprs(PktDir dir, const char *via, struct aprsMessage &aprsMessage, const PktRx *rx = nullptr);
 void charBuffer_aprs(struct aprsMessage &aprsMessage);
-void printBuffer_ack(char *msgSource, uint8_t payload[UDP_TX_BUF_SIZE+10], int16_t size, const char *tail = "");
+// ACK frames: with rx the received frame (via=log), without it the sent one (via=rf).
+void printBuffer_ack(uint8_t payload[UDP_TX_BUF_SIZE+10], int16_t size, const PktRx *rx = nullptr);
 
 void addBLEOutBuffer(uint8_t *buffer, uint16_t len);
 void addBLEComToOutBuffer(uint8_t *buffer, uint16_t len);

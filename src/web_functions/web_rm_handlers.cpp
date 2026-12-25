@@ -13,6 +13,7 @@
  * mallocs above 64 B); text from outside goes through rm_json_str() in <= 200 B pieces.
  */
 #include <Arduino.h>
+#include "mesh_log.h"
 
 #include "web_functions.h"
 #include "web_rm_util.h"
@@ -59,12 +60,12 @@ static void rmNodesStoreFailLog(void)
     if (nvsDiagRead(st))
     {
         nvsDiagFormat(line, sizeof(line), st);
-        Serial.printf("[RMNODES];save_failed;%s\n", line);
+        mlog('E', "rm.fail what=nodes why=%s", line);
     }
     else
-        Serial.printf("[RMNODES];save_failed;nvs_stats_unavailable\n");
+        mlog('E', "rm.fail what=nodes why=no_stats");
 #else
-    Serial.printf("[RMNODES];save_failed\n");
+    mlog('E', "rm.fail what=nodes");
 #endif
 }
 

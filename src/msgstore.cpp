@@ -13,6 +13,8 @@
 #include <string.h>
 #include <stdio.h>
 
+#include <mesh_log.h>
+
 #include "crc32_util.h"
 #include "msgstore_lock.h"
 
@@ -1028,6 +1030,20 @@ int msgstoreFormatLine(char *buf, size_t n)
     if(len < 0)
         return 0;
     return ((size_t)len >= n) ? (int)(n - 1) : len;
+}
+
+void msgstoreLogStats(void)
+{
+    mlog('I', "msg.mbox mode=%s used=%u size=%u active=%u stored=%u refr=%u deliv=%u acks=%u dropt=%u dropc=%u "
+              "drops=%u peers=%u blk=%u sto=%u sto_size=%u tomb=%u",
+         msgstoreModeName(s_mode),
+         (unsigned)msgstoreUsed(), (unsigned)s_slots,
+         (unsigned)msgstoreActionsLastHour(),
+         (unsigned)s_cnt.stored, (unsigned)s_cnt.refreshed, (unsigned)s_cnt.delivered,
+         (unsigned)s_cnt.purged_ack, (unsigned)s_cnt.dropped_storetime, (unsigned)s_cnt.dropped_cap,
+         (unsigned)s_cnt.dropped_slots, (unsigned)s_cnt.cancelled_peer, (unsigned)s_cnt.blocked_bp,
+         (unsigned)s_cnt.notified, (unsigned)s_cnt.notice_blocked,
+         (unsigned)s_cnt.dropped_acked);
 }
 
 // ---- stage 4: --storenotice on|off, default on ----

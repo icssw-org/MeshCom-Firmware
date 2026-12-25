@@ -1,5 +1,6 @@
 #include "bq27220.h"
 #include "bq27220_data_memory.h"
+#include "mesh_log.h"
 
 #define BQ27220_ID (0x0220u)
 
@@ -41,7 +42,7 @@ static uint8_t bq27220_get_checksum(uint8_t* data, uint16_t len) {
 bool BQ27220::parameterCheck(uint16_t address, uint32_t value, size_t size, bool update)
 {
     if(!(size == 1 || size == 2 || size == 4)) {
-        Serial.printf("(%d) Parameter size error\n", __LINE__);
+        mlog('E', "batt.fail what=param why=size line=%d", __LINE__);
         return false;
     }
 
@@ -59,7 +60,7 @@ bool BQ27220::parameterCheck(uint16_t address, uint32_t value, size_t size, bool
 
         if(update) {
             if(!i2cWriteBytes(CommandSelectSubclass, buffer, size + 2)) {
-                Serial.printf("(%d) DM write failed\n", __LINE__);
+                mlog('E', "batt.fail what=dm why=write line=%d", __LINE__);
                 break;
             }
             // We must wait, otherwise write will fail
@@ -72,7 +73,7 @@ bool BQ27220::parameterCheck(uint16_t address, uint32_t value, size_t size, bool
             // 2 bytes address, `size` bytes data, 1 byte check sum, 1 byte length
             buffer[1] = 2 + size + 1 + 1;
             if(!i2cWriteBytes(CommandMACDataSum, buffer, size + 2)) {
-                Serial.printf("(%d) CRC write failed\n", __LINE__);
+                mlog('E', "batt.fail what=crc why=write line=%d", __LINE__);
                 break;
             }
             // We must wait, otherwise write will fail
@@ -80,30 +81,20 @@ bool BQ27220::parameterCheck(uint16_t address, uint32_t value, size_t size, bool
             ret = true;
         } else {
             if(!i2cWriteBytes(CommandSelectSubclass, buffer, 2)) {
-                Serial.printf("(%d) DM SelectSubclass for read failed\n", __LINE__);
+                mlog('E', "batt.fail what=dm_subclass why=read line=%d", __LINE__);
                 break;
             }
             // bqstudio uses 15ms wait delay here
             delayMicroseconds(BQ27220_SELECT_DELAY_US);
 
             if(!i2cReadBytes(CommandMACData, old_data, size)) {
-                Serial.printf("(%d) DM read failed\n", __LINE__);
+                mlog('E', "batt.fail what=dm why=read line=%d", __LINE__);
                 break;
             }
             // bqstudio uses burst reads with continue(CommandSelectSubclass without argument) and ~5ms between burst
             delayMicroseconds(BQ27220_SELECT_DELAY_US);
 
-            if(memcmp(old_data, &buffer[2], 4) != 0) {
-                uint32_t old_u32, new_u32;
-                memcpy(&old_u32, &old_data[0], sizeof(old_u32));
-                memcpy(&new_u32, &buffer[2], sizeof(new_u32));
-                Serial.printf(
-                    "(%d) Data at 0x%04x(%zu): 0x%08lx!=0x%08lx\n", __LINE__,
-                    address,
-                    size,
-                    (unsigned long)old_u32,
-                    (unsigned long)new_u32);
-            } else {
+            if(memcmp(old_data, &buffer[2], 4) == 0) {
                 ret = true;
             }
         }
@@ -117,7 +108,7 @@ bool BQ27220::dateMemoryCheck(const BQ27220DMData *data_memory, bool update)
     if(update) {
         const uint16_t cfg_request = Control_ENTER_CFG_UPDATE;
         if(!i2cWriteBytes(CommandSelectSubclass, (uint8_t*)&cfg_request, sizeof(cfg_request))) {
-            Serial.printf("(%d) ENTER_CFG_UPDATE command failed", __LINE__);
+            mlog('E', "batt.fail what=cfg_enter why=cmd line=%d", __LINE__);
             return false;
         }
 
@@ -126,7 +117,6 @@ bool BQ27220::dateMemoryCheck(const BQ27220DMData *data_memory, bool update)
         BQ27220OperationStatus operation_status;
         while(--timeout > 0) {
             if(!getOperationStatus(&operation_status)) {
-                Serial.printf("(%d) Failed to get operation status, retries left %lu", __LINE__, (unsigned long)timeout);
             } else if(operation_status.reg.CFGUPDATE) {
                 break;
             };
@@ -134,8 +124,7 @@ bool BQ27220::dateMemoryCheck(const BQ27220DMData *data_memory, bool update)
         }
 
         if(timeout == 0) {
-            Serial.printf(
-                "(%d) Enter CFGUPDATE mode failed, CFG %u, SEC %u", __LINE__,
+            mlog('E', "batt.fail what=cfg_enter why=mode line=%d cfg=%u sec=%u", __LINE__,
                 operation_status.reg.CFGUPDATE,
                 operation_status.reg.SEC);
             controlSubCmd(Control_EXIT_CFG_UPDATE_REINIT);   // LIVE-FU-03: the gauge may enter the mode after the wait gave up
@@ -170,7 +159,7 @@ bool BQ27220::dateMemoryCheck(const BQ27220DMData *data_memory, bool update)
         } else if(data_memory->type == BQ27220DMTypePtr32) {
             result &= parameterCheck(data_memory->address, *(uint32_t*)data_memory->value.u32, 4, update);
         } else {
-            Serial.printf("(%d) Invalid DM Type\n", __LINE__);
+            mlog('E', "batt.fail what=dm why=bad_type line=%d", __LINE__);
         }
         data_memory++;
     }
@@ -180,7 +169,7 @@ bool BQ27220::dateMemoryCheck(const BQ27220DMData *data_memory, bool update)
     // config-update mode and reports nothing).
     if(update) {
         if(!result)
-            Serial.printf("(%d) Data memory write incomplete, leaving CFGUPDATE mode\n", __LINE__);
+            mlog('E', "batt.fail what=dm why=incomplete line=%d", __LINE__);
         controlSubCmd(Control_EXIT_CFG_UPDATE_REINIT);
 
         // Wait for gauge to apply new configuration
@@ -191,7 +180,6 @@ bool BQ27220::dateMemoryCheck(const BQ27220DMData *data_memory, bool update)
         BQ27220OperationStatus operation_status;
         while(--timeout > 0) {
             if(!getOperationStatus(&operation_status)) {
-                Serial.printf("(%d) Failed to get operation status, retries left %lu\n", __LINE__, (unsigned long)timeout);
             } else if(operation_status.reg.CFGUPDATE != true) {
                 break;
             }
@@ -200,7 +188,7 @@ bool BQ27220::dateMemoryCheck(const BQ27220DMData *data_memory, bool update)
 
         // Check timeout
         if(timeout == 0) {
-            Serial.printf("(%d) Exit CFGUPDATE mode failed\n", __LINE__);
+            mlog('E', "batt.fail what=cfg_exit why=mode line=%d", __LINE__);
             return false;
         }
     }
@@ -215,7 +203,7 @@ bool BQ27220::init(const BQ27220DMData *data_memory)
     do{
         uint16_t data = getDeviceNumber();
         if(data != BQ27220_ID) {
-            Serial.printf("(%d) Invalid Device Number %04x != 0x0220\n", __LINE__, data);
+            mlog('E', "batt.fail what=chip_id why=mismatch line=%d devnum=%04x", __LINE__, data);
             break;
         }
         
@@ -230,28 +218,26 @@ bool BQ27220::init(const BQ27220DMData *data_memory)
             break;
         }
         if(!operat.reg.INITCOMP || operat.reg.CFGUPDATE) {
-            Serial.printf("(%d) Incorrect state, reset needed\n", __LINE__);
+            mlog('I', "batt.state why=bad_state gauge=reprovision line=%d", __LINE__);
             reset_and_provisioning_required = true;
         }
 
         // Ensure correct profile is selected
-        Serial.printf("(%d) Checking chosen profile\n", __LINE__);
         BQ27220ControlStatus control_status;
         if(!getControlStatus(&control_status)) {
-            Serial.printf("(%d) Failed to get control status\n", __LINE__);
+            mlog('E', "batt.fail what=ctrl_status why=read line=%d", __LINE__);
             break;
         }
         if(control_status.reg.BATT_ID != 0) {
-            Serial.printf("(%d) Incorrect profile, reset needed\n", __LINE__);
+            mlog('D', "batt.state why=bad_profile line=%d", __LINE__);
             reset_and_provisioning_required = true;
         }
 
         // Ensure correct configuration loaded into gauge DataMemory
         // Only if reset is not required, otherwise we don't
         if(!reset_and_provisioning_required) {
-            Serial.printf("(%d) Checking data memory\n", __LINE__);
             if(!dateMemoryCheck(data_memory, false)) {
-                Serial.printf("(%d) Incorrect configuration data, reset needed\n", __LINE__);
+                mlog('D', "batt.state why=bad_config line=%d", __LINE__);
                 reset_and_provisioning_required = true;
             }
         }
@@ -259,7 +245,7 @@ bool BQ27220::init(const BQ27220DMData *data_memory)
         // Reset needed
         if(reset_and_provisioning_required) {
             if(!reset()) {
-                Serial.printf("(%d) Failed to reset device\n", __LINE__);
+                mlog('E', "batt.fail what=chip why=reset line=%d", __LINE__);
             }
 
             // Get full access to read and modify parameters
@@ -269,16 +255,16 @@ bool BQ27220::init(const BQ27220DMData *data_memory)
             }
 
             // Update memory
-            Serial.printf("(%d) Updating data memory\n", __LINE__);
+            mlog('D', "batt.state action=dm_update line=%d", __LINE__);
             dateMemoryCheck(data_memory, true);
             if(!dateMemoryCheck(data_memory, false)) {
-                Serial.printf("(%d) Data memory update failed\n", __LINE__);
+                mlog('E', "batt.fail what=dm why=update line=%d", __LINE__);
                 break;
             }
         }
 
         if(!sealAccess()) {
-            Serial.printf("(%d) Seal failed\n", __LINE__);
+            mlog('E', "batt.fail what=seal why=cmd line=%d", __LINE__);
             break;
         }
         result = true;
@@ -298,17 +284,15 @@ bool BQ27220::reset(void)
         while (--timeout > 0)
         {
             if(!getOperationStatus(&operat)){
-                Serial.printf("Failed to get operation status, retries left %lu\n", (unsigned long)timeout);
             }else if(operat.reg.INITCOMP == true){
                 break;
             }
             delayMicroseconds(BQ27220_TIMEOUT_CYCLE_INTERVAL_US); // delay(2);
         }
         if(timeout == 0) {
-            Serial.println("INITCOMP timeout after reset");
+            mlog('E', "batt.fail what=initcomp why=timeout");
             break;
         }
-        Serial.printf("(%d) Cycles left: %lu\n", __LINE__, (unsigned long)timeout);
         result = true;
     } while(0);
     return result;
@@ -322,7 +306,7 @@ bool BQ27220::sealAccess(void)
     do{
         if(!getOperationStatus(&operat))
         {
-            Serial.println("Seal: operation status read failed");
+            mlog('E', "batt.fail what=seal why=read");
             break;
         }
         if(operat.reg.SEC == Bq27220OperationStatusSecSealed)
@@ -337,12 +321,12 @@ bool BQ27220::sealAccess(void)
 
         if(!getOperationStatus(&operat))
         {
-            Serial.println("Seal: operation status read failed");
+            mlog('E', "batt.fail what=seal why=read");
             break;
         }
         if(operat.reg.SEC != Bq27220OperationStatusSecSealed)
         {
-            Serial.printf("Seal failed %u\n", operat.reg.SEC);
+            mlog('E', "batt.fail what=seal why=cmd sec=%u", operat.reg.SEC);
             break;
         }
         result = true;
@@ -358,7 +342,7 @@ bool BQ27220::unsealAccess(void)
     do{
         if(!getOperationStatus(&operat))
         {
-            Serial.println("Unseal: operation status read failed");
+            mlog('E', "batt.fail what=unseal why=read");
             break;
         }
         if(operat.reg.SEC != Bq27220OperationStatusSecSealed)
@@ -374,12 +358,12 @@ bool BQ27220::unsealAccess(void)
 
         if(!getOperationStatus(&operat))
         {
-            Serial.println("Unseal: operation status read failed");
+            mlog('E', "batt.fail what=unseal why=read");
             break;
         }
         if(operat.reg.SEC != Bq27220OperationStatusSecUnsealed)
         {
-            Serial.printf("Unseal failed %u\n", operat.reg.SEC);
+            mlog('E', "batt.fail what=unseal why=cmd sec=%u", operat.reg.SEC);
             break;
         }
         result = true;
@@ -398,13 +382,12 @@ bool BQ27220::fullAccess(void)
         while (--timeout > 0)
         {
             if(!getOperationStatus(&operat)){
-                Serial.printf("Failed to get operation status, retries left %lu\n", (unsigned long)timeout);
             }else {
                 break;
             }
         }
         if(timeout == 0) {
-            Serial.println("Failed to get operation status");
+            mlog('E', "batt.fail what=op_status why=read");
             break;
         }
         // Serial.printf("Cycles left: %lu\n", timeout);
@@ -416,7 +399,7 @@ bool BQ27220::fullAccess(void)
         }
         // Must be unsealed to get full access
         if(operat.reg.SEC != Bq27220OperationStatusSecUnsealed){
-            Serial.printf("(%d) Not in unsealed state\n", __LINE__);
+            mlog('E', "batt.fail what=seal why=sealed line=%d", __LINE__);
             break;
         }
 
@@ -426,11 +409,11 @@ bool BQ27220::fullAccess(void)
         delayMicroseconds(BQ27220_MAGIC_DELAY_US); //delay(10);
 
         if(!getOperationStatus(&operat)){
-            Serial.println("Status query failed");
+            mlog('E', "batt.fail what=status why=read");
             break;
         }
         if(operat.reg.SEC != Bq27220OperationStatusSecFull){
-            Serial.printf("Full access failed %u\n", operat.reg.SEC);
+            mlog('E', "batt.fail what=full_access why=cmd sec=%u", operat.reg.SEC);
             break;
         }
         result = true;

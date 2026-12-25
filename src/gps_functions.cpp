@@ -48,6 +48,7 @@
 #endif
 
 #include "printfdeb_functions.h"
+#include "mesh_log.h"
 
 #include "watchdog_feed.h"
 
@@ -435,9 +436,6 @@ static int gpsScanBauds()
             }
         }
 
-        if(iGPSDEBUG >= 2 && GPS_BAUDS_RX[iGpsBaud] > 0)
-          Serial.printf("[GPS ]...%lu baud --> %i chars%s\n", GPS_BAUDS[iGpsBaud], GPS_BAUDS_RX[iGpsBaud],
-                        bFrameOK ? " (NMEA ok)" : "");
 
         GPS_UART.end();
 
@@ -472,8 +470,8 @@ unsigned long detectBaudrate()
     // wenn der erste nichts gefunden hat.
     if(ipos < 0)
     {
-        Serial.printf("[GPS ]...nichts auf RX=%d TX=%d, zweiter Versuch auf RX=%d TX=%d (Belegung bis 4.35d)\n",
-                      (int)GPS_RX_PIN, (int)GPS_TX_PIN, (int)GPS_FALLBACK_RX_PIN, (int)GPS_FALLBACK_TX_PIN);
+        mlog('I', "gps.detect what=pins why=retry rx_pin=%d tx_pin=%d",
+             (int)GPS_RX_PIN, (int)GPS_TX_PIN);
 
         s_gpsRxPin = GPS_FALLBACK_RX_PIN;
         s_gpsTxPin = GPS_FALLBACK_TX_PIN;
@@ -484,8 +482,8 @@ unsigned long detectBaudrate()
 
         if(ipos >= 0)
         {
-            Serial.printf("[GPS ]...Modul auf RX=%d TX=%d gefunden -- bitte Draehte tauschen, Standard ist RX=%d TX=%d\n",
-                          (int)s_gpsRxPin, (int)s_gpsTxPin, (int)GPS_RX_PIN, (int)GPS_TX_PIN);
+            mlog('I', "gps.detect what=pins why=swapped rx_pin=%d tx_pin=%d",
+                 (int)s_gpsRxPin, (int)s_gpsTxPin);
         }
         else
         {
@@ -501,8 +499,8 @@ unsigned long detectBaudrate()
 
     if(ipos >= 0)
     {
-        Serial.printf("[GPS ]...found with %lu baud (%i chars, NMEA-Pruefsumme gueltig, %lu ms)\n",
-                      GPS_BAUDS[ipos], GPS_BAUDS_RX[ipos], (unsigned long)(millis() - tScan));
+        mlog('I', "gps.detect what=nmea why=found baud=%lu chars=%i took_ms=%lu",
+             GPS_BAUDS[ipos], GPS_BAUDS_RX[ipos], (unsigned long)(millis() - tScan));
 
         gpsDetected = true;
 
@@ -513,8 +511,8 @@ unsigned long detectBaudrate()
     // verkabelt oder stumm. Frueher lieferte hier der Argmax ueber die
     // Zeichenzaehler eine Phantom-Baudrate (B-15) und der Aufrufer lief in
     // GPSprobe() gegen nichts.
-    Serial.printf("[GPS ]...keine gueltige NMEA-Sequenz auf %d Baudraten (%lu ms)\n",
-                  (int)GPS_BAUD_COUNT, (unsigned long)(millis() - tScan));
+    mlog('E', "gps.fail why=no_nmea n=%d took_ms=%lu",
+         (int)GPS_BAUD_COUNT, (unsigned long)(millis() - tScan));
 
     return 0;
 }
@@ -547,8 +545,6 @@ const uint8_t UBX_CFG_PRT[] = {
 
 void sendUBX_CFG_PRT() {  // Binäres Paket senden
 
-  if(iGPSDEBUG >= 2)
-    Serial.printf("[GPS ]...UBX_CFG_PRT %li\n", new_baud);
 
   for (int i = 0; i < (int)sizeof(UBX_CFG_PRT); i++)
   {
@@ -570,8 +566,6 @@ const uint8_t UBX_CFG_RATE[] = {
 
 void sendUBX_CFG_RATE() {  // Binäres Paket senden
 
-  if(iGPSDEBUG >= 2)
-    Serial.println("[GPS ]...Sende UBX_CFG_RATE");
 
   for (int i = 0; i < (int)sizeof(UBX_CFG_RATE); i++)
   {
@@ -589,8 +583,6 @@ const uint8_t UBX_MON_VER[] = {  // Size 8, swVersion, hwVersion
 
 void sendUBX_MON_VER() {  // Binäres Paket senden
   
-  if(iGPSDEBUG >= 2)
-    Serial.println("[GPS ]...Sende UBX_MON_VER");
 
   #if defined(USE_HELTEC_T114) or defined(BOARD_T_ECHO)
   Serial1.write(UBX_MON_VER, sizeof(UBX_MON_VER));
@@ -614,8 +606,6 @@ const uint8_t UBX_CFG_CFG[] = {  // Size 21, 'Configuration'
 
 void sendUBX_CFG_CFG() {  // Binäres Paket senden
   
-  if(iGPSDEBUG >= 2)
-    Serial.println("[GPS ]...Sende UBX_CFG_CFG");
   
     #if defined(USE_HELTEC_T114) or defined(BOARD_T_ECHO)
   Serial1.write(UBX_CFG_CFG, sizeof(UBX_CFG_CFG));
@@ -669,8 +659,6 @@ void WaitPause() {
   meshcom_wdt_feed();   // N-25: die erste Schleife wartet bis zu 1000 ms
   startTimeout = millis() + 1000;
   while ((!GPS_UART.available()) && ((int32_t)(millis() - startTimeout) < 0)) { delay(5); } // auf Block von Zeichen warten
-  if(iGPSDEBUG >= 2)
-    Serial.printf("[GPS ]...wait");
   startTimeout = millis() + 50;  // für Serial Sync Zeichenblock lesen und Pause von 50ms abwarten
   while ((int32_t)(millis() - startTimeout) < 0) {
     meshcom_wdt_feed();   // N-25: 50-ms-Timeout wird pro Byte neu gesetzt
@@ -710,8 +698,6 @@ void SetupUBLOX()
     GPSSerial.updateBaudRate(new_baud);
     delay(200);
     #endif
-    if(iGPSDEBUG >= 2)
-      Serial.printf("[GPS ]...UBLOX changed to %li baud\n", new_baud);
   }
 
   // 1. Alle Nachrichten (GSV) ausschalten, um Flut an Daten zu reduzieren
@@ -743,11 +729,6 @@ void SetupUBLOX()
 
   //Save the current settings to flash and BBR
   sendUBX_CFG_CFG();
-  if(iGPSDEBUG >= 2)
-  {
-    Serial.printf("[GPS ]...UBLOX Flash save\n");
-    Serial.printf("[GPS ]...UBLOX config finished\n");
-  }
 
   // TM-16 (Bootzeit): die Versionsabfrage kostet jeden Boot fest ueber eine
   // halbe Sekunde -- WaitPause() wartet auf den naechsten Zeichenblock (bis
@@ -763,7 +744,7 @@ void SetupUBLOX()
 
     sendUBX_MON_VER();
     ver = readUBXbin();
-    Serial.printf("[GPS_VER] %s\n", ver.c_str());
+    mlog('I', "gps.detect what=version text=\"%s\"", ver.c_str());
   }
 }
 
@@ -773,27 +754,21 @@ void SetupUBLOX()
  */
 void SetupL76K() {
   // Initialize the L76K Chip, use GPS + GLONASS + GALILEO
-  Serial.printf("[GPS ]>>> $PCAS04,D,D,9*10\n");
   GPS_UART.write("$PCAS04,D,D,9*10\r\n");
   delay(250);
   // Wiederholrate 1s
-  Serial.printf("[GPS ]>>> $PCAS02,1000*2E\n");
   GPS_UART.write("$PCAS02,1000*2E\r\n");
   delay(250);
   // Switch to portable Mode
-  Serial.printf("[GPS ]>>> $PCAS11,0*1D\n");
   GPS_UART.write("$PCAS11,0*1D\r\n");
   delay(250);
   // ask for only RMC and GGA
   #if defined(GPS_SKY_FEED)
   // T114 / T-Deck: GSV (satellites in view) in addition, for the graphic GPS page
-  Serial.printf("[GPS ]>>> $PCAS03,1,0,0,1,1,0,0,0,0,0,,,0,0*03\n");
   GPS_UART.write("$PCAS03,1,0,0,1,1,0,0,0,0,0,,,0,0*03\r\n");
   #else
-  Serial.printf("[GPS ]>>> $PCAS03,1,0,0,0,1,0,0,0,0,0,,,0,0*02\n");
   GPS_UART.write("$PCAS03,1,0,0,0,1,0,0,0,0,0,,,0,0*02\r\n");
   #endif
-  Serial.printf("[GPS ]...L76K config finished\n");
 
   // Baudrate auf 38400 umstellen falls erforderlich
   if (detectedBaud != 38400) {
@@ -812,7 +787,6 @@ void SetupL76K() {
     GPSSerial.write("$PCAS00*01\r\n");  // save to Flash
     #endif
 
-    Serial.printf("[GPS ]...L76K set to 38400 baud & Flash saved\n");
   }
 }
 
@@ -830,26 +804,23 @@ bool GPSprobe() {
 
   #if defined(ENABLE_L76K)
     on_L76K = true;
-    Serial.printf("[GPS ]...set fix to L76K\n");
+    mlog('I', "gps.detect what=l76k why=fix");
     return true;
   #elif defined(ENABLE_UBLOX)
     on_UBLOX = true;
-    Serial.printf("[GPS ]...set fix to UBLOX\n");
+    mlog('I', "gps.detect what=ublox why=fix");
     return true;
   #else
 
-  Serial.printf("[GPS ]...Try to init L76K/UBLOX\n");
   ver = "";
   startTimeout = millis() + WAIT_DURATION;
-  if(iGPSDEBUG >= 2)
-    Serial.printf("[GPS ]...clear NMEA-Buffer\n");
   while (GPS_UART.available()) {  // clear RX-Buffer
     ver = ver + char(GPS_UART.read());
 
     meshcom_wdt_feed();   // N-25: bis zu WAIT_DURATION = 2000 ms
 
     if ((int32_t)(millis() - startTimeout) > 0) { // RC-Buffer muss nach WAIT_DURATION leer sein
-      Serial.printf("[GPS_ERR] wait stop NMEA timeout!\n");
+      mlog('E', "gps.fail what=ublox_stop why=timeout");
       return false;
     }
   }
@@ -859,7 +830,7 @@ bool GPSprobe() {
   // dient dazu um einen GPS-Modul L76K fix zu setzen
   if (bGPSL76K)
   {
-    Serial.printf("[GPS ]...set L76K GNSS\n");
+    mlog('I', "gps.detect what=l76k why=setup");
     on_L76K = true;
     SetupL76K();
     return true;
@@ -870,26 +841,23 @@ bool GPSprobe() {
   if (bGPSUBLOX)
   {
     // getestet auf UBLOX
-    Serial.printf("[GPS ]...set UBLOX\n");
+    mlog('I', "gps.detect what=ublox why=setup");
     on_UBLOX = true;
     SetupUBLOX();
     return true;
   }
   
   // get device info
-  Serial.printf("[GPS ]>>> $PCAS06,0*1B\n");
   WaitPause(); // Pause zwischen Blöcken erreicht
   GPS_UART.write("$PCAS06,0*1B\r\n");
 
   ver = readUBX();
 
-  Serial.printf("[GPS ]<<< %s ...\n", ver.c_str());
-  Serial.printf("check Input\n");
   // bei L76K kommt: $GxTXT,01,01,02, ...
   // bei UBLOX kommt: $GxTXT,01,01,01,PCAS inv format (P || N)
 
   if (ver.indexOf("TXT,01,01,02") >= 0) {  // 02 = general information, zuvor startsWith
-    Serial.printf("[GPS ]...L76K GNSS erfolgreich getestet\n");
+    mlog('I', "gps.detect what=l76k why=test_ok");
     SetupL76K();
     on_L76K = true;
     return true;
@@ -897,13 +865,13 @@ bool GPSprobe() {
 
   if (ver.indexOf("TXT,01,01,01,PCAS") >= 0) {  // 01 = warning message => no PCAS
     // getestet auf UBLOX
-    Serial.printf("[GPS ]...UBLOX connected\n");
+    mlog('I', "gps.detect what=ublox why=connected");
     SetupUBLOX();
     on_UBLOX = true;
     return true;
   }
 
-  Serial.printf("[GPS_ERR] unbekanntes GPS Modul\n");
+  mlog('E', "gps.fail why=unknown text=\"%s\"", ver.c_str());
   on_UBLOX = false;
   on_L76K = false;
 
@@ -1000,7 +968,7 @@ void WZ_GPS_Deactivate() {
         pinMode(GPS_TX_PIN, INPUT);
     #endif
 
-    Serial.printf("[GPS];power;off;%s\n", how);
+    mlog('I', "gps.power to=off how=%s", how);
 }
 
 void WZ_GPS_Reset() {
@@ -1109,7 +1077,7 @@ void WZ_GPS_Init()
   // GPS-11: new session, new position filter.
   posPipelineReset(&s_pos);
 
-  Serial.printf("[GPS ]...Init GPIO RX=%d TX=%d\n", GPS_RX_PIN, GPS_TX_PIN);
+  mlog('I', "gps.detect what=pins rx_pin=%d tx_pin=%d", GPS_RX_PIN, GPS_TX_PIN);
   
   #if defined(USE_HELTEC_T114) or defined(BOARD_T_ECHO)
   Serial1.setPins(GPS_RX_PIN, GPS_TX_PIN);
@@ -1131,7 +1099,7 @@ void WZ_GPS_Init()
   
   if (detectedBaud > 0)
   {
-    Serial.printf("[GPS ]...erkannte Baudrate: %ld\n", detectedBaud);
+    mlog('I', "gps.detect what=baud baud=%ld", detectedBaud);
 
     // UART mit der erkannten Baudrate starten:
     #if defined(USE_HELTEC_T114) or defined(BOARD_T_ECHO)
@@ -1146,14 +1114,14 @@ void WZ_GPS_Init()
     if (GPSprobe())
     {
       if(on_L76K)
-        Serial.printf("[GPS ]...L76K erkannt\n");
+        mlog('I', "gps.detect what=l76k why=found");
       if(on_UBLOX)
-        Serial.printf("[GPS ]...UBLOX erkannt\n");
+        mlog('I', "gps.detect what=ublox why=found");
     }
   }
   else
   {
-    Serial.println("[GPS_ERR] Erkennung fehlgeschlagen (Timeout oder kein Signal)");
+    mlog('E', "gps.fail what=detect why=timeout");
     gpsDetected = false;
   }
 }
@@ -1249,10 +1217,6 @@ int WZ_GPS_Loop() {
 
     int igps = POSINFO_INTERVAL;
 
-    if(iGPSDEBUG > 2)
-    {
-      Serial.printf("[GPS ]...igps: %i\n", igps);
-    }
 
     if (!gpsDetected) return igps;
 
@@ -1329,10 +1293,10 @@ int WZ_GPS_Loop() {
                     s_gpsRejectCount++;
 
                 if(iGPSDEBUG > 0)
-                    printfdeb("[GPS ]...reject: lat:%.6lf lon:%.6lf date:%04d.%02d.%02d n:%u\n",
-                              gpsData.latitude, gpsData.longitude,
-                              (int)gpsData.year, (int)gpsData.month, (int)gpsData.day,
-                              (unsigned int)s_gpsRejectCount);
+                    mlog('W', "gps.reject why=range lat=%.6f lon=%.6f date=%04d.%02d.%02d n=%u",
+                         gpsData.latitude, gpsData.longitude,
+                         (int)gpsData.year, (int)gpsData.month, (int)gpsData.day,
+                         (unsigned int)s_gpsRejectCount);
             }
 
             posinfo_fix = false;
@@ -1381,11 +1345,11 @@ int WZ_GPS_Loop() {
                 {
                     double klat, klon;
                     posFilterGet(&s_pos.filter, &klat, &klon);
-                    printfdeb("[GPS ]pos raw:%.6f,%.6f kf:%.6f,%.6f held:%.6f,%.6f hdop:%.1f sig:%.1f rej:%u spd:%.2f crs:%.1f st:%s nm:%u\n",
-                              gpsData.latitude, gpsData.longitude, klat, klon, olat, olon,
-                              gpsData.hdop, (double)posFilterSigmaM(&s_pos.filter), (unsigned)s_pos.filter.rejects,
-                              (double)spd, (double)gpsData.course,
-                              posFilterIsStill(&s_pos.filter) ? "still" : "moving", (unsigned)s_pos.filter.n_moving);
+                    mlog('D', "gps.debug raw_lat=%.6f raw_lon=%.6f kf_lat=%.6f kf_lon=%.6f lat=%.6f lon=%.6f hdop=%.1f sig_m=%.1f rej=%u spd_ms=%.2f heading=%.1f mode=%s n_moving=%u",
+                         gpsData.latitude, gpsData.longitude, klat, klon, olat, olon,
+                         gpsData.hdop, (double)posFilterSigmaM(&s_pos.filter), (unsigned)s_pos.filter.rejects,
+                         (double)spd, (double)gpsData.course,
+                         posFilterIsStill(&s_pos.filter) ? "still" : "moving", (unsigned)s_pos.filter.n_moving);
                 }
             }
 
@@ -1440,8 +1404,8 @@ int WZ_GPS_Loop() {
                                 altOut = altFusionUpdate(&s_altFusion, s_alt.x, baroAlt, fdtMs);
 
                                 if(iGPSDEBUG > 1)
-                                    printfdeb("[GPS ]...alt fused: %.1f m (kf %.1f baro %.1f)\n",
-                                              (double)altOut, (double)s_alt.x, (double)baroAlt);
+                                    mlog('D', "gps.debug what=alt_fused alt=%.1f kf_m=%.1f baro_m=%.1f",
+                                         (double)altOut, (double)s_alt.x, (double)baroAlt);
                             }
                         }
                         #endif
@@ -1467,8 +1431,8 @@ int WZ_GPS_Loop() {
                         baroBaseRelatch((float)lroundf(s_alt.x));
 
                     if(iGPSDEBUG > 0)
-                        printfdeb("[GPS ]...alt converged: %d m (P=%.1f)\n",
-                                  (int)lroundf(s_alt.x), (double)s_alt.P);
+                        mlog('D', "gps.debug what=alt_converged alt=%d p=%.1f",
+                             (int)lroundf(s_alt.x), (double)s_alt.P);
                 }
             }
 

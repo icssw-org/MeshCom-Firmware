@@ -1,4 +1,5 @@
 #include "gps_protocol.h"
+#include "mesh_log.h"
 
 /*
  * Herkunft und Begruendung: siehe gps_protocol.h.
@@ -87,16 +88,13 @@ bool gps_protocol_setupGPS(HardwareSerial &gpsSerial, int rxPin, int txPin)
         delay(5);
         // Get version information
         startTimeout = millis() + 3000;
-        Serial.print("Try to init L76K . Wait stop .");
         while (gpsSerial.available()) {
-            Serial.print(".");
             gpsSerial.readString();
             if ((int32_t)(millis() - startTimeout) > 0) {
-                Serial.println("Wait L76K stop NMEA timeout!");
+                mlog('E', "gps.fail what=nmea_stop why=timeout");
                 return false;
             }
         };
-        Serial.println();
         gpsSerial.flush();
         delay(200);
 
@@ -105,14 +103,14 @@ bool gps_protocol_setupGPS(HardwareSerial &gpsSerial, int rxPin, int txPin)
         String ver = "";
         while (!gpsSerial.available()) {
             if ((int32_t)(millis() - startTimeout) > 0) {
-                Serial.println("Get L76K timeout!");
+                mlog('E', "gps.fail what=l76k why=timeout");
                 return false;
             }
         }
         gpsSerial.setTimeout(10);
         ver = gpsSerial.readStringUntil('\n');
         if (ver.startsWith("$GPTXT,01,01,02")) {
-            Serial.println("L76K GNSS init succeeded, using L76K GNSS Module\n");
+            mlog('I', "gps.detect what=l76k why=init_ok");
             result = true;
             break;
         }
@@ -144,22 +142,18 @@ bool gps_protocol_GPS_Recovery(HardwareSerial &gpsSerial)
     gpsSerial.write(cfg_clear1, sizeof(cfg_clear1));
 
     if (getAck(gpsSerial, s_ack_buffer, 256, 0x05, 0x01)) {
-        Serial.println("Get ack successes!");
     }
     gpsSerial.write(cfg_clear2, sizeof(cfg_clear2));
     if (getAck(gpsSerial, s_ack_buffer, 256, 0x05, 0x01)) {
-        Serial.println("Get ack successes!");
     }
     gpsSerial.write(cfg_clear3, sizeof(cfg_clear3));
     if (getAck(gpsSerial, s_ack_buffer, 256, 0x05, 0x01)) {
-        Serial.println("Get ack successes!");
     }
 
     // UBX-CFG-RATE, Size 8, 'Navigation/measurement rate settings'
     uint8_t cfg_rate[] = {0xB5, 0x62, 0x06, 0x08, 0x00, 0x00, 0x0E, 0x30};
     gpsSerial.write(cfg_rate, sizeof(cfg_rate));
     if (getAck(gpsSerial, s_ack_buffer, 256, 0x06, 0x08)) {
-        Serial.println("Get ack successes!");
     } else {
         return false;
     }

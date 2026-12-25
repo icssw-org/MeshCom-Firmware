@@ -1,4 +1,5 @@
 #include <configuration.h>
+#include <mesh_log.h>
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
 
@@ -20,7 +21,6 @@ XMLDocument xmlDocument;
 void testTinyXML()
 {
 //char * testDocument = (char*)"<StationDataList><StationData stationId=\"0077234567\" name=\"DemoStationNetDL500\" timezone=\"+01:00\"><ChannelData channelId=\"0050\" name=\"Wassertemperatur\" unit=\"&#176;C\"><Values><VT t=\"2025-04-22T13:00:00\">25.2</VT><VT>35.2</VT></Values></ChannelData><ChannelData channelId=\"0065\" name=\"Batteriespannung\" unit=\"V\"><Values><VT>2.2</VT><VT>3.2</VT></Values></ChannelData></StationData></StationDataList>";
-
 
 String testDocument = "<StationDataList><StationData stationId=\"0077234567\" name=\"DemoStationNetDL500\" timezone=\"+01:00\"> \
 <StationInfo time=\"2025-04-22T13:04:19\" firmware=\"V3080\" configtime=\"2025-04-09T05:49:48\" paramtime=\"2025-04-09T05:49:48\" batteryVoltage=\"13.34\" temperature=\"28.62\" deviceType=\"OTT netDL 500\" providerName=\"none\" gsmSignal=\"0\" ipAddress=\"0.0.0.0\" transmissionCycle=\"360\" transmissionOffset=\"0\" configuredTransmissionCycle=\"360\" /> \
@@ -99,13 +99,11 @@ bool decodeTinyXML(String document)
 {
   lTELE_TIMER = millis();
 
-  if(bSOFTSERDEBUG)Serial.println("decodeTinyXML started....");
-
 //  if(bSOFTSERDEBUG)Serial.println(document);
 
   if(xmlDocument.Parse(document.c_str())!= XML_SUCCESS)
   {
-    Serial.println("[APP]...Error parsing"); 
+    mlog('W', "ext.fail why=parse");
     return false; 
   }
 
@@ -124,26 +122,15 @@ bool decodeTinyXML(String document)
   {
 
     strSOFTSERAPP_ID = station->Attribute("stationId");
-    if(bSOFTSERDEBUG)if(bSOFTSERDEBUG)Serial.printf("Station...%s\n", strSOFTSERAPP_ID.c_str());
 
     strSOFTSERAPP_NAME = station->Attribute("name");
-    if(bSOFTSERDEBUG)Serial.printf("Station Name...%s\n", strSOFTSERAPP_NAME.c_str());
 
     strTELE_UTCOFF = station->Attribute("timezone");
-    if(bSOFTSERDEBUG)Serial.printf("Station timezone...%s\n", strTELE_UTCOFF.c_str());
-
-    if(bSOFTSERDEBUG)Serial.print("  while ChannelData:");
-#ifndef NATIVE_BUILD
-    // Native Serial-Stub (test/support/Arduino.h) hat kein print(int) --
-    // dieser Debug-Zweig ist hardwareonly, siehe PT-01 native_xml.
-    if(bSOFTSERDEBUG)Serial.print(station->ChildElementCount("ChannelData"));
-#endif
 
     XMLElement * channel = station->FirstChildElement("ChannelData");
 
     while(channel != NULL)
     {
-      if(bSOFTSERDEBUG)Serial.print(" ");
       
       strChannelId = channel->Attribute("channelId");
 
@@ -157,49 +144,19 @@ bool decodeTinyXML(String document)
         strTELE_CH_ID.concat(",");
       strTELE_CH_ID.concat(strChannelId.substring(2));
 
-      if(bSOFTSERDEBUG)
-      {
-        Serial.print(strChannelId);
-        Serial.print(" ");
-        Serial.print(channel->Attribute("name"));
-        Serial.print(" ");
-      }
-
       if(strTELE_UNIT.length() > 0)
         strTELE_UNIT.concat(",");
       strTELE_UNIT.concat(channel->Attribute("unit"));
-
-      if(bSOFTSERDEBUG)Serial.println(channel->Attribute("unit"));
-
-      if(bSOFTSERDEBUG)
-      {
-        Serial.print("   while values:");
-#ifndef NATIVE_BUILD
-        // Native Serial-Stub hat kein println(int) -- hardwareonly, siehe PT-01 native_xml.
-        Serial.println(channel->ChildElementCount("Values"));
-#endif
-      }
 
       XMLElement * values = channel->FirstChildElement("Values");
 
       while(values != NULL)
       {
-        if(bSOFTSERDEBUG)Serial.print("    while VT:");
-#ifndef NATIVE_BUILD
-        // Native Serial-Stub hat kein println(int) -- hardwareonly, siehe PT-01 native_xml.
-        if(bSOFTSERDEBUG)Serial.println(values->ChildElementCount("VT"));
-#endif
 
         XMLElement * vt = values->LastChildElement("VT");
 
         while(vt != NULL)
         {
-          if(bSOFTSERDEBUG)
-          {
-            Serial.print("    VAL:");
-            Serial.print(vt->Attribute("t"));
-            Serial.print(" ");
-          }
 
           if(strTELE_DATETIME.length() < 1)
             strTELE_DATETIME.concat(vt->Attribute("t"));
@@ -220,13 +177,8 @@ bool decodeTinyXML(String document)
           if(vt->QueryFloatText(&val) != XML_SUCCESS)
           {
             val = 0.0f;
-            Serial.printf("[TXML];vt;novalue\n");
+            mlog('D', "ext.fail why=no_value");
           }
-
-#ifndef NATIVE_BUILD
-          // Native Serial-Stub hat kein println(float) -- hardwareonly, siehe PT-01 native_xml.
-          if(bSOFTSERDEBUG)Serial.println(val);
-#endif
 
           char cval[10];
           snprintf(cval, sizeof(cval), "%.1f", val);
@@ -238,37 +190,28 @@ bool decodeTinyXML(String document)
           vt = vt->NextSiblingElement("VT");
         }
 
-        if(bSOFTSERDEBUG)Serial.println("   next Values");
-
         values = values->NextSiblingElement("Values");
       }
-
-
-      if(bSOFTSERDEBUG)Serial.println("  next ChannelData");
 
       channel = channel->NextSiblingElement("ChannelData");
     }
 
-    if(bSOFTSERDEBUG)Serial.println(" next StationData");
-
     station = station->NextSiblingElement("StationData");
   }
 
-  if(bSOFTSERDEBUG)Serial.println("next StationDataList");
-
   // fill Telemetry
   snprintf(meshcom_settings.node_parm_1, sizeof(meshcom_settings.node_parm_1), "%s", strTELE_PARM.c_str());
-  if(bSOFTSERDEBUG)Serial.println(meshcom_settings.node_parm_1);
+  if(bSOFTSERDEBUG)mlog('D', "ext.tele text=\"%s\"", meshcom_settings.node_parm_1);
   // the app's unit/values go to their own runtime buffers (loop_functions.cpp), never into the
   // user's meshcom_settings.node_unit / node_values (sendTelemetry(1) wipes them after the T# frame)
   snprintf(softserTeleUnit, sizeof(softserTeleUnit), "%s", strTELE_UNIT.c_str());
-  if(bSOFTSERDEBUG)Serial.println(softserTeleUnit);
+  if(bSOFTSERDEBUG)mlog('D', "ext.tele text=\"%s\"", softserTeleUnit);
   snprintf(softserTeleValues, sizeof(softserTeleValues), "T:%s", strTELE_VALUES.c_str());
-  if(bSOFTSERDEBUG)Serial.println(softserTeleValues);
+  if(bSOFTSERDEBUG)mlog('D', "ext.tele text=\"%s\"", softserTeleValues);
   snprintf(meshcom_settings.node_parm_t, sizeof(meshcom_settings.node_parm_t), "%s", strTELE_DATETIME.c_str());
-  if(bSOFTSERDEBUG)Serial.println(meshcom_settings.node_parm_t);
+  if(bSOFTSERDEBUG)mlog('D', "ext.tele text=\"%s\"", meshcom_settings.node_parm_t);
   snprintf(meshcom_settings.node_parm_id, sizeof(meshcom_settings.node_parm_id), "%s", strTELE_CH_ID.c_str());
-  if(bSOFTSERDEBUG)Serial.println(meshcom_settings.node_parm_id);
+  if(bSOFTSERDEBUG)mlog('D', "ext.tele text=\"%s\"", meshcom_settings.node_parm_id);
   
   // PT-01 finding 8: convert the station's "+HH:MM" / "-HH:MM" timezone
   // attribute (already captured correctly in strTELE_UTCOFF above) into

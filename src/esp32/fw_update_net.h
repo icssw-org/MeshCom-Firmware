@@ -14,7 +14,7 @@
 //             read-back, then the FWS2 record into NVS.
 //
 // Battery, phone, WiFi-up policy and the retry timer (fwAttemptFailed) are the
-// caller's job (fw_update.h). Serial markers: [AU];check|refuse|dl|stage|fail|heap|ble|alloc|tls.
+// caller's job (fw_update.h). Log events: au.state, au.fail, au.heap.
 //
 // Bench staging (INSTRUMENT_ENABLED builds only, no symbol and no string in a release image):
 //   STAGELAN  the same stage path as DOWNLOAD (fwStageLayout, erase, write, read-back CRC,
@@ -271,26 +271,26 @@ bool fwNetStagedPending(void);
 // Stops advertising and the whole NimBLE stack (NimBLEDevice::deinit(true): the GATT
 // objects are rebuilt by the resume). Returns true if the stack WAS stopped (the caller must
 // call esp32BleResume()), false if nothing was done: no BLE, a phone is connected or ready,
-// or BLE is already down. Prints [AU];ble;pause;heap;<free>;blk;<largest> or
-// [AU];ble;pause;skip;<why>. Called from the job task, never from the loop task.
+// or BLE is already down. Logs au.state step=ble_pause heap=.. blk=.. or
+// au.state step=ble_skip why=... Called from the job task, never from the loop task.
 bool esp32BlePause(void);
 
 // AU-33: esp32BlePause() with a phone linked. Disconnects it cleanly (advertiseOnDisconnect off, advertising off, terminate
 // the link, wait up to waitMs until onDisconnect has run) and only then stops the stack; NimBLEDevice::deinit is never
 // reached with a link up. True if the stack was stopped (the caller must call esp32BleResume()); false if nothing was done
 // (no BLE, already down) or the link did not go away in time (advertising restored, phone still linked). Prints
-// [AU];ble;drop;phone;ok;ms;<n> or [AU];ble;drop;phone;timeout. Job task / task context, never the BLE host task.
+// au.state step=phone_drop took_ms=<n> or au.fail what=ble_drop why=timeout. Job task / task context, never the BLE host task.
 bool esp32BleDropAndPause(uint32_t waitMs);
 
 // Re-initialises BLE exactly as at boot (stack, server, service, characteristics, callbacks,
 // advertising). True if BLE is up afterwards (also if it was never paused). Prints
-// [AU];ble;resume;ok|fail. Safe to call again after a failure.
+// au.state step=ble_resume ok=1 or au.fail what=ble_resume. Safe to call again after a failure.
 bool esp32BleResume(void);
 
 // BLE guard (spec 7, src/fw_update.h auBleGuardRequest): the pause with a phone linked. Stops advertising,
 // disables advertiseOnDisconnect, NimBLEDevice::deinit(true) with the link up, then bleSessionResetAll().
 // True if the stack was stopped. esp32BleResume() refuses while the guard is set; the loop resumes BLE when it
-// releases the guard. Prints [AU];ble;pause;force;phone;<0|1>;heap;..;blk;... Job task only.
+// releases the guard. Logs au.state step=ble_force phone=<0|1> heap=.. blk=.. Job task only.
 #if AU_BLE_PAUSE
 bool esp32BleForcePause(void);
 #endif
@@ -318,7 +318,7 @@ bool fwNetLoadRecord(FwStageRecord &out);
 //   fwNetUnmarkHandover removes "hand" again when the reboot call returned (nothing happened).
 //   fwNetSafebootOld    true while "nocap" is set. At the first call per boot: "hand" present and the
 //                       record still valid -> Safeboot did not process it -> set "nocap", print
-//                       [AU];refuse;old_safeboot; "hand" is consumed. A NEW Safeboot removes "hand" and
+//                       au.fail what=refuse why=old_safeboot; "hand" is consumed. A NEW Safeboot removes "hand" and
 //                       "nocap" at boot. The automatic handover is suppressed while true; the
 //                       operator's `--update apply` still tries.
 bool fwNetMarkHandover(const char *tag);
@@ -335,7 +335,7 @@ bool fwNetSafebootOld(void);
 //                       (no boot loop), the record is loaded, the dry run runs on the still whole heap:
 //                       FWVB_OK  "vpend" removed, the caller marks the handover and reboots into Safeboot;
 //                       FWVB_FAIL record and "last" removed, the reason is the status lastErr (web page).
-//                       Logs [AU];verify_boot;ok;<tag>|fail;<reason>;free;<n>;blk;<n>. tag gets the "vfy" tag.
+//                       Logs au.state step=verify_boot or au.fail what=verify_boot. tag gets the "vfy" tag.
 enum FwVerifyBoot : uint8_t
 {
     FWVB_NONE,

@@ -4,17 +4,17 @@
 #include "SensorLTR553.hpp"
 #include "utilities.h"
 #include "peripheral.h"
+#include "mesh_log.h"
 
 SensorLTR553 als;
 
 bool LTR553_init(void)
 {
     if (!als.begin(Wire, LTR553_SLAVE_ADDRESS, BOARD_I2C_SDA, BOARD_I2C_SCL)) {
-        Serial.println("Failed to find LTR553 - check your wiring!");
+        mlog('W', "ui.fail what=ltr553 why=not_found");
         return false;
     }
 
-    Serial.println("Init LTR553 Sensor success!");
 
     // Set the ambient light high and low thresholds.
     // If the value exceeds or falls below the set value, an interrupt will be triggered.

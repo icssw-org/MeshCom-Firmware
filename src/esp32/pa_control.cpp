@@ -21,7 +21,6 @@ void initPAControl() {
     pinMode(P_LORA_PA_TX_EN, OUTPUT);
     digitalWrite(P_LORA_PA_TX_EN, LOW);
 
-    printlndeb("[PA  ]...Heltec V4 PA control initialized");
 }
 
 void enablePATransmit() {

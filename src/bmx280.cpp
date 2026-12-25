@@ -1,4 +1,5 @@
 #include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
+#include <mesh_log.h>
 #include "configuration.h"
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
@@ -119,13 +120,11 @@ void setupBMX280(bool bNewStart)
 	if(!bBMPON && !bBMEON)
 		return;
 		
-	if(DBG_WX && bDisplayCont)	
-		Serial.printf("bBMPON:%i bBMEON:%i\n", bBMPON, bBMEON);
 
 	// Don't mix BME280 or BMP280 and BME680 they share same addresses
 	if(bBME680ON && (bBMPON || bBMEON))
 	{
-		Serial.println("[INIT]...BME680 and BMx280 can't be used together!");
+		mlog('E', "wx.fail why=conflict chip=bme680");
 		bBMPON=false;
 		bBMEON=false;
 		bmx_found=false;
@@ -172,7 +171,6 @@ void setupBMX280(bool bNewStart)
 
 	bmx280.address_ = bmx_i2c_address;	//initialize the BMx280Wire classes private member address_ to the i2c address provided
 
-    Serial.printf("[INIT]...setupBMX280 - I2C:%02X\n", bmx_i2c_address);
 
 	bmx_found = false;
 
@@ -190,7 +188,7 @@ void setupBMX280(bool bNewStart)
 	//and reads compensation parameters.
 	if (!bmx280.begin())
 	{
-		Serial.println("[INIT]...begin() failed. check your BMx280 Interface and I2C Address.");
+		mlog('E', "wx.fail chip=bmx280 why=init");
 		return;
 	}
 
@@ -208,9 +206,9 @@ void setupBMX280(bool bNewStart)
 		bmx280.writeOversamplingHumidity(BMx280MI::OSRS_H_x16);
 
 	if(bmx280.isBME280())
-		Serial.printf("[INIT]...BME280 started\n");
+		mlog('I', "wx.sensor chip=bme280 i2c=%02X", bmx_i2c_address);
 	else
-		Serial.printf("[INIT]...BMP280 started\n");
+		mlog('I', "wx.sensor chip=bmp280 i2c=%02X", bmx_i2c_address);
 
 	bmx_is_bme = bmx280.isBME280();
 	bmx_found = true;
@@ -237,7 +235,7 @@ bool loopBMX280(void)
 		{
 			// the caller keeps the old values, so this line is the only report: once per failure, each time with --wxdebug
 			if(!measureFailed || DBG_WX)
-				Serial.println("[WX]...BMX280 could not start a measurement");
+				mlog('W', "wx.fail chip=bmx280 why=start");
 			measureFailed = true;
 		}
 		else
@@ -257,7 +255,7 @@ bool loopBMX280(void)
 	{
 		// LIVE-I2C-01: a failed bus access fed no real data; keep the previous values, report no fresh reading
 		if(!readFailed || DBG_WX)
-			Serial.println("[WX]...BMX280 I2C read failed");
+			mlog('W', "wx.fail chip=bmx280 why=read");
 		readFailed = true;
 		bmx_start = 0;
 		return false;
@@ -270,7 +268,7 @@ bool loopBMX280(void)
 
 		if(bmx_start > 5)
 		{
-			Serial.println("BMX280 vales not valid");
+			mlog('W', "wx.fail chip=bmx280 why=bad_value");
 			bmx_start = 0;
 			return false;
 		}
@@ -297,9 +295,7 @@ bool loopBMX280(void)
 
 	if(DBG_WX)
 	{
-		Serial.print("Pressure (BMX280): "); Serial.println(fPress);
-		//Serial.print("Pressure (64 bit): "); Serial.println(bmx280.getPressure64());
-		Serial.print("Temperature (BMX280): "); Serial.println(fTemp);
+		mlog('D', "wx.read chip=bmx280 press_hpa=%.2f t_c=%.2f", fPress, fTemp);
 	}
 
 	if (bmx280.isBME280())
@@ -311,8 +307,7 @@ bool loopBMX280(void)
 
 		if(DBG_WX)
 		{
-			Serial.print("Humidity (BMX280): "); 
-			Serial.println(fHum);
+			mlog('D', "wx.read chip=bmx280 hum=%.2f", fHum);
 		}
 	}
 	else

@@ -2,6 +2,7 @@
    Tests the getTemperature and getHumidity functions of the aht20 library
  **************************************************************************/
 #include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
+#include <mesh_log.h>
 #include "configuration.h"
 #include "loop_functions_extern.h"
 #include "meshcom_settings.h"
@@ -53,11 +54,11 @@ void setupAHT20(bool bInit)
 
     if (!aht.begin(&Wire))
     {
-        Serial.println("[INIT]...Could not find a valid AHT20 sensor, check wiring");
+        mlog('W', "wx.fail chip=aht20 why=not_found");
         return;
     }
 
-    Serial.printf("[INIT]...AHT20 startet\n");
+    mlog('I', "wx.sensor chip=aht20");
 
     aht20_found = true;
 }
@@ -86,8 +87,7 @@ bool loopAHT20()
 
     if(DBG_WX)
     {	
-        Serial.printf("Temperature (AHT20): %.1f �C\n", fAHT20Temp);        
-        Serial.printf("Humidity (AHT20): %.1f %%rH\n", fAHT20Hum);
+        mlog('D', "wx.read chip=aht20 t_c=%.1f hum=%.1f", fAHT20Temp, fAHT20Hum);
     }
 
     return true;

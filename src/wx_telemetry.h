@@ -1,4 +1,4 @@
-// WX-01 (upstream #999): T# value text for uvindex / wind / gust and the [WX] debug line.
+// WX-01 (upstream #999): T# value text for uvindex / wind / gust.
 // Header-only, no Arduino types, so it runs natively under Unity.
 #ifndef WX_TELEMETRY_H
 #define WX_TELEMETRY_H
@@ -26,20 +26,6 @@ static inline bool wxTelemetryValue(const char *name, const wx_mean_t *uv, const
 
     snprintf(buf, n, "%.1f", (double)v);
     return true;
-}
-
-// "[WX] T# uvindex=<avg|-> (n=<samples>) wind=<avg|-> (n=<samples>) gust=<max|->"
-static inline void wxTelemetryDebugLine(const wx_mean_t *uv, const wx_mean_t *wind,
-                                        const wx_gust_t *gust, char *buf, size_t n)
-{
-    if (buf == NULL || n == 0) return;
-    char suv[16], swi[16], sgu[16];
-    float v;
-    if (wxMeanGet(uv, &v))  snprintf(suv, sizeof(suv), "%.1f", (double)v); else strcpy(suv, "-");
-    if (wxMeanGet(wind, &v)) snprintf(swi, sizeof(swi), "%.1f", (double)v); else strcpy(swi, "-");
-    if (wxGustGet(gust, &v)) snprintf(sgu, sizeof(sgu), "%.1f", (double)v); else strcpy(sgu, "-");
-    snprintf(buf, n, "[WX] T# uvindex=%s (n=%lu) wind=%s (n=%lu) gust=%s", suv,
-             (unsigned long)wxMeanCount(uv), swi, (unsigned long)wxMeanCount(wind), sgu);
 }
 
 #endif

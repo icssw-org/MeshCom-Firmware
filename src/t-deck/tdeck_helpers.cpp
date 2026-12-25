@@ -24,6 +24,7 @@
 #include "tdeck_pattern.h"
 #define CET_AGE_WITH_CLOCK
 #include <cet_age.h>
+#include "mesh_log.h"
 
 extern TFT_eSPI tft;
 uint8_t current_brightness_level = 0;
@@ -106,7 +107,7 @@ void brightnessLogState(const char *why)
     else
         snprintf(elev, sizeof(elev), "na");
 
-    Serial.printf("[TFT];bl;period;%s;level;%d;auto;%d;mode;%s;elev;%s;day;%d;night;%d;why;%s\n",
+    mlog('I', "disp.backlight to=%s level=%d auto=%d mode=%s elev=%s day=%d night=%d why=%s",
                   brightness_period_name(s_bl_period), (int)brightnessActiveLevel(),
                   meshcom_settings.node_bl_auto ? 1 : 0, brightness_mode_name(brightnessMode()), elev,
                   meshcom_settings.node_bl_day, meshcom_settings.node_bl_night, why);
@@ -222,8 +223,6 @@ void resetBrightness()
  */
 void setBrightness(uint8_t value)
 {
-    if (bDEBUG)
-        Serial.printf("[TDECK]...setBrightness: %d (current: %d)\n", value, current_brightness_level);
 
     if (current_brightness_level == value) {
         // just reset to same level - nothing to do
@@ -237,8 +236,6 @@ void setBrightness(uint8_t value)
 
     if (value == 0)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...setBrightness: Turning OFF");
         
         // turn display off
         digitalWrite(TDECK_TFT_BACKLIGHT, 0);
@@ -255,8 +252,6 @@ void setBrightness(uint8_t value)
 
     if (current_brightness_level == 0)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...setBrightness: Waking up from 0");
         
         // Ensure other SPI devices are inactive to prevent bus conflict
         digitalWrite(TDECK_SDCARD_CS, HIGH);
@@ -267,8 +262,6 @@ void setBrightness(uint8_t value)
         delay(5); // Allow CS lines to settle
 
         // display off - turn on first
-        if (bDEBUG)
-            Serial.println("[TDECK]...setBrightness: Initializing TFT (Wakeup)");
         
         // Use full init to ensure display is correctly configured and woken up
         tft.init();
@@ -289,8 +282,6 @@ void setBrightness(uint8_t value)
     {
         uint8_t kbl_val = (value >= BRIGHTNESS_STEPS) ? 255 : (value * 16);
 
-        if (bDEBUG)
-            Serial.printf("[TDECK]...setBrightness: Syncing KBL to %d\n", kbl_val);
 
         setKeyboardBacklight(kbl_val); 
     }
@@ -322,7 +313,7 @@ void setKeyboardBacklight(uint8_t value)
     if (err != 0 && !bLogged)
     {
         bLogged = true;
-        Serial.printf("[KBD ]...backlight write failed (%u)\n", (unsigned)err);
+        mlog('W', "ui.fail what=backlight why=write rc=%u", (unsigned)err);
     }
 }
 
@@ -468,7 +459,7 @@ bool tdeck_sd_bus_take(const char *what)
 {
     if(xSemaphore != NULL && xSemaphoreTake(xSemaphore, pdMS_TO_TICKS(200)) == pdTRUE)
         return true;
-    Serial.printf("[SD]...SPI bus busy, %s skipped\n", what);
+    mlog('W', "sd.fail why=busy text=\"%s\"", what);
     return false;
 }
 

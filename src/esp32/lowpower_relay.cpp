@@ -18,6 +18,7 @@
 //   Hence the duty cycle: sleep <= LP_SLEEP_CAP_MS, then awake >= LP_AWAKE_WINDOW_MS (lpCanSleep), and no sleep
 //   while a phone is connected. Default advertising interval 30-60 ms: no setting needed.
 
+#include "mesh_log.h"
 #if defined(BOARD_HELTEC_V3)
 
 #include "lowpower_relay.h"
@@ -110,10 +111,10 @@ void lowpowerRelaySetup(void)
 
     // The mode is printed at boot (and by --info): a node switched to low power by mistake has no WiFi and no web page
     // until it is switched back over BLE or serial.
-    Serial.printf("[LPR];profile;on;board;heltec_v3;cpu;%u;postime;%lu;heymax;%u;light_sleep;%u;sleep_cap_ms;%u;awake_ms;%u;boot_hold_ms;%u\n",
-                  (unsigned)getCpuFrequencyMhz(), (unsigned long)posinfo_interval, (unsigned)TRICKLE_IMAX_S,
-                  (unsigned)LP_LIGHT_SLEEP_ENABLED, (unsigned)LP_SLEEP_CAP_MS, (unsigned)LP_AWAKE_WINDOW_MS,
-                  (unsigned)LP_BOOT_HOLD_MS);
+    mlog('I', "sys.low_power what=profile on=1 board=heltec_v3 cpu=%u postime=%lu heymax=%u light_sleep=%u sleep_cap_ms=%u awake_ms=%u boot_hold_ms=%u",
+         (unsigned)getCpuFrequencyMhz(), (unsigned long)posinfo_interval, (unsigned)TRICKLE_IMAX_S,
+         (unsigned)LP_LIGHT_SLEEP_ENABLED, (unsigned)LP_SLEEP_CAP_MS, (unsigned)LP_AWAKE_WINDOW_MS,
+         (unsigned)LP_BOOT_HOLD_MS);
 }
 
 static void lpFillState(LpState &s, uint32_t now)
@@ -163,9 +164,9 @@ void lowpowerRelayLoopTail(void)
 
     if (lpAcctPeriodDue(s_acct, now))
     {
-        Serial.printf("[LPR];stat;sleeps;%lu;slept_ms;%lu;dio1;%lu;timer;%lu;uart;%lu;reject;%lu\n",
-                      (unsigned long)s_sleeps, (unsigned long)s_sleptMs, (unsigned long)s_wakeDio1,
-                      (unsigned long)s_wakeTimer, (unsigned long)s_wakeUart, (unsigned long)s_rejects);
+        mlog('I', "sys.low_power what=stat sleeps=%lu slept_ms=%lu dio1=%lu timer=%lu uart=%lu reject=%lu",
+             (unsigned long)s_sleeps, (unsigned long)s_sleptMs, (unsigned long)s_wakeDio1,
+             (unsigned long)s_wakeTimer, (unsigned long)s_wakeUart, (unsigned long)s_rejects);
         // Close the open segment into the finished period, then restart the counters (the segment carries over).
         lpAcctNote(s_acct, now, s_acct.lastBlocker);
         if (LP_LIGHT_SLEEP_ENABLED)
@@ -174,10 +175,10 @@ void lowpowerRelayLoopTail(void)
             // stored text only what a person can act on (lpFormatShares).
             const uint32_t total = (uint32_t)(now - s_acct.periodStartMs);
             lpFormatSharesEx(s_acct.ms, total, s_keptShares, sizeof(s_keptShares), true);
-            Serial.printf("[LPR];kept;sleep;%s%sasleep;%u\n", s_keptShares, s_keptShares[0] ? ";" : "", (unsigned)lpPct(s_acct.sleptMs, total));
+            char kept[sizeof(s_keptShares) + 16];
+            snprintf(kept, sizeof(kept), "%s%sasleep;%u", s_keptShares, s_keptShares[0] ? ";" : "", (unsigned)lpPct(s_acct.sleptMs, total));
+            mlog('I', "sys.low_power what=kept text=\"%s\"", kept);
             lpFormatKept(s_acct, total, 0, s_keptText, sizeof(s_keptText));
-            if (s_keptText[0])
-                Serial.printf("Low power: %s\n", s_keptText);
             s_prev = s_acct;
             s_prevTotalMs = total;
             s_prevEndMs = now;

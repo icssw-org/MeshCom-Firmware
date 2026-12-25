@@ -254,7 +254,6 @@ void esp32EnterDeepSleep()
     esp32SleepOledPowerSave();
 
     #if defined(BOARD_HELTEC) || defined(BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4) || defined(BOARD_STICK_V3)
-    printlndeb(F("[INIT]...Disbling Vext for OLED power"));
     pinMode(Vext, OUTPUT);
     digitalWrite(Vext, HIGH);   // Vext OFF (active high)
     delay(50);

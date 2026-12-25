@@ -8,8 +8,9 @@
 
 #include "dedup_functions.h"
 #include "id_table_find.h"
+#include <mesh_log.h>
 
-// Der RX-Mitschnitt und die [MC-DBG]-Zeilen haengen an bLORADEBUG
+// Der RX-Mitschnitt und die rx.dedup-Zeilen haengen an bLORADEBUG
 // (Definition in loop_functions.cpp). Hier nur deklariert statt ueber
 // loop_functions_extern.h gezogen, damit dieses Modul nativ ohne den
 // kompletten Loop-Header uebersetzt. Der Typ muss exakt zur Definition
@@ -28,9 +29,9 @@ bool is_new_packet(uint8_t compBuffer[4])
     {
         const uint32_t id = idTableRowId(compBuffer);
         if(ib >= 0)
-            printfdeb("[MC-DBG] RX_DEDUP_DUP msg_id=%08X slot=%d\n", id, ib);
+            mlog('D', "rx.dedup what=dup msg=%08X slot=%d", (unsigned)id, ib);
         else
-            printfdeb("[MC-DBG] RX_DEDUP_NEW msg_id=%08X\n", id);
+            mlog('D', "rx.dedup what=new msg=%08X", (unsigned)id);
     }
     return ib < 0;
 }
@@ -45,7 +46,7 @@ void addLoraRxBuffer(unsigned int msg_id, bool bserver)
     uint8_t slot = loraWrite.load();
 
     if(bLORADEBUG)
-        printfdeb("[MC-DBG] RX_DEDUP_ADD msg_id=%08X srv=%d slot=%d/%d\n",
+        mlog('D', "rx.dedup what=add msg=%08X srv=%d slot=%d size=%d",
                       msg_id, bserver, slot, MAX_DEDUP_RING);
 
     // byte 0-3 msg_id

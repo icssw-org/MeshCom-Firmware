@@ -2,6 +2,7 @@
 #include "utilities.h"
 #include "peripheral.h"
 #include <TinyGPS++.h>
+#include "mesh_log.h"
 
 // loop_functions.h MUSS vor loop_functions_extern.h stehen -- der extern-Header
 // benutzt MAX_RING, UDP_TX_BUF_SIZE, MAX_MSG_LEN_PHONE usw. aus
@@ -50,7 +51,7 @@ bool gps_init(void)
             SerialGPS.updateBaudRate(9600);
             result = gps_protocol_GPS_Recovery(SerialGPS);
             if (!result) {
-                Serial.println("GPS Connect failed~!");
+                mlog('E', "gps.fail why=connect");
                 result = false;
             }
             SerialGPS.updateBaudRate(38400);
@@ -58,7 +59,6 @@ bool gps_init(void)
     }
 
     if(result) {
-        Serial.println("GPS Task Create...!");
         gps_task_create();
     }
     return result;
@@ -81,7 +81,7 @@ void gps_task(void *param)
         }
 
         if (millis() > 30000 && gps.charsProcessed() < 10) {
-            Serial.println(F("No GPS detected: check wiring."));
+            mlog('E', "gps.fail why=no_answer what=wiring");
             delay(1000);
         }
         delay(1);
@@ -175,8 +175,6 @@ void gps_get_fix(uint8_t *fix)
 /* clang-format on */
 void displayInfo()
 {
-    if(iGPSDEBUG > 0)
-        Serial.print(F("Location: "));
 
     // gps_fix-Buchfuehrung nachgezogen aus dem gepflegten Zwilling
     // (src/t-deck-pro/peri_gps.cpp:135ff): jeder INVALID-Zweig unten setzt
@@ -187,48 +185,24 @@ void displayInfo()
     {
         gps_lat = gps.location.lat();
         gps_lng = gps.location.lng();
-        if(iGPSDEBUG > 0)
-        {
-            Serial.print(gps_lat, 6);
-            Serial.print(F(","));
-            Serial.print(gps_lng, 6);
-        }
     }
     else
     {
-        if(iGPSDEBUG > 0)
-            Serial.print(F("INVALID"));
 
         gps_fix = 0;
     }
-
-    if(iGPSDEBUG > 0)
-        Serial.print(F("  Date/Time: "));
 
     if (gps.date.isValid())
     {
         gps_year = gps.date.year();
         gps_month = gps.date.month();
         gps_day = gps.date.day();
-        if(iGPSDEBUG > 0)
-        {
-            Serial.print(gps_month);
-            Serial.print(F("/"));
-            Serial.print(gps_day);
-            Serial.print(F("/"));
-            Serial.print(gps_year);
-        }
     }
     else
     {
-        if(iGPSDEBUG > 0)
-            Serial.print(F("INVALID"));
 
         gps_fix = 0;
     }
-
-    if(iGPSDEBUG > 0)
-        Serial.print(F(" "));
 
     if (gps.time.isValid())
     {
@@ -236,48 +210,21 @@ void displayInfo()
         gps_minute = gps.time.minute();
         gps_second = gps.time.second();
 
-        if(iGPSDEBUG > 0)
-        {
-            if (gps_hour < 10)
-                Serial.print(F("0"));
-            Serial.print(gps_hour);
-            Serial.print(F(":"));
-            if (gps_minute < 10)
-                Serial.print(F("0"));
-            Serial.print(gps_minute);
-            Serial.print(F(":"));
-            if (gps_second < 10)
-                Serial.print(F("0"));
-            Serial.print(gps_second);
-            Serial.print(F("."));
-        }
     }
     else
     {
-        if(iGPSDEBUG > 0)
-            Serial.print(F("INVALID"));
 
         gps_fix = 0;
     }
-
-    if(iGPSDEBUG > 0)
-        Serial.print(F("  Satellites: "));
 
     if(gps.satellites.isValid())
     {
         gps_vsat = gps.satellites.value();
         gps_hdop = gps.hdop.value();
 
-        if(iGPSDEBUG > 0)
-        {
-            Serial.print(gps_vsat);
-            Serial.print(F(" "));
-        }
     }
     else
     {
-        if(iGPSDEBUG > 0)
-            Serial.print(F("INVALID"));
 
         // W6: t-deck-pro setzt hier gps_vsat/gps_speed zurueck, t5-epaper
         // behielt bisher den letzten gueltigen Wert. displayInfo() ist NICHT
@@ -290,28 +237,31 @@ void displayInfo()
         gps_fix = 0;
     }
 
-    if(iGPSDEBUG > 0)
-        Serial.print(F("  Speed: "));
-
     if(gps.speed.isValid())
     {
         gps_speed = gps.speed.kmph();
-        if(iGPSDEBUG > 0)
-        {
-            Serial.print(gps_speed);
-            Serial.print(F(" "));
-        }
     }
     else
     {
-        if(iGPSDEBUG > 0)
-            Serial.print(F("INVALID"));
 
         gps_fix = 0;
     }
 
     if(iGPSDEBUG > 0)
-        Serial.println();
+    {
+        char pos[32] = "INVALID", day[16] = "INVALID", utc[16] = "INVALID", vsat[12] = "INVALID", spd[16] = "INVALID";
+        if(gps.location.isValid())
+            snprintf(pos, sizeof(pos), "%.6f,%.6f", gps_lat, gps_lng);
+        if(gps.date.isValid())
+            snprintf(day, sizeof(day), "%u/%u/%u", (unsigned)gps_month, (unsigned)gps_day, (unsigned)gps_year);
+        if(gps.time.isValid())
+            snprintf(utc, sizeof(utc), "%02u:%02u:%02u", (unsigned)gps_hour, (unsigned)gps_minute, (unsigned)gps_second);
+        if(gps.satellites.isValid())
+            snprintf(vsat, sizeof(vsat), "%lu", (unsigned long)gps_vsat);
+        if(gps.speed.isValid())
+            snprintf(spd, sizeof(spd), "%.2f", (double)gps_speed);
+        mlog('D', "gps.fix pos=%s date=%s utc=%s vsat=%s spd=%s", pos, day, utc, vsat, spd);
+    }
 }
 /* clang-format on */
 /* setupGPS()/getAck()/GPS_Recovery() -- siehe src/ui_common/gps_protocol.cpp */

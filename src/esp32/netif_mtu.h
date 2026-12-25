@@ -34,6 +34,7 @@ inline uint16_t clampMtu(int32_t v)
 #include <esp_netif.h>
 #include <esp_netif_net_stack.h>
 #include <lwip/netif.h>
+#include "../mesh_log.h"   // also linked into Safeboot
 
 namespace netif_mtu {
 
@@ -46,7 +47,11 @@ static inline void setOne(const char *key, const char *tag, uint16_t mtu)
     if (!n || n->mtu == mtu)
         return;
     n->mtu = mtu;  // u16 store; the lwIP TCP code reads it at SYN/connect time
-    Serial.printf("[NET];mtu;%s;%u\n", tag, (unsigned)mtu);
+#if defined(MC_SAFEBOOT)   // no mesh_log.cpp in Safeboot
+    Serial.printf("sys.mtu if=%s mtu=%u\n", tag, (unsigned)mtu);
+#else
+    mlog('D', "sys.mtu if=%s mtu=%u", tag, (unsigned)mtu);
+#endif
 }
 
 // Every netif that exists right now; missing ones are skipped. Never fails.

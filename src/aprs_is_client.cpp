@@ -1,4 +1,5 @@
 #include "aprs_is_client.h"
+#include <mesh_log.h>
 
 #if defined(ESP32)
 
@@ -109,7 +110,7 @@ static void aprsWxNoteLast(const char *what, const char *detail)
 
 static void aprsIsFail(const char *why)
 {
-    printfdeb("[APRS-IS] fail:%s\n", why);
+    mlog('W', "ext.aprsis res=fail why=%s", why);
     aprsWxNoteLast("failed", why);
     aprsIsReset();
 }
@@ -279,7 +280,7 @@ static void aprsIsStep(void)
                 aprsIsFail("send");
                 return;
             }
-            printfdeb("[APRS-IS] ok\n");
+            mlog('W', "ext.aprsis res=ok");
             aprsWxNoteLast("sent", NULL);
             aprsIsReset();       // closes the socket after the single send
             break;
@@ -476,7 +477,7 @@ bool aprsWxSendNow(void)
     AprsStart r = aprsIsStartCycle();
     if(r != APS_STARTED)
     {
-        printfdeb("[APRS-IS] skip:%s\n", aprsStartReason(r));
+        mlog('W', "ext.aprsis res=skip why=%s", aprsStartReason(r));
         aprsWxNoteLast("skipped", aprsSkipText(r, s_skip_why));
         return false;
     }
@@ -531,7 +532,7 @@ void aprsWxLoop(void)
         s_warned = true;
         const char *w = aprsWxRefuseNow();
         if(w != NULL)
-            printfdeb("[APRS-IS] warning: %s\n", w);
+            mlog('W', "ext.aprsis res=warn why=\"%s\"", w);
     }
 
     aprsIsStep();
@@ -567,7 +568,7 @@ void aprsWxLoop(void)
         aprsWxNoteLast("skipped", aprsSkipText(r, s_skip_why));
         if(r != s_last_skip)                                   // log each reason once
         {
-            printfdeb("[APRS-IS] skip:%s\n", aprsStartReason(r));
+            mlog('W', "ext.aprsis res=skip why=%s", aprsStartReason(r));
             s_last_skip = r;
         }
     }

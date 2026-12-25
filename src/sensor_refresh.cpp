@@ -2,6 +2,7 @@
 // The read bodies below are the ones the main loops (esp32_main.cpp, nrf52_main.cpp) call on their own timers:
 // loop and refresh share one implementation, there is no second copy.
 #include <Arduino.h>
+#include <mesh_log.h>
 
 #include "configuration.h"
 #include "loop_functions.h"
@@ -35,10 +36,10 @@
 #include <onewire_functions.h>
 #endif
 
-// INSTRUMENT builds: "[SENS];read_ms;<sensor>;<ms>" per sensor read of a refresh, to tune SENSOR_REFRESH_MIN_GAP_MS.
+// INSTRUMENT builds: an instr.sensor line per sensor read of a refresh, to tune SENSOR_REFRESH_MIN_GAP_MS.
 #if INSTRUMENT_ENABLED
 #define SENS_TIMED(name, stmt) do { const uint32_t t0_ = millis(); stmt; \
-    printfdeb("[SENS];read_ms;%s;%lu\n", name, (unsigned long)(millis() - t0_)); } while(0)
+        mlog('D', "instr.sensor name=%s took_ms=%lu", name, (unsigned long)(millis() - t0_)); } while(0)
 #else
 #define SENS_TIMED(name, stmt) do { stmt; } while(0)
 #endif

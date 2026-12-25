@@ -17,6 +17,7 @@ uint8_t mcu811_i2c_address = 0x00;
 
 #include <Adafruit_SSD1306.h>
 #include "Adafruit_CCS811.h"
+#include <mesh_log.h>
 
 Adafruit_CCS811 ccs;
 
@@ -42,7 +43,7 @@ static bool mcu811CalibrateIfReady()
         case MCU811_POLL_WAIT:
             return false;
         case MCU811_POLL_GIVE_UP:
-            Serial.println("[INIT]...MCU-811 not found");
+            mlog('W', "wx.fail chip=mcu811 why=not_found");
             mcu811_cal_pending=false;
             mcu811_found=false;
             return false;
@@ -53,7 +54,7 @@ static bool mcu811CalibrateIfReady()
     float temp = ccs.calculateTemperature();
     ccs.setTempOffset(temp - 25.0);
 
-    Serial.println("[INIT]...MCU-811 set");
+    mlog('I', "wx.sensor chip=mcu811");
     mcu811_cal_pending=false;
     return true;
 }
@@ -70,7 +71,7 @@ bool setupMCU811()
 
     if(!ccs.begin(0x5A))
     {
-        Serial.println("[INIT]... Failed to start sensor MCU-811! Please check your wiring.");
+        mlog('W', "wx.fail chip=mcu811 why=init");
         return false;
     }
 
@@ -101,7 +102,7 @@ bool loopMCU811()
         if(stopErr != 0 && !bStopLogged)
         {
             bStopLogged = true;
-            Serial.printf("[LOOP]...MCU-811 bus stop error %u\n", (unsigned)stopErr);
+            mlog('W', "wx.fail chip=mcu811 why=bus_stop err=%u", (unsigned)stopErr);
         }
     }
 
@@ -111,7 +112,7 @@ bool loopMCU811()
     if(!ccs.available())
     {
         // keep the previous values, retry on the next interval (no sleeping)
-        Serial.println("[LOOP]...MCU-811 not available");
+        mlog('W', "wx.fail chip=mcu811 what=loop why=not_found");
         return false;
     }
 
@@ -120,35 +121,22 @@ bool loopMCU811()
     uint8_t i = ccs.readData();
 
     if(DBG_WX)
-        Serial.printf("ftCO2:%f retcod:%i\n", ftCO2, i);
+        mlog('D', "wx.read chip=mcu811 t_c=%f rc=%i", ftCO2, i);
     
     if(i == 0)   // the library returns 0 on success, the chip's error byte otherwise (APP-SENS-01)
     {
-        if(DBG_WX)
-        {
-            Serial.print("CO2temp: ");
-            Serial.print(ftCO2);
-            Serial.print(" °C, eCO2: ");
-        }
-
         feCO2 = ccs.geteCO2();
 
-        if(DBG_WX)
-        {
-            Serial.print(feCO2);
-            Serial.print(" ppm, TVOC: ");      
-        }
-
         fTVOC = ccs.getTVOC();
-        
+
         if(DBG_WX)
         {
-            Serial.println(fTVOC);
+            mlog('D', "wx.read chip=mcu811 t_c=%.2f co2=%.2f tvoc=%.2f", ftCO2, feCO2, fTVOC);
         }
     }
     else
     {
-        Serial.println("[LOOP]...ERROR readData from MCU-811!");
+        mlog('W', "wx.fail chip=mcu811 why=read");
         return false;
     }
 

@@ -10,6 +10,7 @@
  */
 
 #include <configuration.h>
+#include "mesh_log.h"
 #include "scan_num.h"
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 #include "node_position.h"   // nodeSignedLat/Lon: own position as signed degrees (#1279)
@@ -94,8 +95,6 @@ void btn_event_handler_aprs(lv_event_t * e)
 
             lv_dropdown_get_selected_str(dropdown_aprs, buf, 20);
 
-            if (DO_DEBUG)
-                Serial.printf("DROPDOWN_APRS:%s\n", buf);
 
             meshcom_settings.node_symid = '/';
 
@@ -218,13 +217,9 @@ void btn_event_handler_dropdown_mapselect(lv_event_t * e)
 
         lv_dropdown_get_selected_str(dropdown_mapselect, buf, 20);
 
-        if(DO_DEBUG)
-            Serial.printf("DROPDOWN_MAPSELECT:%s\n", buf);
 
         meshcom_settings.node_map = getMapID(buf);
 
-        if(DO_DEBUG)
-            Serial.printf("node_mapselect:%i\n", meshcom_settings.node_map);
 
         if(meshcom_settings.node_map < 0)
         {
@@ -245,8 +240,6 @@ void btn_event_handler_dropdown_mapselect(lv_event_t * e)
 
         isel = getMapDropboxID(strMap);
 
-        if(DO_DEBUG)
-            Serial.printf("node_map:%i strMap:%s isel:%i\n", meshcom_settings.node_map, strMap.c_str(), isel);
 
         lv_dropdown_set_selected(dropdown_mapselect, isel);
 
@@ -267,13 +260,9 @@ void btn_event_handler_dropdown_country(lv_event_t * e)
 
         lv_dropdown_get_selected_str(dropdown_country, buf, 20);
 
-        if(DO_DEBUG)
-            Serial.printf("DROPDOWN_COUNTRY:%s\n", buf);
 
         meshcom_settings.node_country = getCountryID(buf);
 
-        if(DO_DEBUG)
-            Serial.printf("node_country:%i\n", meshcom_settings.node_country);
 
         if(meshcom_settings.node_country < 0)
         {
@@ -292,8 +281,6 @@ void btn_event_handler_dropdown_country(lv_event_t * e)
 
         isel = getCountryID(node_strCountry);
 
-        if(DO_DEBUG)
-            Serial.printf("node_country:%i strCountry:%s isel:%i\n", meshcom_settings.node_country, node_strCountry.c_str(), isel);
 
         lv_dropdown_set_selected(dropdown_country, isel);
 
@@ -333,8 +320,6 @@ void btn_event_handler_setup_btn(lv_event_t * e)
     // WIFI (overall enable/disable)
     if (lv_event_get_target(e) == btn_wifi)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_wifi pressed");
 
         tdeck_wifi_set(lv_obj_has_state(btn_wifi, LV_STATE_CHECKED));
 
@@ -344,8 +329,6 @@ void btn_event_handler_setup_btn(lv_event_t * e)
     }
     else if (lv_event_get_target(e) == btn_gps)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_gps pressed");
 
         // GPSON
         if (lv_obj_has_state(btn_gps, LV_STATE_CHECKED))
@@ -361,8 +344,6 @@ void btn_event_handler_setup_btn(lv_event_t * e)
     }
     else if (lv_event_get_target(e) == btn_soundon)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_soundon pressed");
 
         // MUTE
         // HL-03: der Schalter rief nur audio_set_mute() und liess
@@ -383,8 +364,6 @@ void btn_event_handler_setup_btn(lv_event_t * e)
     }
     else if (lv_event_get_target(e) == btn_track)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_track pressed");
 
         // TRACKON
         if (lv_obj_has_state(btn_track, LV_STATE_CHECKED))
@@ -401,12 +380,10 @@ void btn_event_handler_setup_btn(lv_event_t * e)
     }
     else if (lv_event_get_target(e) == btn_wifiap)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_wifiap pressed");
 
         if (!meshcom_settings.node_wifion)
         {
-            Serial.println("[TDECK]...WIFI disabled - no AP possible!");
+            mlog('W', "ui.reject what=ap why=no_wifi");
             commandAction((char*)"--wifiap off", false);
             return;
         }
@@ -425,8 +402,6 @@ void btn_event_handler_setup_btn(lv_event_t * e)
     }
     else if (lv_event_get_target(e) == btn_webserver)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_webserver pressed");
 
         if (lv_obj_has_state(btn_webserver, LV_STATE_CHECKED))
         {
@@ -441,8 +416,6 @@ void btn_event_handler_setup_btn(lv_event_t * e)
     }
     else if (lv_event_get_target(e) == btn_mesh)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_mesh pressed");
 
         if (lv_obj_has_state(btn_mesh, LV_STATE_CHECKED))
         {
@@ -457,8 +430,6 @@ void btn_event_handler_setup_btn(lv_event_t * e)
     }
     else if (lv_event_get_target(e) == btn_noallmsg)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_noallmsg pressed");
 
         if (lv_obj_has_state(btn_noallmsg, LV_STATE_CHECKED))
         {
@@ -473,8 +444,6 @@ void btn_event_handler_setup_btn(lv_event_t * e)
     }
     else if (lv_event_get_target(e) == btn_persist_to_flash)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_persist_to_flash pressed");
 
         meshcom_settings.node_persist_to_flash = lv_obj_has_state(btn_persist_to_flash, LV_STATE_CHECKED);
         save_settings();
@@ -483,8 +452,6 @@ void btn_event_handler_setup_btn(lv_event_t * e)
     }
     else if (lv_event_get_target(e) == btn_persist_to_SD)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_persist_to_SD pressed");
 
         meshcom_settings.node_persist_to_sd = lv_obj_has_state(btn_persist_to_SD, LV_STATE_CHECKED);
         save_settings();
@@ -495,8 +462,6 @@ void btn_event_handler_setup_btn(lv_event_t * e)
     }
     else if (lv_event_get_target(e) == btn_persist_immediate)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_persist_immediate pressed");
 
         meshcom_settings.node_immediate_save = lv_obj_has_state(btn_persist_immediate, LV_STATE_CHECKED);
         save_settings();
@@ -504,7 +469,7 @@ void btn_event_handler_setup_btn(lv_event_t * e)
         return;
     }
     else
-        Serial.println("[TDECK]...btn_event_handler - button not found!");
+        mlog('W', "ui.fail what=button why=not_found");
 }
 
 
@@ -571,8 +536,6 @@ void btn_event_handler_setup(lv_event_t * e)
         snprintf(cNewCall, sizeof(cNewCall), "%s", strVar.c_str());
         if(memcmp(cNewCall, meshcom_settings.node_call, 10) != 0)
         {
-            if (bDEBUG)
-                Serial.printf("[TDECK]...changing call from '%s' to '%s'\n", meshcom_settings.node_call, cNewCall);
             snprintf(cCmd, sizeof(cCmd), "--setcall %s", cNewCall);
             commandAction(cCmd, false);
         }
@@ -654,8 +617,6 @@ void btn_event_handler_setup(lv_event_t * e)
         snprintf(cNewName, sizeof(cNewName), "%s", strVar.c_str());
         if (memcmp(cNewName, meshcom_settings.node_name, sizeof(cNewName)) != 0)
         {
-            if (bDEBUG)
-                Serial.printf("[TDECK]...changing name from '%s' to '%s'\n", meshcom_settings.node_name, cNewName);
             snprintf(cCmd, sizeof(cCmd), "--setname %s", cNewName);
             commandAction(cCmd, false);
         }
@@ -666,8 +627,6 @@ void btn_event_handler_setup(lv_event_t * e)
         snprintf(cNewComment, sizeof(cNewComment), "%s", strVar.c_str());
         if (memcmp(cNewComment, meshcom_settings.node_atxt, sizeof(cNewComment)) != 0)
         {
-            if (bDEBUG)
-                Serial.printf("[TDECK]...changing comment from '%s' to '%s'\n", meshcom_settings.node_atxt, cNewComment);
             snprintf(cCmd, sizeof(cCmd), "--atxt %s", cNewComment);
             commandAction(cCmd, false);
         }
@@ -678,8 +637,6 @@ void btn_event_handler_setup(lv_event_t * e)
         snprintf(cNewSSID, sizeof(cNewSSID), "%s", strVar.c_str());
         if (memcmp(cNewSSID, meshcom_settings.node_ssid, sizeof(cNewSSID)) != 0)
         {
-            if (bDEBUG)
-                Serial.printf("[TDECK]...changing SSID from '%s' to '%s'\n", meshcom_settings.node_ssid, cNewSSID);
             snprintf(cCmd, sizeof(cCmd), "--setssid %s", cNewSSID);
             commandAction(cCmd, false);
         }
@@ -693,8 +650,6 @@ void btn_event_handler_setup(lv_event_t * e)
             // nicht ändern wenn das Musterpasswort nicht geändert wurde
             if (strcmp(cNewPassword, (char*)"**********") != 0)
             {
-                if (bDEBUG)
-                    Serial.println("[TDECK]...changing Wifi password");
                 snprintf(cCmd, sizeof(cCmd), "--setpwd %s", cNewPassword);
                 commandAction(cCmd, false);
             }
@@ -784,11 +739,6 @@ void btn_event_handler_setup(lv_event_t * e)
         // An immediate jump leaves no window for that.
         lv_tabview_set_act(tv, 0, LV_ANIM_OFF);
     }
-    else
-        if(code == LV_EVENT_VALUE_CHANGED)
-        {
-            Serial.println("Setup Toggled");
-        }
 }
 
 /**
@@ -802,10 +752,7 @@ void btn_event_handler_send(lv_event_t * e)
 
     if(code == LV_EVENT_CLICKED)
     {
-        if(bDisplayCont)
-            Serial.println("Clicked");
             
-        Serial.println(lv_textarea_get_text(text_input));
 
         String strText = lv_textarea_get_text(text_input);
         String strDMText = lv_textarea_get_text(dm_callsign);
@@ -850,10 +797,6 @@ void btn_event_handler_send(lv_event_t * e)
         // lv_obj_scroll_by, so tabview_event_cb and the msg_controls
         // hide/show logic behave exactly as before.
         lv_tabview_set_act(tv, 0, LV_ANIM_OFF);
-    }
-    else if(code == LV_EVENT_VALUE_CHANGED)
-    {
-        Serial.println("Toggled");
     }
 }
 
@@ -905,8 +848,6 @@ void btn_event_handler_clear(lv_event_t * e)
 
     if(code == LV_EVENT_CLICKED)
     {
-        if(bDisplayCont)
-            Serial.println("clear Clicked");
 
         lv_textarea_set_text(text_input, (char*)"");
         tdeck_dm_callsign_set_explicit("");
@@ -924,8 +865,6 @@ void btn_event_handler_up(lv_event_t * e)
 
     if(code == LV_EVENT_CLICKED)
     {
-        if(bDisplayCont)
-            Serial.println("up Clicked");
 
         iKeyBoardType++;
         if(iKeyBoardType>4)
@@ -964,8 +903,6 @@ void btn_event_handler_sendpos(lv_event_t * e)
 
     if(code == LV_EVENT_CLICKED)
     {
-        if(bDisplayCont)
-            Serial.println("sendpos Clicked");
 
         if(bDisplayTrack)
             commandAction((char*)"--sendtrack", false);

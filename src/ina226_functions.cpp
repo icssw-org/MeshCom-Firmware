@@ -10,6 +10,7 @@
 
 #include "INA226.h"
 #include "ina226_cal.h"
+#include <mesh_log.h>
 
 
 unsigned long INA226TimeWait = 0;
@@ -29,7 +30,7 @@ bool setupINA226()
     if (!INA0.begin() )
     {
         bINA226ON = false;
-        Serial.println("[INIT]...INA226 not found");
+        mlog('W', "wx.fail chip=ina226 why=not_found");
         meshcom_settings.node_vbus=0;
         meshcom_settings.node_vshunt=0;
         meshcom_settings.node_vcurrent=0;
@@ -45,11 +46,11 @@ bool setupINA226()
         shunt = 0.002f; // Rshunt 0.002 Ω --> iMax 20A
     float imax = ina226cal::effectiveImax(meshcom_settings.node_imax, shunt);
     if(imax != meshcom_settings.node_imax)
-        Serial.printf("[INIT]...INA226 imax %.3f A does not fit R(shunt) %.3f Ω, using %.2f A\n", meshcom_settings.node_imax, shunt, imax);
+        mlog('W', "wx.fail chip=ina226 why=bad_imax imax=%.3f shunt=%.3f max_a=%.2f", meshcom_settings.node_imax, shunt, imax);
 
     int calErr = INA0.setMaxCurrentShunt(imax, shunt);
     if(calErr != INA226_ERR_NONE)
-        Serial.printf("[INIT]...INA226 calibration rejected (0x%04X), current reading invalid\n", calErr);
+        mlog('W', "wx.fail chip=ina226 why=calibration cal_err=%04X", calErr);
 
     if(meshcom_settings.node_isamp > 0 && meshcom_settings.node_isamp <= 7)
         INA0.setAverage(meshcom_settings.node_isamp);
@@ -59,7 +60,7 @@ bool setupINA226()
     INA0.setShuntVoltageConversionTime(7);
     INA0.setBusVoltageConversionTime(7);
 
-    Serial.printf("[INIT]...INA226 set R(shunt):%.3f Ω - maxCurrent:%.3f - maxSamples:%i\n", shunt, imax, meshcom_settings.node_isamp);
+    mlog('I', "wx.sensor chip=ina226 shunt=%.3f max_a=%.3f samples=%i", shunt, imax, meshcom_settings.node_isamp);
 
     bINA226ON = true;
 

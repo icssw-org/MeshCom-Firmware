@@ -1,5 +1,6 @@
 // PWR-02: nRF52 (RAK4631) glue of the low-power relay profile. Overview and constants: lowpower_nrf52.h.
 #include "lowpower_nrf52.h"
+#include <mesh_log.h>
 
 #if defined(NRF52_SERIES) && MC_LP_SUPPORTED
 
@@ -25,7 +26,7 @@ void lowpowerNrf52Apply(void)
 
     // The mode is printed at boot (and by --info): a node switched to low power by mistake has no web page
     // until it is switched back over BLE or serial.
-    Serial.printf("[LPR];profile;on;board;rak4631;gps;off;display;off;eth;off;ble;on;postime;%lu;heymax;%u;rail_3v3s;%s\n",
+    mlog('I', "sys.low_power what=profile on=1 board=rak4631 postime=%lu heymax=%u rail=%s",
                   (unsigned long)postime, (unsigned)TRICKLE_IMAX_S,
                   LP_NRF_CUT_3V3S ? "off" : "on");
 }
@@ -78,12 +79,12 @@ void lowpowerNrf52LoopTail(void)
             char hint[220];
             snprintf(hint, sizeof(hint), "3.3 V slot rail stays on, found on I2C: %s. These modules keep drawing power.", names);
             lowpowerSetKeptReason(hint);
-            Serial.printf("[LPR];kept;rail_3v3s;found;%s\n", names);
-            Serial.printf("Low power hint: %s\n", hint);
+            mlog('W', "sys.low_power what=kept devs=\"%s\"", names);
+            mlog('I', "sys.low_power what=hint text=\"%s\"", hint);
         }
         #endif
 
-        Serial.printf("[LPR];hw;display;blank;gps_uart;closed;rail_3v3s;%s\n",
+        mlog('I', "sys.low_power what=hw rail=%s",
                       railCut ? "off" : "on");
     }
 
@@ -91,7 +92,7 @@ void lowpowerNrf52LoopTail(void)
     // --extudp/--applink would run the W5100S socket code on dead hardware and block the loop (N-20). Keep them off.
     if (bGATEWAY || bWEBSERVER || bEXTUDP || bAPPLINK)
     {
-        Serial.printf("[LPR];refused;eth;gateway;%d;webserver;%d;extudp;%d;applink;%d (low-power profile: no Ethernet)\n",
+        mlog('W', "sys.low_power what=refused why=eth gateway=%d web=%d extudp=%d applink=%d",
                       (int)bGATEWAY, (int)bWEBSERVER, (int)bEXTUDP, (int)bAPPLINK);
         bGATEWAY = false;
         bWEBSERVER = false;

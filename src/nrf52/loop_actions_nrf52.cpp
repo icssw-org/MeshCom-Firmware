@@ -18,6 +18,7 @@
 #include "msgstore_api.h"
 #endif
 #include <printfdeb_functions.h>
+#include <mesh_log.h>
 
 #if defined(ENABLE_MCP23017)
 #include "io_functions.h"
@@ -101,8 +102,7 @@ void loopAction_heapMon(void)
 
         if (freeHeap < nrf52_heapMinFree) nrf52_heapMinFree = freeHeap;
 
-        Serial.printf("%s;[HEAP];%lu;%lu;%lu;(mon)\n",
-            getTimeString().c_str(),
+        mlog('I', "sys.heap free=%lu min=%lu max_alloc=%lu tag=mon",
             (unsigned long)freeHeap,
             (unsigned long)nrf52_heapMinFree,
             (unsigned long)nrf52_getMaxFreeBlock());

@@ -134,7 +134,8 @@ const struct MsgStoreEntry    *msgstoreEntry(int slot);     // NULL if out of ra
 const struct MsgStoreCounters *msgstoreCounters(void);
 uint8_t                        msgstoreActionsLastHour(void);
 uint32_t                       msgstoreNextActionInMs(void); // 0 when nothing is due
-int                            msgstoreFormatLine(char *buf, size_t n); // "MBOX mode=.. used=../.. ..." setlog line
+int                            msgstoreFormatLine(char *buf, size_t n); // "MBOX mode=.. used=../.. ..." answer to --mbox
+void                           msgstoreLogStats(void);                   // the same counters as msg.mbox log line
 
 // ---- test-only ----
 void msgstoreReset(void);

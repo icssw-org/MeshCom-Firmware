@@ -21,8 +21,9 @@
 // delivery is what they want.
 //
 // Pure and host-testable: the class works on a caller-supplied byte buffer and
-// takes the time as a parameter. Everything platform-specific (lock, sender,
-// log) is injected through the function pointers of UdpHoldRt at the bottom;
+// takes the time as a parameter. Everything platform-specific (lock, sender)
+// is injected through the function pointers of UdpHoldRt at the bottom, the
+// gw.hold log lines are written here with mlog() (never under the lock);
 // the drains and gateway services only call inline functions from this header,
 // so the native twin tests keep linking without new stubs.
 //
@@ -72,6 +73,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <mesh_log.h>   // angle brackets: the native suites get test/support/mesh_log.h
 #include "txring_ttl.h"   // txRingFrameIsAck()
 
 class UdpHold
@@ -381,7 +383,6 @@ struct UdpHoldRt
     bool seenInit;
     uint32_t seenTimer;
     void (*sink)(uint8_t *, uint16_t);
-    void (*logfn)(const char *);
     void (*lockfn)(void);
     void (*unlockfn)(void);
     bool allocTried;                // heap attach: at least one allocation attempt made
@@ -408,12 +409,11 @@ inline bool udpHoldEnabled(const UdpHoldRt &r)
 }
 
 inline void udpHoldAttach(uint8_t *buf, uint16_t cap, void (*sink)(uint8_t *, uint16_t),
-                          void (*logfn)(const char *), void (*lockfn)(void), void (*unlockfn)(void))
+                          void (*lockfn)(void), void (*unlockfn)(void))
 {
     UdpHoldRt &r = udpHoldRt();
     r.hold.init(buf, cap);
     r.sink = sink;
-    r.logfn = logfn;
     r.lockfn = lockfn;
     r.unlockfn = unlockfn;
     __atomic_store_n(&r.enabled, buf && cap > 0, __ATOMIC_RELEASE);
@@ -422,12 +422,11 @@ inline void udpHoldAttach(uint8_t *buf, uint16_t cap, void (*sink)(uint8_t *, ui
 // Lazy heap attach (udpHoldEnsure), called first on every gateway-on pass of the
 // gateway service, with or without an IP address.
 // Allocates cap bytes on first call (cap 0: never), retries a failed allocation
-// at most once per UDP_HOLD_ALLOC_RETRY_MS, never frees. sink/log/lock fns and
+// at most once per UDP_HOLD_ALLOC_RETRY_MS, never frees. sink/lock fns and
 // the store are set first; enabled goes up last, init+enable under the lock, so
 // a capture on another task sees either "off" or a complete hold.
 inline void udpHoldAttachHeap(uint16_t cap, uint32_t now, void *(*alloc)(size_t),
-                              void (*sink)(uint8_t *, uint16_t), void (*logfn)(const char *),
-                              void (*lockfn)(void), void (*unlockfn)(void))
+                              void (*sink)(uint8_t *, uint16_t), void (*lockfn)(void), void (*unlockfn)(void))
 {
     UdpHoldRt &r = udpHoldRt();
     if (udpHoldEnabled(r) || cap == 0 || !alloc)
@@ -436,31 +435,23 @@ inline void udpHoldAttachHeap(uint16_t cap, uint32_t now, void *(*alloc)(size_t)
         return;
     r.allocTried = true;
     r.allocLastTry = now;
-    char line[64];
     uint8_t *buf = (uint8_t *)alloc(cap);
     if (!buf)
     {
-        if (!r.allocFailed && logfn)
-        {
-            snprintf(line, sizeof(line), "[GW];hold;alloc;failed;%u\n", (unsigned)cap);
-            logfn(line);
-        }
+        if (!r.allocFailed)
+            mlog('I', "gw.hold what=alloc res=failed cap=%u", (unsigned)cap);
         r.allocFailed = true;
         return;
     }
     r.sink = sink;
-    r.logfn = logfn;
     r.lockfn = lockfn;
     r.unlockfn = unlockfn;
     if (lockfn) lockfn();
     r.hold.init(buf, cap);
     __atomic_store_n(&r.enabled, true, __ATOMIC_RELEASE);
     if (unlockfn) unlockfn();
-    if (r.allocFailed && logfn)
-    {
-        snprintf(line, sizeof(line), "[GW];hold;alloc;ok;%u\n", (unsigned)cap);
-        logfn(line);
-    }
+    if (r.allocFailed)
+        mlog('I', "gw.hold what=alloc res=ok cap=%u", (unsigned)cap);
     r.allocFailed = false;
 }
 
@@ -543,7 +534,6 @@ inline void udpHoldTick(uint32_t timerVal, uint32_t now, bool ipUp = true)
     uint16_t flen = 0;
     bool have = false;
     uint8_t ev = 0;
-    char line[160];
     unsigned held = 0;
     unsigned long replayed = 0, dfull = 0, dage = 0, dur = 0;
 
@@ -573,33 +563,18 @@ inline void udpHoldTick(uint32_t timerVal, uint32_t now, bool ipUp = true)
     if (have && r.sink)
         r.sink(fr, flen);       // addUdpOutBuffer(): normal out path, not re-held
 
-    if (!ev || !r.logfn)
+    if (!ev)
         return;
-    if (ev & UdpHold::EV_OUTAGE_START)
-    {
-        snprintf(line, sizeof(line), "[GW];hold;outage;start;held;%u;ms;%lu\n", held, (unsigned long)now);
-        r.logfn(line);
-    }
+    if (ev & UdpHold::EV_OUTAGE_START)      // the time of the old line is the uptime of this one
+        mlog('I', "gw.hold what=outage res=start held=%u", held);
     if (ev & UdpHold::EV_OUTAGE_END)
-    {
-        snprintf(line, sizeof(line), "[GW];hold;outage;end;dur_s;%lu;held;%u;drop_full;%lu;drop_age;%lu\n",
-                 dur, held, dfull, dage);
-        r.logfn(line);
-    }
+        mlog('I', "gw.hold what=outage res=end dur_s=%lu held=%u drop_full=%lu drop_age=%lu",
+             dur, held, dfull, dage);
     if (ev & UdpHold::EV_REPLAY_START)
-    {
-        snprintf(line, sizeof(line), "[GW];hold;replay;start;n;%u\n", held + (have ? 1u : 0u));
-        r.logfn(line);
-    }
+        mlog('I', "gw.hold what=replay res=start n=%u", held + (have ? 1u : 0u));
     if (ev & UdpHold::EV_REPLAY_DONE)
-    {
-        snprintf(line, sizeof(line), "[GW];hold;replay;done;replayed;%lu;held;%u;drop_full;%lu;drop_age;%lu\n",
-                 replayed, held, dfull, dage);
-        r.logfn(line);
-    }
+        mlog('I', "gw.hold what=replay res=done replayed=%lu held=%u drop_full=%lu drop_age=%lu",
+             replayed, held, dfull, dage);
     if (ev & UdpHold::EV_DROP_AGE)
-    {
-        snprintf(line, sizeof(line), "[GW];hold;drop;age;total;%lu\n", dage);
-        r.logfn(line);
-    }
+        mlog('I', "gw.hold what=drop why=age total=%lu", dage);
 }

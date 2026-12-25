@@ -17,6 +17,7 @@
 //     die nur er ausfuehrt, und ueber einen vollen Pool).
 
 #include "nbr_matrix.h"
+#include <mesh_log.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -35,7 +36,7 @@
 // mit NATIVE_BUILD, darum der NATIVE_BUILD-Ausschluss. ESP32 und Host: leer
 // (auf ESP32 laufen Empfang, Web und BLE im selben Loop-Task).
 //
-// Unter der Klammer: kein nbrLog (Serial kann auf nRF52 blockieren), kein
+// Unter der Klammer: kein mlog (Serial kann auf nRF52 blockieren), kein
 // printf mit Gleitkomma (newlib-dtoa alloziert).
 #if (defined(NRF52_SERIES) || defined(ARDUINO_ARCH_NRF52)) && !defined(NATIVE_BUILD)
 #include <FreeRTOS.h>
@@ -85,8 +86,8 @@ static_assert(sizeof(NbrMatrix) <=
                       4u * (4u + 16u * NBR_MASK_WORDS + 2u) + 4u + 16u,
               "NbrMatrix: Fuellung ueber 16 Byte (Feldreihenfolge pruefen)");
 
-// NULL = Instrumentierung aus (siehe nbr_matrix.h).
-NbrLogFn nbrLog = NULL;
+// false = Instrumentierung aus (siehe nbr_matrix.h).
+bool nbrLogOn = false;
 
 #define NBR_EDGE_FREE   0xFF     // NbrEdge.x/.y eines freien Eintrags
 #define NBR_POS_UNKNOWN 0x7FFF   // NbrRow.lat16/.lon16 unbekannt
@@ -244,96 +245,85 @@ static char nbrLogTypeChar(char type)
     return (type == ':') ? 'T' : (type == '!') ? 'P' : 'H';
 }
 
+// One nbr.rec line per kind, names and order as in docs/nbr-logformat.md.
 static void nbrLogDrop(uint16_t now_min, const char *reason, const char *path)
 {
-    if (!nbrLog)
+    if (!nbrLogOn)
         return;
-    char buf[160];
-    snprintf(buf, sizeof(buf), "[NBR]|DROP|%u|%s|%s", (unsigned)now_min, reason, path ? path : "");
-    nbrLog(buf);
+    mlog('D', "nbr.rec kind=DROP up=%u why=%s path=%s", (unsigned)now_min, reason, path ? path : "");
+}
+
+// DROP of a faulty HN report: the third value is the sender, not a path.
+static void nbrLogDropReport(uint16_t now_min, const char *sender)
+{
+    if (!nbrLogOn)
+        return;
+    mlog('D', "nbr.rec kind=DROP up=%u why=RPT src=%s", (unsigned)now_min, sender);
 }
 
 static void nbrLogCut(uint16_t now_min, int ntok, int kept, const char *path)
 {
-    if (!nbrLog)
+    if (!nbrLogOn)
         return;
-    char buf[160];
-    snprintf(buf, sizeof(buf), "[NBR]|CUT|%u|%d|%d|%s", (unsigned)now_min, ntok, kept, path ? path : "");
-    nbrLog(buf);
-}
-
-static void nbrFormatSnrField(char *out, size_t outlen, int8_t snr)
-{
-    if (snr == NBR_SNR_UNKNOWN)
-        snprintf(out, outlen, "NA");
-    else
-        snprintf(out, outlen, "%d", (int)snr);
+    mlog('D', "nbr.rec kind=CUT up=%u ntok=%d kept=%d path=%s", (unsigned)now_min, ntok, kept, path ? path : "");
 }
 
 // EDGE: "<to> hat <from> gehoert", <cnt> ist der EINE Zaehler der Kante nach
 // dem Treffer (frueher der Typzaehler), <rssi> immer 0.
 static void nbrLogEdge(uint16_t now_min, const char *from, const char *to, char type, uint8_t cnt, int8_t snr)
 {
-    if (!nbrLog)
+    if (!nbrLogOn)
         return;
-    char snr_buf[8];
-    nbrFormatSnrField(snr_buf, sizeof(snr_buf), snr);
-    char buf[160];
-    snprintf(buf, sizeof(buf), "[NBR]|EDGE|%u|%s|%s|%c|%d|%u|%s",
-             (unsigned)now_min, from, to, nbrLogTypeChar(type), 0, (unsigned)cnt, snr_buf);
-    nbrLog(buf);
+    if (snr == NBR_SNR_UNKNOWN)
+        mlog('D', "nbr.rec kind=EDGE up=%u src=%s dst=%s type=%c rssi=0 cnt=%u snr=NA",
+             (unsigned)now_min, from, to, nbrLogTypeChar(type), (unsigned)cnt);
+    else
+        mlog('D', "nbr.rec kind=EDGE up=%u src=%s dst=%s type=%c rssi=0 cnt=%u snr=%d",
+             (unsigned)now_min, from, to, nbrLogTypeChar(type), (unsigned)cnt, (int)snr);
 }
 
 static void nbrLogMe(uint16_t now_min, const char *from, char type, int16_t rssi_here, uint8_t cnt, int8_t snr)
 {
-    if (!nbrLog)
+    if (!nbrLogOn)
         return;
-    char snr_buf[8];
-    nbrFormatSnrField(snr_buf, sizeof(snr_buf), snr);
-    char buf[160];
-    snprintf(buf, sizeof(buf), "[NBR]|ME|%u|%s|%c|%d|%u|%s",
-             (unsigned)now_min, from, nbrLogTypeChar(type), (int)rssi_here, (unsigned)cnt, snr_buf);
-    nbrLog(buf);
+    if (snr == NBR_SNR_UNKNOWN)
+        mlog('D', "nbr.rec kind=ME up=%u src=%s type=%c rssi=%d cnt=%u snr=NA",
+             (unsigned)now_min, from, nbrLogTypeChar(type), (int)rssi_here, (unsigned)cnt);
+    else
+        mlog('D', "nbr.rec kind=ME up=%u src=%s type=%c rssi=%d cnt=%u snr=%d",
+             (unsigned)now_min, from, nbrLogTypeChar(type), (int)rssi_here, (unsigned)cnt, (int)snr);
 }
 
 static void nbrLogSym(uint16_t now_min, uint32_t msg_id, const char *role,
                       const char *x_call, const char *m_call, int8_t snr)
 {
-    if (!nbrLog)
+    if (!nbrLogOn)
         return;
-    char buf[160];
-    snprintf(buf, sizeof(buf), "[NBR]|SYM|%u|%08X|%s|%s|%s|%d",
-             (unsigned)now_min, (unsigned)msg_id, role, x_call, m_call, (int)snr);
-    nbrLog(buf);
+    mlog('D', "nbr.rec kind=SYM up=%u msg=%08lX role=%s stn=%s ref=%s snr=%d",
+         (unsigned)now_min, (unsigned long)msg_id, role, x_call, m_call, (int)snr);
 }
 
 static void nbrLogEvict(uint16_t now_min, int idx, const char *old_call, const char *new_call)
 {
-    if (!nbrLog)
+    if (!nbrLogOn)
         return;
-    char buf[160];
-    snprintf(buf, sizeof(buf), "[NBR]|EVICT|%u|%d|%s|%s", (unsigned)now_min, idx, old_call, new_call);
-    nbrLog(buf);
+    mlog('D', "nbr.rec kind=EVICT up=%u idx=%d old=%s new=%s", (unsigned)now_min, idx, old_call, new_call);
 }
 
 // EVICT-E: der Kantenpool war voll, die Kante "<to> hat <from> gehoert" wich.
 static void nbrLogEvictEdge(uint16_t now_min, const char *from, const char *to)
 {
-    if (!nbrLog)
+    if (!nbrLogOn)
         return;
-    char buf[160];
-    snprintf(buf, sizeof(buf), "[NBR]|EVICT-E|%u|%s|%s", (unsigned)now_min, from, to);
-    nbrLog(buf);
+    mlog('D', "nbr.rec kind=EVICT-E up=%u src=%s dst=%s", (unsigned)now_min, from, to);
 }
 
 // EVICT-H / EVICT-X: ein Horizont-Eintrag bzw. ein Direkt-Slot wich (Stufe 2).
 static void nbrLogEvictKind(uint16_t now_min, const char *kind, const char *old_call, const char *new_call)
 {
-    if (!nbrLog)
+    if (!nbrLogOn)
         return;
-    char buf[160];
-    snprintf(buf, sizeof(buf), "[NBR]|%s|%u|%s|%s", kind, (unsigned)now_min, old_call, new_call);
-    nbrLog(buf);
+    mlog('D', "nbr.rec kind=%s up=%u old=%s new=%s", kind, (unsigned)now_min, old_call, new_call);
 }
 
 // GW: das Gateway-Flag einer FREMDEN Zeile hat sich geaendert (Soak-Befund F6).
@@ -344,27 +334,22 @@ static void nbrLogEvictKind(uint16_t now_min, const char *kind, const char *old_
 #define NBR_GW_CAUSE_EXP 2
 static void nbrLogGw(uint16_t now_min, const char *call, int value, int cause)
 {
-    if (!nbrLog)
+    if (!nbrLogOn)
         return;
-    static const char *const names[] = {"HG", "H", "EXP"};
-    char buf[80];
-    snprintf(buf, sizeof(buf), "[NBR]|GW|%u|%s|%d|%s", (unsigned)now_min, call, value ? 1 : 0,
-             names[(cause >= 0 && cause <= NBR_GW_CAUSE_EXP) ? cause : 0]);
-    nbrLog(buf);
+    mlog('D', "nbr.rec kind=GW up=%u call=%s set=%d why=%s", (unsigned)now_min, call, value ? 1 : 0,
+         cause == NBR_GW_CAUSE_H ? "H" : cause == NBR_GW_CAUSE_EXP ? "EXP" : "HG");
 }
 
 // ECHO: ein eigener Rahmen verlaesst die Echo-Tabelle (Konzept 4.11); Masken
 // wie in NEED als NBR_MASK_HEX_LEN Hexstellen.
 static void nbrLogEcho(uint16_t now_min, uint32_t msg_id, const NbrMask &first, const NbrMask &second)
 {
-    if (!nbrLog)
+    if (!nbrLogOn)
         return;
     char f[NBR_MASK_HEX_LEN + 1], s[NBR_MASK_HEX_LEN + 1];
     nbrIMaskHex(first, f, sizeof(f));
     nbrIMaskHex(second, s, sizeof(s));
-    char buf[160];
-    snprintf(buf, sizeof(buf), "[NBR]|ECHO|%u|%08lX|%s|%s", (unsigned)now_min, (unsigned long)msg_id, f, s);
-    nbrLog(buf);
+    mlog('D', "nbr.rec kind=ECHO up=%u msg=%08lX first=%s second=%s", (unsigned)now_min, (unsigned long)msg_id, f, s);
 }
 
 // --- Ereignisliste eines Schreibaufrufs ----------------------------------------
@@ -1592,7 +1577,7 @@ static bool nbrIHearsSym(const NbrMatrix &m, int x, int mrow, uint16_t now_min, 
 // SYM-Zeilen. Mit NBR_DEFER_LOG (nRF52) unter der Klammer nur als 4-Byte-Satz
 // gemerkt und nach der Klammer formatiert: statisch, 96 Saetze = 384 Byte.
 // Belegt ihn ein anderer Task gerade oder laeuft er ueber, gehen die Zeilen
-// verloren -- gezaehlt und als "[NBR]|DROP|<up>|SYMBUF|<n>" gemeldet. Ohne
+// verloren -- gezaehlt und als nbr.rec kind=DROP why=SYMBUF gemeldet. Ohne
 // NBR_DEFER_LOG geht jede Zeile sofort hinaus (die Klammer ist dort leer).
 enum
 {
@@ -1662,7 +1647,7 @@ static bool      s_sym_busy = false;
 static void nbrISymBegin(NbrSymSink &s, const NbrMatrix &m, char (*tokens)[NBR_CALL_LEN], uint16_t now_min,
                          uint32_t msg_id)
 {
-    s.on = (nbrLog != NULL);
+    s.on = nbrLogOn;
     s.m = &m;
     s.tokens = tokens;
     s.now = now_min;
@@ -1733,12 +1718,8 @@ static void nbrISymFlush(NbrSymSink &s)
         s_sym_n = 0;
         s_sym_busy = false;
     }
-    if (s.lost)
-    {
-        char n[12];
-        snprintf(n, sizeof(n), "%u", (unsigned)s.lost);
-        nbrLogDrop(s.now, "SYMBUF", n);
-    }
+    if (s.lost)   // only set while the switch is on (s.on)
+        mlog('D', "nbr.rec kind=DROP up=%u why=SYMBUF n=%u", (unsigned)s.now, (unsigned)s.lost);
 #else
     (void)s;
 #endif
@@ -2385,14 +2366,12 @@ void nbrNotePos(NbrMatrix &m, const char *call, float lat, float lon, bool mesh,
         r.last_min = now_min;
     }
     NBR_UNLOCK();
-    if (idx < 0 || !nbrLog)
+    if (idx < 0 || !nbrLogOn)
         return;
     // Log mit den EINGANGSwerten (5 Nachkommastellen wie bisher), nicht mit
     // der auf 0,01 Grad gerundeten Speicherung.
-    char buf[160];
-    snprintf(buf, sizeof(buf), "[NBR]|POS|%u|%s|%.5f|%.5f|%d|%u",
-             (unsigned)now_min, call, (double)lat, (double)lon, mesh ? 1 : 0, (unsigned)hw);
-    nbrLog(buf);
+    mlog('D', "nbr.rec kind=POS up=%u call=%s lat=%.5f lon=%.5f mesh=%X hw=%u",
+         (unsigned)now_min, call, (double)lat, (double)lon, mesh ? 1u : 0u, (unsigned)hw);
 }
 
 // --- Stufe 2: Direkt-Slot, NCNT, Echo, Uhr (Welle 3) ------------------------------------
@@ -2750,7 +2729,7 @@ int nbrNoteReport(NbrMatrix &m, const char *sender, const char *payload, uint16_
     NbrReportEntryIn entries[NBR_REPORT_MAX_ENTRIES];
     if (!nbrParseReport(payload, &heard, &k, &truncated, entries))
     {
-        nbrLogDrop(now_min, "RPT", sender);
+        nbrLogDropReport(now_min, sender);
         return -1;
     }
 
@@ -2821,23 +2800,19 @@ int nbrNoteReport(NbrMatrix &m, const char *sender, const char *payload, uint16_
     if (s < 0)
         return 0; // Absender (noch) unbekannt
 
-    if (nbrLog)
+    if (nbrLogOn)
     {
         for (int i = 0; i < k; i++)
         {
             for (int j = ev_at[i]; j < ev_at[i + 1]; j++)
                 if (lg.ev[j].kind == NBR_EV_EVICTE)
                     nbrLogEvictEdge(now_min, lg.ev[j].c1, lg.ev[j].c2);
-            const char *st = (status[i] == 1) ? "self" : (status[i] == 2) ? "ok" : "norow";
-            char buf[160];
-            snprintf(buf, sizeof(buf), "[NBR]|RPT|%u|%s|%s|%d|%s",
-                     (unsigned)now_min, sender, entries[i].call, (int)entries[i].snr, st);
-            nbrLog(buf);
+            mlog('D', "nbr.rec kind=RPT up=%u src=%s stn=%s snr=%d res=%s",
+                 (unsigned)now_min, sender, entries[i].call, (int)entries[i].snr,
+                 (status[i] == 1) ? "self" : (status[i] == 2) ? "ok" : "norow");
         }
-        char buf[160];
-        snprintf(buf, sizeof(buf), "[NBR]|RPTSUM|%u|%s|%ld|%d|%d|%d",
-                 (unsigned)now_min, sender, heard, k, truncated ? 0 : 1, applied);
-        nbrLog(buf);
+        mlog('D', "nbr.rec kind=RPTSUM up=%u src=%s heard=%ld k=%d full=%d applied=%d",
+             (unsigned)now_min, sender, heard, k, truncated ? 0 : 1, applied);
     }
     return applied;
 }
@@ -3205,20 +3180,18 @@ void nbrCheck(const NbrMatrix &m, NbrCheck *out)
 
 void nbrLogCheck(const NbrMatrix &m, uint16_t now_min)
 {
-    if (!nbrLog)
+    if (!nbrLogOn)
         return;
     NbrCheck c;
     nbrICheck(m, &c);
-    char buf[96];
-    snprintf(buf, sizeof(buf), "[NBR]|CHECK|%u|%u|%u|%u|%u|%u|%u", (unsigned)now_min, (unsigned)c.rows,
-             (unsigned)c.edges, (unsigned)c.mask_extra, (unsigned)c.mask_missing, (unsigned)c.edge_bad,
-             (unsigned)c.edge_dup);
-    nbrLog(buf);
+    mlog('D', "nbr.rec kind=CHECK up=%u rows=%u edges=%u extra=%u missing=%u bad=%u dup_edges=%u", (unsigned)now_min,
+         (unsigned)c.rows, (unsigned)c.edges, (unsigned)c.mask_extra, (unsigned)c.mask_missing, (unsigned)c.edge_bad,
+         (unsigned)c.edge_dup);
 }
 
 void nbrLogSnapshot(const NbrMatrix &m, uint16_t now_min)
 {
-    if (!nbrLog)
+    if (!nbrLogOn)
         return;
 
     char own[NBR_CALL_LEN];
@@ -3231,10 +3204,8 @@ void nbrLogSnapshot(const NbrMatrix &m, uint16_t now_min)
     edges = nbrIEdgesUsed(m);
     NBR_UNLOCK();
 
-    char buf[160];
-    snprintf(buf, sizeof(buf), "[NBR]|SNAP|%u|%s|%d|%d|%d",
-             (unsigned)now_min, own, rows_used, (int)NBR_MAX_ROWS, edges);
-    nbrLog(buf);
+    mlog('D', "nbr.rec kind=SNAP up=%u call=%s rows=%d maxrows=%d cells=%d",
+         (unsigned)now_min, own, rows_used, (int)NBR_MAX_ROWS, edges);
 
     // Je Zeile eine eigene kurze Klammer: jede ROW-Zeile ist in sich
     // stimmig, zwischen zwei Zeilen darf der Empfang weiterlaufen.
@@ -3265,13 +3236,11 @@ void nbrLogSnapshot(const NbrMatrix &m, uint16_t now_min)
         NBR_UNLOCK();
         if (!show)
             continue;
-        snprintf(buf, sizeof(buf), "[NBR]|ROW|%u|%d|%s|%u|%u|%u|%s|%s",
-                 (unsigned)now_min, i, call, flags, age, hearers, verdict, meshneed);
-        nbrLog(buf);
+        mlog('D', "nbr.rec kind=ROW up=%u idx=%d call=%s rowflags=%u age=%u hearers=%u verdict=%s meshneed=%s",
+             (unsigned)now_min, i, call, (unsigned)flags, age, hearers, verdict, meshneed);
     }
 
-    snprintf(buf, sizeof(buf), "[NBR]|ENDSNAP|%u", (unsigned)now_min);
-    nbrLog(buf);
+    mlog('D', "nbr.rec kind=ENDSNAP up=%u", (unsigned)now_min);
 }
 
 // Eine Instanz fuers ganze Geraet, im BSS (siehe nbr_matrix.h). Bis zum

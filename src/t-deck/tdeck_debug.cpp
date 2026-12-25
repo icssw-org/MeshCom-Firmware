@@ -6,6 +6,7 @@
  */
 
 #include <configuration.h>
+#include "mesh_log.h"
 #include <debugconf.h>
 
 #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
@@ -217,8 +218,8 @@ extern "C" void tdeck_dbg_spitrace_preflush(void)
     if(ctrl  != s_spi_prev_ctrl)  { off += snprintf(chg + off, sizeof(chg) - off, "%sctrl",  any ? "," : ""); any = true; }
     if(clock != s_spi_prev_clock) { off += snprintf(chg + off, sizeof(chg) - off, "%sclock", any ? "," : ""); any = true; }
 
-    Serial.printf("[SPITRACE];clobber;user;%08lx;ctrl;%08lx;clock;%08lx;chg;%s\n",
-                  (unsigned long)user, (unsigned long)ctrl, (unsigned long)clock, chg);
+    mlog('I', "instr.spi what=clobber user=%08lx ctrl=%08lx clk=%08lx chg=%s",
+         (unsigned long)user, (unsigned long)ctrl, (unsigned long)clock, chg);
 }
 
 extern "C" void tdeck_dbg_spitrace_flush(void)
@@ -243,10 +244,10 @@ extern "C" void tdeck_dbg_spitrace_flush(void)
         if(!any) snprintf(chg, sizeof(chg), "none");
     }
 
-    Serial.printf("[SPITRACE];flush;%lu;users;T%lu,S%lu,L%lu;user;%08lx;ctrl;%08lx;clock;%08lx;chg;%s\n",
-                  (unsigned long)s_spi_seq, (unsigned long)s_spi_t_count, (unsigned long)s_spi_s_count,
-                  (unsigned long)s_spi_l_count, (unsigned long)user, (unsigned long)ctrl,
-                  (unsigned long)clock, chg);
+    mlog('I', "instr.spi what=flush seq=%lu tft_n=%lu sd_n=%lu lora_n=%lu user=%08lx ctrl=%08lx clk=%08lx chg=%s",
+         (unsigned long)s_spi_seq, (unsigned long)s_spi_t_count, (unsigned long)s_spi_s_count,
+         (unsigned long)s_spi_l_count, (unsigned long)user, (unsigned long)ctrl,
+         (unsigned long)clock, chg);
 
     s_spi_prev_user = user; s_spi_prev_ctrl = ctrl; s_spi_prev_clock = clock;
     s_spi_snap_valid = true;
@@ -294,7 +295,7 @@ extern "C" void lv_obj_invalidate_hook(const lv_obj_t * obj, const lv_area_t * a
     uint32_t now = millis();
     if(now - s_rate_window_start_ms >= 1000) {
         if(s_rate_dropped > 0) {
-            Serial.printf("[REDRAW];dropped;%u\n", (unsigned)s_rate_dropped);
+            mlog('I', "instr.redraw what=dropped n=%u", (unsigned)s_rate_dropped);
             s_rate_dropped = 0;
         }
         s_rate_window_start_ms = now;
@@ -323,13 +324,22 @@ extern "C" void lv_obj_invalidate_hook(const lv_obj_t * obj, const lv_area_t * a
         if(nbt == 0) snprintf(btbuf, sizeof(btbuf), "-");
     }
 
-    Serial.printf("[REDRAW];ms;%lu;obj;0x%08lx;cls;%s;area;%d;%d;%d;%d;ra;0x%08lx",
-                  (unsigned long)now, (unsigned long)(uintptr_t)obj, cls,
-                  (int)area->x1, (int)area->y1, (int)area->x2, (int)area->y2,
-                  (unsigned long)(uintptr_t)ret_addr);
-    if(s_redrawlog_level >= 3) Serial.printf(";bt;%s", btbuf);
-    if(name != NULL) Serial.printf(";name;%s", name);
-    Serial.print("\n");
+    if(s_redrawlog_level >= 3 && name != NULL)
+        mlog('I', "instr.redraw obj=%08lx cls=%s x1=%d y1=%d x2=%d y2=%d ra=%08lx bt=%s name=%s",
+             (unsigned long)(uintptr_t)obj, cls, (int)area->x1, (int)area->y1, (int)area->x2, (int)area->y2,
+             (unsigned long)(uintptr_t)ret_addr, btbuf, name);
+    else if(s_redrawlog_level >= 3)
+        mlog('I', "instr.redraw obj=%08lx cls=%s x1=%d y1=%d x2=%d y2=%d ra=%08lx bt=%s",
+             (unsigned long)(uintptr_t)obj, cls, (int)area->x1, (int)area->y1, (int)area->x2, (int)area->y2,
+             (unsigned long)(uintptr_t)ret_addr, btbuf);
+    else if(name != NULL)
+        mlog('I', "instr.redraw obj=%08lx cls=%s x1=%d y1=%d x2=%d y2=%d ra=%08lx name=%s",
+             (unsigned long)(uintptr_t)obj, cls, (int)area->x1, (int)area->y1, (int)area->x2, (int)area->y2,
+             (unsigned long)(uintptr_t)ret_addr, name);
+    else
+        mlog('I', "instr.redraw obj=%08lx cls=%s x1=%d y1=%d x2=%d y2=%d ra=%08lx",
+             (unsigned long)(uintptr_t)obj, cls, (int)area->x1, (int)area->y1, (int)area->x2, (int)area->y2,
+             (unsigned long)(uintptr_t)ret_addr);
 }
 
 extern "C" void tdeck_dbg_monitor_cb(lv_disp_drv_t * disp_drv, uint32_t time_ms, uint32_t px)
@@ -340,8 +350,7 @@ extern "C" void tdeck_dbg_monitor_cb(lv_disp_drv_t * disp_drv, uint32_t time_ms,
     s_last_refr_ms = time_ms;
 
     if(s_redrawlog_level < 1) return;
-    Serial.printf("[REFR];ms;%lu;px;%lu;t_ms;%lu\n",
-                  (unsigned long)millis(), (unsigned long)px, (unsigned long)time_ms);
+    mlog('I', "instr.refr what=done px=%lu took_ms=%lu", (unsigned long)px, (unsigned long)time_ms);
 }
 
 extern "C" void tdeck_dbg_render_start_cb(lv_disp_drv_t * disp_drv)
@@ -351,7 +360,7 @@ extern "C" void tdeck_dbg_render_start_cb(lv_disp_drv_t * disp_drv)
 
     lv_disp_t * disp = lv_disp_get_default();
     uint32_t n = (disp != NULL) ? disp->inv_p : 0;
-    Serial.printf("[REFRSTART];ms;%lu;areas;%lu\n", (unsigned long)millis(), (unsigned long)n);
+    mlog('I', "instr.refr what=start n=%lu", (unsigned long)n);
 }
 
 extern "C" void tdeck_dbg_uistat(void)

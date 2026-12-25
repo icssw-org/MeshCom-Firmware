@@ -13,6 +13,7 @@
 // dieselbe 10-Minuten-Regel teilen (Konzept 4.12).
 
 #include "topo_ui.h"
+#include "mesh_log.h"
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 
 #include <Arduino.h>
@@ -226,7 +227,7 @@ void topoUiBoot(void)
             // abgeschnittene Datei, oder eine ohne gueltige Uhr
             // gesicherte Nonsens-Epoche, Advisor R2a) -- weg damit,
             // statt auf Treffer im naechsten Boot zu hoffen.
-            printfdeb("[TOPO]...topo.dat fremd/kaputt/unplausibel, geloescht\n");
+            mlog('W', "store.drop what=topo why=corrupt");
             vSdRemove("/topo.dat");
         }
         else
@@ -286,7 +287,7 @@ void topoUiBoot(void)
                     // Abbild (R3) -- die Matrix bleibt bei nbrInit()s
                     // leerer Zeile 0 stehen, die Datei ist ohnehin
                     // wertlos fuer dieses Geraet.
-                    printfdeb("[TOPO]...topo.dat gehoert zu einem anderen Rufzeichen, geloescht\n");
+                    mlog('W', "store.drop what=topo why=other_call");
                     vSdRemove("/topo.dat");
                 }
             }

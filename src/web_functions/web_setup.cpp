@@ -1,6 +1,7 @@
 // Above the board guard on purpose: test_command_setters pins this include outside any guard
 // (boards without ENABLE_MSGSTORE once lost the number parser). Header-only, harmless in the HAS_NRF_ETH=0 TU.
 #include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
+#include "mesh_log.h"
 #include "num_parse.h" // FORMAL-02 7b step 6 (B5): strict whole-input number parse, trim first
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // web GUI is reachable over Ethernet only on nRF52
 /*
@@ -338,7 +339,11 @@ void webSetup_setParam(setupStruct *setupData){
     char message_text[200];
 
     if(DBG_GEN)
-        Serial.println("Processing Param: "+setupData->paramName+" with value: "+(setupData->paramName.equals("aprsispass") ? String("***") : setupData->paramValue));
+    {
+        // never a secret in the log: the WiFi password, the APRS-IS passcode and a manual command (--passwd, --setpwd, ...)
+        const bool secret = setupData->paramName.equals("aprsispass") || setupData->paramName.equals("setpwd") || setupData->paramName.equals("manualcommand");
+        mlog('D', "web.param what=param name=%s text=\"%s\"", setupData->paramName.c_str(), secret ? "***" : setupData->paramValue.c_str());
+    }
 
     #if defined(ESP32)
     // WEBUI-EXT-APRSWX B.7: "aprswx on" is refused with the reason (no WX call, passcode, Wi-Fi, no value chosen);
@@ -950,7 +955,8 @@ void webSetup_setParam(setupStruct *setupData){
         }
 
         snprintf(message_text, sizeof(message_text), "--setio %s %s", port.c_str(), setupData->paramValue.c_str());
-        Serial.println(message_text);
+        if(bDEBUG)   // not DBG_GEN: the line stays in every build, as before
+            mlog('D', "web.param what=setio text=\"%s\"", message_text);
         commandAction(message_text, bPhoneReady);
         
         //MCP Module has 16 IO Ports named A0...7 and B0...7 ... but internally they are 0....15

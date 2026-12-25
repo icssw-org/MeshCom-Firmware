@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <mesh_log.h>
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
 #include <udp_functions.h>
@@ -88,9 +89,9 @@ void sendMeshComUDP()
             bool tx_ok = udpEndRaw_esp32();
             udpCountTx(tx_ok);            // TM-31 instrument
             if(bUDPLOG)
-              Serial.printf("[UDP];tx;ip;%s;port;%u;len;%u;ok;%d\n",
-                            node_hostip.toString().c_str(), (unsigned)udpGwDestPort(),
-                            (unsigned)msg_len, tx_ok ? 1 : 0);
+              mlog('D', "udp.tx ip=%s port=%u len=%u ok=%d",
+                   node_hostip.toString().c_str(), (unsigned)udpGwDestPort(),
+                   (unsigned)msg_len, tx_ok ? 1 : 0);
 
                 // ADVISOR-BEFUND W6b (F6): err_cnt_udp_tx wurde NUR im
                 // Limit-Zweig selbst auf 0 gesetzt, nie bei Erfolg. Der
@@ -110,13 +111,13 @@ void sendMeshComUDP()
             if (!tx_ok)
             {
                 if(bDisplayCont)
-                  printlndeb("[ERROR]...Sending UDP Packet failed");
+                  mlog('W', "udp.fail why=send");
 
                 err_cnt_udp_tx++;
                 // if we have too much errors sending, reset UDP
                 if (err_cnt_udp_tx >= MAX_ERR_UDP_TX)
                 {
-                    printfdeb("[WIFI-DBG] UDP TX error limit (%d) reached, calling resetMeshComUDP\n", MAX_ERR_UDP_TX);
+                    mlog('E', "udp.fail what=udp why=tx_limit n=%d", (int)MAX_ERR_UDP_TX);
 
                     // avoid TX and UDP
                     hasIPaddress = false;
@@ -163,15 +164,13 @@ void sendMeshComUDP()
               {
                 logTxLeakUnconfigured(aprsmsg.msg_source_call);
               }
-              // DR-26: bDisplayInfo gates the print (unchanged); bDisplayVia
-              // only decorates the prefix when info is already on -- it must
-              // never add a line that --info off would have suppressed
-              // (shared-code precedent: lora_functions.cpp:1108-1160 treats
-              // via as additive, not a second gate). Adopts nRF52's
-              // two-trailing-space prefix text (udp_drain_nrf52.cpp).
+              // DR-26: bDisplayInfo gates the print; bDisplayVia must never
+              // add a line that --info off would have suppressed
+              // (shared-code precedent: lora_functions.cpp treats via as
+              // additive, not a second gate).
               else if(bDisplayInfo)
               {
-                printBuffer_aprs((char*)(bDisplayVia ? "[MESHu]...TX-UDP  " : "TX-UDP  "), aprsmsg);
+                printBuffer_aprs(PKT_TX, "udp", aprsmsg);
               }
             }
 

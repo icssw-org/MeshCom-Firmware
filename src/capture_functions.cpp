@@ -11,6 +11,7 @@
 #include <printfdeb_functions.h>
 
 #include "capture_functions.h"
+#include <mesh_log.h>
 
 bool bTXCAPTURE = false;
 
@@ -130,10 +131,10 @@ void captureFrame(char dir, const uint8_t *buf, uint16_t len, int16_t rssi, int8
     cap_writing.clear(std::memory_order_release);
 }
 
-bool captureFormatNext(char *out, size_t outsz)
+CaptureKind captureNext(CaptureRecord &rec, char *hex, size_t hexsz)
 {
-    if(out == NULL || outsz == 0)
-        return false;
+    if(hex == NULL || hexsz == 0)
+        return CAPTURE_NONE;
 
     uint16_t tail = cap_tail.load(std::memory_order_relaxed);
     uint16_t head = cap_head.load(std::memory_order_acquire);
@@ -157,14 +158,14 @@ bool captureFormatNext(char *out, size_t outsz)
         // oben trotzdem nachgezogen, damit das Einschalten keinen Rueckstau
         // aus der Zeit davor meldet.
         if(!bLORADEBUG && !bTXCAPTURE)
-            return false;
+            return CAPTURE_NONE;
 
         if(lost == 0 && ser_new == 0)
-            return false;
+            return CAPTURE_NONE;
 
-        snprintf(out, outsz, "[MC-TEST] CAPTURE_DROPPED n=%lu serial_bytes=%lu",
-                 (unsigned long)lost, ser_new);
-        return true;
+        rec.dropped = lost;
+        rec.serial_bytes = ser_new;
+        return CAPTURE_DROPPED;
     }
 
     uint16_t pos = tail;
@@ -178,51 +179,50 @@ bool captureFormatNext(char *out, size_t outsz)
     if(len > UDP_TX_BUF_SIZE)
         len = UDP_TX_BUF_SIZE;   // kann nur bei zerstoertem Ring auftreten
 
-    // Hex direkt in den Ausgabepuffer schreiben statt ueber einen zweiten
-    // 511-Byte-Zwischenpuffer: der haette denselben Inhalt ein zweites Mal
-    // im RAM gehalten, und RAM ist auf nRF52 das knappe Gut.
-    int off;
-    if(dir == 'T')
-        off = snprintf(out, outsz, "[MC-TEST] TX_FRAME len=%u hex=", (unsigned)len);
-    else
-        off = snprintf(out, outsz, "[MC-TEST] RX_FRAME len=%u rssi=%d snr=%d hex=",
-                       (unsigned)len, (int)rssi, (int)snr);
+    rec.dir = dir;
+    rec.len = len;
+    rec.rssi = rssi;
+    rec.snr = snr;
 
-    if(off < 0 || (size_t)off >= outsz)
-    {
-        // Der Kopf passte schon nicht. Der Ring muss trotzdem weiterruecken,
-        // sonst laege derselbe Satz beim naechsten Aufruf wieder an.
-        for(uint16_t i = 0; i < len; i++)
-            (void)ring_get(pos);
-        cap_tail.store(pos, std::memory_order_release);
-        if(outsz > 0)
-            out[0] = 0x00;
-        return false;
-    }
-
+    size_t off = 0;
     for(uint16_t i = 0; i < len; i++)
     {
         uint8_t b = ring_get(pos);          // immer lesen, auch wenn kein Platz
-        if((size_t)off + 3 <= outsz)
+        if(off + 3 <= hexsz)
         {
-            snprintf(out + off, 3, "%02X", b);
+            snprintf(hex + off, 3, "%02X", b);
             off += 2;
         }
     }
-    out[off] = 0x00;
+    hex[off] = 0x00;
 
     cap_tail.store(pos, std::memory_order_release);
-    return true;
+    return CAPTURE_FRAME;
 }
 
 void captureDrain(void)
 {
-    // 96 Byte Vorspann reichen fuer die laengste Kopfzeile
-    // ("RX_FRAME len=255 rssi=-128 snr=-128 hex=") mit Reserve.
-    static char line[2 * UDP_TX_BUF_SIZE + 96];
+    static char hex[2 * UDP_TX_BUF_SIZE + 1];
+    CaptureRecord rec;
 
-    if(captureFormatNext(line, sizeof(line)))
-        printfdeb("%s\n", line);
+    switch(captureNext(rec, hex, sizeof(hex)))
+    {
+        case CAPTURE_DROPPED:
+            mlog('I', "instr.frame why=dropped dropped=%lu serial_bytes=%lu",
+                 (unsigned long)rec.dropped, rec.serial_bytes);
+            break;
+
+        case CAPTURE_FRAME:
+            if(rec.dir == 'T')
+                mlog('I', "instr.frame dir=tx len=%u hex=%s", (unsigned)rec.len, hex);
+            else
+                mlog('I', "instr.frame dir=rx len=%u rssi=%d snr=%d hex=%s",
+                     (unsigned)rec.len, (int)rec.rssi, (int)rec.snr, hex);
+            break;
+
+        default:
+            break;
+    }
 }
 
 #endif // MC_DIAG

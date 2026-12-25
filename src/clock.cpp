@@ -125,10 +125,6 @@ Clock::EEvent Clock::CheckEvent()
 #endif
 		tsClock_m += u32Diff;
 		localtime_r(&tsClock_m, &suClock_m);
-#if defined(TEST)
-		Serial.printf("[clock] clock %02u:%02u:%02u\n",
-		              suClock_m.tm_hour, suClock_m.tm_min, suClock_m.tm_sec);
-#endif
 
 		// check for overrun
 		if (u8Day != suClock_m.tm_mday)
@@ -165,9 +161,6 @@ Clock::EEvent Clock::CheckEvent()
 		}
 
 		// new update cycle: u32Start_m / u32Next_m were set by clockTickStep() above
-#if defined(TEST)
-		Serial.printf("[clock] now %lu -> then %lu\n", u32Start_m, u32Next_m);
-#endif
 
 		// TZ-01: once per wall-clock minute re-derive the offset from node_tz,
 		// so a DST switch is caught without a new time source. This block runs
@@ -386,11 +379,6 @@ bool Clock::SetAlarmRelative(/*const*/ int iHourRel /*= 0*/, /*const*/ int iMinR
 //----------------------------------------------------------------------------
 bool Clock::SetClock(/*const*/ struct tm suNow)
 {
-#if defined(TEST)
-	Serial.printf("[clock] new date/time: %04u/%02u/%02u %2u:%02u:%02u\n",
-                      1900 + suNow.tm_year, 1 + suNow.tm_mon, suNow.tm_mday,
-		      suNow.tm_hour, suNow.tm_min, suNow.tm_sec);
-#endif
 	suClock_m = suNow;
 	const time_t tsNew = mktime(&suClock_m);
 	clockLogNoteSet(g_clockLog, (int64_t)tsClock_m, (int64_t)tsNew, u32Start_m, millis());
@@ -454,12 +442,6 @@ bool Clock::SetClock(/*const*/ time_t tsNow, /*const*/ bool boUseUTC /*= true*/)
 	// VOR diesem Aufruf ein, siehe z. B. setCurrentTime() oben), also exakt
 	// dieselbe Epochen-Konvention wie ueberall sonst in der Matrix.
 	nbrSetClock(nbrMatrix, (uint32_t)tsNow, uptimeMin16());
-#if defined(SETTEST)
-	Serial.printf("[clock] new date/time: %04u/%02u/%02u %2u:%02u:%02u\n",
-                      1900 + suClock_m.tm_year, 1 + suClock_m.tm_mon,
-		      suClock_m.tm_mday, suClock_m.tm_hour,
-		      suClock_m.tm_min,  suClock_m.tm_sec);
-#endif
 	return SetClock();
 }
 
@@ -471,11 +453,6 @@ bool Clock::SetClock()
 	// set new update cycle
 	u32Start_m = millis();
 	u32Next_m  = u32Start_m + 1000; //((60 - suClock_m.tm_sec) * 1000);
-#if defined(SETTEST)
-	Serial.printf("[clock] set clock %02u:%02u:%02u (%lu -> %lu)\n",
-	              suClock_m.tm_hour, suClock_m.tm_min, suClock_m.tm_sec,
-		      u32Start_m, u32Next_m);
-#endif
 
 	// return success
 	return true;

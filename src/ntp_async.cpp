@@ -1,4 +1,5 @@
 #include "ntp_async.h"
+#include <mesh_log.h>
 
 #define NTP_ASYNC_TIMEOUT_MS 2500
 #define NTP_ASYNC_RETRY_FAST_MS 5000
@@ -82,7 +83,7 @@ void NtpAsync::loop()
         _nextDueMs = now + (_fails < 3 ? NTP_ASYNC_RETRY_FAST_MS : NTP_ASYNC_RETRY_SLOW_MS);
 
         char ips[16]; ntpIpStr(_serverIp, ips, sizeof(ips));
-        Serial.printf("[NTP];timeout;ip;%s;fails;%u\n", ips, (unsigned)_fails);
+        mlog('W', "clock.fail what=ntp why=timeout ip=%s fails=%u", ips, (unsigned)_fails);
         return;
     }
 
@@ -99,7 +100,7 @@ void NtpAsync::loop()
             _fails++;
         _nextDueMs = now + (_fails < 3 ? NTP_ASYNC_RETRY_FAST_MS : NTP_ASYNC_RETRY_SLOW_MS);
         char ips[16]; ntpIpStr(_serverIp, ips, sizeof(ips));
-        Serial.printf("[NTP];txfail;ip;%s;fails;%u\n", ips, (unsigned)_fails);
+        mlog('W', "clock.fail what=ntp why=tx ip=%s fails=%u", ips, (unsigned)_fails);
     }
 }
 
@@ -120,7 +121,7 @@ bool NtpAsync::tryConsume(IPAddress remoteIp, uint16_t remotePort, const uint8_t
     if(buf[1] == 0)             // stratum 0 = kiss-of-death
     {
         char ips[16]; ntpIpStr(remoteIp, ips, sizeof(ips));
-        Serial.printf("[NTP];kod;ip;%s\n", ips);
+        mlog('W', "clock.fail what=ntp why=kod ip=%s", ips);
         _pendingSince = 0;
         _nextDueMs = millis() + NTP_ASYNC_RETRY_SLOW_MS;
         return true;            // still ours, do not hand it to the MeshCom parser
@@ -154,7 +155,7 @@ bool NtpAsync::tryConsume(IPAddress remoteIp, uint16_t remotePort, const uint8_t
     _fails = 0;
     _nextDueMs = now + _intervalMs;
 
-    Serial.printf("[NTP];ok;epoch;%lu;rtt;%lu\n", (unsigned long)_epoch, (unsigned long)rtt);
+    mlog('I', "clock.ntp res=ok epoch=%lu rtt_ms=%lu", (unsigned long)_epoch, (unsigned long)rtt);
 
     return true;
 }

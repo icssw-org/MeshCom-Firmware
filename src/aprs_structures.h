@@ -90,6 +90,8 @@ struct aprsMessage
     // msg_source_fw_version den eigenen Stand aus initAPRS() -- der gehoert
     // dann nicht dem Absender (nbrNoteFw() in lora_functions.cpp).
     bool msg_source_fw_on_air;
+    // decodeAPRS() wrote the rx.drop line of this frame: the caller must not write a second one.
+    bool msg_drop_logged;
 };
 
 struct aprsPosition

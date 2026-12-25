@@ -1,6 +1,7 @@
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // web GUI is reachable over Ethernet only on nRF52
 // FORMAL-02 wave 8 step 9g: config export/import glue of the web server (moved out of web_functions.cpp as is)
 #include <Arduino.h>
+#include "mesh_log.h"
 #include <configuration.h>
 #include <debugconf.h>
 #include "web_config.h"
@@ -149,7 +150,7 @@ void sub_config_upload(long content_length)
         web_client.printf("<p>upload rejected: %s</p>",
                           (n == -2) ? "file too large" : (n == -1) ? "no Content-Length" : "incomplete upload");
         /* own marker: these codes are the body reader's, not configImportJson()'s */
-        Serial.printf("[CONFIG];upload;rc;%d;len;%ld\n", n, content_length);
+        mlog('W', "store.config op=upload rc=%d len=%ld", n, content_length);
         return;
     }
 
@@ -174,15 +175,20 @@ void sub_config_upload(long content_length)
 #endif
         ProdLockClamps clamps;
         const int locked = prodLockNormalise(meshcom_settings, INSTRUMENT_ENABLED != 0, hasAu, &clamps);
-        prodLockLogClamps(clamps, [](const char *k, double o, double n) { Serial.printf("[CFG];clamp;%s;%g;%g\n", k, o, n); });
+        prodLockLogClamps(clamps, [](const char *k, double o, double n) {
+            char was[24], is[24];   // mlog() has no %g
+            snprintf(was, sizeof(was), "%g", o);
+            snprintf(is, sizeof(is), "%g", n);
+            mlog('W', "flash.fix why=clamp field=%s old=%s new=%s", k, was, is);
+        });
         if(locked > 0)
-            Serial.printf("[CONFIG];import;normalised;%d\n", locked);
+            mlog('I', "store.config op=import what=normalised n=%d", locked);
     }
 
     // WIFI-TXP-02: the import takes node_wifip 0..100 so a backup from before #1355 (quarter dBm, 60) still
     // restores; map it to 2..20 dBm here, so S2.TXPOW never reports an out-of-rule value before the reboot.
     if(sanitize_wifi_power(meshcom_settings.node_wifi_power, nullptr))
-        Serial.printf("[CONFIG];import;wifi_power;%d\n", meshcom_settings.node_wifi_power);
+        mlog('I', "store.config op=import what=wifi_power value=%d", meshcom_settings.node_wifi_power);
 
     save_settings();
 
@@ -191,7 +197,7 @@ void sub_config_upload(long content_length)
     web_client.flush();
     web_client.stop();
 
-    Serial.printf("[CONFIG];reboot;after;import\n");
+    mlog('I', "sys.reset why=import");
 
     // B9 (FORMAL-02 9h): the answer is out; the main loop restarts the node a moment later (it used to block the request for two seconds)
     // 2 s, as the old blocking delay: ESP32 stop() does not linger, so the answer may still need a TCP resend

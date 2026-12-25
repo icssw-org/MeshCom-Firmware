@@ -42,6 +42,7 @@ using namespace ace_button;
 #include <soc/spi_struct.h>
 #include <loop_functions_extern.h>
 #include <batt_functions.h>
+#include "mesh_log.h"
 
 #if defined(ENABLE_AUDIO)
 #include <esp32/esp32_audio.h>
@@ -137,7 +138,6 @@ void initTDeck()
 {
     setCpuFrequencyMhz(160);
 
-    Serial.println("[INIT]...initTDeck");
     instrument_heapmark("td:init-begin");
 
     // TD-23: settings are loaded; the first wake (first boot message ->
@@ -215,7 +215,6 @@ void initTDeck()
     tft.fillScreen(TFT_BLACK);
     instrument_heapmark("td:tft");
     // tft.begin() returns void -- the library gives no failure signal to check.
-    Serial.println("[INIT]...TFT: OK");
 
     //! Touch
     Wire.begin(I2C_SDA, I2C_SCL);
@@ -237,8 +236,6 @@ void initTDeck()
         if (!bTouchDected && touch_tries < TDECK_TOUCH_INIT_TRIES)
             delay(100);
     } while (!bTouchDected && touch_tries < TDECK_TOUCH_INIT_TRIES);
-    if (touch_tries > 1)
-        Serial.printf("[INIT]...touch: %s after %d attempts\n", bTouchDected ? "OK" : "ERROR", touch_tries);
     if (bTouchDected)
     {
         touch.setMaxCoordinates(320, 240);
@@ -266,18 +263,11 @@ void initTDeck()
     init_map();
     instrument_heapmark("td:init-map");
 
-    Serial.print("[INIT]...MeshCom ");
-    Serial.print(SOURCE_VERSION);
-    Serial.println(SOURCE_VERSION_SUB);
-
-    Serial.print("[INIT]...Touch: ");
-    Serial.println(bTouchDected == true ? "OK" : "ERROR");
+    mlog('I', "sys.boot what=meshcom ver=%s%s", SOURCE_VERSION, SOURCE_VERSION_SUB);
 
     instrument_heapmark("td:sd-pre");
     bSDDected = setupSD();
     instrument_heapmark("td:sd-done");
-    Serial.print("[INIT]...SDCard: ");
-    Serial.println(bSDDected == true ? "OK" : "ERROR");
 
     if(bSDDected)
     {
@@ -289,8 +279,6 @@ void initTDeck()
         instrument_heapmark("td:time-persist");
     }
 
-    Serial.print("[INIT]...Keyboard: ");
-    Serial.println(kbDected == true ? "OK" : "ERROR");
 
     // SET Map
     set_map(meshcom_settings.node_map);
@@ -300,7 +288,7 @@ void initTDeck()
 
     while (!digitalRead(TDECK_BOOT_PIN))
     {
-        Serial.println("BOOT HAS PRESSED");
+        mlog('I', "sys.boot what=boot_button");
         delay(500);
     }
 
@@ -326,19 +314,17 @@ void initTDeck()
     addMessage(buf);
 
     instrument_heapmark("td:init-end");
-    Serial.printf("[BOOT];init;sd;%d;touch;%d;touch_tries;%d;kb;%d;psram_buf;%d;t_ms;%lu\n",
-                  bSDDected ? 1 : 0,
-                  bTouchDected ? 1 : 0, touch_tries,
-                  kbDected ? 1 : 0,
-                  s_lvglDrawBufPsram ? 1 : 0,
-                  (unsigned long)millis());
+    mlog('I', "sys.boot sd=%d touch=%d touch_tries=%d kb=%d psram_buf=%d",
+         bSDDected ? 1 : 0,
+         bTouchDected ? 1 : 0, touch_tries,
+         kbDected ? 1 : 0,
+         s_lvglDrawBufPsram ? 1 : 0);
 }
 
 void startAudio()
 {
     // Nur einreihen; ob die Datei existiert, entscheidet der Audio-Task
     // (Ersatz: CW-Startkennung). Die Startsequenz wartet nicht auf den Ton.
-    Serial.printf("[BOOT];audio;queued;%s\n", meshcom_settings.node_audio_start);
     audio_play_file_or_cw(meshcom_settings.node_audio_start, 12, AUDIO_CW_START);
 }
 
@@ -350,24 +336,23 @@ bool setupSD()
     if (SD.begin(TDECK_SDCARD_CS, SPI, 20000000U)) {   // was 800000U; 40 MHz measured identical (read path ~1.3 MB/s, decode dominates)
         uint8_t cardType = SD.cardType();
         if (cardType == CARD_NONE) {
-            Serial.println("[INIT]...No SD_MMC card attached");
+            mlog('W', "sd.fail what=sd_mmc why=no_card");
             return false;
         } else {
-            Serial.print("[INIT]...SD_MMC Card Type: ");
+            const char *card = "UNKNOWN";
             if (cardType == CARD_MMC) {
-                Serial.println("MMC");
+                card = "MMC";
             } else if (cardType == CARD_SD) {
-                Serial.println("SDSC");
+                card = "SDSC";
             } else if (cardType == CARD_SDHC) {
-                Serial.println("SDHC");
-            } else {
-                Serial.println("UNKNOWN");
+                card = "SDHC";
             }
+            mlog('I', "sd.state card=%s", card);
             uint32_t cardSize = SD.cardSize() / (1024 * 1024);
             uint32_t cardTotal = SD.totalBytes() / (1024 * 1024);
             //not used uint32_t cardUsed = SD.usedBytes() / (1024 * 1024);
-            Serial.printf("[INIT]...SD Card Size: %u MB\n", cardSize);
-            Serial.printf("[INIT]...Total space: %u MB\n",  cardTotal);
+            mlog('I', "sd.state size=%u", cardSize);
+            mlog('I', "sd.state what=total size=%u", cardTotal);
             //Serial.printf("Used space: %lu MB\n",   cardUsed);
             instrument_heapmark("td:sdmap-init-pre");
             sdmap_init();
@@ -383,14 +368,14 @@ bool setupSD()
             
             if (meshcom_settings.node_map >= sdmap_get_set_count())
             {
-                Serial.printf("[ SDMAP ]...Gespeicherte Kartenauswahl (%d) nicht gefunden, falle zurueck auf Set 0\n", meshcom_settings.node_map);
+                mlog('W', "ui.map_fail what=map_set why=not_found n=%d", meshcom_settings.node_map);
                 meshcom_settings.node_map = 0;
             }
             lv_dropdown_set_options(dropdown_mapselect, getMapDropbox().c_str());
             return true;
         }
     }
-    Serial.println("[INIT]...SD.begin() failed (no card detected or mount error)");
+    mlog('W', "sd.fail why=init");
     return false;
 }
 
@@ -399,7 +384,7 @@ bool setupSD()
  */
 void addMessage(const char *str)
 {
-    Serial.printf("[BOOT];msg;%s\n", str);
+    mlog('I', "sys.boot text=\"%s\"", str);
     tdeck_add_system_message(str);
     // LVGL kurz laufen lassen, damit die Blase sichtbar wird -- nicht 2 s
     // warten: sechs Startmeldungen kosteten 12 s Bootzeit (TM-15), und die
@@ -427,43 +412,13 @@ bool checkKb()
  */
 void scanDevices(TwoWire *w)
 {
-    uint8_t err, addr;
-    int nDevices = 0;
-    //not unsed uint32_t start = 0;
+    uint8_t addr;
 
     for (addr = 1; addr < 127; addr++)
     {
-        //not used start = millis();
-
-        w->beginTransmission(addr); 
+        w->beginTransmission(addr);
         delay(2);
-        err = w->endTransmission();
-
-        if (err == 0)
-        {
-            nDevices++;
-            Serial.print("I2C device found at address 0x");
-            if (addr < 16)
-            {
-                Serial.print("0");
-            }
-            Serial.print(addr, HEX);
-            Serial.println(" !");
-
-        } else if (err == 4)
-        {
-            Serial.print("Unknow error at address 0x");
-            if (addr < 16)
-            {
-                Serial.print("0");
-            }
-            Serial.println(addr, HEX);
-        }
-    }
-
-    if (nDevices == 0)
-    {
-        Serial.println("No I2C devices found\n");
+        w->endTransmission();
     }
 }
 
@@ -478,30 +433,24 @@ void setupLvgl()
     static lv_color_t *buf = (lv_color_t *)ps_malloc(LVGL_BUFFER_SIZE);
     if (buf == NULL)
     {
-        Serial.println("[INIT]...LVGL draw buffer: PSRAM allocation failed, falling back to internal RAM");
+        mlog('E', "disp.fail what=drawbuf why=no_psram");
         // Fallback to internal RAM if PSRAM fails
         buf = (lv_color_t *)malloc(LVGL_BUFFER_SIZE);
         if (buf == NULL)
         {
-            Serial.println("[INIT]...LVGL draw buffer: FAIL (internal RAM allocation failed too)");
+            mlog('E', "disp.fail what=drawbuf why=no_memory");
         }
         else
         {
-            Serial.println("[INIT]...LVGL draw buffer: internal");
+            mlog('I', "disp.init what=drawbuf buf=internal");
         }
     }
     else
     {
         s_lvglDrawBufPsram = true;
-        Serial.println("[INIT]...LVGL draw buffer: PSRAM");
+        mlog('I', "disp.init what=drawbuf buf=psram");
     }
 
-
-    String LVGL_Arduino = "[INIT]...T-DECK based on Arduino ";
-    LVGL_Arduino += String('V') + lv_version_major() + "." + lv_version_minor() + "." + lv_version_patch();
-
-    Serial.println( LVGL_Arduino );
-    Serial.println( "[INIT]...using LVGL_Arduino_Display_LIB" );
 
     instrument_heapmark("td:lvgl-buf");
     lv_init();
@@ -548,7 +497,7 @@ void setupLvgl()
     }
     else
     {
-        Serial.println("[INIT]...Touch indev: SKIPPED (not detected)");
+        mlog('I', "sys.boot what=touch why=not_found");
     }
 
     /*Register a mouse input device*/
@@ -569,7 +518,6 @@ void setupLvgl()
 
     if (kbDected)
     {
-        Serial.println("[INIT]...Keyboard registered");
         /*Register a keypad input device*/
         static lv_indev_drv_t indev_keypad;
         lv_indev_drv_init(&indev_keypad);
@@ -580,7 +528,7 @@ void setupLvgl()
     }
     else
     {
-        Serial.println("[INIT]...Keyboard registered: SKIPPED (not detected)");
+        mlog('I', "sys.boot what=keyboard why=not_found");
     }
 }
 
@@ -604,15 +552,9 @@ static void disp_flush(lv_disp_drv_t *disp, const lv_area_t *area, lv_color_t *c
     if ( xSemaphoreTake( xSemaphore, portMAX_DELAY ) == pdTRUE ) {
         INSTR_T0(_instr_flush_t0);          // TEMPORARY -- see src/instrument.h
         // EXPERIMENT (flushfix): no other task may run while the transfer is on the wire.
-        if(tdeck_dbg_redrawlog_enabled() && w == (uint32_t)TFT_HEIGHT && h == (uint32_t)TFT_WIDTH) {
-            // EXPERIMENT: bus state right before a full-screen transfer.
-            Serial.printf("[BUS];sd_cs;%d;lora_cs;%d;tft_cs;%d;tft_dc;%d;spi2_clock;%08lx;spi2_user;%08lx;spi2_ctrl;%08lx\n",
-                          digitalRead(TDECK_SDCARD_CS), digitalRead(LORA_CS), digitalRead(TDECK_TFT_CS), digitalRead(TDECK_TFT_DC),
-                          (unsigned long)GPSPI2.clock.val, (unsigned long)GPSPI2.user.val, (unsigned long)GPSPI2.ctrl.val);
-        }
         // TM-07: pre-transfer snapshot -- must run BEFORE the flushfix NOP below,
         // which re-arms the registers and would mask a foreign user's state.
-        // Prints [SPITRACE];clobber;... when a register differs from the state
+        // Prints an instr.spi clobber line when a register differs from the state
         // the previous flush left behind.
         if(tdeck_dbg_spitrace_enabled()) {
             tdeck_dbg_spitrace_preflush();
@@ -658,29 +600,6 @@ static void disp_flush(lv_disp_drv_t *disp, const lv_area_t *area, lv_color_t *c
                 Serial.printf("[FRAME];%03lu;%s\n", (unsigned long)y, line);
             }
             Serial.println("[FRAME];end");
-        }
-        if(tdeck_dbg_redrawlog_enabled()) {
-            // CRC32 of the flushed pixels: tells whether two flushes carried the same content.
-            uint32_t crc = 0xFFFFFFFFu, crcm = 0xFFFFFFFFu;
-            const uint8_t * pb = (const uint8_t *)&color_p->full;
-            for(uint32_t row = 0; row < h; row++) {
-                int y = area->y1 + (int)row;
-                bool in_msg = (y >= 40 && y <= 193);           // message-list rows only
-                const uint8_t * pr = pb + row * w * 2;
-                for(uint32_t n = 0; n < w * 2; n++) {
-                    uint8_t b = pr[n];
-                    crc ^= b;
-                    for(int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
-                    if(in_msg) {
-                        crcm ^= b;
-                        for(int k = 0; k < 8; k++) crcm = (crcm >> 1) ^ (0xEDB88320u & (0u - (crcm & 1u)));
-                    }
-                }
-            }
-            Serial.printf("[FLUSH];ms;%lu;area;%d;%d;%d;%d;px;%lu;sleeping;%d;bl;%u;crc;%08lx;crcm;%08lx\n",
-                          (unsigned long)millis(), (int)area->x1, (int)area->y1, (int)area->x2, (int)area->y2,
-                          (unsigned long)(w * h), tft_is_sleeping ? 1 : 0, (unsigned)current_brightness_level,
-                          (unsigned long)(crc ^ 0xFFFFFFFFu), (unsigned long)(crcm ^ 0xFFFFFFFFu));
         }
         lv_disp_flush_ready( disp );
 
@@ -821,7 +740,7 @@ static uint32_t keypad_get_key(void)
     {
         uint32_t code = s_dbg_key_ring[s_dbg_key_tail];
         s_dbg_key_tail = (uint8_t)((s_dbg_key_tail + 1) % DBG_KEY_RING);
-        Serial.printf("[KEY];%02lx;ms;%lu;src;inject\n", (unsigned long)code, (unsigned long)millis());
+        mlog('D', "ui.key src=inject");
         return code;
     }
     Wire.requestFrom(0x55, 1);   // a failed request leaves available() == 0: key_ch stays 0, no retry
@@ -841,8 +760,8 @@ static uint32_t keypad_get_key(void)
 
     }
 
-    if (key_ch != 0)
-        Serial.printf("[KEY];%02x;ms;%lu;src;kbd\n", (unsigned)(uint8_t)key_ch, (unsigned long)millis());
+    if (key_ch != 0 && bDEBUG)
+        mlog('D', "ui.key src=kbd");
     return key_ch;
 }
 
@@ -860,7 +779,7 @@ static void kbdRawMode(bool on)
         if (!bLogged)
         {
             bLogged = true;
-            Serial.println("[KBD ]...raw mode write failed");
+            mlog('W', "ui.fail what=raw_mode why=write");
         }
     }
 }
@@ -946,8 +865,8 @@ static void keypad_read(lv_indev_drv_t *indev_drv, lv_indev_data_t *data)
             reason = "release";
 
         kbdRawMode(false);
-        Serial.printf("[KBD];repeat;key;%02x;held_ms;%lu;reason;%s\n",
-                      (unsigned)s_rep.key, (unsigned long)(now - s_rep.since_ms), reason);
+        mlog('D', "ui.key what=repeat held_ms=%lu why=%s",
+             (unsigned long)(now - s_rep.since_ms), reason);
         last_key = s_rep.key;
         kbdRepeatClear(&s_rep);
         data->state = LV_INDEV_STATE_REL;
@@ -1195,7 +1114,6 @@ static void keypad_read(lv_indev_drv_t *indev_drv, lv_indev_data_t *data)
         {
             uint8_t f[KBD_RAW_FRAME_LEN] = {0, 0, 0, 0, 0};
             kbdRawMode(true);
-            uint8_t supportBeforeProbe = s_rep.support;
             // A 0-byte read is an I2C failure, not a partial frame: hand the
             // arm a 0xFF-filled frame so it counts as a probe failure.
             if (!kbdRawRead(f))
@@ -1207,16 +1125,6 @@ static void keypad_read(lv_indev_drv_t *indev_drv, lv_indev_data_t *data)
             else
                 kbdRawMode(false);             // degrade: one char per press, as today
 
-            // Only while the verdict is still open, and hard-capped per boot;
-            // support legend: 0 = unknown (KBD_RAW_UNKNOWN), 1 = yes
-            // (KBD_RAW_YES), 2 = no (KBD_RAW_NO).
-            static uint8_t s_probe_lines = 0;
-            if (supportBeforeProbe == KBD_RAW_UNKNOWN && s_probe_lines < (KBD_RAW_PROBE_MAX + 2))
-            {
-                s_probe_lines++;
-                Serial.printf("[KBD];rawprobe;%02x %02x %02x %02x %02x;key;%02x;support;%d\n",
-                              f[0], f[1], f[2], f[3], f[4], (unsigned)act_key, (int)s_rep.support);
-            }
         }
 
         last_key = act_key;
@@ -1371,8 +1279,8 @@ static void mouse_read(lv_indev_drv_t *indev, lv_indev_data_t *data)
     const uint32_t now_ms = millis();
     if(activity_detected)
     {
-        Serial.printf("[BALL];x;%d;y;%d;btn;%d;steps;%d;ms;%lu\n", (int)last_x, (int)last_y,
-                      left_button_down ? 1 : 0, steps_this_read, (unsigned long)now_ms);
+        mlog('D', "ui.ball x=%d y=%d btn=%d steps=%d", (int)last_x, (int)last_y,
+             left_button_down ? 1 : 0, steps_this_read);
         trackball_cursor_visible_until_ms = now_ms + TRACKBALL_CURSOR_SHOW_TIME_MS;
         if(trackball_cursor_obj != NULL)
             lv_obj_clear_flag(trackball_cursor_obj, LV_OBJ_FLAG_HIDDEN);

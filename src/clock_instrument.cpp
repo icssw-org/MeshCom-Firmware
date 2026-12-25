@@ -1,6 +1,7 @@
 // CLK-01 W0 (docs/campaign-clk-01-20261107.md) -- display-clock lag instrumentation.
 // Whole file is INSTRUMENT_ENABLED only; nothing of it exists in a normal build.
 #include "clock_instrument.h"
+#include <mesh_log.h>
 
 #if INSTRUMENT_ENABLED
 
@@ -24,9 +25,9 @@ enum TimeSrcMode { TS_ALL = 0, TS_CET = 1, TS_NONE = 2 };
 
 TimeSrcMode g_mode = TS_ALL;            // default all; RAM only, a reboot resets it
 char        g_pending[8] = "";          // announced source of the next set
-char        g_lastSrc[8] = "INIT";      // last ACCEPTED named source, printed as src in [CLOCK];stat
+char        g_lastSrc[8] = "INIT";      // last ACCEPTED named source, printed as src in instr.clock_stat
 
-// per-source rate limit of [CLOCK];set
+// per-source rate limit of instr.clock_set
 struct SetSlot { char src[8]; uint32_t lastLogMs; bool used; };
 SetSlot g_slots[8];
 
@@ -129,7 +130,7 @@ void clockInstrOnSet(time_t old_epoch, time_t new_epoch, uint32_t into_second_ms
         due = true;                     // table full: log rather than hide
     if (!due)
         return;
-    Serial.printf("[CLOCK];set;src;%s;old;%lu;new;%lu;delta_ms;%ld\n", src,
+    mlog('I', "instr.clock_set src=%s old_s=%lu new_s=%lu delta_ms=%ld", src,
                   (unsigned long)old_epoch, (unsigned long)new_epoch, (long)clockDeltaClampMs(delta_ms));
 }
 
@@ -144,10 +145,10 @@ void clockInstrOnTick(uint32_t now_ms, uint32_t next_ms, uint32_t secs)
     g_lostMs = clockLostMs(now_ms, g_setMs, g_countedSinceSet);
 }
 
-static void printStat(time_t epoch, uint32_t now_ms)
+static void printStat(time_t epoch)
 {
-    Serial.printf("[CLOCK];stat;epoch;%lu;ms;%lu;ticks;%lu;late_sum_ms;%lu;late_max_ms;%lu;lost_ms;%ld;src;%s\n",
-                  (unsigned long)epoch, (unsigned long)now_ms, (unsigned long)g_ticks,
+    mlog('I', "instr.clock_stat epoch=%lu ticks=%lu late_sum_ms=%lu late_max_ms=%lu lost_ms=%ld src=%s",
+                  (unsigned long)epoch, (unsigned long)g_ticks,
                   (unsigned long)g_lateSum, (unsigned long)g_lateMax, (long)g_lostMs, g_lastSrc);
 }
 
@@ -156,13 +157,13 @@ void clockInstrStatPoll(time_t epoch, uint32_t now_ms)
     if ((uint32_t)(now_ms - g_lastStatMs) < 60000u)
         return;
     g_lastStatMs = now_ms;
-    printStat(epoch, now_ms);
+    printStat(epoch);
 }
 
 void clockInstrCmdClockstat(void)
 {
     g_lastStatMs = millis();
-    printStat(MyClock.Epoch(), millis());
+    printStat(MyClock.Epoch());
 }
 
 void clockInstrCmdTimesrc(const char *arg)
@@ -189,7 +190,7 @@ void clockInstrDispDraw(int h, int m, int s, int type)
         return;
     g_drawLogged = true;
     g_lastDrawLogMs = now;
-    Serial.printf("[DISPCLK];draw;hms;%02d:%02d:%02d;type;%d\n", h, m, s, type);
+    mlog('I', "instr.disp_clock action=draw hms=%02d:%02d:%02d model=%d", h, m, s, type);
 }
 
 void clockInstrDispSkip(const char *reason)
@@ -199,7 +200,7 @@ void clockInstrDispSkip(const char *reason)
         return;
     g_skipLogged = true;
     g_lastSkipLogMs = now;
-    Serial.printf("[DISPCLK];skip;%s\n", reason);
+    mlog('I', "instr.disp_clock action=skip why=%s", reason);
 }
 
 void clockInstrCmdOledshot(void)

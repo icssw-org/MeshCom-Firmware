@@ -1,4 +1,18 @@
 #include <Arduino.h>
+#include <mesh_log.h>
+#if defined(MC_SAFEBOOT)
+// Safeboot links no mesh_log.cpp (its atomic flag does not link there): the same words as plain lines
+static void safebootLog(char, const char *fmt, ...)
+{
+    char line[200];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    Serial.println(line);
+}
+#define mlog safebootLog
+#endif
 
 #include "esp32_flash.h"
 #if !defined(MC_SAFEBOOT)
@@ -211,7 +225,7 @@ bool isLoadSpecialCased(const char *key)
 #if !defined(MC_SAFEBOOT)
 static void sanitize_log(const char *field, const char *oldv, const char *newv)
 {
-    Serial.printf("[FLASH]...sanitized %s: %s -> %s\n", field, oldv, newv);
+    mlog('W', "flash.fix why=string field=%s old=%s new=%s", field, oldv, newv);
 }
 
 // Returns true when this call actually changed something in
@@ -269,10 +283,15 @@ bool sanitize_loaded_settings(void)
     {
         ProdLockClamps clamps;
         const int locked = prodLockNormalise(meshcom_settings, INSTRUMENT_ENABLED != 0, true, &clamps);
-        prodLockLogClamps(clamps, [](const char *k, double o, double n) { Serial.printf("[CFG];clamp;%s;%g;%g\n", k, o, n); });
+        prodLockLogClamps(clamps, [](const char *k, double o, double n) {
+            char was[24], is[24];   // mlog() has no %g
+            snprintf(was, sizeof(was), "%g", o);
+            snprintf(is, sizeof(is), "%g", n);
+            mlog('W', "flash.fix why=clamp field=%s old=%s new=%s", k, was, is);
+        });
         if(locked > 0)
         {
-            Serial.printf("[FLASH]...%d locked/range setting(s) normalised\n", locked);
+            mlog('W', "flash.fix why=locked n=%d", locked);
             fixed += locked;
         }
     }
@@ -345,7 +364,7 @@ bool sanitize_loaded_settings(void)
             if(now != was)
             {
                 *r.field = now;
-                Serial.printf("[FLASH]...%s gpio %i forbidden on this board, reset to default\n", r.name, was);
+                mlog('W', "flash.fix field=gpio name=%s gpio=%d", r.name, was);
                 fixed++;
             }
         }
@@ -353,14 +372,14 @@ bool sanitize_loaded_settings(void)
     #endif
 
     if(fixed > 0)
-        Serial.printf("[FLASH]...%d setting(s) out of range, reset to default\n", fixed);
+        mlog('W', "flash.fix why=range n=%d", fixed);
 
     // D1: "off" no longer exists; a stored 0 becomes notify (idempotent, no marker needed). A stored 2
     // (auto) was already mapped to 1 by prodLockNormalise() above: auto is never settable or importable.
     if(meshcom_settings.node_autoupd == 0)
     {
         meshcom_settings.node_autoupd = 1;
-        Serial.printf("[AU];migrate;off;notify\n");
+        mlog('I', "flash.fix field=autoupd old=0 new=1");
         return true;
     }
 
@@ -383,7 +402,7 @@ static Preferences counters_preferences;
 void countersLoad(void)
 {
     if (!counters_preferences.begin("Counters", false))
-        Serial.printf("[SETST];counters;namespace_open;failed\n");
+        mlog('E', "flash.fail what=counters why=open");
     if (counters_preferences.isKey("node_msgid"))
     {
         meshcom_settings.node_msgid = counters_preferences.getInt("node_msgid", meshcom_settings.node_msgid);
@@ -415,7 +434,7 @@ void countersLoad(void)
     // msgid_counter.h: the advanced block MUST reach flash before the first frame goes out. NVS can
     // be full or the namespace can fail to open; neither is silent any more (advisor finding 6).
     if (counters_preferences.putInt("node_msgid", meshcom_settings.node_msgid) == 0)
-        Serial.printf("[SETST];counters;load_writeback;failed\n");
+        mlog('E', "flash.fail what=counters why=write");
     counters_preferences.end();
 }
 
@@ -509,13 +528,13 @@ struct RmNodesNvs
         Preferences p;
         if (!p.begin("RmNodes", false))
         {
-            Serial.printf("[RMNODES];write;begin_failed\n");
+            mlog('E', "flash.fail what=rmnodes why=open");
             return false;
         }
         size_t wrote = p.putBytes("nodes", buf, len);
         p.end();
         if (wrote != len)
-            Serial.printf("[RMNODES];write;short;requested;%u;written;%u\n", (unsigned)len, (unsigned)wrote);
+            mlog('E', "flash.fail what=rmnodes why=short wanted=%u written=%u", (unsigned)len, (unsigned)wrote);
         return wrote == len;
     }
 };
@@ -571,7 +590,6 @@ void rmNodesWipe(void)
 
 void init_flash(void)
 {
-    Serial.println("[INIT]...init_flash");
 
     preferences.begin("Credentials", false);
     g_flash_load_in_progress = true;
@@ -756,13 +774,12 @@ void clear_flash(void)
     // to replay message ids into every neighbour's dedup ring.
     preferences.begin("Credentials", false);
 
-    printfdeb("[INIT]...FLASH #entries %i bevor clear\n", (int)preferences.freeEntries());
 
     preferences.freeEntries();
 
     preferences.clear();
 
-    printfdeb("[INIT]...FLASH #entries %i after clear\n", preferences.freeEntries());
+    mlog('W', "flash.clear n=%u", (unsigned)preferences.freeEntries());
     preferences.end();
 
     // RM GUI: the saved known nodes are credentials (derived RM keys), not counters, so a factory
@@ -777,14 +794,14 @@ void save_settings(void)
         // D1-04 W3 Task 2 guard: refuse rather than corrupt. See the
         // g_flash_load_in_progress comment above init_flash() for what this
         // is standing in for.
-        Serial.printf("[FLASH]...save_settings() REFUSED: init_flash() load still in progress -- NVS not touched\n");
+        mlog('E', "flash.fail what=settings why=busy");
         return;
     }
 
     if (!preferences.begin("Credentials", false))
     {
         // LIVE-04 (D3): always-on, one line per failed save; callers ignore the void
-        Serial.printf("[SETST];save;fail;nvs_open\n");
+        mlog('E', "flash.fail what=settings why=nvs_open");
         return;
     }
 
@@ -795,7 +812,7 @@ void save_settings(void)
             write_failures++;
     }
     if (write_failures)
-        Serial.printf("[SETST];save;fail;nvs_write;%u\n", write_failures);
+        mlog('E', "flash.fail what=settings why=nvs_write n=%u", write_failures);
 
     //printfdeb("[INIT]...FLASH #entries %i after write\n", (int)preferences.freeEntries());
     preferences.end();
@@ -808,7 +825,7 @@ void save_node_alt(void)
 {
     if (g_flash_load_in_progress)
     {
-        Serial.printf("[FLASH]...save_node_alt() REFUSED: init_flash() load still in progress -- NVS not touched\n");
+        mlog('E', "flash.fail what=node_alt why=busy");
         return;
     }
 
@@ -825,7 +842,7 @@ void save_position(void)
     {
         // same D1-04 W3 guard as save_settings(): begin() on the open load
         // handle would fail and end() would close it mid-walk
-        Serial.printf("[FLASH]...save_position() REFUSED: init_flash() load still in progress -- NVS not touched\n");
+        mlog('E', "flash.fail what=position why=busy");
         return;
     }
 

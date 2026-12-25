@@ -2,7 +2,7 @@
 //
 // Stage 0.4 of docs/dm-transport-impl-plan-20260913.md: there is no end-to-end
 // DM outcome measurement in the network today. These counters are printed as
-// one "DM ..." setlog line next to the 5-minute STAT line and answer M0-1
+// one msg.dm_stat line next to the 5-minute ring.stat line and answer M0-1
 // (does a parked ring slot survive 9 minutes) via ringstat_*.
 //
 // Writers: LORA task (OnRxDone / updateRetransmissionStatus in
@@ -13,7 +13,6 @@
 #pragma once
 
 #include <stdint.h>
-#include <stddef.h>
 #include <atomic>
 
 extern std::atomic<uint32_t> dmstat_sent;             // user-originated DMs handed to the ring (sendMessage, bDM)
@@ -50,8 +49,5 @@ int dmStatRttBucket(uint32_t rtt_ms);
 void dmStatNoteSent(uint16_t nnn, uint32_t now_ms);
 bool dmStatNoteAck(uint16_t nnn, uint32_t now_ms);
 
-// Formats the DM line and resets every counter (exchange(0)):
-//   DM sent=%u echo=%u gwack=%u ack=%u giveup=%u giveuph=%u att=%u reack=%u/%u
-//      rtt=%u/%u/%u/%u/%u/%u ring=enq:%u ovw:%u
-// Returns the snprintf length clamped to n-1, 0 on bad arguments.
-int dmStatFormat(char *buf, size_t n);
+// Writes the msg.dm_stat line and resets every counter (exchange(0)).
+void dmStatLog(void);

@@ -4,6 +4,7 @@
  *  @date        2025-12-03
  */
 #include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
+#include "mesh_log.h"
 #include "date_format.h"   // IMAGE-SLIM-01: fixed formats without strftime()
 #include "gps_functions.h"   // ALT-QNH: nodeAltNow()
 #include "alt_qnh.h"         // ALT-QNH: altKnown()
@@ -94,8 +95,7 @@ void startWebserver()
             {
                 if(DBG_GEN && !s_noIpLogged)
                 {
-                    Serial.print("[WEB]...no ip set :");
-                    Serial.println(meshcom_settings.node_ip);
+                    mlog('D', "web.fail why=no_ip ip=%s", meshcom_settings.node_ip);
                     s_noIpLogged = true;
                 }
 
@@ -108,8 +108,7 @@ void startWebserver()
         {
             if(DBG_GEN && !s_noIpLogged)
             {
-                Serial.print("[WEB]...no ip set :");
-                Serial.println(meshcom_settings.node_ip);
+                mlog('D', "web.fail why=no_ip ip=%s", meshcom_settings.node_ip);
                 s_noIpLogged = true;
             }
 
@@ -149,22 +148,13 @@ void startWebserver()
     {
         if (!MDNS.begin(meshcom_settings.node_call))
         {
-            Serial.print(getTimeString());
-            Serial.println("[Web]...Error setting up MDNS responder!");
+            mlog('E', "web.fail what=mdns why=init");
             
             stopWebserver();
 
             bMDNSOK=false;
 
             return;
-        }
-        else
-        {
-            if (DBG_GEN)
-            {
-                Serial.print(getTimeString());
-                Serial.println("[Web]...mDNS responder started");
-            }
         }
     }
 
@@ -187,8 +177,7 @@ void startWebserver()
 
     if (DBG_GEN)
     {
-        Serial.print(getTimeString());
-        Serial.println("[Web]...WEBServer started");
+        mlog('D', "web.state to=up");
     }
 }
 
@@ -211,8 +200,7 @@ void stopWebserver()
 
     if (DBG_GEN)
     {
-        Serial.print(getTimeString());
-        Serial.println("[Web]...WEBServer stopped");
+        mlog('D', "web.state to=down");
     }
 }
 
@@ -267,8 +255,8 @@ void web_client_html(CommonWebClient web_client)
 {
     if (DBG_GEN)
     {
-        Serial.print("[Web]...Client IP: ");
-        Serial.println(web_client.remoteIP());
+        const IPAddress ip = web_client.remoteIP();
+        mlog('D', "web.client what=ip ip=%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
     }
 
     // WEB-AUTH-01: the login state is a session cookie, checked in work_webpage()
@@ -663,7 +651,7 @@ void work_webpage(void)
         if (!s_noAccLogged)
         {
             s_noAccLogged = true;
-            Serial.println("[WEB]...no heap for the request head accumulator, requests answer 503");
+            mlog('E', "web.fail what=head why=no_memory");   // requests answer 503
         }
         // no heap for the accumulator: refuse cleanly, the server stays up
         static const char kNoMem[] = "{\"ok\":false,\"err\":\"out of memory\"}";
@@ -683,10 +671,11 @@ void work_webpage(void)
 
     if (DBG_GEN)
     {
-        #ifdef ESP
-        Serial.printf("%s;[HEAP]Cnew;%d;(free)\n", getTimeString().c_str(), ESP.getFreeHeap());
-        #endif
-        Serial.println("New Client."); // print a message out in the serial port
+#ifdef ESP
+        mlog('D', "web.client what=new heap=%u", (unsigned)ESP.getFreeHeap());
+#else
+        mlog('D', "web.client what=new");
+#endif
     }
        
     bool web_head_bytes = false; // B10: at least one byte of the head arrived
@@ -831,15 +820,13 @@ void work_webpage(void)
                             web_client.println("{\"ok\":true}");
                             memset(hdr, 0, sizeof(hdr));
                             memset(token, 0, sizeof(token));
-                            Serial.print(getTimeString());
-                            Serial.printf(" WEBServer Password OK IP:<%s>\n", web_remote_ip(wa_ip, sizeof(wa_ip)));
+                            mlog('I', "web.auth res=ok ip=%s", web_remote_ip(wa_ip, sizeof(wa_ip)));
                         }
                         else
                         {
                             send_http_header(403, RESPONSE_TYPE_JSON);
                             web_client.printf("{\"ok\":false,\"err\":\"%s\"}\n", webAuthErrCode(war));
-                            Serial.print(getTimeString());
-                            Serial.printf(" WEBServer Password rejected (%s) IP:<%s>\n", webAuthErrCode(war),
+                            mlog('W', "web.auth res=fail why=%s ip=%s", webAuthErrCode(war),
                                           web_remote_ip(wa_ip, sizeof(wa_ip)));
                         }
                         rm_wipe_string(wa_arg);
@@ -852,7 +839,7 @@ void work_webpage(void)
                         webAuthLogout(web_cookie, web_cookie_len);
                         send_http_header(200, RESPONSE_TYPE_TEXT, "Set-Cookie: mcs=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict");
                         if (DBG_GEN)
-                            Serial.println("WebUI requested logout");
+                            mlog('I', "web.auth res=logout");
                         web_wipe_request(web_header, wg_path);
                         web_client.stop();
                         continue;
@@ -890,11 +877,6 @@ void work_webpage(void)
                             web_send_refusal(gate, web_verdict.allow);
                             break;
                         default: // WR_SCAFFOLD: just "/", the login scaffold
-                            Serial.print(getTimeString());
-                            {
-                                char wa_ip[20];
-                                Serial.printf(" WEBServer no session IP:<%s> show LOGIN\n", web_remote_ip(wa_ip, sizeof(wa_ip)));
-                            }
                             deliver_scaffold(true);
                             break;
                         }
@@ -1084,11 +1066,11 @@ void work_webpage(void)
     }
     if (DBG_GEN)
     {
-        Serial.println("Client disconnected.");
-        #ifdef ESP
-        Serial.printf("%s;[HEAP]Cdis;%d;(free)\n", getTimeString().c_str(), ESP.getFreeHeap());
-        Serial.println("");
-        #endif
+#ifdef ESP
+        mlog('D', "web.client what=gone heap=%u", (unsigned)ESP.getFreeHeap());
+#else
+        mlog('D', "web.client what=gone");
+#endif
     }
 
     // the session cookie, and any request line still in the accumulator (a /rmsend or login line). rm_wipe, not
@@ -2576,8 +2558,6 @@ void sub_content_messages()
     bf_iter_t it;
     bf_iter_begin(&phoneRing, &it);
 
-    if (DBG_GEN)
-        Serial.printf("phoneRing frames:%u unread:%u\n", (unsigned)bf_frames(&phoneRing), (unsigned)bf_unread(&phoneRing));
 
     for (;;)
     {
@@ -2586,8 +2566,6 @@ void sub_content_messages()
         if (blelen == 0)
             break;
 
-        if (DBG_GEN)
-            Serial.printf("frame len:%u [0]:%02X\n", blelen, frame[0]);
 
         uint8_t toPhoneBuff[MAX_MSG_LEN_PHONE] = {0}; // we need to insert the first byte text msg flag
 
@@ -2625,8 +2603,6 @@ void sub_content_messages()
                 if (mcIndexOfStr(aprsmsg.msg_payload, ":ack") < 1 && !mcStartsWith(aprsmsg.msg_payload, "{CET}"))
                 {
                     String msgtxt = aprsmsg.msg_payload;
-                    if (DBG_GEN)
-                        Serial.printf("aprsmsg.msg_source_call:%s, aprsmsg.msg_gateway_call:%s, aprsmsg.msg_destination_call:%s, aprsmsg.msg_payload:%s\n", aprsmsg.msg_source_call, aprsmsg.msg_source_last, aprsmsg.msg_destination_call, aprsmsg.msg_payload);
 
                     // strip only the trailing "{NNN" ACK marker; a '{' inside the text stays (msg_body.h)
                     msgtxt = msgtxt.substring(0, msg_body_visible_len(msgtxt.c_str(), msgtxt.length()));
@@ -3149,7 +3125,7 @@ void setparam(const WebReq &wr, const String &full_header)
     if (!webGuardSetparamAllowed(param_name.c_str(), param_value.c_str(), full_header.c_str(), full_header.length()))
     {
         if (DBG_GEN)
-            Serial.println("[WEB];guard;setparam_gpioctl_chain");
+            mlog('W', "web.fail what=setparam why=chain");
         web_cors_ok = false;
         send_http_header(403, RESPONSE_TYPE_JSON);
         web_client.println("{\"ok\":false,\"err\":\"forbidden\"}");

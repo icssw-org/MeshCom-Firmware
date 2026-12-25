@@ -15,6 +15,7 @@
  *
  */
 #include "batt_functions.h"
+#include <mesh_log.h>
 
 #if defined(USE_NEW_BATT)
 
@@ -48,7 +49,6 @@ unsigned long BattTimeWait = 0;
 
 void check_efuse(void)
 { 	// NOT TESTED, wird nicht benötigt
-  printlndeb("[INIT]...efuse not used");
 }
 
 
@@ -218,10 +218,10 @@ static void battProbeADCPolarity(void)
 		battProbeState = BATT_PROBE_NONE;   // kein Teiler bestueckt -> keine Batteriehardware
 	}
 
-	printfdeb("[INIT]...ADC_CTRL_PIN probe: high=%d;low=%d;-> %s\n", countsHigh, countsLow,
-		(battProbeState == BATT_PROBE_ACTIVE_HIGH && probeDelta < BATT_PROBE_MIN_COUNTS && countsLow >= BATT_PROBE_MIN_COUNTS) ? "fester Teiler (active HIGH)" :
-		(battProbeState == BATT_PROBE_ACTIVE_HIGH) ? "active HIGH" :
-		(battProbeState == BATT_PROBE_ACTIVE_LOW)  ? "active LOW"  : "keine Batteriehardware (kein Teiler)");
+	mlog('I', "batt.probe high=%d low=%d res=%s", countsHigh, countsLow,
+		(battProbeState == BATT_PROBE_ACTIVE_HIGH && probeDelta < BATT_PROBE_MIN_COUNTS && countsLow >= BATT_PROBE_MIN_COUNTS) ? "fixed_high" :
+		(battProbeState == BATT_PROBE_ACTIVE_HIGH) ? "HIGH" :
+		(battProbeState == BATT_PROBE_ACTIVE_LOW)  ? "LOW"  : "none");
 }
 #endif
 
@@ -381,7 +381,7 @@ static void battLowVoltageCheck(void)
 	if (!battLowVoltage(BAT_MIN_VOLTAGE*1000.0f)) { return; }
 
 	// Abschaltmeldung ausgeben
-	printlndeb("[ERR]...low Voltage Accu > goto deepsleep");
+	mlog('W', "batt.state action=sleep why=low_batt");
 
 	delay(1000); // für Ausgabe ermöglichen !!!
 
@@ -412,7 +412,7 @@ int8_t tbeam1wCurrentCap(void)
 	if (tbeam1wCapBand != prev)   // once per band change (and once at the first evaluation)
 	{
 		const int8_t setting = getPower();
-		Serial.printf("[LoRa]...TX power capped: set %d dBm -> %d dBm (supply %.2f V)\n", setting,
+		mlog('I', "radio.config set_dbm=%d out_dbm=%d v=%.2f", setting,
 			tbeam1wEffectivePower(setting, tbeam1wCapBand), battFilteredMv()/1000.0f);
 	}
 	return tbeam1wCapBand;
@@ -488,22 +488,22 @@ void battUvloBootCheck(void)
 	{
 		esp32LowBattFlagClear();   // button wake (or reset): boot normally, the user's override
 		battUvloArm();             // the pack is the one that was low: the guard stays armed
-		Serial.println("[BATT]...low battery flag cleared (not a timer wake)");
+		mlog('D', "batt.state action=clear_flag why=not_timer");
 		return;
 	}
 	const float mv = battUvloEarlyReadMv(esp32LowBattFactor());
 	switch (battUvloWakeDecision(flag, timerWake, mv, BAT_RECOVER_VOLTAGE*1000.0f))
 	{
 		case BATT_WAKE_SLEEP_AGAIN:
-			Serial.printf("[BATT]...low battery %.2f V < %.2f V, sleeping again\n", mv/1000.0f, BAT_RECOVER_VOLTAGE);
+			mlog('D', "batt.state action=sleep_again why=low_batt v=%.2f min_v=%.2f", mv/1000.0f, BAT_RECOVER_VOLTAGE);
 			Serial.flush();
 			esp32LowBattResleep();   // does not return
 			break;
 		case BATT_WAKE_RECOVERED:
-			Serial.printf("[BATT]...battery low, recovered: %.2f V >= %.2f V, booting\n", mv/1000.0f, BAT_RECOVER_VOLTAGE);
+			mlog('D', "batt.state action=boot why=recovered v=%.2f min_v=%.2f", mv/1000.0f, BAT_RECOVER_VOLTAGE);
 			break;
 		default:
-			Serial.println("[BATT]...low battery flag cleared (no pack measured, USB)");
+			mlog('D', "batt.state action=clear_flag why=no_pack");
 			break;
 	}
 	esp32LowBattFlagClear();
@@ -518,7 +518,7 @@ static void battUvloOnSample(void)
 	if (battUvlo.armed && battUvloArmedMagic != BATT_UVLO_ARMED_MAGIC) { battUvloArm(); }   // persist "seen charged"
 	if (!cut) { return; }
 	if (tx_is_active) { return; }
-	Serial.printf("[ERR]...low battery %.2f V < %.2f V for 60 s > deepsleep (timer wake every %lu min)\n",
+	mlog('W', "batt.state action=sleep why=low_batt v=%.2f min_v=%.2f wake_min=%lu",
 		battFilteredMv()/1000.0f, BAT_CUTOFF_VOLTAGE, (unsigned long)(BATT_UVLO_WAKE_S/60u));
 	delay(200);   // let the line out
 	esp32EnterLowBattSleep(fBattFaktor);   // display off, radio asleep, flag + timer wake; does not return
@@ -564,13 +564,12 @@ static void battTakeSample(uint32_t now)
 
 		if(bDisplayCont)
 		{
-			bDEBUGLNG = true; // für den nächsten printfdeb language en/de aktivieren
 			#if defined(ADC_CTRL_PIN)
-			printfdeb("[BATT];%s;raw:;%.3f;V;max:;%.2f;V;fact:;%.4f;filt:;%.3f;V;%.0f;%%;spread:;%.0f;mV\n",
-				getTimeString().c_str(), rawVoltage, fBattMax, fBattFaktor, battFilteredMv()/1000.0f, mv_to_percent(battFilteredMv()), windowSpreadMv);
+			mlog('I', "batt.state raw_v=%.3f max_v=%.2f factor=%.4f filt_v=%.3f pct=%.0f spread_mv=%.0f",
+				rawVoltage, fBattMax, fBattFaktor, battFilteredMv()/1000.0f, mv_to_percent(battFilteredMv()), windowSpreadMv);
 			#else
-			printfdeb("[BATT];%s;raw:;%.3f;V;max:;%.2f;V;fact:;%.4f;filt:;%.3f;V;%.0f;%%\n",
-				getTimeString().c_str(), rawVoltage, fBattMax, fBattFaktor, battFilteredMv()/1000.0f, mv_to_percent(battFilteredMv()));
+			mlog('I', "batt.state raw_v=%.3f max_v=%.2f factor=%.4f filt_v=%.3f pct=%.0f",
+				rawVoltage, fBattMax, fBattFaktor, battFilteredMv()/1000.0f, mv_to_percent(battFilteredMv()));
 			#endif
 		}
 	}
@@ -598,7 +597,6 @@ static void battTakeSample(uint32_t now)
 void init_batt(void)
 {
 	#ifdef USE_BATT
-		printlndeb("[INIT]...init_batt");
 
 		// nach Änderung durch Befehl in command_functions.cpp muss init_batt() aufgerufen werden!
 		battLoadParams();

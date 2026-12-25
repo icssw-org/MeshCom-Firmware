@@ -1,4 +1,5 @@
 #include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
+#include <mesh_log.h>
 #include "configuration.h"
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
@@ -64,7 +65,7 @@ void setupBMP390(bool bInit)
 
     if (!bmp.begin_I2C(0x77, &Wire))
     {
-        Serial.println("[INIT]...Could not find a valid BMP3 sensor, check wiring");
+        mlog('W', "wx.fail chip=bmp390 why=not_found");
         return;
     }
 
@@ -74,7 +75,7 @@ void setupBMP390(bool bInit)
     bmp.setIIRFilterCoeff(BMP3_IIR_FILTER_COEFF_3);
     bmp.setOutputDataRate(BMP3_ODR_50_HZ);
 
-    Serial.printf("[INIT]...BMP390 startet\n");
+    mlog('I', "wx.sensor chip=bmp390");
 
     bmp3_found = true;
 }
@@ -97,7 +98,7 @@ bool loopBMP390()
     {
         // the caller keeps the old values, so this line is the only report: once per failure, each time with --wxdebug
         if(!readFailed || DBG_WX)
-            Serial.println("[WX]...BMP390 read failed");
+            mlog('W', "wx.fail chip=bmp390 why=read");
         readFailed = true;
 
         return false;
@@ -109,19 +110,7 @@ bool loopBMP390()
 
     if(DBG_WX)
     {	
-        Serial.print("Temperature (390) = ");
-        Serial.print(dTemp);
-        Serial.println(" °C");
-
-        Serial.print("Pressure (390) = ");
-        Serial.print(dPress);
-        Serial.println(" hPa");
-
-        Serial.print("Approx. Altitude (390) = ");
-        Serial.print(getPressALT3f());
-        Serial.println(" m");
-
-        Serial.println();
+        mlog('D', "wx.read chip=bmp390 t_c=%.2f press_hpa=%.2f alt_m=%.2f", dTemp, dPress, getPressALT3f());
     }
 
     return true;

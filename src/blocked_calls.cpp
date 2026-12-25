@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <ctype.h>
 #include <strings.h>
+#include <mesh_log.h>
 
 #if !defined(NATIVE_BUILD)
 #include <Arduino.h>
@@ -352,7 +353,7 @@ static bool blockListSaveImpl() { return !s_host_save_fail; }
 
 static void printDropped(const char *entry)
 {
-    Serial.printf("[BLOCK];load;dropped;%s\n", entry);
+    mlog('W', "store.drop what=blocked entry=%s", entry);
 }
 
 static void applyLoaded(const char *raw)

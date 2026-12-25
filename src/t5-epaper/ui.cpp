@@ -7,6 +7,7 @@
 #include "t5-src/assets.h"
 #include "fw_expiry_runtime.h"   // IDEE-08 firmware-age banner
 #include "meshcom_settings.h"    // node_wifion
+#include "mesh_log.h"
 
 /* clang-format off */
 
@@ -324,7 +325,6 @@ static void menu_get_gesture_dir(int dir)
         }
     }   
 
-    Serial.printf("[gesture] curr=%d, sum=%d, dir=%d\n", page_curr, page_num, dir);
 
     if(page_curr == 1) {
         lv_obj_clear_flag(menu_screen2, LV_OBJ_FLAG_HIDDEN);
@@ -1878,38 +1878,35 @@ static void wifi_config_event_handler(lv_event_t *e)
     ui_refresh_set_mode(UI_REFRESH_MODE_FAST);
 
     if(ui_wifi_get_status()){
-        Serial.println(" WiFi is connected do not need to configure WiFi.");
         return;
     }
 
     if (smartConfigStart) {
-        Serial.println("[wifi config] Config Stop");
+        mlog('I', "wifi.smartconfig what=stop");
         if (wifi_timer) {
             lv_timer_del(wifi_timer);
             wifi_timer = NULL;
         }
         WiFi.stopSmartConfig();
-        Serial.println("return smart Config has Start;");
         smartConfigStart = false;
         return;
     }
     if (!meshcom_settings.node_wifion) {   // WIFI-OFF-01: SmartConfig would switch the radio on
-        Serial.println("[wifi config] WiFi is switched off (--wifi on)");
+        mlog('W', "ui.reject what=wifi_setup why=no_wifi");
         return;
     }
     WiFi.disconnect();
     smartConfigStart = true;
     WiFi.beginSmartConfig();
-    Serial.println("[wifi config] Config Start");
+    mlog('I', "wifi.smartconfig what=start");
     lv_label_set_text(wifi_st_lab, "Wifi Config ...");
     
     wifi_timer = lv_timer_create([](lv_timer_t *t) {
         bool      destory = false;
         wifi_timer_counter++;
         if (wifi_timer_counter > wifi_connnect_timeout && !WiFi.isConnected()) {
-            Serial.println("Connect timeout!");
             destory = true;
-            Serial.println("[wifi config] Time Out");
+            mlog('I', "wifi.smartconfig what=timeout");
         } else {
             switch (step)
             {
@@ -1924,9 +1921,7 @@ static void wifi_config_event_handler(lv_event_t *e)
             step &= 0x3;
         }
         if (WiFi.isConnected()) {
-            Serial.println("WiFi has connected!");
-            Serial.printf("SSID:%s\r\n", WiFi.SSID().c_str());
-            Serial.printf("PSW:%s\r\n", WiFi.psk().c_str());
+            mlog('I', "wifi.smartconfig what=ssid ssid=\"%s\"", WiFi.SSID().c_str());
 
             // if(strcmp(wifi_ssid, WiFi.SSID().c_str()) == 0) {
             //     Serial.printf("SSID == CURR SSID\r\n");
@@ -1947,7 +1942,7 @@ static void wifi_config_event_handler(lv_event_t *e)
             destory   = true;
             String IP = WiFi.localIP().toString();
             ui_wifi_set_status(true);
-            Serial.println("[wifi config] WiFi has connected!");
+            mlog('I', "wifi.smartconfig what=connected");
 
             lv_label_set_text(wifi_st_lab, (ui_wifi_get_status() == true ? "Wifi Connect" : "Wifi Disconnect"));
             

@@ -26,6 +26,7 @@
 #include <maxhop.h>        // maxHopTextSanitize()
 #include <settings_sanitize.h>   // sanitize_ping_target()
 #include <instrument.h>     // INSTRUMENT_ENABLED
+#include <mesh_log.h>
 
 extern int isPhoneReady;
 extern bool bAckInfo;
@@ -97,7 +98,7 @@ void init_ble(void)
 	// enqueue into it as soon as connections are possible (CONC-14).
 	bleQueue = xQueueCreate(5, sizeof(BleQueueItem));
 	if(bleQueue == NULL)
-		Serial.println("[BLE] phone queue not created: phone frames will be dropped");
+		mlog('E', "ble.fail what=queue why=no_memory");
 
 	// Config the peripheral connection with maximum bandwidth
 	// more SRAM required by SoftDevice
@@ -131,8 +132,7 @@ void init_ble(void)
 	/** Device name for RAK4631 */
 	snprintf(helper_string, sizeof(helper_string), "%s-%02x%02x-%s", g_ble_dev_name, dmac[1], dmac[0], meshcom_settings.node_call);	// Anzeige mit callsign
 
-	Serial.print("[INIT]...init helper_string:");
-	Serial.println(helper_string);
+	mlog('I', "ble.state what=name name=%s", helper_string);
 
 #endif
 
@@ -308,9 +308,8 @@ void disconnect_callback(uint16_t conn_handle, uint8_t reason)
  * 2. Advertising self-check: every 5 s while no central is connected, if the
  *    stack is not advertising (restartOnDisconnect() missed it, or a failed
  *    connect left it stopped), start it again and count it.
- * 3. With --bledebug on, a [BLE ];stat line every 15 min.
- * Lines are built in a stack buffer and printed with Serial.print: no
- * Print::printf malloc next to the BLE stack.
+ * 3. With --bledebug on, a ble.stat line every 15 min.
+ * Log lines go through mlog(): no Print::printf malloc next to the BLE stack.
  */
 void nrf52BleTick(void)
 {
@@ -336,9 +335,7 @@ void nrf52BleTick(void)
 			phoneSessionEnded(PL_BLE);   // loop task: release the owner
 		if(DBG_BLE)
 		{
-			char line[64];
-			snprintf(line, sizeof(line), "[BLE ];disconnect;reason;0x%02x;text;%s", (unsigned)reason, bleReasonText((int)reason));
-			Serial.println(line);
+			mlog('I', "ble.state to=disconnected hci=%02x text=\"%s\"", (unsigned)reason, bleReasonText((int)reason));
 		}
 	}
 
@@ -350,7 +347,7 @@ void nrf52BleTick(void)
 			Bluefruit.Advertising.start(0);
 			bleStatsOnAdvRestart(g_bleStats);
 			if(DBG_BLE)
-				Serial.println("[BLE ];adv_restart");
+				mlog('D', "ble.adv");
 		}
 	}
 
@@ -359,11 +356,9 @@ void nrf52BleTick(void)
 		lastStat = now;
 		char buf[128];
 		bleStatsFormat(g_bleStats, buf, sizeof(buf));
-		Serial.print("[BLE ];stat;");
-		Serial.println(buf);
+		mlog('D', "ble.stat what=header text=\"%s\"", buf);
 		bleQueueFormat(g_bleQ, buf, sizeof(buf));
-		Serial.print("[BLE ];stat;");
-		Serial.println(buf);
+		mlog('D', "ble.stat what=header text=\"%s\"", buf);
 	}
 }
 

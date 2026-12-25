@@ -10,6 +10,7 @@
 #include <nrf_eth.h>
 #include "udp_drain.h"
 #include "udp_hold.h"
+#include <mesh_log.h>
 
 // C2/U2 carve of sendUDP() out of nrf52_main.cpp; see udp_drain.h for why it
 // moved and why the two platform copies are not merged. Moved unchanged.
@@ -41,7 +42,7 @@ void sendUDP()
     if(!bf_empty(&udpOutRing))
     {
         if(bDisplayCont)
-            Serial.printf("udpOutRing unread:%u neth.udp_is_busy:%i\n", (unsigned)bf_unread(&udpOutRing), neth.udp_is_busy);
+            mlog('D', "udp.state unread=%u busy=%i", (unsigned)bf_unread(&udpOutRing), neth.udp_is_busy);
 
         if(!neth.udp_is_busy)
         {
@@ -89,7 +90,7 @@ void sendUDP()
 
             if (!udp_tx_ok)
             {
-                Serial.printf("Sending UDP Packet failed <%i>!\n", msg_len);
+                mlog('W', "udp.fail why=send len=%i", msg_len);
 
                 DEBUG_MSG("ERROR", "Sending UDP Packet failed!");
 
@@ -100,8 +101,7 @@ void sendUDP()
                     // avoid TX and UDP
                     neth.hasIPaddress = false;
 
-                    Serial.print(getTimeString());
-                    Serial.printf(" [MAIN] resetDHCP\n");
+                    mlog('W', "udp.fail what=dhcp why=tx_limit");
 
                     err_cnt_udp_tx = 0;
                     neth.resetDHCP();
@@ -145,14 +145,13 @@ void sendUDP()
                 {
                     logTxLeakUnconfigured(aprsmsg.msg_source_call);
                 }
-                // DR-26: bDisplayInfo gates the print; bDisplayVia only
-                // decorates the prefix when info is already on -- it must
-                // never add a line that --info off would have suppressed
-                // (shared-code precedent: lora_functions.cpp:1108-1160 treats
-                // via as additive, not a second gate).
+                // DR-26: bDisplayInfo gates the print; bDisplayVia must never
+                // add a line that --info off would have suppressed
+                // (shared-code precedent: lora_functions.cpp treats via as
+                // additive, not a second gate).
                 else if(bDisplayInfo)
                 {
-                    printBuffer_aprs((char*)(bDisplayVia ? "[MESHu]...TX-UDP  " : "TX-UDP  "), aprsmsg);
+                    printBuffer_aprs(PKT_TX, "udp", aprsmsg);
                 }
             }
 

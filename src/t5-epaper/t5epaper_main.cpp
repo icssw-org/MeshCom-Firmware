@@ -33,6 +33,7 @@
 #include "firasans_20.h"
 #include "ui_port.h"
 #include "nvs_param.h"
+#include "mesh_log.h"
 
 char global_buf[GLOBAL_BUF_LEN];
 
@@ -259,7 +260,7 @@ static void lv_port_disp_init(void)
         static lv_color_t *lv_disp_buf_1 = (lv_color_t *)ps_malloc(DISP_BUF_SIZE);
         if (lv_disp_buf_1 == NULL)
         {
-            Serial.println("[INIT] FATAL: LVGL buffer 1 PSRAM allocation failed!");
+            mlog('E', "disp.fail what=buffer1 why=no_memory");
             // Fallback to internal RAM if PSRAM fails
             lv_disp_buf_1 = (lv_color_t *)malloc(DISP_BUF_SIZE);
         }
@@ -267,7 +268,7 @@ static void lv_port_disp_init(void)
         static lv_color_t *lv_disp_buf_2 = (lv_color_t *)ps_malloc(DISP_BUF_SIZE);
         if (lv_disp_buf_2 == NULL)
         {
-            Serial.println("[INIT] FATAL: LVGL buffer 2 PSRAM allocation failed!");
+            mlog('E', "disp.fail what=buffer2 why=no_memory");
             // Fallback to internal RAM if PSRAM fails
             lv_disp_buf_2 = (lv_color_t *)malloc(DISP_BUF_SIZE);
         }
@@ -275,7 +276,7 @@ static void lv_port_disp_init(void)
         decodebuffer = (uint8_t *)ps_calloc(sizeof(uint8_t), DISP_BUF_SIZE / 2);
         if (decodebuffer == NULL)
         {
-            Serial.println("[INIT] FATAL: LVGL decodebuffer PSRAM allocation failed!");
+            mlog('E', "disp.fail what=decodebuf why=no_memory");
             // Fallback to internal RAM if PSRAM fails
             // decodebuffer ist uint8_t* (:63), und der PSRAM-Zweig zwei Zeilen
             // darueber castet korrekt auf uint8_t*. Nur dieser Rueckfallzweig
@@ -319,16 +320,14 @@ static bool touch_gt911_init(void)
     if (!touch.begin(Wire, GT911_SLAVE_ADDRESS_L, BOARD_SDA, BOARD_SCL))
     {
         // while (1) {
-            Serial.println("Failed to find GT911 - check your wiring!");
+            mlog('W', "ui.fail what=gt911 why=not_found");
         //     delay(1000);
         // }
         return false;   // LIVE-15: no success path without a touch controller
     }
-    Serial.println("Init GT911 Sensor success!");
 
     // Set the center button to trigger the callback , Only for specific devices, e.g LilyGo-EPD47 S3 GT911
     touch.setHomeButtonCallback([](void *user_data) {
-        Serial.println("Home button pressed!");
         scr_mgr_switch(0, false); // Return to the main screen
     }, NULL);
 
@@ -341,7 +340,7 @@ static bool rtc_pcf8563_init(void)
     pinMode(BOARD_RTC_IRQ, INPUT_PULLUP);
 
     if (!rtc.begin(Wire, PCF8563_SLAVE_ADDRESS, BOARD_RTC_SDA, BOARD_RTC_SCL)) {
-        Serial.println("Failed to find PCF8563 - check your wiring!");
+        mlog('W', "clock.fail what=pcf8563 why=not_found");
         // while (1) {
         //     delay(1000);
         // }
@@ -503,7 +502,6 @@ static bool bq25896_init(void)
     // Set input current limit, default is 500mA
     PPM.setInputCurrentLimit(3250);
 
-    Serial.printf("getInputCurrentLimit: %d mA\n", PPM.getInputCurrentLimit());
 
     // Disable current limit pin
     PPM.disableCurrentLimitPin();
@@ -520,7 +518,6 @@ static bool bq25896_init(void)
 
     // Get the set charging current
     PPM.getChargerConstantCurr();
-    Serial.printf("getChargerConstantCurr: %d mA\n", PPM.getChargerConstantCurr());
 
 
     // To obtain voltage data, the ADC must be enabled first
@@ -555,27 +552,26 @@ static bool bq27220_init(void)
 static bool sd_card_init(void)
 {
     if(!SD.begin(BOARD_SD_CS)){
-        Serial.println("Card Mount Failed");
+        mlog('W', "sd.fail why=mount");
         return false;
     }
 
     uint8_t cardType = SD.cardType();
 
     if(cardType == CARD_NONE){
-        Serial.println("No SD card attached");
+        mlog('W', "sd.fail why=no_card");
         return false;
     }
 
-    Serial.print("SD Card Type: ");
+    const char *card = "UNKNOWN";
     if(cardType == CARD_MMC){
-        Serial.println("MMC");
+        card = "MMC";
     } else if(cardType == CARD_SD){
-        Serial.println("SDSC");
+        card = "SDSC";
     } else if(cardType == CARD_SDHC){
-        Serial.println("SDHC");
-    } else {
-        Serial.println("UNKNOWN");
+        card = "SDHC";
     }
+    mlog('I', "sd.state card=%s", card);
     return true;
 }
 
