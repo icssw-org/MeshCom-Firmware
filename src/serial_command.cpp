@@ -1,16 +1,19 @@
-#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
 #include "serial_command.h"
 #include "printfdeb_functions.h"
 #include "command_functions.h"
 #include "serial_line_guard.h"
+#include "debug_gate.h"  // DBG_GEN: debug lines compiled out on normal nRF52
 
-// C3 carve-out of checkSerialCommand() out of nrf52_main.cpp; see
-// serial_command.h for why the two copies are not merged here. Moved
-// unchanged apart from the four parser globals below, which were file-scope
-// there and are file-static here: nothing outside this function ever used
-// them, and no header declared them extern.
+// The one serial command reader for ESP32 and nRF52 (see serial_command.h).
+
+// Real nRF52 builds define NRF52_SERIES; the native nRF52 test env only BOARD_RAK4630.
+#if defined(NRF52_SERIES) || defined(BOARD_RAK4630)
+  #define SERIAL_CMD_NRF52 1
+#else
+  #define SERIAL_CMD_NRF52 0
+#endif
 
 // CheckSerialConsole
 static String strTextWork;
@@ -20,7 +23,7 @@ static int iTxtLen = 0;
 
 #ifdef UNIT_TEST
 // Test-only accessors: strText/iTxtPos are otherwise file-static, with no
-// header declaring them extern (see the comment above). UNIT_TEST is defined
+// header declaring them extern. UNIT_TEST is defined
 // only by the native test environments, never by a firmware build, so these
 // never ship. Added for test_serial_command_twin.cpp's 600-byte overflow
 // case, which needs to see whether the terminator actually survived rather
@@ -29,40 +32,86 @@ const char *test_get_strText(void) { return strText; }
 int test_get_iTxtPos(void) { return iTxtPos; }
 #endif
 
+// Check capacity before writing, not after: strText[599] must stay the
+// terminator once iTxtPos saturates there, or a 600-byte line with no
+// NUL/CR/LF overwrites it and strlen() runs into adjacent BSS.
+static void appendChar(char rd)
+{
+    if(iTxtPos < (int)sizeof(strText) - 1)
+    {
+        strText[iTxtPos] = rd;
+        iTxtPos++;
+    }
+}
+
 void checkSerialCommand(void)
 {
+#if !SERIAL_CMD_NRF52
+    // SER-JUNK-01 step 2: no UART reading while the node transmits; what arrived meanwhile is discarded at TX end,
+    // with the line it would have been appended to. The net console below is not affected (no UART noise there).
+    static bool s_txWasBusy = false;
+    const SerialTxGate gate = serialTxGateStep(serialLoraTxBusy(), &s_txWasBusy);
+    if(gate == SERIAL_TX_FLUSH && Serial)
+    {
+        int dropped = 0;
+        while(Serial.available() > 0 && dropped < 1024)
+        {
+            (void)Serial.read();
+            dropped++;
+        }
+        if(dropped > 0)
+        {
+            printfdeb("\n...command dropped while LoRa was transmitting (%d byte(s)), please send it again\n", dropped);
+            memset(strText, 0x00, sizeof(strText));
+            iTxtPos = 0;
+        }
+    }
+    const bool readSerial = (gate == SERIAL_TX_READ);
+#else
+    const bool readSerial = true;   // no TX gate: UART noise is an ESP32 issue
+#endif
+
     // Serial available
-    if(Serial)
+    if(readSerial && Serial)
     {
         // Check USB Serial input (Serial == MSerial after telnet_functions.h include)
         if(Serial.available() > 0)
         {
             char rd = (char)Serial.read();
             // Drop NUL bytes: UART RX noise (e.g. unpowered USB-UART bridge on battery
-            // supply) delivers 0x00 which strlen() cannot see and wedges the parser
-            // (DRY-22 — ported from the ESP32 copy of this function).
+            // supply) delivers 0x00 which strlen() cannot see and wedges the parser.
             if(rd != 0x00)
             {
                 printdeb(rd);   // echo to USB + net console via MSerial
-                // Check capacity before writing, not after: strText[599] must
-                // stay the terminator once iTxtPos saturates there, or a
-                // 600-byte line with no NUL/CR/LF overwrites it and strlen()
-                // runs into adjacent BSS.
-                if(iTxtPos < (int)sizeof(strText) - 1)
-                {
-                    strText[iTxtPos] = rd;
-                    iTxtPos++;
-                }
+                appendChar(rd);
             }
         }
     }
+    // Check net console input
+    #if !SERIAL_CMD_NRF52 && !defined(DISABLE_NET_CONSOLE)
+    if(netConsoleAvailable())
+    {
+        char rd = (char)netConsoleRead();
+        // Skip Telnet IAC negotiation bytes (0xFF and following 2 bytes)
+        if((uint8_t)rd == 0xFF)
+        {
+            // Consume the 2 option bytes that follow IAC
+            if(netConsoleAvailable()) netConsoleRead();
+            if(netConsoleAvailable()) netConsoleRead();
+        }
+        else if(rd != '\r' && rd != 0x00)   // strip CR, keep LF; drop NUL (see above)
+        {
+            printdeb(rd);       // echo back via MSerial (server-side echo)
+            appendChar(rd);
+        }
+    }
+    #endif
 
     iTxtLen = strlen(strText);
 
     // Self-healing: normally every stored byte is non-NUL, so strlen == iTxtPos.
     // A stray NUL in the buffer breaks that invariant and would block command
     // processing forever (early return below never reaches the memset). Discard.
-    // (DRY-22 — ported from the ESP32 copy of this function.)
     if(iTxtLen != iTxtPos)
     {
         memset(strText, 0x00, sizeof(strText));
@@ -95,11 +144,12 @@ void checkSerialCommand(void)
             msg_text[sizeof(msg_text) - 1] = '\0';
 
             int inext=0;
-            // N-22: 600 B vom knappen 4-KB-Loop-Task-Stack in BSS verlagert —
-            // checkSerialCommand() laeuft nur im Loop-Task, und der Pfad
-            // ueber sendMessage() -> sendExtern() lief mit Watermark 0
-            // (Details: STATUS-Box N-22 im Defektkatalog).
-            static char msg_buffer[600];
+            // N-22 / DR-10, decided per platform: static on nRF52 (4 KB loop-task stack, sendMessage() -> sendExtern()
+            // runs below this), on the stack on ESP32 (roomy stack, scarce static RAM).
+            #if SERIAL_CMD_NRF52
+            static
+            #endif
+            char msg_buffer[600];
             iTxtLen = strlen(strText);
             for(int itx=0; itx<iTxtLen; itx++)
             {
@@ -108,8 +158,8 @@ void checkSerialCommand(void)
                     inext--;
                     if(inext < 0)
                         inext=0;
-                        
-                    msg_buffer[inext+1]=0x00;
+
+                    msg_buffer[inext]=0x00;
                 }
                 else
                 {

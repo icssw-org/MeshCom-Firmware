@@ -263,7 +263,7 @@ void getMeshComUDP()
       // full WiFi teardown in resetMeshComUDP() belongs to the heartbeat
       // paths in gateway_service_esp32.cpp, which only call it once
       // WiFi.status() != WL_CONNECTED already confirms the link is down,
-      // and to the MAX_ERR_UDP_TX path in udp_drain_esp32.cpp.
+      // and to the MAX_ERR_UDP_TX path (tooManyErrors() in udp_drain_esp32.cpp).
       // FORMAL-02 (P5): busy flag and buffer wipe moved here from the handler,
       // like NrfETH::getUDP() has always done them. The wipe now covers every
       // frame class (before: the GATE branch only); nothing reads the buffer

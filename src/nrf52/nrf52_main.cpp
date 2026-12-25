@@ -138,7 +138,6 @@ unsigned long resendPing = 0;
 // timers
 uint32_t dhcp_timer = 0;         // dhcp refresh timer
 
-// convBuffer moved to nrf52/udp_drain_nrf52.cpp with its only user (U2 carve)
 
 // ETH Prototypes
 void sendUDP();                                      // UDP tx routine
