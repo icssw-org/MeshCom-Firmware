@@ -15,9 +15,9 @@ definitions for T-Beam
 
 // LoRa Chip
 #define SX127X
-#define TX_POWER_MAX 20  // max 20 dBm
-#define TX_POWER_MIN -4
-#define TX_OUTPUT_POWER 20
+#define TX_POWER_MAX 17  // TXP-SX127-01: the SX127x takes -4..17 and 20, a stored 18 or 19 restarted the node forever
+#define TX_POWER_MIN 1
+#define TX_OUTPUT_POWER 17
 #define CURRENT_LIMIT 140 // in mA +20dBm are about 120mA -> check if enough headroom 
 #define WAIT_TX 5         // ticks waiting after Lora TX in doTX()
 

@@ -31,7 +31,7 @@
  *
  * So these helpers REJECT an argument that is not a number rather than coerce
  * it. Coercing to 0 looked tidier and is a trap: `--txpower abc` would then
- * store 0 dBm, because 0 sits inside the -9..22 range that today rejects the
+ * store 0 dBm, because 0 sits inside the -9..22 range (1..22 since TXP-MIN-01) that rejected the
  * junk only by luck. Rejecting is deterministic AND safe, and it matches what
  * the ladder did in practice -- the range check threw the leftover value out
  * almost every time. `iVar` is separately initialised for the rungs not yet

@@ -45,6 +45,16 @@ int sanitize_radio_params(RadioParams &p, const RadioLimits &lim, sanitize_log_f
 {
     int fixed = 0;
 
+    /* TXP-MIN-01: -9..0 could be set until 12/2026. Such a node was meant to be quiet, so it goes to 1 dBm and not
+       to the board default below. 0 on nRF52 has always meant "not set" (resolve_tx_power()). */
+    const bool was_quiet = p.power >= -9 && p.power <= 0 && !(p.power == 0 && lim.bw_style == 1);
+    if (lim.power_min == 1 && was_quiet)
+    {
+        report_int(log, "node_power", p.power, lim.power_min);
+        p.power = lim.power_min;
+        fixed++;
+    }
+
     /* power: sentinel or within [min, max] */
     if (p.power != POWER_NOT_SET && (p.power < lim.power_min || p.power > lim.power_max))
     {

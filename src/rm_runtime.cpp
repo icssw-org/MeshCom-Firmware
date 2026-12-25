@@ -1001,7 +1001,7 @@ bool sendKeyImpl(const char *dst, const uint8_t key[32], const char *cmd, const 
     }
 
     // txpower: the shape check runs against the widest range (a refusal there is `cmd`), then the value is
-    // held against the range learnt for THIS target (or 0..22 while unknown); the sender's own TX_POWER_MAX
+    // held against the range learnt for THIS target (or 1..22 while unknown); the sender's own TX_POWER_MAX
     // does not bound a remote target
     if (cmd == nullptr || !rmCommandAllowed(cmd, args, 0, 99) || strlen(cmd) >= sizeof(s_pend.cmd) ||
         strlen(args) >= sizeof(s_pend.args))

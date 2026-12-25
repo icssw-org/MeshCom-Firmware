@@ -34,7 +34,9 @@ definitions for esp32_loraprs Board with RA-01
 //#define ENABLE_SOFTSER
 
 #define WAIT_TX 5         // ticks waiting after Lora TX in doTX()
-#define TX_OUTPUT_POWER 10  // E22 / SX1262 have up to +22dBm
+#define TX_OUTPUT_POWER 10
+#define TX_POWER_MAX 17  // TXP-SX127-01: the SX127x takes -4..17 and 20, a refused stored value restarts the node forever
+#define TX_POWER_MIN 1
 #define CURRENT_LIMIT 140 // in mA +20dBm are about 120mA -> check if enough headroom 
 
 

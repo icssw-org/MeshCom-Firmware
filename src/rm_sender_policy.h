@@ -597,7 +597,7 @@ inline bool rmStatusParse(const char *res, RmStatusInfo &o)
 // ---- per-target TX power range (sender side, RAM only) ---------------------------------------------------
 // The sender learns what a target accepts for `txpower` from VERIFIED replies only: `status` and `radio`
 // carry p=<cur>/<min>/<max>, and the target answers an out-of-range value with `err range <min>..<max>`.
-// Until a range is known, 0..RM_TXPOWER_UNKNOWN_MAX goes out and the target's own `err range` decides.
+// Until a range is known, 1..RM_TXPOWER_UNKNOWN_MAX goes out and the target's own `err range` decides.
 #define RM_TXRANGE_MAX 8
 #define RM_TXPOWER_UNKNOWN_MAX 22
 struct RmTxRange
@@ -753,7 +753,7 @@ inline void rmTxRangeForget(RmTxRange *t, uint8_t n, const char *dst)
             memset(&t[i], 0, sizeof(t[i]));
 }
 
-// Sender clamp for `txpower <v>`: a learned range decides; without one, 0..RM_TXPOWER_UNKNOWN_MAX goes out.
+// Sender clamp for `txpower <v>`: a learned range decides; without one, 1..RM_TXPOWER_UNKNOWN_MAX goes out.
 enum RmTxSend
 {
     RM_TXSEND_OK = 0,
@@ -763,7 +763,7 @@ inline int rmTxPowerSendAllowed(bool learned, int mn, int mx, int value)
 {
     if (!learned)
     {
-        mn = 0;
+        mn = 1;
         mx = RM_TXPOWER_UNKNOWN_MAX;
     }
     return (value >= mn && value <= mx) ? RM_TXSEND_OK : RM_TXSEND_RANGE;
