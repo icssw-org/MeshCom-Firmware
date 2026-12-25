@@ -5,6 +5,7 @@
 #include "loop_functions_extern.h"
 #include "gps_functions.h"
 #include "alt_qnh.h"
+#include "sens_range.h"
 
 #if defined (ENABLE_BMX280)
 
@@ -276,22 +277,29 @@ bool loopBMX280(void)
 
 	//important: measurement data is read from the sensor in function hasValue() only. 
 	//make sure to call get*() functions only after hasValue() has returned true.
-  	if(isnan(bmx280.getTemperature()))
+	const float rawPress = bmx280.getPressure() / 100.0f;
+	const bool tempOk = sensTempPlausible(bmx280.getTemperature());   // false for NaN too
+	const bool pressOk = sensPressPlausible(rawPress, bmx280.getTemperature(), SENS_BMX_PRESS_MAX_HPA);
+
+	// once per failure, with the raw values
+	static bool rangeFailed = false;
+	if((!tempOk || !pressOk) && !rangeFailed)
+		mlog('W', "wx.fail chip=bmx280 why=bad_value t_c=%.1f press_hpa=%.1f", bmx280.getTemperature(), rawPress);
+	rangeFailed = !tempOk || !pressOk;
+
+	if(!tempOk)
 	{
 		fTemp = 0.0;
 		fTempOk = false;   // failed read: the 0.0 fallback is not a reading
 	}
 	else
 	{
-  		fTemp = bmx280.getTemperature() + meshcom_settings.node_tempi_off;
+		fTemp = bmx280.getTemperature() + meshcom_settings.node_tempi_off;
 		fTempOk = true;
 	}
 
 
-  	if(isnan(bmx280.getPressure()))
-		fPress = 0.0;
-	else
-		fPress = bmx280.getPressure() / 100.0;
+	fPress = pressOk ? rawPress : 0.0f;   // 0 = no reading
 
 	if(DBG_WX)
 	{

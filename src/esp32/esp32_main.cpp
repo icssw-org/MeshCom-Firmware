@@ -1077,6 +1077,16 @@ static int wifiNetMode(void)
     #endif
 }
 
+
+// the one rule for "a service wants WiFi", at boot, for "--wifi on" and in the loop. The low-power profile keeps
+// WiFi off for the auto update and AppLink too. KISS is separate: only the loop starts WiFi for it.
+static bool wifiServiceWanted(void)
+{
+    const bool lp = lowpowerActive();
+    return wifiStartWanted(bGATEWAY, bEXTUDP, bWEBSERVER, bNETCONSOLE, lp ? 0 : meshcom_settings.node_autoupd,
+                           bWIFIAP, meshcom_settings.node_ssid, bAPRSWX, bAPPLINK && !lp);
+}
+
 void esp32SetWifiEnabled(bool on)
 {
     meshcom_settings.node_wifion = on;
@@ -1108,8 +1118,7 @@ void esp32SetWifiEnabled(bool on)
 
     #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
     // same rule as at boot: without a service that uses it the radio stays off
-    if(!bKISS && !wifiStartWanted(bGATEWAY, bEXTUDP, bWEBSERVER, bNETCONSOLE, meshcom_settings.node_autoupd,
-                                  bWIFIAP, meshcom_settings.node_ssid, bAPRSWX))
+    if(!bKISS && !wifiServiceWanted())
     {
         mlog('I', "wifi.state what=wifion to=off why=no_service");
         return;
@@ -3002,7 +3011,7 @@ void esp32setup()
     if(wifiSwitchedOff())
         mlog('I', "wifi.state to=off why=user");   // WIFI-OFF-01; bAllStarted stays true
     else
-    if(wifiStartWanted(bGATEWAY, bEXTUDP, bWEBSERVER, bNETCONSOLE, meshcom_settings.node_autoupd, bWIFIAP, meshcom_settings.node_ssid, bAPRSWX))
+    if(wifiServiceWanted())
     {
         bAllStarted=false;
 
@@ -6005,9 +6014,9 @@ void esp32loop()
         stopNetConsole();   // no-op unless started
     #endif
 
-    // MCFW-WX1: aprswx enters the service block under the boot rule (wifiAprsWxWantsStart: SSID set, not AP mode),
-    // so "--aprswx on" at runtime never asks startNetwork() for a STA link it cannot have (review finding 3).
-    if(!wifiOffNow && (bWEBSERVER || bEXTUDP || bGATEWAY || bNETCONSOLE || bKISS || wifiAprsWxWantsStart(bAPRSWX, bWIFIAP, meshcom_settings.node_ssid)))
+    // the same rule as at boot. Whatever started WiFi there also needs this block: it picks up the IP address
+    // and reconnects. MCFW-WX1: "--aprswx on" at runtime never asks startNetwork() for a STA link it cannot have.
+    if(!wifiOffNow && (bKISS || wifiServiceWanted()))
     {
         if (web_timer == 0 || (iWlanWait > 0 && ((uint32_t)(millis() - web_timer) >= 1000)) || ((uint32_t)(millis() - web_timer) >= (HEARTBEAT_INTERVAL * 1000 * 10)))   // repeat 5 minutes
         {

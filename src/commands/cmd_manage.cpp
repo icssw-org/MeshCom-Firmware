@@ -618,7 +618,12 @@ static CmdEnd cmdRemotemgmt(CmdCtx &ctx)
     Serial.printf("[RM];%s\n", meshcom_settings.node_rm ? "on" : "off");
 
     if(meshcom_settings.node_rm && (meshcom_settings.node_passwd[0] == 0x00 || meshcom_settings.node_passwd[0] == ' '))
+    {
         Serial.printf("[RM];warn;no passwd, RM stays inactive\n");
+        // the web password is a separate setting, so name the command; the phone never sees the serial line
+        char hint[] = "remote management needs the node password: --passwd (not the web password)";
+        cmdRefusePhone(hint);
+    }
 
     return CMD_DONE;
 }

@@ -3,6 +3,7 @@
 #include "loop_functions_extern.h"
 #include "gps_functions.h"
 #include "alt_qnh.h"
+#include "sens_range.h"
 #include "sens_valid.h"   // APP-SENS-01
 #include <mesh_log.h>
 
@@ -147,8 +148,15 @@ void getBME680()
   // APP-SENS-01: endReading() succeeded, but a value can still be NaN or 0: a bad value never overwrites a quantity that a
   // good read of any sensor stamped within the limit (sensMayWrite), and only a good one stamps
   const uint32_t t_now = (uint32_t)millis();
-  const float temp680 = bme.temperature + meshcom_settings.node_tempi_off;
-  const float press680 = bme.pressure / 100.0;
+  // a value outside the sensor's range is no reading either
+  const bool temp_in_range = sensTempPlausible(bme.temperature);
+  const bool press_in_range = sensPressPlausible(bme.pressure / 100.0f, bme.temperature, SENS_BMX_PRESS_MAX_HPA);
+  static bool rangeFailed = false;
+  if ((!temp_in_range || !press_in_range) && !rangeFailed)
+    mlog('W', "wx.fail chip=bme680 why=bad_value t_c=%.1f press_hpa=%.1f", bme.temperature, bme.pressure / 100.0f);
+  rangeFailed = !temp_in_range || !press_in_range;
+  const float temp680 = temp_in_range ? bme.temperature + meshcom_settings.node_tempi_off : NAN;
+  const float press680 = press_in_range ? bme.pressure / 100.0f : 0.0f;
   const bool temp_good = isfinite(temp680);
   const bool hum_good = isfinite(bme.humidity);
   const bool press_good = isfinite(press680) && press680 > 0.0f;   // a pressure of 0 is no reading

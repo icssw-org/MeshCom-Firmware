@@ -4,6 +4,7 @@
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
 #include "alt_qnh.h"
+#include "sens_range.h"
 
 #if defined (ENABLE_BMP390)
 
@@ -105,8 +106,16 @@ bool loopBMP390()
     }
     readFailed = false;
 
-    dTemp = bmp.temperature + meshcom_settings.node_tempi_off;
-    dPress = bmp.pressure / 100.0;
+    // a value outside the sensor's range is no reading; the callers test isfinite() and > 0
+    const bool tempOk = sensTempPlausible((float)bmp.temperature);
+    const bool pressOk = sensPressPlausible((float)(bmp.pressure / 100.0), (float)bmp.temperature, SENS_BMP390_PRESS_MAX_HPA);
+    static bool rangeFailed = false;
+    if((!tempOk || !pressOk) && !rangeFailed)
+        mlog('W', "wx.fail chip=bmp390 why=bad_value t_c=%.1f press_hpa=%.1f", bmp.temperature, bmp.pressure / 100.0);
+    rangeFailed = !tempOk || !pressOk;
+
+    dTemp = tempOk ? bmp.temperature + meshcom_settings.node_tempi_off : (double)NAN;
+    dPress = pressOk ? bmp.pressure / 100.0 : 0.0;
 
     if(DBG_WX)
     {	

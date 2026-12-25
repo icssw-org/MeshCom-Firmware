@@ -590,7 +590,7 @@ static CmdEnd cmdPasswd(CmdCtx &ctx)
             const RmPasswdProblem pwp = rmPasswordProblemN(_owner_c, pwl);
             if(pwp != RM_PW_OK)
             {
-                printfdeb("...passwd refused: %s\n", rmPasswordProblemText(pwp));
+                cmdRefuse("...passwd refused: %s\n", rmPasswordProblemText(pwp));
                 return CMD_DONE;
             }
         }

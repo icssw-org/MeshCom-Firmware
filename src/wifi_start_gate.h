@@ -51,6 +51,14 @@ static inline bool wifiAprsWxWantsStart(bool aprswx, bool apMode, const char *ss
 }
 
 /**
+ * @brief AppLink (phone app over the LAN) needs the STA link on its own: only with an SSID, not in AP mode.
+ */
+static inline bool wifiAppLinkWantsStart(bool applink, bool apMode, const char *ssid)
+{
+    return applink && !apMode && !wifiSsidMissingBlocksStart(apMode, ssid);
+}
+
+/**
  * @brief WIFI-OFF-01: the stored WiFi switch (--wifi on|off, node_wifion) keeps the radio off.
  *        Only in WiFi mode: with netmode 1 (Ethernet) the node's network does not use the WiFi radio.
  */
@@ -71,12 +79,14 @@ static inline bool wifiOffDue(bool pending, uint32_t nowMs, uint32_t requestMs)
 }
 
 /**
- * @brief Startet startNetwork() beim Boot? Die vier Dienste (Gateway, Ext-UDP,
+ * @brief Braucht ein Dienst WiFi? Gilt beim Boot und in der Hauptschleife. Die vier Dienste (Gateway, Ext-UDP,
  *        Web, Net-Konsole) wie bisher, AU nur nach wifiAutoUpdateWantsStart().
  */
 static inline bool wifiStartWanted(bool gateway, bool extudp, bool webserver, bool netconsole,
-                                   int autoupd, bool apMode, const char *ssid, bool aprswx = false)
+                                   int autoupd, bool apMode, const char *ssid, bool aprswx = false,
+                                   bool applink = false)
 {
     return gateway || extudp || webserver || netconsole || wifiAutoUpdateWantsStart(autoupd, apMode, ssid)
-           || wifiAprsWxWantsStart(aprswx, apMode, ssid);
+           || wifiAprsWxWantsStart(aprswx, apMode, ssid)
+           || wifiAppLinkWantsStart(applink, apMode, ssid);
 }
