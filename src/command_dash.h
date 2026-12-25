@@ -117,4 +117,25 @@ inline size_t commandFoldDashes(char *s)
     return len;
 }
 
+// CMD-SPLIT-01: a second command starts at pos: "--" and a letter, right after a blank. "my--secret" and "a -- b" are
+// values and stay whole.
+inline bool commandStartsAt(const char *s, size_t pos)
+{
+    if (pos == 0 || (s[pos - 1] != ' ' && s[pos - 1] != '\t') || s[pos] != '-' || s[pos + 1] != '-')
+        return false;
+    const char c = s[pos + 2];
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+// Whether a command line "--<name> <value>" would run a second command out of value.
+inline bool commandValueStartsCommand(const char *value)
+{
+    if (value[0] == '-' && value[1] == '-' && ((value[2] >= 'a' && value[2] <= 'z') || (value[2] >= 'A' && value[2] <= 'Z')))
+        return true;
+    for (size_t i = 1; value[i] != 0; i++)
+        if (commandStartsAt(value, i))
+            return true;
+    return false;
+}
+
 #endif // COMMAND_DASH_H

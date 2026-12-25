@@ -3062,11 +3062,11 @@ void call_function(const WebReq &wr, const String &full_header)
 }
 
 /**
- * B7 (step 5b): may this decoded setparam value reach the setter? 0 = yes, else a refusal (1 too long, 2 "--", 3 leading
+ * B7 (step 5b): may this decoded setparam value reach the setter? 0 = yes, else a refusal (1 too long, 2 " --x", 3 leading
  * "&&"). A value over 200 bytes is refused for every name (the setters' own buffers may still cut a value near that
  * length; text rows then read back FAIL). Every name
- * except manualcommand: the value lands in a "--<cmd> %s" line that commandAction() splits on "--" only, so a "--" inside
- * the value would run a second command; the look-alike dash fold of commandAction (CMD-DASH-01) runs first, so the scan
+ * except manualcommand: the value lands in a "--<cmd> %s" line that commandAction() splits at a blank, "--" and a letter, so
+ * such a value would run a second command ("my--secret" does not, CMD-SPLIT-01); the look-alike dash fold of commandAction (CMD-DASH-01) runs first, so the scan
  * sees the text after the same fold. A leading "&&" is the manualcommand spelling of "--" (webSetup_setParam) and refused
  * the same way, judged on the decoded value as is (no trim); "&&" further in is no splitter and stays allowed.
  */
@@ -3093,7 +3093,7 @@ static uint8_t webSetparamValueVerdict(const char *name, const char *value, size
             buf[i] = ' ';
     }
     commandFoldDashes(buf);
-    const bool dashes = strstr(buf, "--") != NULL;
+    const bool dashes = commandValueStartsCommand(buf);
     rm_wipe(buf, sizeof(buf)); // a setpwd value
     return dashes ? 2 : 0;
 }

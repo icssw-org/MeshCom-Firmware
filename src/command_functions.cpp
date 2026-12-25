@@ -1,4 +1,4 @@
-// The console command interpreter: splits a line at "--", runs the gates, the on/off table and the command table.
+// The console command interpreter: splits a line at " --<letter>", runs the gates, the on/off table and the command table.
 // The commands are in src/commands/.
 #include "commands/cmd_common.h"
 
@@ -26,6 +26,39 @@ static_assert(MAXHOP_TEXT_FALLBACK == MAX_HOP_TEXT_DEFAULT,
 static_assert(MAXHOP_TEXT_MAX < MAX_HOP_LIMIT,
               "the serial --maxhop range must stay inside the on-air hop limit");
 
+// CMD-REFUSE-01: refusals of a command go back to the phone when it came from there; restored on return
+// (a nested call from a button or RM must not clear the flag of the command around it).
+struct CmdPhoneScope
+{
+    bool prev;
+    explicit CmdPhoneScope(bool b) : prev(s_cmdFromPhone) { s_cmdFromPhone = b; }
+    ~CmdPhoneScope() { s_cmdFromPhone = prev; }
+};
+
+// One command out of a line with several. CMD-SPLIT-02: one that does not fit msg_detail is refused, not cut or
+// dropped; the message names the command only, its value can be a password.
+static void runChained(const char *text, size_t len, bool ble)
+{
+    while(len >= sizeof(msg_detail) && (text[len-1] == ' ' || text[len-1] == '\t'))
+        len--;   // the blanks before the next command do not count
+    if(len >= sizeof(msg_detail))
+    {
+        CmdPhoneScope phone(ble);
+        cmdRefuse("%.*s refused: longer than %i characters, send it on its own\n", (int)strcspn(text, " "), text, (int)sizeof(msg_detail) - 1);
+        return;
+    }
+
+    memset(msg_detail, 0x00, sizeof(msg_detail));
+    memcpy(msg_detail, text, len);
+
+    if(bDisplayCont && bDisplayInfo)
+    {
+        printfdeb("MORE:<%s>\n", msg_detail);
+    }
+
+    commandAction(msg_detail, ble);
+}
+
 void commandAction(char *msg_text, int iphone, bool rxFromPhone)
 {
     bRxFromPhone = rxFromPhone;
@@ -47,44 +80,21 @@ void commandAction(char *msg_text, int iphone, bool rxFromPhone)
         printfdeb("START CHECK:");
     }
 
-    int inext = 0;
-    for(int ipos=2; ipos<(int)strlen(msg_text); ipos++)
+    size_t start = 0;
+    for(size_t pos = 1; msg_text[pos-1] != 0 && msg_text[pos] != 0; pos++)
     {
-        if(memcmp(msg_text+ipos, "--", 2) == 0)
+        if(commandStartsAt(msg_text, pos))
         {
-            memset(msg_detail, 0x00, sizeof(msg_detail));
-            if(ipos-inext < (int)sizeof(msg_detail))
-                memcpy(msg_detail, msg_text+inext, ipos-inext);
-
-            if(bDisplayCont)
-            {
-                printfdeb("MORE:<%s>\n",msg_detail);
-            }
-
-            commandAction(msg_detail, ble);
-
-            inext = ipos;
+            runChained(msg_text + start, pos - start, ble);
+            start = pos;
         }
     }
 
     // only one command
-    if(inext > 0)
+    if(start > 0)
     {
-        memset(msg_detail, 0x00, sizeof(msg_detail));
-        
-        size_t detail_len = strlen(msg_text) - inext;
-        if (detail_len > sizeof(msg_detail) - 1)
-            detail_len = sizeof(msg_detail) - 1;
-        memcpy(msg_detail, msg_text + inext, detail_len);
-        msg_detail[detail_len] = '\0';
-
-        if(bDisplayCont && bDisplayInfo)
-        {
-            printfdeb("MORE:<%s>\n", msg_detail);
-        }
-
-        commandAction(msg_detail, ble);
-}
+        runChained(msg_text + start, strlen(msg_text + start), ble);
+    }
     else
     {
         if(bDisplayCont && bDisplayInfo)
@@ -226,16 +236,9 @@ static const CmdRow *cmdFind(const char *text)
 
 void commandAction(char *umsg_text, bool ble)
 {
-    // CMD-REFUSE-01: refusals of this command go back to the phone when it came from there; restored on return
-    // (a nested call from a button or RM must not clear the flag of the command around it).
-    struct CmdPhoneScope
-    {
-        bool prev;
-        explicit CmdPhoneScope(bool b) : prev(s_cmdFromPhone) { s_cmdFromPhone = b; }
-        ~CmdPhoneScope() { s_cmdFromPhone = prev; }
-    } cmdPhoneScope(ble);
+    CmdPhoneScope cmdPhoneScope(ble);
 
-    char msg_text[300];
+    char msg_text[300] = {};   // commands without their argument read behind the end of the text
     CmdCtx ctx;
     ctx.msg = msg_text;
     ctx.ble = ble;
