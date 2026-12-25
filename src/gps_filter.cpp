@@ -4,6 +4,7 @@
  */
 
 #include "gps_filter.h"
+#include "clock_valid.h"   // mcClockYearValid()
 
 #include <math.h>
 
@@ -91,7 +92,7 @@ bool gpsTimePlausible(int hour, int minute, int second)
     return true;
 }
 
-bool gpsSamplePlausible(double lat, double lon, double alt, int year, int month, int day)
+bool gpsSamplePlausible(double lat, double lon, double alt, int month, int day)
 {
     if (lat == 0.0 || lon == 0.0)
         return false;
@@ -100,7 +101,13 @@ bool gpsSamplePlausible(double lat, double lon, double alt, int year, int month,
     if (!(alt >= GPS_ALT_MIN_M && alt <= GPS_ALT_MAX_M))   /* also rejects NaN */
         return false;
 
-    return gpsDatePlausible(year, month, day);
+    return month >= 1 && month <= 12 && day >= 1 && day <= 31;
+}
+
+bool gpsClockUsable(int build_year, bool valid, int year, int month, int day, int hour, int minute, int second)
+{
+    return valid && mcClockYearValid(year, build_year) && gpsDatePlausible(year, month, day)
+        && gpsTimePlausible(hour, minute, second);
 }
 
 bool baroLatchAllowed(bool gpsActive, bool trackOn, bool filterSeeded, bool filterConverged)

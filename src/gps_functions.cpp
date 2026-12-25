@@ -1243,6 +1243,14 @@ static void gpsDetectModule()
 // CET-RESTAMP-01: last time sentence with the millis() it completed at (see WZ_GPS_Feed()).
 static GpsTimeStamp s_gpsStamp = {false, 0, 0};
 
+// date and time of the last copy may set the clock (#1451: independent of the position)
+static bool gpsDataClockUsable()
+{
+    return gpsClockUsable(mcBuildYear(__DATE__), gps.time.isValid(),
+                          (int)gpsData.year, (int)gpsData.month, (int)gpsData.day,
+                          (int)gpsData.hour, (int)gpsData.minute, (int)gpsData.second);
+}
+
 // UTC ms now from the GPS time sentence, for the {CET} TX restamp: needs a fix and a sentence younger
 // than GPS_STAMP_MAX_AGE_MS. Read-only; GPS_NMEA_LATENCY_MS (default 0) is added, see cet_restamp.h.
 bool gpsNowUtcMs(uint64_t *out)
@@ -1391,12 +1399,22 @@ int WZ_GPS_Loop() {
         // oder einen unmoeglichen Kalender. Solche Stichproben nehmen ab hier
         // den bestehenden Zweig ohne Fix.
         bool bPlausible = gpsSamplePlausible(gpsData.latitude, gpsData.longitude, gpsData.altitude,
-                                             (int)gpsData.year, (int)gpsData.month, (int)gpsData.day);
+                                             (int)gpsData.month, (int)gpsData.day);
 
         if ((fposinfo_hdop < 6.0) && (posinfo_satcount > 5) && bPlausible)
         {
             has_gnss_location = true;
             posinfo_fix = true;
+            posinfo_date_ok = gpsDataClockUsable();
+
+            // #1451: a receiver with a week rollover. Say once per boot why the clock does not come from the GPS.
+            static bool bOldDateLogged = false;
+            if(!posinfo_date_ok && gps.date.isValid() && !bOldDateLogged)
+            {
+                bOldDateLogged = true;
+                mlog('W', "gps.reject why=date date=%04d.%02d.%02d pos=used",
+                     (int)gpsData.year, (int)gpsData.month, (int)gpsData.day);
+            }
         }
         else
         {
@@ -1424,9 +1442,7 @@ int WZ_GPS_Loop() {
             // 00:18:34, "999999.99" zu h=99). mktime() nimmt beides
             // widerspruchslos an -- nur eine eigene Bereichspruefung faengt es
             // ab, bevor die Systemzeit verstellt wird.
-            if(mcClockYearValid(gpsData.year, mcBuildYear(__DATE__)) && gps.time.isValid()
-               && gpsDatePlausible((int)gpsData.year, (int)gpsData.month, (int)gpsData.day)
-               && gpsTimePlausible((int)gpsData.hour, (int)gpsData.minute, (int)gpsData.second))
+            if(gpsDataClockUsable())
             {
                 CLK_SRC("GPS");
                 MyClock.setCurrentTime(meshcom_settings.node_utcoff, gpsData.year, gpsData.month, gpsData.day, gpsData.hour, gpsData.minute, gpsData.second);
@@ -1580,9 +1596,7 @@ int WZ_GPS_Loop() {
             // daneben). Ist NTP gueltig, setzt esp32loop/nrf52loop die Uhr bei jedem Durchlauf aus
             // NTP; dann darf dieser Zweig sie nicht zurueckstellen, sonst springt die sekuendliche
             // Uhrzeile zwischen beiden Quellen hin und her. Rangfolge: GPS mit Fix, NTP, GPS ohne Fix.
-            if(!bNTPDateTimeValid && mcClockYearValid(gpsData.year, mcBuildYear(__DATE__)) && gps.time.isValid()
-               && gpsDatePlausible((int)gpsData.year, (int)gpsData.month, (int)gpsData.day)
-               && gpsTimePlausible((int)gpsData.hour, (int)gpsData.minute, (int)gpsData.second))
+            if(!bNTPDateTimeValid && gpsDataClockUsable())
             {
                 CLK_SRC("GPS");
                 MyClock.setCurrentTime(meshcom_settings.node_utcoff, gpsData.year, gpsData.month, gpsData.day, gpsData.hour, gpsData.minute, gpsData.second);
@@ -1642,9 +1656,7 @@ bool WZ_GPS_HasFix() {
 // gpsData.* holds the last copy; TinyGPS date/time accessors are not read here (year() clears isUpdated).
 bool WZ_GPS_TimeLive() {
     return bGPSON && gpsDetected && gps.date.isValid() && gps.time.isValid() && gps.time.age() < 5000
-        && mcClockYearValid(gpsData.year, mcBuildYear(__DATE__))
-        && gpsDatePlausible((int)gpsData.year, (int)gpsData.month, (int)gpsData.day)
-        && gpsTimePlausible((int)gpsData.hour, (int)gpsData.minute, (int)gpsData.second);
+        && gpsDataClockUsable();
 }
 
 /**
