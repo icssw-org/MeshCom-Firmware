@@ -1,5 +1,6 @@
 // Console commands: --help. Table and calling rules: cmd_table.h.
 #include "cmd_common.h"
+#include "../phone_gw_core.h"   // HAS_PHONE_GW
 
 // --help text: a tab stands for the padding up to the description column (help_text.h)
 static void printhelp(const char *text)
@@ -143,6 +144,9 @@ static CmdEnd cmdHelp(CmdCtx &ctx)
         printhelp("--netconsole on/off\tconsole on TCP 2323\n");
         #endif
         printhelp("--passwd <pwd>/none\tnode password: net console, remote management, AppLink, KISS auth\n");
+        #if HAS_PHONE_GW
+        printhelp("--gwphone on/off\tgateway over the phone (needs --btcode)\n");
+        #endif
         #if defined(ESP32) && !defined(DISABLE_KISS_TCP)
         printhelp("--kiss on/off\tKISS/TCP port 8001\n--kiss tx on/off\tKISS may transmit\n--kiss meta on/off\tKISS metadata frames\n--kiss auth on/off\tKISS authentication\n");
         #endif
@@ -209,6 +213,7 @@ static CmdEnd cmdHelp(CmdCtx &ctx)
         printhelp("\n== Display ==\n--display on/off\tdisplay\n--nomsgall on/off\thide '*' messages\n--contrast 1-255\tOLED contrast\n--msgwake on/off\tmessage wakes an off display\n");
         #if defined(BOARD_HELTEC_T114) || (defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS))
         printhelp("--beep on/off          beeper: tone for a message, DM = callsign in Morse\n--beep alarm on/off    repeat the alarm for a DM or the emergency group\n--beep time 10..3600  alarm timeout s\n--beep emgrp <n>       emergency group (0 = none)\n--beep test|clear      test alarm / end the alarm\n--beeptest <Hz> [ms]  test tone\n");
+        printhelp("--beep dm on/off       off: no DM tone and no DM alarm\n--beep group on/off    off: no group tone; the emergency alarm only follows --beep alarm\n--beep melody dm|group|alarm 0..3  0 = built-in tone; with the alarm on a DM uses \"alarm\"\n--beep test <0..3>     hear one melody\n");
         #if defined(BOARD_T_DECK_PRO)
         printhelp("                       T-Deck Pro: no button click ends an alarm, only clear or the timeout\n");
         #endif

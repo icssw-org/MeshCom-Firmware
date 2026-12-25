@@ -134,6 +134,11 @@ size_t fieldCount();
     X("node_beepalarm", CFG_INT, node_beep_alarm, 0.0, 1.0,        CFG_NOESC)                        \
     X("node_beeptime",  CFG_INT, node_beep_time,  10.0, 3600.0,    CFG_NOESC)                        \
     X("node_beepemg",   CFG_INT, node_beep_emgrp, 0.0, 99999.0,    CFG_NOESC)                        \
+    X("node_beepdmoff", CFG_CHR, node_beep_dm_off,  CFG_NORANGE,   CFG_NOESC)                        \
+    X("node_beepgrpoff", CFG_CHR, node_beep_grp_off, CFG_NORANGE,  CFG_NOESC)                        \
+    X("node_beepmeldm", CFG_CHR, node_beep_mel_dm,  CFG_NORANGE,   CFG_NOESC)                        \
+    X("node_beepmelgrp", CFG_CHR, node_beep_mel_grp, CFG_NORANGE,  CFG_NOESC)                        \
+    X("node_beepmelalm", CFG_CHR, node_beep_mel_alm, CFG_NORANGE,  CFG_NOESC)                        \
     SETTINGS_PERSIST_ONLY_LIST_PLATFORM(X)
 
 /* Platform-only persisted-but-not-exported fields: the T-Deck device

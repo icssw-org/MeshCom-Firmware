@@ -56,6 +56,8 @@ public:
     bool tryConsume(IPAddress remoteIp, uint16_t remotePort, const uint8_t *buf, int len);
 
     bool isTimeSet() const { return _haveTime; }
+    // usable replies since boot (the gateway over the phone checks its own way with it)
+    uint32_t replyCount() const { return _replies; }
     unsigned long getEpochTime() const;
 
     // CET-RESTAMP-01: UTC ms since 1970 now, with the sub-second part of the last reply (transmit
@@ -87,6 +89,7 @@ private:
     uint32_t _nextDueMs = 0;
     uint32_t _pendingSince = 0; // 0 = no request in flight
     uint16_t _fails = 0;
+    uint32_t _replies = 0;
 };
 
 /**

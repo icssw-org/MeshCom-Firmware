@@ -24,6 +24,7 @@ void wifiRadioOff();         // WIFI-OFF-01: radio off, bring-up state cleared (
 void wifiDnsPoll();          // apply resolved server/NTP addresses
 // ESP32 only: re-resolve the server name on heartbeat timeout (rate-limited, QA-STAB-02)
 void wifiDnsRefreshServer();
+void wifiDnsRetryNtp();      // look the time server up again if the last lookup failed
 void wifiLinkHeartbeat();    // [WIFI];link every 60 s
 void wifiStat();             // --wifistat
 void wifiDrop();             // --wifidrop

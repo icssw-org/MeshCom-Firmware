@@ -597,6 +597,7 @@ unsigned int tdeck_get_gps()
     else
     {
         posinfo_fix = true;
+        posinfo_date_ok = mcClockYearValid(year, mcBuildYear(__DATE__));
         double dlat, dlon;
 
         // signed degrees: the TRACK turn beacon takes the hemisphere from the sign (#1279)

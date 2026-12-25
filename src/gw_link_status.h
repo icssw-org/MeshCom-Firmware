@@ -18,6 +18,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#include "phone_gw_core.h"   // HAS_PHONE_GW
+
 // Server chosen by the (re)connect: path is "hamnet" or "inet" (the TM-39
 // [GW];srv values), host the DNS name or literal IP. Both are copied; NULL
 // clears. A new destination forgets the previous receive stamp.
@@ -59,6 +61,21 @@ bool gwLinkServerAlive(bool gateway, bool hasIp, uint32_t now_ms);
 // once older than 65 s (millis() wrap) and while the gateway is off, so
 // --gateway on announces "HG" only after a frame of the new connection.
 bool gwLinkAnnounceAlive(bool gateway, uint32_t now_ms);
+
+// Gateway over the phone: the relay keeps its own receive stamp. While the phone way is open
+// (STATE 0), gwLinkServerAlive() answers from that stamp whatever hasIp says, and gwLinkFormat() names the phone. A frame
+// over the relay counts for the announcement, but not for the own way (gwLinkRxCount(), "connected" of the own network).
+// host must stay valid while the way is open (NULL = none); closing forgets the stamp.
+#if HAS_PHONE_GW
+void gwLinkPhoneWay(bool open, const char *host);
+void gwLinkPhoneNoteRx(uint32_t now_ms);
+// Server frames over the phone since boot.
+uint32_t gwLinkPhoneRxCount();
+#else
+static inline void gwLinkPhoneWay(bool, const char *) {}
+static inline void gwLinkPhoneNoteRx(uint32_t) {}
+static inline uint32_t gwLinkPhoneRxCount() { return 0; }
+#endif
 
 #if defined(UNIT_TEST)
 void gwLinkResetForTest();

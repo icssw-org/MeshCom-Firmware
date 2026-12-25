@@ -8,6 +8,7 @@
 This file contains all web-based setup functions
 */
 #include "web_setup.h"
+#include "../phone_gw_core.h" // HAS_PHONE_GW
 #include <command_functions.h>
 #include <regex_functions.h>
 #include <loop_functions.h>
@@ -150,6 +151,9 @@ static constexpr WsParam wsParams[] = {
     WSP_ONOFF ("via", "via", bVIA),
     WSP_ONOFF ("gateway", "gateway", bGATEWAY),
     WSP_STR   ("gwsrv", "gateway srv", meshcom_settings.node_gwsrv),   // WEB-GWSRV-01: OE, DL, ...; the console refuses an unknown code
+    #if HAS_PHONE_GW
+    WSP_ONOFF ("gwphone", "gwphone", meshcom_settings.node_gwphone),
+    #endif
     WSP_INT   ("setalt", "setalt", meshcom_settings.node_alt),
     #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
     WSP_ONOFF ("gps", "gps", bGPSON),
@@ -528,6 +532,35 @@ void webSetup_setParam(setupStruct *setupData){
         commandAction(message_text, bPhoneReady);
         setupData->returnCode = ((meshcom_settings.node_beep_alarm != 0) == bOn)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
         setupData->returnValue = (meshcom_settings.node_beep_alarm != 0) ? "on" : "off";
+        return;
+    }
+    if(setupData->paramName.equals("beepdm") || setupData->paramName.equals("beepgroup")) {
+        const bool bDm = setupData->paramName.equals("beepdm");
+        const uint8_t &off = bDm ? meshcom_settings.node_beep_dm_off : meshcom_settings.node_beep_grp_off;
+        const bool bOn = setupData->paramValue.equals("on");
+        if(!bOn && !setupData->paramValue.equals("off")) {   // unknown word: refuse, change nothing
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+            setupData->returnValue = (off != 1) ? "on" : "off";
+            return;
+        }
+        snprintf(message_text, sizeof(message_text), "--beep %s %s", bDm ? "dm" : "group", bOn ? "on" : "off");
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = ((off != 1) == bOn)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = (off != 1) ? "on" : "off";
+        return;
+    }
+    if(setupData->paramName.equals("beepmeldm") || setupData->paramName.equals("beepmelgroup") || setupData->paramName.equals("beepmelalarm")) {
+        const char *kind = setupData->paramName.equals("beepmeldm") ? "dm" : setupData->paramName.equals("beepmelgroup") ? "group" : "alarm";
+        const uint8_t &mel = (kind[0] == 'd') ? meshcom_settings.node_beep_mel_dm : (kind[0] == 'g') ? meshcom_settings.node_beep_mel_grp : meshcom_settings.node_beep_mel_alm;
+        if(setupData->paramValue.length() != 1) {   // one digit, or nothing changes
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+            setupData->returnValue = String((int)mel);
+            return;
+        }
+        snprintf(message_text, sizeof(message_text), "--beep melody %s %s", kind, setupData->paramValue.c_str());
+        commandAction(message_text, bPhoneReady);
+        setupData->returnCode = (String((int)mel) == setupData->paramValue)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        setupData->returnValue = String((int)mel);
         return;
     }
     if(setupData->paramName.equals("beeppol")) {
@@ -1244,6 +1277,26 @@ void webSetup_getParam(setupStruct *setupData){
     #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
     if(setupData->paramName.equals("beepalarm")) {
         setupData->returnValue = (meshcom_settings.node_beep_alarm != 0) ? "on" : "off";
+        return;
+    }
+    if(setupData->paramName.equals("beepdm")) {
+        setupData->returnValue = (meshcom_settings.node_beep_dm_off != 1) ? "on" : "off";
+        return;
+    }
+    if(setupData->paramName.equals("beepgroup")) {
+        setupData->returnValue = (meshcom_settings.node_beep_grp_off != 1) ? "on" : "off";
+        return;
+    }
+    if(setupData->paramName.equals("beepmeldm")) {
+        setupData->returnValue = String((int)meshcom_settings.node_beep_mel_dm);
+        return;
+    }
+    if(setupData->paramName.equals("beepmelgroup")) {
+        setupData->returnValue = String((int)meshcom_settings.node_beep_mel_grp);
+        return;
+    }
+    if(setupData->paramName.equals("beepmelalarm")) {
+        setupData->returnValue = String((int)meshcom_settings.node_beep_mel_alm);
         return;
     }
     if(setupData->paramName.equals("beeppol")) {

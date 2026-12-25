@@ -189,6 +189,12 @@
     M(int, node_beep_alarm, 0)                                                                           \
     M(int, node_beep_time, 60)                                                                           \
     M(int, node_beep_emgrp, 0)                                                                           \
+    /* NOTIFY-01 per kind: dm/group switched off (0 = on), melody 0 = built-in tone, 1..BEEP_MELODIES */ \
+    M(uint8_t, node_beep_dm_off, 0)                                                                      \
+    M(uint8_t, node_beep_grp_off, 0)                                                                     \
+    M(uint8_t, node_beep_mel_dm, 0)                                                                      \
+    M(uint8_t, node_beep_mel_grp, 0)                                                                     \
+    M(uint8_t, node_beep_mel_alm, 0)                                                                     \
     /* EXTUDP-STATUS-01: transmit INA226 values in the position frame (--ina226 tx), exported; default off (was on) */          \
     M(bool, node_inatx, false)                                                                           \
     /* POS-PARM-01: with --parm set the position frame keeps /B= /A= /N (--posparmkeep), exported; default off */ \
@@ -228,6 +234,8 @@
     A(char, node_tz, [40], {0})                                                                          \
     /* SNF-D7 (#1188): 1 = announce the mailbox calls to the server (STOR); default 0 until approved. Persisted. */ \
     M(int, node_stor, 0)                                                                                 \
+    /* RM-PORT-01: --gwphone on|off, relay the server link over the phone (src/phone_gw.h). */           \
+    M(bool, node_gwphone, false)                                                                         \
     /* RM-06 (#1189): 1 = act on authenticated RM1 remote-management DMs (needs node_passwd); default 0. Persisted. */ \
     M(int, node_rm, 0)                                                                                   \
     /* BF-01: 1 = RM brute-force protection (per-sender lockout, receiver rate limits, sender policy); default 0 = off. Persisted. */ \

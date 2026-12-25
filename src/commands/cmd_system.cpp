@@ -606,6 +606,8 @@ static CmdEnd cmdPersiststat(CmdCtx &ctx)
 
     Serial.printf("[PERSIST];sound;beep;%d\n", meshcom_settings.node_beep ? 1 : 0);   // T114 beeper (upstream #1347), member exists on every board
     Serial.printf("[PERSIST];sound;beepalarm;%d;beeptime;%d;beepemg;%d\n", meshcom_settings.node_beep_alarm, meshcom_settings.node_beep_time, meshcom_settings.node_beep_emgrp);   // NOTIFY-01
+    Serial.printf("[PERSIST];sound;beepdmoff;%u;beepgrpoff;%u;beepmeldm;%u;beepmelgrp;%u;beepmelalm;%u\n", meshcom_settings.node_beep_dm_off,
+                  meshcom_settings.node_beep_grp_off, meshcom_settings.node_beep_mel_dm, meshcom_settings.node_beep_mel_grp, meshcom_settings.node_beep_mel_alm);
     #ifdef ESP32
     Serial.printf("[PERSIST];sound;beeppin;%d;beepled;%d;beeppol;%d\n", meshcom_settings.node_beep_pin, meshcom_settings.node_beep_led, meshcom_settings.node_beep_pol);   // NOTIFY-01
     #endif

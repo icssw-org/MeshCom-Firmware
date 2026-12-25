@@ -87,6 +87,7 @@ To set a parameter to the node, use:
 	/setparam/?mesh=on|off				Enables mesh / forwarding of received LoRa messages via radio
 	/setparam/?blockcall=LIST|none	Blocked calls (same as --blockcall): comma list of up to 16 calls, CALL blocks all SSIDs, empty or none clears; invalid list = returncode 1, list unchanged; read-back (getparam) is the stored list
 	/setparam/?gateway=on|off			Enables the gateway function
+	/setparam/?gwphone=on|off			Gateway over the phone, needs a Bluetooth code; --gwphone
 	/setparam/?rm=on|off				Enables the authenticated RM1 remote management by DM (same as --remotemgmt; stays inactive while no --passwd is set; read-back is the stored switch)
 	/setparam/?rmstrict=on|off			RM brute-force protection (same as --rmstrictsecurity; default off): per-sender lockout, receiver rate limits and the sender budget only with on; read-back is the stored switch)
 	/setparam/?aumode=off|prod|dev		(ESP32 only) Firmware auto update, one setting (off = --autoupdate off; prod|dev = --updchan prod|dev then --autoupdate auto, automatic install at 03:00-05:00 local; read-back is off|notify|prod|dev: "notify" while the console set notify mode, prod/dev only in automatic mode; any other value fails)
@@ -138,6 +139,9 @@ To set a parameter to the node, use:
 	/setparam/?beepalarm=on|off			Beeper alarm: repeat the DM pattern until a click or the time-out; --beep alarm
 	/setparam/?beeptime=10..3600			Beeper alarm time-out in seconds; --beep time
 	/setparam/?beepemgrp=<n>			Beeper emergency group, 0 = none; --beep emgrp
+	/setparam/?beepdm=on|off				Beeper for DMs, off also silences the DM alarm; --beep dm
+	/setparam/?beepgroup=on|off			Beeper for group messages, the emergency alarm is not affected; --beep group
+	/setparam/?beepmeldm=0..3			Melody of a DM while the beeper alarm is off, 0 = built-in tone; also beepmelgroup, beepmelalarm; --beep melody
 	/setparam/?beeppin=<gpio>|0			Beeper GPIO, 0 = none (ESP32 only; the pin policy may refuse, read back shows it); --beep pin
 	/setparam/?beepled=<gpio>|0			Beeper LED GPIO, 0 = none (ESP32 only); --beep led
 	/setparam/?beeppol=low|high			Beeper polarity (ESP32 only); on is accepted as low; --beep pol

@@ -97,7 +97,7 @@ static char s_last_result[40] = {0};
 
 static void aprsWxNoteLast(const char *what, const char *detail)
 {
-    if(!bNTPDateTimeValid && !rtcTimeValid() && !posinfo_fix)
+    if(!bNTPDateTimeValid && !rtcTimeValid() && !gpsFixHasTime())
         s_last_t[0] = 0x00;
     else if(!mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)))
         s_last_t[0] = 0x00;

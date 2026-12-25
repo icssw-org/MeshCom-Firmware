@@ -7,6 +7,7 @@
 #include "node_position.h"   // nodeSignedLat/Lon: own position as signed degrees (#1279)
 #include "Arduino.h"
 #include "gw_link_status.h"   // gwLinkServerAlive (#1324)
+#include "phone_gw.h"         // gwHasWay()
 
 #include <atomic>
 
@@ -100,6 +101,7 @@
 #include "ping_target.h"   // LRF 2.1: one ping-target rule
 #include "pong_format.h"   // {pong} payload id as unsigned, display of last 3 digits
 #include "own_msg_status.h"   // durable delivery state of own text messages (web GUI ticks)
+#include "tx_status_page.h"   // own text: recipient, text, delivery state on the OLED
 
 static TimeRankState s_timeRank;   // CET-SCATTER-01 Part B
 static CetFilter s_cetFilter;   // CET-SCATTER-01 Part A (zero-initialised; Part B needs file scope)
@@ -989,6 +991,7 @@ unsigned int posinfo_last_rate = POSINFO_INTERVAL;  // seconds
 uint32_t posinfo_satcount = 0;
 float fposinfo_hdop = 0.0;
 bool posinfo_fix = false;
+bool posinfo_date_ok = false;
 bool posinfo_shot=false;
 uint32_t posinfo_age=0;
 bool pos_shot = false;
@@ -2417,6 +2420,9 @@ static void sendDisplayClockLine()
     const bool heldFrameExpired = dispClkFrameExpired(bHeldFrameDrawn, heldFrameUntilMs, dcNow);   // PING-HOLD-02: before the call below clears it
     (void)heldFrameExpired;   // used only on u8g2 boards (#if below); TFT/e-paper builds would warn -> -Werror
     dcIn.holdActive   = dispClkHeldFrame(DisplayOffWait, bHeldFrameDrawn, dcNow, heldFrameUntilMs);   // CLK-PING-01: drawn held frame, no clock line
+#if HAS_TX_STATUS_PAGE
+    dcIn.holdActive   = dcIn.holdActive || txStatusPageOnScreen();
+#endif
 
     const DispClkDecision dcDecision = dispClkDecide(dcIn);
     #if !defined (BOARD_T5_EPAPER) && !defined (HAS_TFT) && !defined (HAS_TFT_114) && !defined (HAS_TFT_CONNECT)
@@ -3000,7 +3006,11 @@ void mainStartTimeLoop()
                     #else
                     // TRACK-PING-01: a ping/pong/fail frame (DisplayOffWait = node_pingtime) is replaced by the
                     // track page at its PING_FRAME_HOLD_MS deadline; DisplayOffWait keeps its full length.
-                    if(dispClkTrackMayDraw(DisplayOffWait, bHeldFrameDrawn, heldFrameUntilMs, millis()))
+                    bool bTrackMayDraw = dispClkTrackMayDraw(DisplayOffWait, bHeldFrameDrawn, heldFrameUntilMs, millis());
+#if HAS_TX_STATUS_PAGE
+                    bTrackMayDraw = bTrackMayDraw && !txStatusPageOnScreen();
+#endif
+                    if(bTrackMayDraw)
                     {
                         const bool bPingFrameExpired = (DisplayOffWait != 0);   // released by the deadline, not by DisplayOffWait
                         if(bPingFrameExpired)
@@ -3113,8 +3123,8 @@ bool cetApplyReceived(uint16_t Year, uint16_t Month, uint16_t Day, uint16_t Hour
             const int32_t cetOffS = (int32_t)(meshcom_settings.node_utcoff * 3600.0f + (meshcom_settings.node_utcoff < 0 ? -0.5f : 0.5f));
             cetDeltaS = (long)((int32_t)cetPlLocal - ((int32_t)cetNowLocal - cetOffS));
         }
-        // live rank: NTP > GPS (fix, or valid module time without fix) > RTC
-        bool cetGpsLive = posinfo_fix;
+        // live rank: NTP > GPS (fix with a usable date, or valid module time without fix) > RTC
+        bool cetGpsLive = gpsFixHasTime();
         #ifdef ENABLE_GPS
         if(!cetGpsLive) cetGpsLive = WZ_GPS_TimeLive();
         #endif
@@ -3363,6 +3373,9 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     #if defined(BOARD_E290)
     wxBtnForeignDraw();   // WXPAGE-01: the message replaces the BOOT weather page
     #endif
+#if HAS_TX_STATUS_PAGE
+    txStatusPageSuperseded();
+#endif
 
     ///////////////////////////////////////////////////////////
     // text immer 30 sec stehenlassen und Display immer ON
@@ -3811,7 +3824,11 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     if(DisplayOffWait > 0)
         return;
 
-    if(bSetDisplay || pageHold > 0 || bDisplayTrack)
+    if(bSetDisplay || pageHold > 0 || bDisplayTrack
+#if HAS_TX_STATUS_PAGE
+       || txStatusPageOnScreen()
+#endif
+      )
         return;
 
     bSetDisplay=true;
@@ -4391,6 +4408,10 @@ void DisplayPong(char line1[20], char line2[20], char line3[20], char line4[20])
 
     if(u8g2 == NULL)
         return;
+
+#if HAS_TX_STATUS_PAGE
+    txStatusPageSuperseded();   // only where a ping frame is drawn
+#endif
 
     u8g2->clearDisplay();
     oledInvalidate();
@@ -5569,8 +5590,11 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
     // store last message to compare later on
     insertOwnTx(aprsmsg.msg_id);
     ownMsgStatusRegister(aprsmsg.msg_id);   // durable status row for the web GUI ticks
+#if HAS_TX_STATUS_PAGE
+    txStatusPageSent(aprsmsg.msg_id, strDestinationCall.c_str(), strMsg.c_str(), bDM, bp_origin, bKissOrigin);
+#endif
 
-    if(bGATEWAY && meshcom_settings.node_hasIPaddress)
+    if(bGATEWAY && gwHasWay())
         addLoraRxBuffer(aprsmsg.msg_id, true);
     else
         addLoraRxBuffer(aprsmsg.msg_id, false);
@@ -5584,7 +5608,7 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
     // UDP out. A gateway without an IP address still hands holdable text over:
     // addNodeData() keeps a copy for the server-outage replay (udp_hold.h) and
     // enqueues nothing. Everything else needs the IP address, as before.
-    if(bGATEWAY && (meshcom_settings.node_hasIPaddress || udpHoldLoraHoldable(msg_buffer, aprsmsg.msg_len)))
+    if(bGATEWAY && (gwHasWay() || udpHoldLoraHoldable(msg_buffer, aprsmsg.msg_len)))
     {
 		addNodeData(msg_buffer, aprsmsg.msg_len, 0, 0);
     }
@@ -5668,7 +5692,7 @@ unsigned int sendInjectedPosition(const char *srcCall, const char *posData)
         s_msgIdFlush.mark();    // written by flushDeferredCounters()
 
     insertOwnTx(aprsmsg.msg_id);
-    if(bGATEWAY && meshcom_settings.node_hasIPaddress)
+    if(bGATEWAY && gwHasWay())
         addLoraRxBuffer(aprsmsg.msg_id, true);
     else
         addLoraRxBuffer(aprsmsg.msg_id, false);
@@ -5684,7 +5708,7 @@ unsigned int sendInjectedPosition(const char *srcCall, const char *posData)
 
     addTxRingEntry(msg_buffer, (uint16_t)aprsmsg.msg_len, 0xFF, "kiss_pos");   // position: no retransmission
 
-    if(bGATEWAY && meshcom_settings.node_hasIPaddress)
+    if(bGATEWAY && gwHasWay())
         addNodeData(msg_buffer, aprsmsg.msg_len, 0, 0);
 
     if(bEXTUDP)
@@ -6622,7 +6646,7 @@ unsigned int SendAckMessage(String dest_call, unsigned int iAckId, const char *s
     // store last message to compare later on
     insertOwnTx(aprsmsg.msg_id);
 
-    if(bGATEWAY && meshcom_settings.node_hasIPaddress)
+    if(bGATEWAY && gwHasWay())
         addLoraRxBuffer(aprsmsg.msg_id, true);
     else
         addLoraRxBuffer(aprsmsg.msg_id, false);
@@ -6646,7 +6670,7 @@ unsigned int SendAckMessage(String dest_call, unsigned int iAckId, const char *s
     addTxRingEntryOnce(msg_buffer, (uint16_t)aprsmsg.msg_len, "beacon");
 
     
-    if(bGATEWAY && meshcom_settings.node_hasIPaddress)
+    if(bGATEWAY && gwHasWay())
     {
 		// UDP out
         if(strcmp(aprsmsg.msg_destination_call, meshcom_settings.node_call) != 0)
@@ -7282,8 +7306,9 @@ void sendTelemetry(int ID)
         // TRACK sends the values as a LoRa-APRS frame instead, where the country has a frequency for it
         const bool bViaAprs = bDisplayTrack && countryHasTrackFreq(meshcom_settings.node_track_freq);
 
-        // if GATEWAY only to Server
-        if(bGATEWAY)
+        // if GATEWAY only to Server. A board whose only way is the phone sends over LoRa while the phone is away.
+        const bool bToServer = bGATEWAY && (PGW_HAS_OWN_WAY || gwHasWay());
+        if(bToServer)
         {
             // UDP out
             addNodeData(msg_buffer, aprsmsg.msg_len, 0, 0);
@@ -7297,7 +7322,7 @@ void sendTelemetry(int ID)
         }
 
         // send value messages to Lora-APRS
-        if(bViaAprs && !bGATEWAY)
+        if(bViaAprs && !bToServer)
         {
             uint16_t tlng=0;
 

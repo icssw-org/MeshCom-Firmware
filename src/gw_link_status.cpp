@@ -20,6 +20,14 @@ static bool have_rx_any = false;
 static uint32_t last_rx_any = 0;
 // NAT reconnect: frames received since boot, never reset by gwLinkSetDest().
 static uint32_t rx_count = 0;
+#if HAS_PHONE_GW
+// Gateway over the phone: the relay as its own way.
+static bool phone_open = false;
+static bool have_phone_rx = false;
+static uint32_t phone_rx = 0;
+static uint32_t phone_count = 0;
+static const char *phone_host = NULL;
+#endif
 
 static void copyStr(char *dst, size_t dstlen, const char *src)
 {
@@ -71,8 +79,43 @@ static bool rxFresh(uint32_t now_ms)
     return have_rx && (uint32_t)(now_ms - last_rx) <= (uint32_t)GW_LINK_RX_TIMEOUT_S * 1000UL;
 }
 
+#if HAS_PHONE_GW
+void gwLinkPhoneWay(bool open, const char *host)
+{
+    phone_open = open;
+    phone_host = open ? host : NULL;
+    if (!open)
+        have_phone_rx = false;
+}
+
+void gwLinkPhoneNoteRx(uint32_t now_ms)
+{
+    phone_rx = now_ms;
+    have_phone_rx = true;
+    last_rx_any = now_ms;
+    have_rx_any = true;
+    phone_count++;
+}
+
+uint32_t gwLinkPhoneRxCount()
+{
+    return phone_count;
+}
+
+static bool phoneFresh(uint32_t now_ms)
+{
+    if (have_phone_rx && (uint32_t)(now_ms - phone_rx) > (uint32_t)GW_LINK_RX_TIMEOUT_S * 1000UL)
+        have_phone_rx = false;   // dropped once stale: the age alone would wrap
+    return have_phone_rx;
+}
+#endif
+
 bool gwLinkServerAlive(bool gateway, bool hasIp, uint32_t now_ms)
 {
+#if HAS_PHONE_GW
+    if (phone_open)
+        return gateway && phoneFresh(now_ms);
+#endif
     return gateway && hasIp && gw_host[0] != 0 && rxFresh(now_ms);
 }
 
@@ -99,6 +142,16 @@ size_t gwLinkFormat(char *buf, size_t len, bool gateway, bool hasIp, uint32_t no
     {
         n = snprintf(buf, len, "off");
     }
+#if HAS_PHONE_GW
+    else if (phone_open)
+    {
+        const char *host = phone_host != NULL ? phone_host : "";
+        if (phoneFresh(now_ms))
+            n = snprintf(buf, len, "Phone %s, connected (last rx %lu s)", host, (unsigned long)((uint32_t)(now_ms - phone_rx) / 1000));
+        else
+            n = snprintf(buf, len, "Phone %s, no response", host);
+    }
+#endif
     else if (!hasIp)
     {
         if (label[0] != 0)
@@ -143,5 +196,12 @@ void gwLinkResetForTest()
     have_rx_any = false;
     last_rx_any = 0;
     rx_count = 0;
+#if HAS_PHONE_GW
+    phone_open = false;
+    have_phone_rx = false;
+    phone_rx = 0;
+    phone_count = 0;
+    phone_host = NULL;
+#endif
 }
 #endif

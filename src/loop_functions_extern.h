@@ -537,6 +537,10 @@ extern double posinfo_last_direction;
 extern uint32_t posinfo_satcount;
 extern float fposinfo_hdop;
 extern bool posinfo_fix;
+extern bool posinfo_date_ok;   // the date and time of the last fix are usable (#1451), set together with posinfo_fix = true
+// A fix says only that the position is good. Everything that takes the GPS as a clock asks this instead:
+// a receiver with a week rollover reports a right position and a date 1024 weeks in the past (#1451).
+static inline bool gpsFixHasTime() { return posinfo_fix && posinfo_date_ok; }
 extern bool posinfo_shot;
 extern uint32_t posinfo_age;
 extern bool pos_shot;

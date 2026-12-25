@@ -15,6 +15,7 @@
 #include "gw_link_status.h"   // gwLinkRxCount()
 #include "gw_reg_runtime.h"   // gwRegBlocked()
 #include "test_inject.h"      // --inject portrot
+#include "phone_gw.h"         // phoneGwOwnWay(): constant true until wave 3c
 #include <mesh_log.h>
 
 // C4 carve-out of the gateway service block out of nrf52_main.cpp; see
@@ -36,7 +37,7 @@ void gatewayService_nrf52(void)
 {
     static GwPortRotate s_rot = {};
     const bool linkUp = bGATEWAY && neth.hasIPaddress;
-    const bool eligible = linkUp && (uint32_t)neth.udp_dest_addr != 0 && !gwRegBlocked();
+    const bool eligible = linkUp && (uint32_t)neth.udp_dest_addr != 0 && !gwRegBlocked() && phoneGwOwnWay();
     const bool inj = linkUp && test_inject_portrot_take();
     if(gwPortRotateTick(s_rot, eligible, gwLinkRxCount(), millis()) || inj)
     {
@@ -87,7 +88,7 @@ if(bGATEWAY)
         // selectivity is ever "unified" away. See docs/BACKLOG.md DR-14.
         if(neth.getUDP() == 1)  // 1...no udp-paket received
         {
-            { INSTR_SECTION("eth_udp_tx"); sendUDP(); }
+            if(phoneGwOwnWay()) { INSTR_SECTION("eth_udp_tx"); sendUDP(); }
         }
         else
         {

@@ -125,8 +125,8 @@ static bool cmdRefusedByGate(const CmdCtx &ctx)
         return true;
     }
 #endif
-#if defined(NRF52_NO_ETH)
-    // No uplink in this build: refuse before the row saves the flag and announces HG to the
+#if defined(NRF52_NO_ETH) && !HAS_PHONE_GW
+    // No uplink in this build (no gateway over the phone either): refuse before the row saves the flag and announces HG to the
     // neighbours. "--gateway off" stays allowed so a stale flag from older firmware can be cleared.
     if(commandMatches(ctx.msg+2, "gateway on"))
     {

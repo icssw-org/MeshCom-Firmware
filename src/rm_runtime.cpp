@@ -467,7 +467,7 @@ PeerHwm *peerFind(const char *dst)
 // true when the node clock is trustworthy (NTP, RTC or GPS fix) and plausible (year >= the firmware build year, LIVE-12 D2)
 bool clockUnix(uint32_t &out)
 {
-    if (!(bNTPDateTimeValid || rtcTimeValid() || posinfo_fix) || !mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)))
+    if (!(bNTPDateTimeValid || rtcTimeValid() || gpsFixHasTime()) || !mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)))
         return false;
     const uint32_t t = (uint32_t)getUnixClock();
     if (t < 1704067200u)
