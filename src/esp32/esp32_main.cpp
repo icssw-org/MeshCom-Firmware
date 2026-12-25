@@ -4003,6 +4003,12 @@ static void loraTxStep(bool fromWait)
                 #ifdef BOARD_HELTEC_V4
                 disablePATransmit();
                 #endif
+                #if !defined(BOARD_T5_EPAPER) && !defined(EXTERNAL_RADIO)
+                // a LoRa-APRS send can hang too: back to the mesh profile, or every relay stays refused ("aprs")
+                lora_setchip_meshcom();
+                bSetLoRaAPRS = false;
+                tx_is_active = false;
+                #endif
                 #ifdef RADIO_CTRL
                     digitalWrite(RADIO_CTRL, HIGH);  // RX Mode
                     delay(2);

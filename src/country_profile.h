@@ -18,10 +18,16 @@
 // decision; this carve preserves the split exactly as it is.
 #define TRACK_FREQ_NONE_SENTINEL 999 // no APRS/track frequency defined for this region
 
-// false for a node_track_freq that stands for "none" (country 868): no LoRa-APRS frame is queued then
+// Can this node send LoRa-APRS? false for a node_track_freq that stands for "none" (country 868) and on the
+// T-LoRa V2.1, where doTX() has no LoRa-APRS path: no such frame is queued then, positions go out on the mesh.
 static inline bool countryHasTrackFreq(float track_freq)
 {
+#if defined(BOARD_TLORA_OLV216)
+    (void)track_freq;
+    return false;
+#else
     return track_freq != (float)TRACK_FREQ_NONE_SENTINEL;
+#endif
 }
 
 struct CountryProfile

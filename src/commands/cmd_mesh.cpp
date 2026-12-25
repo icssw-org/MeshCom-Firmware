@@ -181,7 +181,7 @@ static CmdEnd cmdSendtrack(CmdCtx &ctx)
     else if(!bDisplayTrack)
         cmdRefuse("sendtrack: nothing sent, TRACK is off\n");
     else if(!countryHasTrackFreq(meshcom_settings.node_track_freq))
-        cmdRefuse("sendtrack: nothing sent, no LoRa-APRS frequency for this country\n");
+        cmdRefuse("sendtrack: nothing sent, no LoRa-APRS on this board or in this country\n");
     else
         cmdSendRefused("sendtrack");
 

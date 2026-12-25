@@ -3166,6 +3166,7 @@ bool doTX()
                     if(transmissionState != RADIOLIB_ERR_NONE)
                     {
                         mlog('E', "tx.fail why=start kind=aprs rc=%d", (int)transmissionState);
+                        lora_setchip_meshcom();
                         tx_is_active = false;
                         txRingFinishTx(save_read, prev_status, TXRING_FIN_ROLLBACK);
                         return false;
