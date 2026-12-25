@@ -68,8 +68,8 @@ SentSlot s_sent[kSentN];   // newest first
 uint8_t s_nsent = 0;
 uint32_t s_lastSent = 0;   // persisted ("rm_snd"), loaded at rmInit()
 
-// One command waiting behind an automatic sync (sender without a trusted clock and without a learnt
-// counter mark for the target). It holds the target's key like a sent entry does and is wiped on every exit.
+// One command waiting behind an automatic sync (rmSendFirst(): no usable counter for the target, or the
+// last commands to it went unanswered). It holds the target's key like a sent entry does and is wiped on every exit.
 struct PendingCmd
 {
     bool used;
@@ -78,6 +78,7 @@ struct PendingCmd
     char cmd[16];
     char args[RM_MAX_ARGS + 1];
     uint32_t syncMs;       // sentMs of the sync entry this command waits for
+    bool sendAnyway;       // the command goes out even when the sync gets no answer (RM_FIRST_SYNC_THEN_COMMAND)
 };
 PendingCmd s_pend;
 RmProof s_proof[RM_PROOF_N]; // per-target key proof, RAM only (rm_sender_policy.h)
@@ -98,6 +99,7 @@ struct PeerHwm
     char dst[10];
     uint32_t hwm;
     bool used;
+    bool stale;            // not used for the counter any more; hwm stays as the floor for sync answers
 };
 PeerHwm s_peer[4];
 uint8_t s_peerNext = 0;
@@ -227,6 +229,11 @@ bool execute(const RmCmd &c, char *res, size_t n, bool *reboot)
     if (strcmp(cmd, "sendpos") == 0 || strcmp(cmd, "sendtrack") == 0)
     {
         runConsole(strcmp(cmd, "sendpos") == 0 ? "--sendpos" : "--sendtrack");
+        if (!posSendDone()) // nothing queued or uploaded: 30 s spacing, no position, TRACK off
+        {
+            snprintf(res, n, "err wait");
+            return false;
+        }
         snprintf(res, n, "ok sent");
         return true;
     }
@@ -432,6 +439,7 @@ void peerSet(const char *dst, uint32_t hwm)
         {
             if (hwm > s_peer[i].hwm)
                 s_peer[i].hwm = hwm;
+            s_peer[i].stale = false;
             return;
         }
     PeerHwm &p = s_peer[s_peerNext];
@@ -439,25 +447,15 @@ void peerSet(const char *dst, uint32_t hwm)
     snprintf(p.dst, sizeof(p.dst), "%s", dst);
     p.hwm = hwm;
     p.used = true;
+    p.stale = false;
 }
 
-// CR-02: drops the learnt counter mark of dst (decision: rmPeerMarkStale(), rm_sender_policy.h)
-void peerForget(const char *dst)
+PeerHwm *peerFind(const char *dst)
 {
     for (uint8_t i = 0; i < 4; i++)
         if (s_peer[i].used && strcmp(s_peer[i].dst, dst) == 0)
-            memset(&s_peer[i], 0, sizeof(s_peer[i]));
-}
-
-bool peerGet(const char *dst, uint32_t &hwm)
-{
-    for (uint8_t i = 0; i < 4; i++)
-        if (s_peer[i].used && strcmp(s_peer[i].dst, dst) == 0)
-        {
-            hwm = s_peer[i].hwm;
-            return true;
-        }
-    return false;
+            return &s_peer[i];
+    return nullptr;
 }
 
 // true when the node clock is trustworthy (NTP, RTC or GPS fix) and plausible (year >= the firmware build year, LIVE-12 D2)
@@ -521,8 +519,17 @@ void handleReply(const char *src, const char *text)
             continue;
 
         char result[RM_MAX_RESULT + 1];
-        const bool ok =
+        bool ok =
             rmVerifyReply(text, e.pub.dst, meshcom_settings.node_call, e.pub.ctr, e.key, result, sizeof(result));
+        uint32_t h = 0;
+        const bool isSyncAnswer = ok && e.pub.ctr == 0 && parseSyncCtr(result, h);
+        const PeerHwm *known = isSyncAnswer ? peerFind(e.pub.dst) : nullptr;
+        // RM-01: an authentic but old sync answer is treated as unverified: no proof, the key stays live
+        if (isSyncAnswer && rmSyncAnswerOld(h, known != nullptr, known != nullptr ? known->hwm : 0))
+        {
+            ok = false;
+            mlog('I', "rm.reply why=old dst=%s", e.pub.dst);
+        }
         e.pub.replied = true;
         e.pub.verified = ok;
         if (ok)
@@ -533,10 +540,9 @@ void handleReply(const char *src, const char *text)
             rmProofVerified(s_proof, e.pub.dst, fp);
             snprintf(e.pub.reply, sizeof(e.pub.reply), "%s", result);
             wipeKey(e);
-            uint32_t h = 0;
             // only verified replies may reach this (inside the `if (ok)` branch)
             learnTxRange(e.pub.dst, e.pub.cmd, result);
-            if (e.pub.ctr == 0 && parseSyncCtr(result, h))
+            if (isSyncAnswer)
                 peerSet(e.pub.dst, h);
             else if (e.pub.ctr != 0)
                 peerSet(e.pub.dst, e.pub.ctr); // the target accepted this ctr (ok and err alike)
@@ -852,13 +858,14 @@ RmPolDecision policyFor(const char *to, uint32_t now, bool force = false)
 
 // CR-02: true when the learnt counter mark of `to` (upper-case call) is stale: the last
 // RM_MARK_STALE_UNANSWERED commands to it got no reply at all (rmPeerMarkStale, rm_sender_policy.h)
-bool markStaleFor(const char *to, uint32_t now)
+bool markStaleFor(const char *to, uint32_t now, bool &syncSilent)
 {
     RmPolEntry pe[kSentN];
     uint8_t n = 0;
     for (uint8_t i = 0; i < s_nsent; i++)
         if (strcmp(s_sent[i].pub.dst, to) == 0)
             polEntryOf(s_sent[i], pe[n++]);
+    syncSilent = rmSyncWasSilent(pe, n, now);
     return rmPeerMarkStale(pe, n, now);
 }
 
@@ -1047,21 +1054,30 @@ bool sendKeyImpl(const char *dst, const uint8_t key[32], const char *cmd, const 
 
     uint32_t t = 0;
     const bool clock = clockUnix(t);
-    uint32_t ph = 0;
-    bool mark = peerGet(to, ph);
+    const PeerHwm *peer = peerFind(to);   // counter once confirmed by this target, stale or not
+    bool mark = peer != nullptr && !peer->stale;
 
-    // CR-02: a stale mark (the target's HWM moved on without us, our counters are rejected as replays, silent
-    // on air) is dropped after two dead commands in a row; without a trusted clock the automatic sync below
-    // then runs on THIS send. Flag independent: correctness, not policy.
-    if (mark && !isSync && markStaleFor(to, now))
+    // CR-02: after two dead commands in a row the target's HWM may have moved on without us (our counters are
+    // rejected as replays, silent on air). A learnt mark is then no longer used, and the automatic sync below
+    // runs on THIS send, with or without a clock. Flag independent: correctness, not policy.
+    bool syncSilent = false;
+    const bool stale = markStaleFor(to, now, syncSilent) && !isSync;
+    if (mark && stale)
     {
-        peerForget(to);
+        peerFind(to)->stale = true;
         mark = false;
         mlog('I', "rm.peer what=stale dst=%s", to);
     }
 
-    // automatic sync: only without a trusted clock AND without a learnt mark for this target
-    if (!fromChain && rmPolicyNeedSync(clock, mark, isSync))
+    // counter or sync first (rmSendFirst, rm_sender_policy.h)
+    RmSendFirst first = fromChain ? RM_FIRST_COMMAND
+                                  : rmSendFirst(clock, mark, stale, isSync, d.unanswered + 2u <= d.limit,
+                                                peer != nullptr, syncSilent);
+    // the optional sync never refuses a command that could go out on its own
+    if (first == RM_FIRST_SYNC_THEN_COMMAND && clock && (s_pend.used || bookRoom(now) < 2))
+        first = RM_FIRST_COMMAND;
+
+    if (first != RM_FIRST_COMMAND)
     {
         if (s_pend.used) // one chain at a time (one key, one command held)
         {
@@ -1083,6 +1099,7 @@ bool sendKeyImpl(const char *dst, const uint8_t key[32], const char *cmd, const 
         snprintf(s_pend.cmd, sizeof(s_pend.cmd), "%s", cmd);
         snprintf(s_pend.args, sizeof(s_pend.args), "%s", args);
         s_pend.syncMs = now;
+        s_pend.sendAnyway = (first == RM_FIRST_SYNC_THEN_COMMAND);
         mlog('I', "rm.chain what=sync_first dst=%s", to);
         if (viaSync != nullptr)
             *viaSync = true;
@@ -1092,27 +1109,15 @@ bool sendKeyImpl(const char *dst, const uint8_t key[32], const char *cmd, const 
         return true;
     }
 
-    // counter: max(last sent + 1, unix time, known hwm of the target + 1); sync always 0
+    // counter: rmNextCounter(); sync always 0
     uint32_t ctr = 0;
     if (!isSync)
     {
-        if (s_lastSent == 0xFFFFFFFFu)
+        ctr = rmNextCounter(s_lastSent, clock, t, peer != nullptr, peer != nullptr ? peer->hwm : 0);
+        if (ctr == 0)
         {
             setErr(err, errN, "ctr");
             return false;
-        }
-        ctr = s_lastSent + 1;
-        if (clock && t > ctr)
-            ctr = t;
-        if (mark)
-        {
-            if (ph == 0xFFFFFFFFu)
-            {
-                setErr(err, errN, "ctr");
-                return false;
-            }
-            if (ph + 1 > ctr)
-                ctr = ph + 1;
         }
     }
 
@@ -1147,7 +1152,7 @@ void pendingStep(uint32_t now)
     const SentSlot *e = gone ? nullptr : &s_sent[idx];
     const RmPendAction act =
         rmPendingDecide(!gone && e->pub.verified, !gone && e->pub.replied, !gone && e->expired, gone,
-                        (uint32_t)(now - s_pend.syncMs), gone ? 0u : (uint32_t)(now - e->verifiedMs));
+                        (uint32_t)(now - s_pend.syncMs), gone ? 0u : (uint32_t)(now - e->verifiedMs), s_pend.sendAnyway);
     if (act == RM_PEND_WAIT)
         return;
 
@@ -1329,6 +1334,9 @@ void rmForgetTarget(const char *dst)
     if (s_chainErr.tok != nullptr && strcmp(s_chainErr.dst, to) == 0)
         s_chainErr.tok = nullptr;
     rmProofForget(s_proof, to);
+    PeerHwm *peer = peerFind(to); // mark and floor go too: a node that was reset starts fresh here
+    if (peer != nullptr)
+        memset(peer, 0, sizeof(*peer));
     rmTxRangeForget(s_txRange, RM_TXRANGE_MAX, to);
     // keys go, the entries STAY and keep counting toward the budget until they leave the window
     for (uint8_t i = 0; i < s_nsent; i++)

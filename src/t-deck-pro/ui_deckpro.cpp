@@ -1209,10 +1209,19 @@ static void show_wifi_scan(void)
 #undef BUFF_LEN
 }
 
+#define WIFI_SCAN_PERIOD_MS 10000
+#define WIFI_SCAN_POLL_MS     500
+
+// The scan runs in the background, so keys, touch and LoRa reception stay served.
 static void wifi_scan_timer_event(lv_timer_t *t)
 {
-    ui_wifi_get_scan_info(wifi_info_list, UI_WIFI_SCAN_ITEM_MAX);
+    if(!ui_wifi_get_scan_info(wifi_info_list, UI_WIFI_SCAN_ITEM_MAX))
+    {
+        lv_timer_set_period(t, WIFI_SCAN_POLL_MS);
+        return;
+    }
     show_wifi_scan();
+    lv_timer_set_period(t, WIFI_SCAN_PERIOD_MS);
 }
 
 static void create4_2(lv_obj_t *parent) 
@@ -1238,11 +1247,13 @@ static void create4_2(lv_obj_t *parent)
     lv_label_set_long_mode(wifi_scan_lab, LV_LABEL_LONG_WRAP);
 
     scr_back_btn_create(parent, ("Wifi"), scr4_2_btn_event_cb);
+
+    show_wifi_scan();   // head line and the last result until the first scan is in
 }
 static void entry4_2(void) 
 {
     ui_disp_full_refr();
-    wifi_scan_timer = lv_timer_create(wifi_scan_timer_event, 10000, NULL);
+    wifi_scan_timer = lv_timer_create(wifi_scan_timer_event, WIFI_SCAN_PERIOD_MS, NULL);
     lv_timer_ready(wifi_scan_timer);
 }
 static void exit4_2(void) {
@@ -1251,6 +1262,7 @@ static void exit4_2(void) {
         lv_timer_del(wifi_scan_timer);
         wifi_scan_timer = NULL;
     }
+    ui_wifi_scan_delete();
 }
 
 static void destroy4_2(void) { }
@@ -1753,6 +1765,9 @@ static lv_obj_t *input_info;
 static bool bDM=false;
 static bool bTEXT=true;
 
+// Destination and text of a message the node did not take; create7() puts them back once.
+static String kept_dest, kept_text;
+
 // TD-25: the input caps bytes (UTF-8), not characters. dm_keypad only counts when the send path
 // uses it (1..9 chars, TD-26).
 static lv_obj_t *input_budget_lab = NULL;
@@ -1831,21 +1846,16 @@ static void lora_mode_send()
     // BP-01: origin GUI -- a QRS/QRT/QTA/QRV is written into the on-screen
     // message view (TDeck_pro_lora_disp()), where received texts appear.
     setMsgOrigin(ORIGIN_GUI);
-    (void)sendMessage(sendtxt, len);  // result intentionally ignored, see below
+    int bp_rc = sendMessage(sendtxt, len);
     setMsgOrigin(ORIGIN_NONE);
 
-    // BP-07/BP-09 interaction: TDeck_pro_lora_disp() (called from the
-    // ORIGIN_GUI arm of bpEmitNotice()/bpDeliver() for a refusal, same as for
-    // a normal receive) writes its "QRT/QTA NOT SENT" receipt into
-    // lora_lab_buf, which lives on SCREEN1_1_ID -- the exact screen this
-    // switch used to be gated away from. Gating it on BP_SEND_OK left a
-    // refused send with no visible feedback: the operator stays on the send
-    // screen (SCREEN7_ID) and the receipt is written to a screen they never
-    // navigate to. So the switch must stay unconditional. This screen never
-    // clears dm_keypad/input_keypad on send to begin with (unlike the
-    // T-Deck's text_input), so no separate gating is needed to preserve the
-    // typed text on REFUSED/DROPPED/INVALID -- it simply stays in the field
-    // and the operator can retry after the QRV.
+    // the screen switch below destroys both fields
+    bool refused = bp_rc != BP_SEND_OK;
+    kept_dest = refused ? lv_textarea_get_text(dm_keypad) : "";
+    kept_text = refused ? lv_textarea_get_text(input_keypad) : "";
+
+    // BP-07/BP-09: a "QRT/QTA NOT SENT" receipt is written to lora_lab_buf on SCREEN1_1_ID, so the switch
+    // is unconditional; a refused message is restored when the send screen is opened again.
     scr_mgr_switch(SCREEN1_1_ID, false); // exit send screen
 }
 
@@ -2022,6 +2032,15 @@ static void create7(lv_obj_t *parent)
 
     // back
     scr_back_btn_create(status_parent, (" "), scr7_btn_event_cb);
+
+    // last: input_budget_cb() needs both fields and input_budget_lab
+    if(kept_text.length() > 0)
+    {
+        lv_textarea_set_text(dm_keypad, kept_dest.c_str());
+        lv_textarea_set_text(input_keypad, kept_text.c_str());
+        kept_dest = "";
+        kept_text = "";
+    }
 }
 static void entry7(void) 
 {
@@ -2396,14 +2415,18 @@ void btn_event_handler_save(lv_event_t * e)
         if(ltemp > 0 and ltemp<90.1)
             meshcom_settings.node_lat = ltemp;
 
-        meshcom_settings.node_lat_c = lv_textarea_get_text(lat_c_ta)[0];
+        char lat_hemi = lv_textarea_get_text(lat_c_ta)[0];
+        if(lat_hemi != 0)     // an empty field keeps the hemisphere
+            meshcom_settings.node_lat_c = lat_hemi;
 
         strtmp = lv_textarea_get_text(lon_ta);
         ltemp = strtmp.toDouble();
         if(ltemp > 0 and ltemp<180.1)
             meshcom_settings.node_lon = ltemp;
 
-        meshcom_settings.node_lon_c = lv_textarea_get_text(lon_c_ta)[0];
+        char lon_hemi = lv_textarea_get_text(lon_c_ta)[0];
+        if(lon_hemi != 0)     // an empty field keeps the hemisphere
+            meshcom_settings.node_lon_c = lon_hemi;
         gpsPosFilterManualSet(oldLat, oldLatC, oldLon, oldLonC);   // GPS-11: resets only on a change
 
         save_settings();
@@ -2932,7 +2955,7 @@ static void create9(lv_obj_t *parent)
     web_sw = lv_checkbox_create(parent);
     lv_checkbox_set_text(web_sw, "WEBSERVER");
     lv_obj_align(web_sw, LV_ALIGN_TOP_LEFT, ihor1, ivert);
-    if(bMESH)
+    if(bWEBSERVER)
         lv_obj_add_state(web_sw, LV_STATE_CHECKED);
     else
         lv_obj_clear_state(web_sw, LV_STATE_CHECKED);
@@ -2945,7 +2968,7 @@ static void create9(lv_obj_t *parent)
     wifiap_sw = lv_checkbox_create(parent);
     lv_checkbox_set_text(wifiap_sw, "WIFIAP");
     lv_obj_align(wifiap_sw, LV_ALIGN_TOP_LEFT, ihor3, ivert);
-    if(bMESH)
+    if(bWIFIAP)
         lv_obj_add_state(wifiap_sw, LV_STATE_CHECKED);
     else
         lv_obj_clear_state(wifiap_sw, LV_STATE_CHECKED);

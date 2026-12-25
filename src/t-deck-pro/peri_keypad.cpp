@@ -23,7 +23,7 @@ const char keymap0[KEYPAD_ROWS][KEYPAD_COLS] = {
 
     // CAP
 const char keymap1[KEYPAD_ROWS][KEYPAD_COLS] = {
-    {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'L', 'O', 'P'},
+    {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'},
     {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', 0x7f},
     {0xfe, 'Z', 'X', 'C', 'V', 'B', 'N', 'M', 0x00, 0x0d},
     {' ', ' ', ' ', ' ', ' ', 0xfc, 0xfd, ' ', 0xff, 0xfc},
@@ -38,7 +38,7 @@ const char keymap2[KEYPAD_ROWS][KEYPAD_COLS] = {
 
     // ALT
 const char keymap3[KEYPAD_ROWS][KEYPAD_COLS] = {
-    {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'L', 'O', 'P'},
+    {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'},
     {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', 0x7f},
     {0xfe, 'Z', 'X', 'C', 'V', 'B', 'N', 'M', 0x00, 0x0d},
     {' ', ' ', ' ', ' ', ' ', 0xfc, 0xfd, ' ', 0xff, 0xfc},

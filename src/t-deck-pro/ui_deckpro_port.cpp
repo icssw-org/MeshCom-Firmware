@@ -203,14 +203,22 @@ int is_chinese_utf8(const char *str) {
     return (c >= 0xE0 && c <= 0xEF);  // 检查第一个字节是否在 UTF-8 的中文字符范围内
 }
 
-void ui_wifi_get_scan_info(ui_wifi_scan_info_t *list, int list_len)
+bool ui_wifi_get_scan_info(ui_wifi_scan_info_t *list, int list_len)
 {
     if(!meshcom_settings.node_wifion)   // WIFI-OFF-01: a scan would switch the radio on
     {
         memset(list, 0, (sizeof(*list) * list_len));
-        return;
+        return true;
     }
-    int n = WiFi.scanNetworks();
+    int n = WiFi.scanComplete();
+    if(n == WIFI_SCAN_RUNNING)
+        return false;
+    if(n < 0)   // no scan and no result yet
+    {
+        if(WiFi.scanNetworks(true) == WIFI_SCAN_RUNNING)
+            return false;
+        n = 0;  // could not start: empty list, next try after a full period
+    }
     if(n > list_len)
         n = list_len;
     
@@ -223,6 +231,12 @@ void ui_wifi_get_scan_info(ui_wifi_scan_info_t *list, int list_len)
         strncpy(list[i].name, WiFi.SSID(i).c_str(), 16);
         list[i].rssi = WiFi.RSSI(i);
     }
+    WiFi.scanDelete();  // the next call starts a new scan
+    return true;
+}
+void ui_wifi_scan_delete(void)
+{
+    WiFi.scanDelete();
 }
 //************************************[ screen 5 ]****************************************** Test
 bool ui_test_get(int peri_id)

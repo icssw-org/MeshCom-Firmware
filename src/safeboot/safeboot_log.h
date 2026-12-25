@@ -50,6 +50,7 @@ private:
 };
 
 extern SafebootTee SafebootSerial;
+#undef Serial   // the core defines it as Serial0 on the S3
 #define Serial SafebootSerial
 #else
 #define SAFEBOOT_LOG_TEE 0

@@ -27,7 +27,7 @@ Return Variants:
     - DM-Call:      DB0XXX-12,...,OE1KBC-7
 
     return false    ... if msg_destination_path not contains node_call (own-call)
-    return true     ... if msg_destination_path contains node_call (own-call)
+    return = bMESH  ... if msg_destination_path contains node_call (own-call)
 
 
 // TODO
@@ -42,12 +42,13 @@ return:
 checkMesh   = false ==> RX-packet not meshed
             = true  ==> RX-packet meshed
 
-checkMesh   = false if bMESH == false
-            = true  if bMESH == true && bVIA == false
-            = true  if bMESH == true && own-NCT == 0
+checkMesh   = false if the payload starts with "ping" or the source is the own call
+            = false if bMESH == false
+            = false if the destination path names a via route without the own call
+            = true  otherwise
 
-            = false if bVIA == true and no bVIA-Rule mached
-            = true  if bVIA == true and one bBIA-Rule mached
+A named via route is always obeyed: bVIA is not read here, it only controls
+whether checkVia() adds a route to outgoing packets.
 */
 
 // Nennt der Via-Pfad dieses Rufzeichen als eigenen Hop?

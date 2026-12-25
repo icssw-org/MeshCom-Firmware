@@ -82,7 +82,9 @@ void ui_gps_get_speed(double *speed);
 void ui_gps_get_fix(uint8_t *fix);
 
 // [ screen 4 ] --- Wifi Scan
-void ui_wifi_get_scan_info(ui_wifi_scan_info_t *list, int list_len);
+// Never blocks. Starts a scan if none has a result; true once `list` is filled, false while one is running.
+bool ui_wifi_get_scan_info(ui_wifi_scan_info_t *list, int list_len);
+void ui_wifi_scan_delete(void);
 
 // [ screen 5 ] --- State
 bool ui_test_get(int peri_id);
