@@ -110,10 +110,14 @@ inline bool mcPinReservedNrf52840(int pin)
     return pin == 0 || pin == 1 || pin == 18;
 }
 
-// OW-PIN-01: the stored OneWire pin of an nRF52840 node: 0 = the pin of the board. A reserved pin or one the chip does
-// not have (P0.00..P1.15 = 0..47) becomes 0. Pins above 7 were reset at every boot until 12/2026.
-inline int owGpioNrf52840(int pin)
+// TXP-MIN-01 / TXP-SX127-01: a TX power an older firmware could store or export. Above the limit it becomes the limit;
+// -9..0 becomes 1 dBm, because such a node was meant to be quiet. Everything else is returned as it is.
+inline int txPowerFromOlderFirmware(int power, int lo, int hi, bool zeroIsNotSet)
 {
-    return (pin < 0 || pin > 47 || mcPinReservedNrf52840(pin)) ? 0 : pin;
+    if (power > hi && power <= 22)
+        return hi;
+    if (lo == 1 && power >= -9 && power <= 0 && !(power == 0 && zeroIsNotSet))
+        return lo;
+    return power;
 }
 

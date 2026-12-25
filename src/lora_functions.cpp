@@ -111,6 +111,7 @@
 #include "external_radio_txq.h"   // async external-TX ownership record
 #endif
 #include "loop_functions.h"
+#include "mcp_password.h"
 #include "gw_phone_route.h"
 #include <loop_functions_extern.h>
 #define CET_AGE_WITH_CLOCK
@@ -1988,7 +1989,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
 
                                     int iAckPos=mcIndexOfStr(aprsmsg.msg_payload, ":ack");
                                     int iRefPos=mcIndexOfStr(aprsmsg.msg_payload, ":rej");
-                                    int iEnqPos=mcIndexOfStrFrom(aprsmsg.msg_payload, "{", 1);
+                                    int iEnqPos=mcpMessageNumberAt(aprsmsg.msg_payload, mcIndexOfStrFrom(aprsmsg.msg_payload, "{", 1));
                                     uint16_t stoNnn=0;   // stage 4: :sto custody notice NNN
 
                                     if(iAckPos > 0 || iRefPos > 0)

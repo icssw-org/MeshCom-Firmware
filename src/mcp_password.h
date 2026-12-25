@@ -18,6 +18,21 @@ inline bool mcpPasswordAt(const char *text, const char *key, size_t keyLen)
     return keyLen >= MCP_PASSWORD_CHARS || text[keyLen] == 0 || text[keyLen] == ' ';
 }
 
+// Where the message number "{NNN" starts that a personal message can end with; found: the first "{" behind the start.
+// A "{" inside the password of a remote switch message is none: there only "{" and three digits at the very end count.
+inline int mcpMessageNumberAt(const char *msg, int found)
+{
+    if (strncmp(msg, "{MCP}", 5) != 0 && strncmp(msg, "{mcp}", 5) != 0)
+        return found;
+    const size_t len = strlen(msg);
+    if (len < MCP_PASSWORD_AT + 4 || msg[len - 4] != '{')
+        return 0;
+    for (size_t i = len - 3; i < len; i++)
+        if (msg[i] < '0' || msg[i] > '9')
+            return 0;
+    return (int)(len - 4);
+}
+
 // msg: the whole message text. nodePasswd: as stored, padded with blanks to 14 characters.
 inline bool mcpPasswordOk(const char *msg, const char *nodePasswd)
 {

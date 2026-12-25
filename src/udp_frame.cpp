@@ -27,6 +27,7 @@
 #include <printfdeb_functions.h>   // angled: the native tests shadow it with inline no-ops (test/support)
 #include "via_functions.h"
 #include "regex_functions.h"
+#include "mcp_password.h"
 #include "gw_phone_route.h"   // GW-GROUP-01/GW-DM-01: phone/display follow the LoRa rule
 #include "conf_frame.h"
 #include "udp_frame.h"
@@ -405,7 +406,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
 
                 int iAckPos=mcIndexOfStr(aprsmsg.msg_payload, ":ack");
                 int iRefPos=mcIndexOfStr(aprsmsg.msg_payload, ":rej");
-                int iEnqPos=mcIndexOfStrFrom(aprsmsg.msg_payload, "{", 1);
+                int iEnqPos=mcpMessageNumberAt(aprsmsg.msg_payload, mcIndexOfStrFrom(aprsmsg.msg_payload, "{", 1));
 
                 if(strcmp(destination_call, "*") == 0)
                 {

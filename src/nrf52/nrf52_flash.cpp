@@ -24,6 +24,7 @@
 
 #include "WisBlock-API.h"
 #include <alt_qnh.h> // altMigrateLegacyZero() (ALT-QNH wave 6)
+#include "pin_board.h"	  // pinRepairLoaded() with the board context
 #include "settings_store_nrf52.h" // settingsStoreLoad()/settingsStoreSave()/writeFileAtomic(), the keyed store (W3/C1 cutover)
 #include "ble_settings_v1.h"	  // s_ble_settings_v1, bleSettingsFromV1()/bleSettingsToV1() -- the frozen legacy blob layout
 
@@ -429,11 +430,22 @@ void sanitize_loaded_settings(void)
 		sanitize_log("node_analog_pin", "reserved", "99");
 		meshcom_settings.node_analog_pin = 99;
 	}
-	if(meshcom_settings.node_owgpio != owGpioNrf52840(meshcom_settings.node_owgpio))
+	if(meshcom_settings.node_owgpio != 0 && mcPinReservedNrf52840(meshcom_settings.node_owgpio))
 	{
-		sanitize_log("node_owgpio", "reserved or invalid", "0");
+		sanitize_log("node_owgpio", "reserved", "0");
 		meshcom_settings.node_owgpio = 0;
 	}
+	#if !defined(NATIVE_BUILD)   // the repair rule is host-tested in test_pin_policy
+	// OW-PIN-01: a pin of the radio, or one the chip does not have, becomes 0 = the pin of the board, as on ESP32
+	{
+		const int bd = pinBoardDefault(PIN_FN_ONEWIRE);
+		if(pinRepairLoaded(pinBoardContext(PIN_FN_ONEWIRE), meshcom_settings.node_owgpio, bd < 0 ? 0 : bd) != meshcom_settings.node_owgpio)
+		{
+			sanitize_log("node_owgpio", "radio pin or invalid", "0");
+			meshcom_settings.node_owgpio = 0;
+		}
+	}
+	#endif
 
 	// CS-01: max_hop_text liegt bereits in der Struktur (die ganze Struktur wird
 	// in die Datei geschrieben), aber eine alte Datei traegt dort eine 0, weil das

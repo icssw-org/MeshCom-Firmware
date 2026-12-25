@@ -14,6 +14,7 @@
 #include <crc32_util.h>
 #include <maxhop.h>
 #include "tz_rule.h" // TZ-02: tzParse() validates node_tz on import
+#include <settings_sanitize.h> // txPowerFromOlderFirmware()
 #include "pos_values.h" // POSFRAME-BUILDER: posValsLettersValid() validates node_posvals on import
 
 #include <meshcom_settings.h> // the one settings struct, both platforms (D1-04)
@@ -526,6 +527,11 @@ int configImportJson(const char *in, size_t len, char *err, size_t errcap)
 
                 bool escaped = (f->has_esc != 0) && (d == f->esc);
 
+                /* a backup from before the lower TX power limits still restores, see step 4 */
+                if (strcmp(f->key, "node_power") == 0 && fabs(d) < 100.0 &&
+                    txPowerFromOlderFirmware((int)d, (int)f->lo, (int)f->hi, false) != (int)d)
+                    continue;
+
                 if (f->lo <= f->hi && !escaped && (d < f->lo || d > f->hi))
                 {
                     cfg_err(err, errcap, "%s: %g out of range %g..%g", f->key, d, f->lo, f->hi);
@@ -609,6 +615,12 @@ int configImportJson(const char *in, size_t len, char *err, size_t errcap)
 
             applied++;
         }
+        #if defined(NRF52_SERIES)
+        const bool zeroIsNotSet = true;
+        #else
+        const bool zeroIsNotSet = false;
+        #endif
+        meshcom_settings.node_power = txPowerFromOlderFirmware(meshcom_settings.node_power, TX_POWER_MIN, TX_POWER_MAX, zeroIsNotSet);
 
         cfg_err(err, errcap, "%d fields applied, %d unknown key(s) ignored", applied, unknown);
     }
