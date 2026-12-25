@@ -9,6 +9,7 @@ definitions for E22 + ESP32-S3_DevKitC-1_N16R8 Board
 
 // E22 specifig config
 #define MODUL_HARDWARE ESP32_S3_EBYTE_E22
+#define LORA_MODULE_PA_HINT   // the module may have its own amplifier: hint at the TX power on the setup page
 
 //#define ENABLE_SOFTSER
 

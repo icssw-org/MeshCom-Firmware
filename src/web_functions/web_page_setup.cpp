@@ -555,6 +555,10 @@ void sub_page_setup()
     // TBEAM1W-PWR-02: chip power vs antenna port, current cap (hint only, range and stored value unchanged)
     web_client.printf("<div class=\"hint\">Chip power setting; about +14 dB at the antenna port. Current supply limit: setting %i</div>\n", (int)tbeam1wCurrentCap());
     #endif
+    #if defined(LORA_MODULE_PA_HINT)
+    // the module cannot be detected, so this is a hint only: range and stored value unchanged
+    web_client.println("<div class=\"hint\">This drives the radio chip, not the antenna: E22 modules with 30S or 33S in the name amplify it. E22-900M33S: set 9 dBm (reported by users).</div>");
+    #endif
 
     // CS-02: Max-Hop als Drop-down. Angeboten werden 4/3/2; hat --maxhop einen
     // Wert ausserhalb dieser Liste gesetzt (1, 5, 6), steht er zusaetzlich drin,

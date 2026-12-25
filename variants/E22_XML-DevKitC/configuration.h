@@ -12,6 +12,7 @@ definitions for E22 Board
 
 // E22 specifig config
 #define MODUL_HARDWARE EBYTE_E22
+#define LORA_MODULE_PA_HINT   // the module may have its own amplifier: hint at the TX power on the setup page
 #define SX126X  // some functions differ from SX127x and SX126x in RadioLib based on Semtech Chip
 
 
