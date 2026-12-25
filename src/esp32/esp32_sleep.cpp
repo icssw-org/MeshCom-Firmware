@@ -15,6 +15,7 @@
 #include "gps_functions.h"   // GPSV4-01: WZ_GPS_Deactivate() before deep sleep
 #include "printfdeb_functions.h"
 #include "lora_functions.h"
+#include "loop_functions.h"   // flushDeferredCounters()
 #include "esp32_pmu.h"
 #include "beep.h"   // NOTIFY-01: sleep tone and pin hold
 #include "batt_functions.h"
@@ -217,6 +218,7 @@ void esp32EnterDeepSleep()
     // The beeper first, while everything else still runs: the power-on tones reversed (--beep on), then the pins
     // are held at their idle level through the sleep (an active-low module must not sound from a floating pin).
     beepSleep();
+    flushDeferredCounters();   // the message counter may still wait for its flash write
 
     // (a) Radio to sleep first, so it stops burning RX current while the
     // rest of this sequence runs. Guarded exactly like the loraDeepSleep()

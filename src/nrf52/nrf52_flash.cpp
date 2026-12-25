@@ -31,6 +31,12 @@
 #include <cstddef> // offsetof, for the counters descriptor table below
 #include <cstdio>  // snprintf, for the legacy-blob CRC and counters file encodings below
 #include <cstdlib> // strtoul, for reading the recorded legacy-blob CRC back
+#include <new>     // placement new, flash_factory_wipe()
+
+#include "blocked_calls.h"      // blockListClear()
+#include "msgstore_api.h"       // store-node factory values
+#include "msgstore_settings.h"  // msgstoreSettingsSave()
+#include <utility/bonding.h>    // bond_clear_all()
 
 s_meshcom_settings meshcom_settings;
 
@@ -778,7 +784,12 @@ void init_flash(void)
 	// counters file left behind by an earlier run of this firmware is therefore STALE and would
 	// rewind the counter below the value the blob carries (advisor finding 2, W3c). Discard it so
 	// countersLoad() starts from the blob's value and writes that back.
-	discardCountersFile();
+	// A blob without a counter is the defaults image of flash_reset(), also after a power cut before its
+	// CRC was recorded: it is older than the counters file, which stays.
+	if (legacy_rewritten && legacy_v1_image.node_msgid != 0)
+	{
+		discardCountersFile();
+	}
 	countersLoad();
 	log_settings();
 
@@ -963,6 +974,27 @@ void flash_reset(void)
 	// sauberen Reset meldet (N-12). flash_reset() muss also erzwingen, dass frisch von Flash
 	// gelesen wird.
 	init_flash_done = false;
+}
+
+// --cleanflash: the full factory state. Only the message and remote-management counters stay.
+// The separate stores go first and the settings last, so node_cleanflash is still stored after a
+// power cut and the wipe runs again. Leaves the factory settings loaded; the caller saves them.
+void flash_factory_wipe(void)
+{
+	blockListClear();
+#if defined(ENABLE_MSGSTORE)
+	msgstoreConfigure(MSGSTORE_OFF, MSGSTORE_SLOTS_DEFAULT, MSGSTORE_HOLD_DEFAULT_H);
+	msgstoreSetList("");
+	msgstoreSetNotice(true);
+	msgstoreSettingsSave();
+#endif
+	rmNodesWipe();
+	bond_clear_all();
+	flash_reset();
+	// The legacy blob carries only part of the fields, so reset the struct before loading it. In
+	// place: the loop stack has no room for a second copy.
+	new (&meshcom_settings) s_meshcom_settings();
+	init_flash();
 }
 
 /**

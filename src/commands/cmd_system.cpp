@@ -184,10 +184,12 @@ static CmdEnd cmdCleanflash(CmdCtx &ctx)
     
     #ifdef ESP32
         loopCrumbClear();   // INS-05: deliberate reboot, no LAST_LOOP_SECTION at the next boot
+        flushDeferredCounters();
         ESP.restart();
     #endif
     
     #if defined NRF52_SERIES
+        flushDeferredCounters();
         NVIC_SystemReset();     // resets the device
     #endif
 
@@ -260,10 +262,12 @@ static CmdEnd cmdReboot(CmdCtx &ctx)
 
     #ifdef ESP32
         loopCrumbClear();   // INS-05: deliberate reboot, no LAST_LOOP_SECTION at the next boot
+        flushDeferredCounters();
         ESP.restart();
     #endif
     
     #if defined NRF52_SERIES
+        flushDeferredCounters();
         NVIC_SystemReset();     // resets the device
     #endif
 
@@ -372,6 +376,7 @@ static CmdEnd cmdDeepsleep(CmdCtx &ctx)
         boardLedForceOff();    // LED-12: the heartbeat flasher goes dark too
         loopCrumbClear();   // INS-05: deliberate sleep, RTC memory survives it -- cleared last,
                             // after the button wait and e-ink refresh that could still trip the WDT
+        flushDeferredCounters();
         esp_deep_sleep_start();
         #else
         // Issue 962 / Option A: every other ESP32 board -- radio to

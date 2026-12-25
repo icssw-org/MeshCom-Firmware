@@ -33,6 +33,7 @@
 #include "aprs_wx_refuse.h"   // WEBUI-EXT-APRSWX B.7
 #include "wifi_start_gate.h"  // wifiAprsWxWantsStart()
 #include "clock_valid.h"      // mcClockYearValid() for the "last attempt" time
+#include "rtc_functions.h"    // rtcTimeValid()
 
 // Whole cycle (DNS + connect + banner + login + send) must finish within this.
 #define APRSIS_TOTAL_TIMEOUT_MS 15000UL
@@ -96,7 +97,7 @@ static char s_last_result[40] = {0};
 
 static void aprsWxNoteLast(const char *what, const char *detail)
 {
-    if(!bNTPDateTimeValid && !bRTCON && !posinfo_fix)
+    if(!bNTPDateTimeValid && !rtcTimeValid() && !posinfo_fix)
         s_last_t[0] = 0x00;
     else if(!mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)))
         s_last_t[0] = 0x00;

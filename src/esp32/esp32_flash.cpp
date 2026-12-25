@@ -39,8 +39,12 @@ static void safebootLog(char, const char *fmt, ...)
 #include <counters_store.h>
 #include <rm_nodes_store.h>
 #include <nvs_diag.h>
+#if !defined(MC_SAFEBOOT)
+#include <blocked_calls.h>
+#endif
 
 #include <cstring>
+#include <new>
 
 void save_settings(void);
 void save_node_alt(void);
@@ -786,6 +790,44 @@ void clear_flash(void)
     // reset and a FLASH_STRUCT_VERSION bump (esp32_main.cpp) forget them together with node_passwd.
     rmNodesWipe();
 }
+
+#if !defined(MC_SAFEBOOT)
+static void clearNamespace(const char *name)
+{
+    Preferences p;
+    if (!p.begin(name, false))
+        return;
+    p.clear();
+    p.end();
+}
+
+// The boot-time settings clear. operatorClean (--cleanflash) is the factory state: the separate stores
+// go first and the settings, which hold the request flag, last: a power cut before that repeats the wipe.
+// The "Counters" store stays in every case. Without the flag (settings layout change, first boot) only
+// the settings are cleared and the RAM values survive.
+void flashClearOnBoot(bool operatorClean)
+{
+    if (operatorClean)
+    {
+        clearNamespace("nimble_bond"); // BLE bonds; runs before NimBLE reads them
+        clearNamespace("tdmap");       // T-Deck stored map view
+        clearNamespace("nvs.net80211"); // WiFi credentials the IDF kept for older firmware
+        blockListClear();
+        rmNodesWipe();
+    }
+    clear_flash();
+    if (operatorClean)
+    {
+        // in place: no second settings struct on the setup stack
+        new (&meshcom_settings) s_meshcom_settings();
+        init_flash();
+    }
+    // TZ-01 (D2): only a fresh or cleared ESP32 node gets the CET/CEST rule. Not in init_flash(): its
+    // defaults run on every boot, so an updated node without the NVS key "node_tz" would get it too.
+    // After init_flash(); the caller's save_settings() writes it.
+    snprintf(meshcom_settings.node_tz, sizeof(meshcom_settings.node_tz), "%s", "CET-1CEST,M3.5.0,M10.5.0/3");
+}
+#endif
 
 void save_settings(void)
 {

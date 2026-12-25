@@ -526,12 +526,16 @@ class CharacteristicCallbacks : public NimBLECharacteristicCallbacks {
             return;
         // F1: ONE copy gives length and data; getValue() returns a heap copy that is empty when its allocation fails
         const NimBLEAttValue v = pCharacteristic->getValue();
-        if (!bleItemFromWrite(item, v.data(), v.size())) {
-            // the copy failed while the live value holds data: a write was lost, count it (loop logs it)
-            if (v.data() == nullptr && pCharacteristic->getLength() > 0)
-                bleQueueOnNoCopy(g_bleQ);
+        const bool copied = bleItemFromWrite(item, v.data(), v.size());
+        // the copy failed while the live value holds data: a write was lost, count it (loop logs it)
+        if (!copied && v.data() == nullptr && pCharacteristic->getLength() > 0)
+            bleQueueOnNoCopy(g_bleQ);
+        // The written value may carry credentials and the characteristic is readable: do not keep it.
+        // After the lost-write check above, which looks at the live length.
+        static const uint8_t noValue = 0;
+        pCharacteristic->setValue(&noValue, 0);
+        if (!copied)
             return;
-        }
         bleItemStamp(item, g_bleQ);
         // non-blocking; a full or missing queue loses the frame, counted here and logged by the loop (BLE-QDROP-01)
         bleQueueOnSend(g_bleQ, bleQueue != NULL && xQueueSend(bleQueue, &item, 0) == pdTRUE);
@@ -1702,6 +1706,8 @@ void console_txbuf_apply(HardwareSerial &port)
 #endif
 }
 
+void flashClearOnBoot(bool operatorClean); // esp32_flash.cpp
+
 void esp32setup()
 {
     ///< Initialize T5-EPAPER GUI
@@ -1907,13 +1913,7 @@ void esp32setup()
 
         initTimePersistence();
 
-        clear_flash();
-
-        // TZ-01 (D2): nur ein frischer oder geloeschter ESP32-Knoten bekommt die
-        // MEZ/MESZ-Regel. Nicht in init_flash(): dessen Vorbelegung laeuft bei
-        // jedem Boot, ein aktualisierter Knoten ohne NVS-Key "node_tz" bekaeme
-        // sie sonst auch. Der save_settings() weiter unten schreibt sie.
-        snprintf(meshcom_settings.node_tz, sizeof(meshcom_settings.node_tz), "%s", "CET-1CEST,M3.5.0,M10.5.0/3");
+        flashClearOnBoot(bClear);   // bClear (--cleanflash): full factory state, see esp32_flash.cpp
     }
     else
     {
@@ -1921,8 +1921,6 @@ void esp32setup()
                   meshcom_settings.node_fversion, FLASH_VERSION);
     }
 
-    if(bClear)
-        init_flash();
     instrument_heapmark("boot:settings");
 
     // NOTIFY-01: beeper output right after the settings load (init_flash() has repaired a forbidden pin by now), long
@@ -4900,9 +4898,10 @@ void esp32loop()
     else
     if(bRTCON)
     {
-        bMyClock = false;
-
         loopRTC();
+
+        // chip without a valid time (empty battery): the node clock runs on its own
+        bMyClock = !rtcTimeValid();
 
         if(posinfo_fix) // GPS hat Vorang zur RTC und setzt RTC
         {
@@ -5081,6 +5080,7 @@ void esp32loop()
             {
                 mlog('W', "sys.reset why=softser_xml");
                 delay(1000);
+                flushDeferredCounters();
                 ESP.restart();
             }
             #endif
@@ -5763,6 +5763,7 @@ void esp32loop()
             applinkCloseEx(1001, "reboot", 15, NULL, NULL);   // AppLink: bye before the delayed reboot (--setssid, --wifiap, ...)
 
             #ifdef ESP32
+                flushDeferredCounters();
                 ESP.restart();
             #endif
         }
@@ -6523,6 +6524,8 @@ __attribute__((noinline)) static void loraRxParkDrain(void)
         is_receiving = true;
         checkRXProcess(c);
         is_receiving = false;
+        // one display slot: show this frame before the next parked one replaces it
+        flushDeferredDisplayUpdates();
 
         inoReceiveTimeOutTime = millis();
         iReceiveTimeOutTime = millis();

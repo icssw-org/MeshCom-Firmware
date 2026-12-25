@@ -13,6 +13,7 @@
 #include <ctype.h>
 #include <TouchDrvCSTXXX.hpp>
 #include "mesh_log.h"
+#include "loop_functions.h"   // flushDeferredCounters()
 
 
 // extern 
@@ -441,6 +442,7 @@ void ui_a7682_loop_suspend(void)
 
 void ui_shutdown_on(void)
 {
+    flushDeferredCounters();
     PPM.shutdown();
     mlog('I', "sys.sleep why=menu");
 }

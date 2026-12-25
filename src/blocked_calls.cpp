@@ -7,13 +7,15 @@
 #include <strings.h>
 #include <mesh_log.h>
 
-#if !defined(NATIVE_BUILD)
+#if !defined(NATIVE_BUILD) || defined(BLOCKLIST_HOST_STORE)
 #include <Arduino.h>
 #if defined(ESP32)
 #include <Preferences.h>
 #else
+#if !defined(NATIVE_BUILD)
 #include <FreeRTOS.h>
 #include <task.h>
+#endif
 #include <Adafruit_LittleFS.h>
 #include <InternalFileSystem.h>
 using namespace Adafruit_LittleFS_Namespace;
@@ -342,12 +344,13 @@ uint32_t blockListDrops() { return s_drops; }
 // Key and file format are fixed: nodes coming from a fork that wrote the same
 // ones keep their list.
 
-#if defined(NATIVE_BUILD)
+#if defined(NATIVE_BUILD) && !defined(BLOCKLIST_HOST_STORE)
 
 void blockListLoad() {}
 static bool s_host_save_fail = false;   // host tests: simulate a full NVS
 void blockListTestFailSave(bool fail) { s_host_save_fail = fail; }
 static bool blockListSaveImpl() { return !s_host_save_fail; }
+static void blockListRemoveStored() {}
 
 #else
 
@@ -414,6 +417,23 @@ static bool blockListSaveImpl()
     return ok;
 }
 
+static void blockListRemoveStored()
+{
+    Preferences prefs;
+    if (prefs.begin(kBlockNs, false))
+    {
+        prefs.clear();
+        prefs.end();
+    }
+    // the legacy key too, or the next boot would migrate it back
+    if (prefs.begin("Credentials", false))
+    {
+        if (prefs.isKey(kBlockKey))
+            prefs.remove(kBlockKey);
+        prefs.end();
+    }
+}
+
 #else // nRF52
 
 static const char kBlockFile[] = "/blocklist.cfg";
@@ -457,6 +477,12 @@ static bool blockListSaveImpl()
     return w == (size_t)len;
 }
 
+static void blockListRemoveStored()
+{
+    InternalFS.begin();
+    InternalFS.remove(kBlockFile);   // false for a missing file, which is fine
+}
+
 #endif // ESP32 / nRF52
 #endif // NATIVE_BUILD
 
@@ -464,4 +490,13 @@ bool blockListSave()
 {
     s_last_save_ok = blockListSaveImpl();
     return s_last_save_ok;
+}
+
+void blockListClear()
+{
+    BLK_LOCK();
+    memset(s_csv, 0, sizeof(s_csv));
+    BLK_UNLOCK();
+    blockListRemoveStored();
+    s_last_save_ok = true;
 }

@@ -30,6 +30,7 @@ extern void stop_advertising();
 // LED-07 (loop_functions.cpp); forward-declared because loop_functions_extern.h is far too heavy for this TU.
 // remoteLedForceOff() exists wherever REMOTE_LED_PIN is defined, which on nRF52 is BOARD_LED.
 extern void boardLedForceOff(void);
+extern void flushDeferredCounters(void);
 #if defined(BOARD_LED)
 extern void remoteLedForceOff(void);
 #endif
@@ -59,6 +60,7 @@ void nrf52EnterDeepSleep()
     #if defined(BOARD_HELTEC_T114)
     beepSleep();
     #endif
+    flushDeferredCounters();   // the message counter may still wait for its flash write
 
     // (a) Radio to sleep first, so it stops burning RX current while the rest
     // of this sequence runs. All three nRF52 boards use SX126x-Arduino and

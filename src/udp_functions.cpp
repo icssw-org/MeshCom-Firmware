@@ -13,6 +13,7 @@
 #include <batt_functions.h>
 #include <command_functions.h>
 #include <loop_functions_extern.h>
+#include "loop_functions.h"   // flushDeferredCounters()
 #include <dedup_functions.h>
 #include "ack_attribution.h"
 #include <lora_functions.h>
@@ -1178,6 +1179,7 @@ bool checkWifiPing()
       {
         mlog('W', "wifi.watchdog what=restart why=ip_dead");
         Serial.flush();
+        flushDeferredCounters();
         ESP.restart();
       }
       wifiProbeStart();     // keine Aktion: naechste Runde, Auswertung beim naechsten Check

@@ -54,6 +54,7 @@ bool auRebootToSafeboot(void)
 
     applinkCloseEx(1001, "ota", 0, NULL, NULL);   // AppLink: bye, the reboot into safeboot is certain now (waits for the bye to leave)
     loopCrumbClear();   // INS-05: deliberate reboot into safeboot
+    flushDeferredCounters();
     esp_restart();
     return true;   // not reached
 }
@@ -64,6 +65,7 @@ bool auRebootToSafeboot(void)
 {
     Serial.flush();
     loopCrumbClear();   // INS-05: deliberate restart
+    flushDeferredCounters();
     esp_restart();
 }
 #endif

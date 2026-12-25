@@ -69,3 +69,29 @@ static inline bool beaconShotAllowed(uint32_t now_ms, uint32_t last_ms,
 
     return (uint32_t)(now_ms - last_ms) >= min_ms;
 }
+
+// Manual send command with its own spacing (--sendtele, --sendtrack): one state
+// per command, so they neither block each other nor automatic beacons.
+struct CmdShotState
+{
+    uint32_t last_ms;
+    bool have;
+    uint32_t refused;   // refusals since the last accepted send
+};
+
+// false = still inside BEACON_SHOT_MIN_MS after the last frame that went out.
+static inline bool cmdShotAllowed(CmdShotState *s, uint32_t now_ms)
+{
+    if(beaconShotAllowed(now_ms, s->last_ms, s->have, BEACON_SHOT_MIN_MS))
+        return true;
+    s->refused++;
+    return false;
+}
+
+// A frame went out: the window starts here, not at an attempt that sent nothing.
+static inline void cmdShotSent(CmdShotState *s, uint32_t now_ms)
+{
+    s->have = true;
+    s->last_ms = now_ms;
+    s->refused = 0;
+}

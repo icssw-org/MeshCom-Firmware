@@ -539,9 +539,13 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 			// naechste Config-Schreibvorgang des Telefons die kanonische Form
 			// wieder auf. Bewusst ohne checkRegexCall(): dieser Pfad hat noch
 			// nie geprueft, und ihn jetzt scharf zu stellen wuerde Rufzeichen
-			// abweisen, die die App bisher setzen konnte. Passt die kanonische
-			// Form nicht in node_call, bleibt das Rufzeichen wie es kam.
-			normalizeOwnCall(sVar);
+			// abweisen, die die App bisher setzen konnte.
+			// a call that does not fit node_call is refused, never shortened; the old one stays.
+			if(!normalizeOwnCall(sVar))
+			{
+				addBLECommandBack((char*)"Callsign too long, not set (max 9)");
+				break;
+			}
 
 			snprintf(meshcom_settings.node_call, sizeof(meshcom_settings.node_call), "%s", sVar.c_str());
 
@@ -700,9 +704,11 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 			// reset node
 			delay(2000);
 			#if defined NRF52_SERIES
+				flushDeferredCounters();
 				NVIC_SystemReset();
 			#else
 				loopCrumbClear();   // INS-05: deliberate reboot, no LAST_LOOP_SECTION at the next boot
+				flushDeferredCounters();
 				ESP.restart();
 			#endif
 		}

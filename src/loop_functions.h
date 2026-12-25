@@ -37,6 +37,9 @@ void initAnalogPin();
 
 void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr);
 void flushDeferredSettingsSave(void);
+// Writes the message counter if a frame marked it dirty, without a time window.
+// Loop task only; call right before a planned restart and before deep sleep.
+void flushDeferredCounters(void);
 void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr);
 
 String getDateString();
@@ -173,6 +176,13 @@ void sendPosition(unsigned long intervall, double lat, char lat_c, double lon, c
 // for automatic beacons in the main loops (POSINFO_AUTO_MIN_MS, beacon_rate.h / posinfo_timer.h).
 bool haveOwnPosTx(void);
 unsigned long lastOwnPosTxMs(void);
+// First argument of sendPosition() for the two manual commands. Above every interval a beacon can have
+// (--postime allows up to 86400 s), so an automatic beacon is never taken for a command.
+#define POS_SEND_TELE  0xFFFFEEEEUL   // --sendtele
+#define POS_SEND_TRACK 0xFFFFFFFFUL   // --sendtrack
+// Did the last sendPosition() queue or upload a frame? false when spacing, TRACK off
+// (--sendtrack), a missing position or a full TX ring held it. Loop task only.
+bool posSendDone(void);
 void sendAPPPosition(double lat, char lat_c, double lon, char lon_c, float temp2);
 // Send a MeshCom message ACK to dest_call. src_override (when set) puts the ACK
 // on air under a foreign source callsign — used by the KISS interface to relay a

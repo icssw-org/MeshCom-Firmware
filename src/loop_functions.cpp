@@ -28,6 +28,8 @@
 #include "dedup_functions.h"
 #include "id_table_find.h"
 #include "beacon_rate.h"
+#include "counter_flush.h"   // deferred message-counter write
+#include "rtc_functions.h"    // rtcTimeValid()
 #include "autosymbol.h"   // GPS-AUTOSYM-02/03
 #include "posinfo_next.h"   // POSINFO-NEXT-01: clamped NEXT countdown
 #include "hey_policy.h"     // F6: gateway keeps its HG alive through trickle suppression
@@ -991,6 +993,18 @@ static bool bHaveOwnPosTx = false;
 static unsigned long iShotSuppressed = 0;
 bool haveOwnPosTx(void) { return bHaveOwnPosTx; }
 unsigned long lastOwnPosTxMs(void) { return lastOwnPosTx; }
+static bool s_posSent = false;                     // result of the last sendPosition()
+static CmdShotState s_teleShot, s_trackShot;       // --sendtele / --sendtrack spacing
+bool posSendDone(void) { return s_posSent; }
+// A frame of this sendPosition() call was queued or uploaded.
+static void posSent(unsigned long uintervall)
+{
+    s_posSent = true;
+    if(uintervall == POS_SEND_TELE)
+        cmdShotSent(&s_teleShot, millis());
+    else if(uintervall == POS_SEND_TRACK)
+        cmdShotSent(&s_trackShot, millis());
+}
 // Dasselbe fuer den Sofort-Pfad von sendHey() (FL-02) -- eigener Zeitstempel,
 // unabhaengig vom Positions-Pfad. Siehe sendHeyShot() unten und beacon_rate.h.
 static unsigned long lastOwnHeyTx = 0;
@@ -3014,8 +3028,19 @@ static bool bHopSavedOnce = false;
 static uint32_t hopSaveLast = 0;
 static int hopSavedText = 0;    // max_hop_text in flash, valid while bHopSavePending
 
+// The message counter is only marked where a frame is built (also in the radio
+// task); the flash write happens here, in the loop task (counter_flush.h).
+static CounterFlush s_msgIdFlush;
+
+void flushDeferredCounters(void)
+{
+    s_msgIdFlush.flush(countersSave);
+}
+
 void flushDeferredSettingsSave(void)
 {
+    flushDeferredCounters();    // every pass, not subject to the window below
+
     if(bHopSavePending && (!bHopSavedOnce || deferredSaveDue(true, millis(), hopSaveLast)))
     {
         bHopSavePending = false;
@@ -3053,7 +3078,7 @@ bool cetApplyReceived(uint16_t Year, uint16_t Month, uint16_t Day, uint16_t Hour
         #ifdef ENABLE_GPS
         if(!cetGpsLive) cetGpsLive = WZ_GPS_TimeLive();
         #endif
-        TimeRank cetLive = bNTPDateTimeValid ? TR_NTP : (cetGpsLive ? TR_GPS : (bRTCON ? TR_RTC : TR_NONE));
+        TimeRank cetLive = bNTPDateTimeValid ? TR_NTP : (cetGpsLive ? TR_GPS : (rtcTimeValid() ? TR_RTC : TR_NONE));
         TimeRankState *cetRank = &s_timeRank;
         #if INSTRUMENT_ENABLED
         TimeRankState cetNoRank = {};
@@ -3070,6 +3095,8 @@ bool cetApplyReceived(uint16_t Year, uint16_t Month, uint16_t Day, uint16_t Hour
             mlog('W', "clock.cet res=skip why=back back_s=%ld since_s=%lu quorum=%u src=%s", -cetDeltaS, cetSinceMs / 1000UL, (unsigned)s_cetFilter.n_back, src);
         else if(cetV == CET_V_BAND)
             mlog('W', "clock.cet res=hold why=band delta_s=%ld src=%s", cetDeltaS, src);
+        else if(cetV == CET_V_BIG)
+            mlog('W', "clock.cet res=hold why=bigfwd delta_s=%ld src=%s", cetDeltaS, src);
 
         if(cetG.action == CETG_FILTER && cetVerdictApplies(cetV))
         {
@@ -4456,7 +4483,7 @@ static void finalizeAndSendAPRS(struct aprsMessage &aprsmsg, uint8_t *msg_buffer
 
     // Flash rewrite, but only at a high-water mark -- msgid_counter.h
     if(msgIdNeedsPersist(meshcom_settings.node_msgid))
-        countersSave();
+        s_msgIdFlush.mark();    // written by flushDeferredCounters()
 
     checkVia(aprsmsg);
 
@@ -5182,6 +5209,14 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
         }
     }
 
+    // Nothing to send once the {DEST} prefix is cut off: the caller gets
+    // BP_SEND_INVALID, no msg_id is used.
+    if(strMsg.length() < 1)
+    {
+        mlog('W', "msg.send_fail why=bad_len len=%u", strMsg.length());
+        return BP_SEND_INVALID;
+    }
+
     // LRF 2.1 (D1): a manual {ping} only makes sense towards a callsign. After the
     // {ZIEL} parse (a bare {ping} parses as destination PING), before any msg_id.
     if(strMsg.startsWith("{ping}") &&
@@ -5601,7 +5636,7 @@ unsigned int sendInjectedPosition(const char *srcCall, const char *posData)
 
     // Flash rewrite, but only at a high-water mark -- msgid_counter.h
     if(msgIdNeedsPersist(meshcom_settings.node_msgid))
-        countersSave();
+        s_msgIdFlush.mark();    // written by flushDeferredCounters()
 
     insertOwnTx(aprsmsg.msg_id);
     if(bGATEWAY && meshcom_settings.node_hasIPaddress)
@@ -5736,7 +5771,7 @@ void posBudgetInputs(size_t *atxtLen, size_t *nameLen, size_t *grcLen, bool *tel
         posGrcTag(g, sizeof(g));
         *grcLen = strlen(g);
     }
-    // Never reserved: /Y=1 goes out only with the manual --sendtele frame (bSsendTele, 0xEEEE), not with the periodic
+    // Never reserved: /Y=1 goes out only with the manual --sendtele frame (bSsendTele, POS_SEND_TELE), not with the periodic
     // beacon, and --parm alone adds no tag to the builder frame. A --sendtele frame that overflows drops values from
     // the end (pos_builder.h). The parameter stays for the callers' signature.
     if(teleOn != NULL)
@@ -6119,8 +6154,15 @@ String buildOwnPositionPayload(bool dryRun, char *dropped, size_t droppedLen, in
 
 void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, char lon_c, int alt, float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh)
 {
+    s_posSent = false;
+
     // position 0.0/0.0 no message sent
     if(lat == 0.0 && lon == 0.0)
+        return;
+
+    // --sendtrack with TRACK off: doTX() would drop the LoRa-APRS frame,
+    // so nothing is queued or uploaded and posSendDone() stays false.
+    if(uintervall == POS_SEND_TRACK && !bDisplayTrack)
         return;
 
     // WEB-UI-02 D2: reduced precision of the own position on LoRa (beacon and
@@ -6131,7 +6173,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
     // Mindestabstand fuer den Sofort-Pfad (0x9999: --sendpos, User-Button,
     // EXTUDP-Telemetrie). Begruendung und Feldbefund: src/beacon_rate.h.
     // Der periodische Pfad (uintervall == posinfo_interval) und die
-    // Track-/WX-Pfade (0xEEEE/0xFFFF) bleiben unberuehrt, sie tragen ihre
+    // Track-/WX-Pfade (POS_SEND_TELE/POS_SEND_TRACK) bleiben unberuehrt, sie tragen ihre
     // eigene Kadenz.
     if(uintervall == 0x9999 &&
        !beaconShotAllowed(millis(), lastOwnPosTx, bHaveOwnPosTx, BEACON_SHOT_MIN_MS))
@@ -6151,6 +6193,21 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
     {
         mlog('I', "pos.shot state=resumed suppressed=%lu", (unsigned long)iShotSuppressed);
         iShotSuppressed = 0;
+    }
+
+    // --sendtele and --sendtrack each keep their own spacing.
+    // The window starts with a frame that really went out, see posSent().
+    if(uintervall == POS_SEND_TELE || uintervall == POS_SEND_TRACK)
+    {
+        CmdShotState &shot = (uintervall == POS_SEND_TELE) ? s_teleShot : s_trackShot;
+        if(!cmdShotAllowed(&shot, millis()))
+        {
+            if(shot.refused == 1)   // once per window
+                mlog('I', "pos.shot state=suppressed since_ms=%lu min_ms=%lu",
+                     (unsigned long)(millis() - shot.last_ms),
+                     (unsigned long)BEACON_SHOT_MIN_MS);
+            return;
+        }
     }
 
     lastOwnPosTx = millis();
@@ -6173,7 +6230,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
     bool bGateway_done = false;
 
     bool bsendTele = false;
-    if(intervall == 0xEEEE)
+    if(intervall == POS_SEND_TELE)
     {
         intervall = 0;
         bsendTele = true;
@@ -6181,7 +6238,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
         bSendViaAPRS=false;
     }
 
-    if(intervall == 0xFFFF)
+    if(intervall == POS_SEND_TRACK)
     {
         intervall = 0;
         bsendTele = false;
@@ -6247,7 +6304,8 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
         }
 
         // local LoRa-APRS position-messages send to LoRa TX
-        addTxRingEntry(msg_buffer, (uint16_t)ilng, 0xFF, "user_pos"); // 0xFF no retransmission
+        if(addTxRingEntry(msg_buffer, (uint16_t)ilng, 0xFF, "user_pos") >= 0) // 0xFF no retransmission
+            posSent(uintervall);
 
         // BOARD_T5_EPAPER gehoert in diese Kaskade, weil ihr #else-Zweig u8g2
         // benutzt und u8g2 auf diesem Board gar nicht existiert (:364 schliesst
@@ -6351,6 +6409,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
 
                 // UDP out
                 addNodeData(msg_buffer, aprsmsg.msg_len, 0, 0);
+                posSent(uintervall);
             }
         }
 
@@ -6390,7 +6449,8 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
         }
 
         // local position-messages send to LoRa TX
-        addTxRingEntry(msg_buffer, (uint16_t)aprsmsg.msg_len, 0xFF, "user_wx"); // 0xFF no retransmission
+        if(addTxRingEntry(msg_buffer, (uint16_t)aprsmsg.msg_len, 0xFF, "user_wx") >= 0) // 0xFF no retransmission
+            posSent(uintervall);
 
         #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
             tdeck_send_track_view();
@@ -6406,6 +6466,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
             
             // UDP out
             addNodeData(msg_buffer, aprsmsg.msg_len, 0, 0);
+            posSent(uintervall);
         }
         
         // store last message to compare later on
@@ -6536,7 +6597,7 @@ unsigned int SendAckMessage(String dest_call, unsigned int iAckId, const char *s
 
     // Flash rewrite, but only at a high-water mark -- msgid_counter.h
     if(msgIdNeedsPersist(meshcom_settings.node_msgid))
-        countersSave();
+        s_msgIdFlush.mark();    // written by flushDeferredCounters()
 
     uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
     

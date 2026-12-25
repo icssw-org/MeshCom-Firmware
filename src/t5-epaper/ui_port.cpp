@@ -6,6 +6,7 @@
 #include "epdiy.h"
 #include "ui_port.h"
 #include "nvs_param.h"
+#include "loop_functions.h"   // flushDeferredCounters()
 
 int ui_setting_backlight = 3;  // 0 - 3
 int epd_vcom_default = 1560;
@@ -505,6 +506,7 @@ void ui_shutdown_vcom(int v)
 
 void ui_shutdown(void)
 {
+    flushDeferredCounters();
     PPM.shutdown();
 }
 
@@ -527,6 +529,7 @@ void ui_sleep(void)
 
     esp_sleep_enable_ext0_wakeup((gpio_num_t)BOARD_BOOT_BTN, 0);
     // esp_sleep_enable_ext1_wakeup((1UL << KEY_BTN), ESP_EXT1_WAKEUP_ANY_LOW); 
+    flushDeferredCounters();
     esp_deep_sleep_start();
 }
 

@@ -4,6 +4,7 @@
 #include <string.h>
 #include "reboot_defer.h"
 #include <mesh_log.h>
+#include "loop_functions.h"   // flushDeferredCounters()
 #if defined(ESP32)
 #include <loop_breadcrumb.h> // INS-05: loopCrumbClear() before a deliberate reboot
 #endif
@@ -33,10 +34,12 @@ void rebootDeferService(void)
 
 #if defined(ESP32)
     loopCrumbClear();   // INS-05: deliberate reboot, no LAST_LOOP_SECTION at the next boot
+    flushDeferredCounters();
     ESP.restart();
 #endif
 
 #if defined(NRF52_SERIES)
+    flushDeferredCounters();
     NVIC_SystemReset();     // resets the device
 #endif
 }

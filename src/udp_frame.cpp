@@ -718,7 +718,15 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
             sCall.trim();
             sCall.toUpperCase();
 
-            if(!checkRegexCall(sCall))
+            // a call that does not fit node_call is refused, never shortened. parseConfFrame() cuts
+            // cf.call, so look behind the cut in the wire bytes (length at [1], call from [2], checked there).
+            const unsigned char *conf = inc_udp_buffer + UDP_MSG_INDICATOR_LEN;
+            bool bFits = true;
+            for(int i = CONF_FRAME_CALL_MAX; i < conf[1]; i++)
+              if(conf[2 + i] != 0x00 && conf[2 + i] != ' ')
+                bFits = false;
+
+            if(!bFits || !checkRegexCall(sCall) || !normalizeOwnCall(sCall))
             {
               mlog('W', "gw.fail why=bad_call call=%s", sCall.c_str());
             }

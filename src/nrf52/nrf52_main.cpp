@@ -452,6 +452,7 @@ void WaitPause();
 // TEMP/HUM
 Adafruit_SHTC3 shtc3 = Adafruit_SHTC3();
 
+void flash_factory_wipe(void);   // nrf52_flash.cpp: --cleanflash
 void getTEMP(void);
 
 Adafruit_LPS22 g_lps22hb;
@@ -742,16 +743,16 @@ void nrf52setup()
         mlog('W', "flash.clear why=layout old_layout=%i layout=%i",
              meshcom_settings.node_fversion, FLASH_STRUCT_VERSION);
 
-        flash_reset();
+        if(bClear)
+            flash_factory_wipe();   // operator's --cleanflash only, never on a layout change
+        else
+            flash_reset();
     }
     else
     {
         mlog('I', "sys.boot layout=%i build=%i",
              meshcom_settings.node_fversion, FLASH_VERSION);
     }
-
-    if(bClear)
-        init_flash();
 
     meshcom_settings.node_fversion = FLASH_STRUCT_VERSION;
     meshcom_settings.node_mversion = MODUL_HARDWARE;
@@ -999,7 +1000,11 @@ void nrf52setup()
 #endif
 
 //  Initialize the LoRa Module
-    api_init_lora();
+    {
+        const uint32_t rc = api_init_lora();
+        if(rc != 0)
+            mlog('E', "radio.config_fail what=init rc=%lu", (unsigned long)rc);
+    }
 
     getMacAddr(dmac);
 
@@ -1898,10 +1903,7 @@ void nrf52loop()
 
 
     McClockSyncIn clkIn;
-    clkIn.rtcPresent = false;
-    #if defined(ENABLE_RTC)
-    clkIn.rtcPresent = bRTCON;
-    #endif
+    clkIn.rtcPresent = rtcTimeValid();   // a chip without valid time must not hold the clock back
     clkIn.rtcReadOk = bRtcReadOk;
     clkIn.timeSrcValid = posinfo_fix || bNTPDateTimeValid;
     clkIn.myClockYearOk = mcClockYearValid(MyClock.Year(), mcBuildYear(__DATE__));
@@ -2754,6 +2756,8 @@ void nrf52loop()
             #endif
 
             #if defined NRF52_SERIES
+                flushDeferredCounters();   // planned restart: a pending message counter goes to flash now
+
                 // dfuAuto: --dfu will den UF2-Bootloader statt eines normalen
                 // Neustarts. Beides laeuft ueber denselben verzoegerten Pfad, damit
                 // die Quittung noch ueber BLE bzw. Seriell rausgeht, bevor der Reset
@@ -3046,25 +3050,33 @@ void nrf52loop()
         bool _dl_df = cad_done_flag;
         taskEXIT_CRITICAL();
         unsigned long _dl_ms = csmaLoopDelayMs(_dl_ip, _dl_df);
+        // The loop body is cheap (measured: ~0 ms), so this delay IS the loop period. With the button
+        // enabled, sleep in steps of at most 10 ms and poll it: OneButton needs two equal reads 50 ms
+        // apart, so one 100 ms sleep loses short clicks (upstream #1265). Without it keep the one long
+        // sleep (low-power profile). The CSMA-03 period stays.
         #if defined(BOARD_HELTEC_T114)
-        // The loop body is cheap (measured: ~0 ms), so this delay IS the loop period: poll the
-        // button every 10 ms so double/triple clicks register (upstream #1265), and empty the
-        // GPS UART ring: with GSV on for the GPS page the L76K sends ~1 kB/s in bursts and the
-        // 250 byte ring would overflow within 100 ms (upstream #1266). The CSMA-03 period stays.
-        while(_dl_ms > 0)
-        {
-            unsigned long _dl_step = _dl_ms < 10UL ? _dl_ms : 10UL;
-            delay(_dl_step);
-            _dl_ms -= _dl_step;
-            btn.tick();
-            #if defined(ENABLE_GPS)
-            if(bGPSON && gpsDetected)
-                WZ_GPS_Feed();
-            #endif
-        }
+        // T114: always in steps, also to empty the GPS UART ring: with GSV on for the GPS page the
+        // L76K sends ~1 kB/s in bursts and the 250 byte ring would overflow within 100 ms (upstream #1266).
+        const bool bPollInSteps = true;
         #else
-        delay(_dl_ms);
+        const bool bPollInSteps = bButtonCheck;
         #endif
+        if(bPollInSteps)
+        {
+            while(_dl_ms > 0)
+            {
+                unsigned long _dl_step = _dl_ms < 10UL ? _dl_ms : 10UL;
+                delay(_dl_step);
+                _dl_ms -= _dl_step;
+                btn.tick();
+                #if defined(BOARD_HELTEC_T114) && defined(ENABLE_GPS)
+                if(bGPSON && gpsDetected)
+                    WZ_GPS_Feed();
+                #endif
+            }
+        }
+        else
+            delay(_dl_ms);
     }
 
     yield();
