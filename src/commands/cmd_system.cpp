@@ -184,20 +184,8 @@ static CmdEnd cmdCleanflash(CmdCtx &ctx)
         addBLECommandBack((char*)"--reboot now");
     }
 
-    applinkCloseEx(1001, "reboot", 15, NULL, NULL);   // AppLink: bye before the link drops
-
-    delay(2000);
-    
-    #ifdef ESP32
-        loopCrumbClear();   // INS-05: deliberate reboot, no LAST_LOOP_SECTION at the next boot
-        flushDeferredCounters();
-        ESP.restart();
-    #endif
-    
-    #if defined NRF52_SERIES
-        flushDeferredCounters();
-        NVIC_SystemReset();     // resets the device
-    #endif
+    // No waiting and restart here: the loop has to run on, it sends the warning above to the phone.
+    armAutoReboot(5000, true);
 
     return CMD_DONE;
 }
