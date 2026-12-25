@@ -1,4 +1,6 @@
 #include "ntp_async.h"
+#include <mesh_log.h>
+#include "hw_random.h"
 
 #define NTP_ASYNC_TIMEOUT_MS 2500
 #define NTP_ASYNC_RETRY_FAST_MS 5000
@@ -11,12 +13,25 @@ static void ntpIpStr(IPAddress ip, char *out, size_t len)
     snprintf(out, len, "%u.%u.%u.%u", (unsigned)ip[0], (unsigned)ip[1], (unsigned)ip[2], (unsigned)ip[3]);
 }
 
+// the value a reply has to echo. Hardware TRNG; the software generator only when that fails
+// and on the host build, which has none.
+static void ntpCookie(uint8_t out[8])
+{
+#if !defined(NATIVE_BUILD)
+    if(mcRandomFill(out, 8))
+        return;
+#endif
+    for(int i = 0; i < 8; i++)
+        out[i] = (uint8_t)(random(256) ^ (micros() >> (i * 3)));
+}
+
 void NtpAsync::setPoolServerIP(IPAddress ip)
 {
     if(ip == _serverIp)
         return;
 
     _serverIp = ip;
+    forgetRequest();
     _pendingSince = 0;
     _fails = 0;
     _nextDueMs = millis();      // ask the new server right away
@@ -29,6 +44,7 @@ void NtpAsync::begin(unsigned int port)
 
     _udp->begin(port);
     _udpSetup = true;
+    forgetRequest();
     _pendingSince = 0;
     _fails = 0;
     _nextDueMs = millis();
@@ -37,6 +53,7 @@ void NtpAsync::begin(unsigned int port)
 void NtpAsync::end()
 {
     _udpSetup = false;
+    forgetRequest();
     _pendingSince = 0;
     // the socket belongs to the gateway, so it is not stopped here
 }
@@ -54,6 +71,9 @@ bool NtpAsync::sendRequest()
     pkt[13] = 0x4E;
     pkt[14] = 49;
     pkt[15] = 52;
+    ntpCookie(_cookie);
+    memcpy(pkt + 40, _cookie, sizeof(_cookie));   // transmit timestamp, echoed as originate
+    _awaitEcho = true;      // before the send: the previous request stops counting here
 
     if(!_udp->beginPacket(_serverIp, NTP_ASYNC_SERVER_PORT))
         return false;
@@ -82,7 +102,7 @@ void NtpAsync::loop()
         _nextDueMs = now + (_fails < 3 ? NTP_ASYNC_RETRY_FAST_MS : NTP_ASYNC_RETRY_SLOW_MS);
 
         char ips[16]; ntpIpStr(_serverIp, ips, sizeof(ips));
-        Serial.printf("[NTP];timeout;ip;%s;fails;%u\n", ips, (unsigned)_fails);
+        mlog('W', "clock.fail what=ntp why=timeout ip=%s fails=%u", ips, (unsigned)_fails);
         return;
     }
 
@@ -99,28 +119,42 @@ void NtpAsync::loop()
             _fails++;
         _nextDueMs = now + (_fails < 3 ? NTP_ASYNC_RETRY_FAST_MS : NTP_ASYNC_RETRY_SLOW_MS);
         char ips[16]; ntpIpStr(_serverIp, ips, sizeof(ips));
-        Serial.printf("[NTP];txfail;ip;%s;fails;%u\n", ips, (unsigned)_fails);
+        mlog('W', "clock.fail what=ntp why=tx ip=%s fails=%u", ips, (unsigned)_fails);
     }
 }
 
 bool NtpAsync::tryConsume(IPAddress remoteIp, uint16_t remotePort, const uint8_t *buf, int len)
 {
-    if(!_udpSetup || buf == nullptr)
+    if(buf == nullptr)
         return false;
 
     if(remotePort != NTP_ASYNC_SERVER_PORT || len < NTP_ASYNC_PACKET_SIZE)
         return false;
 
-    if((uint32_t)_serverIp != 0 && remoteIp != _serverIp)
-        return false;
-
     if((buf[0] & 0x07) != 4)    // mode 4 = server
         return false;
+
+    // From here on the datagram is an NTP reply, never a MeshCom frame: refused ones are consumed too
+    // (the callers would reset the socket or DHCP on it).
+    if(!_udpSetup || (uint32_t)_serverIp == 0 || remoteIp != _serverIp)
+        return true;
+
+    if(!_awaitEcho || memcmp(buf + 24, _cookie, sizeof(_cookie)) != 0)
+    {
+        if(_awaitEcho && !_echoLogged)
+        {
+            _echoLogged = true;
+            char ips[16]; ntpIpStr(remoteIp, ips, sizeof(ips));
+            mlog('W', "clock.fail what=ntp why=echo ip=%s", ips);
+        }
+        return true;
+    }
 
     if(buf[1] == 0)             // stratum 0 = kiss-of-death
     {
         char ips[16]; ntpIpStr(remoteIp, ips, sizeof(ips));
-        Serial.printf("[NTP];kod;ip;%s\n", ips);
+        mlog('W', "clock.fail what=ntp why=kod ip=%s", ips);
+        _awaitEcho = false;
         _pendingSince = 0;
         _nextDueMs = millis() + NTP_ASYNC_RETRY_SLOW_MS;
         return true;            // still ours, do not hand it to the MeshCom parser
@@ -142,7 +176,7 @@ bool NtpAsync::tryConsume(IPAddress remoteIp, uint16_t remotePort, const uint8_t
     _epoch = secsSince1900 - NTP_ASYNC_SEVENTY_YEARS;
     _epochAtMs = now;
     // a reply harvested late would put the ms anchor early by rtt/2; a reply without a known send time
-    // (after the timeout, or a duplicate) has no path delay at all
+    // (after the timeout) has no path delay at all
     if(_pendingSince != 0 && ntpRttUsable(rtt))
     {
         _epochMs = ntpReplyEpochMs((uint32_t)_epoch, frac, rtt);
@@ -150,11 +184,12 @@ bool NtpAsync::tryConsume(IPAddress remoteIp, uint16_t remotePort, const uint8_t
         _haveMs = true;
     }
     _haveTime = true;
+    _awaitEcho = false;
     _pendingSince = 0;
     _fails = 0;
     _nextDueMs = now + _intervalMs;
 
-    Serial.printf("[NTP];ok;epoch;%lu;rtt;%lu\n", (unsigned long)_epoch, (unsigned long)rtt);
+    mlog('I', "clock.ntp res=ok epoch=%lu rtt_ms=%lu", (unsigned long)_epoch, (unsigned long)rtt);
 
     return true;
 }

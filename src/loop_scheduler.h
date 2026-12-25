@@ -182,20 +182,13 @@ bool loopEnabled_bmp3(void);   // == bBMP3ON && bmp3_found, no seed on either pl
 bool loopEnabled_battCheck(void);
 
 // ---- Per-platform functions ----
-// Real definitions live in src/esp32/loop_actions_esp32.cpp (ESP32 builds)
-// or src/nrf52/loop_actions_nrf52.cpp (nRF52 builds) -- exactly one of the
-// two is ever compiled into a given firmware. The native twin
-// (env native_loop_scheduler) compiles neither: it links loop_scheduler.cpp
-// alone against stub definitions of everything below, supplied by
-// test/test_loop_scheduler/test_loop_scheduler.cpp.
-//
-// Some of these (loopAction_retransmit, loopAction_mcpRefresh,
-// loopAction_bmp3, loopAction_ina226) have byte-identical bodies on both
-// platforms and are duplicated rather than shared here on purpose: sharing
-// them would pull real radio/sensor driver calls (updateRetransmissionStatus,
-// txRingAgeBackground, loopBMP390, loopINA226, ...) into loop_scheduler.cpp,
-// which the native twin would then have to stub instead of the test
-// providing its own trivial counting stubs.
+// The action bodies that are the same on both platforms (retransmit,
+// mcpRefresh, bmp3, mcu811, ina226) are in src/loop_actions_common.cpp. The
+// enabled() gates, heapMon and battCheck differ and are in
+// src/esp32/loop_actions_esp32.cpp or src/nrf52/loop_actions_nrf52.cpp; exactly
+// one of the two is compiled into a firmware. The native twin (env
+// native_loop_scheduler) compiles none of the three: it links loop_scheduler.cpp
+// against counting stubs from test/test_loop_scheduler/test_loop_scheduler.cpp.
 bool loopEnabled_retransmit(void); // ESP32: bRadio; nRF52: always true
 
 // heapMonTimer's own `if(heapMonTimer==0) heapMonTimer=millis();` seed sits

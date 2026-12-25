@@ -45,6 +45,15 @@ int sanitize_radio_params(RadioParams &p, const RadioLimits &lim, sanitize_log_f
 {
     int fixed = 0;
 
+    /* 0 on nRF52 has always meant "not set" (resolve_tx_power()) */
+    const int power = txPowerFromOlderFirmware(p.power, lim.power_min, lim.power_max, lim.bw_style == 1);
+    if (power != p.power)
+    {
+        report_int(log, "node_power", p.power, power);
+        p.power = power;
+        fixed++;
+    }
+
     /* power: sentinel or within [min, max] */
     if (p.power != POWER_NOT_SET && (p.power < lim.power_min || p.power > lim.power_max))
     {

@@ -2,6 +2,7 @@
  *  @author      Ralph Weich (DD5RW)
  *  @date        2025-12-03
  */
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include <Arduino.h>
 
 #include <udp_functions.h>
@@ -12,6 +13,7 @@
 #include <batt_functions.h>
 #include <command_functions.h>
 #include <loop_functions_extern.h>
+#include "loop_functions.h"   // flushDeferredCounters()
 #include <dedup_functions.h>
 #include "ack_attribution.h"
 #include <lora_functions.h>
@@ -24,11 +26,11 @@
 #include "web_functions/web_functions.h"
 
 #include "printfdeb_functions.h"
+#include "mesh_log.h"
 
 #include "via_functions.h"
 #include "regex_functions.h"
 #include "conf_frame.h"
-#include "setlog_lines.h"
 #include "wifi_start_gate.h"
 #include "gw_link_status.h"
 #include "gw_port_rotate.h"
@@ -156,7 +158,7 @@ void udpReopenOnNewPort()
     if(Udp.begin(p))
     {
       s_localPort = p;
-      Serial.printf("[GW];port;%u;ms;%lu\n", (unsigned)p, (unsigned long)millis());
+      mlog('I', "gw.state port=%u", (unsigned)p);
       sendMeshComHeartbeat();
       return;
     }
@@ -219,7 +221,7 @@ void getMeshComUDP()
       uint32_t now_ms = millis();
       if(first_drain || (uint32_t)(now_ms - last_drain_log) > 30000)
       {
-        Serial.printf("[UDP] oversized datagram drained: %d of %d bytes read\n", len, packetSize);
+        mlog('W', "udp.fail why=too_long got=%d len=%d", len, packetSize);
         last_drain_log = now_ms;
         first_drain = false;
       }
@@ -237,10 +239,10 @@ void getMeshComUDP()
       s_udpRxLastLen = (uint16_t)len;
 
       if(bUDPLOG)
-        Serial.printf("[UDP];rx;ip;%s;port;%u;len;%d;head;%02X%02X%02X%02X\n",
-                      remote_ip.toString().c_str(), (unsigned)remote_port, len,
-                      incomingPacket[0], len > 1 ? incomingPacket[1] : 0,
-                      len > 2 ? incomingPacket[2] : 0, len > 3 ? incomingPacket[3] : 0);
+        mlog('D', "udp.rx ip=%s port=%u len=%d head=%02X%02X%02X%02X",
+             remote_ip.toString().c_str(), (unsigned)remote_port, len,
+             incomingPacket[0], len > 1 ? incomingPacket[1] : 0,
+             len > 2 ? incomingPacket[2] : 0, len > 3 ? incomingPacket[3] : 0);
 
       // TM-35: the NTP reply shares this socket with the gateway traffic
       if(timeClient.tryConsume(remote_ip, remote_port, incomingPacket, len))
@@ -261,7 +263,7 @@ void getMeshComUDP()
       // full WiFi teardown in resetMeshComUDP() belongs to the heartbeat
       // paths in gateway_service_esp32.cpp, which only call it once
       // WiFi.status() != WL_CONNECTED already confirms the link is down,
-      // and to the MAX_ERR_UDP_TX path in udp_drain_esp32.cpp.
+      // and to the MAX_ERR_UDP_TX path (tooManyErrors() in udp_drain_esp32.cpp).
       // FORMAL-02 (P5): busy flag and buffer wipe moved here from the handler,
       // like NrfETH::getUDP() has always done them. The wipe now covers every
       // frame class (before: the GATE branch only); nothing reads the buffer
@@ -277,7 +279,7 @@ void getMeshComUDP()
           Udp.stop();
           err_cnt_udp_tx = 0;
           if(Udp.begin(s_localPort))
-            printlndeb("[WIFI-DBG] too-many-zeros: UDP socket re-armed, WiFi kept");
+            mlog('W', "udp.fail what=rearm why=zeros port=%u", (unsigned)s_localPort);
           else
             resetMeshComUDP();   // bind failed: the old recovery is all that is left
         }
@@ -403,7 +405,7 @@ struct WifiStall
   {
     uint32_t d = (uint32_t)(millis() - t0);
     if(d >= WIFI_STALL_MS)
-      Serial.printf("[WIFI];stall;%s;ms;%lu;task;%s\n", site, (unsigned long)d, pcTaskGetName(NULL));
+      mlog('W', "sys.stall site=%s took_ms=%lu task=%s", site, (unsigned long)d, pcTaskGetName(NULL));
   }
 };
 
@@ -436,12 +438,11 @@ static void wifiAssocLog(const char *what, int reason)
   if(ap.phy_11n) strcat(phy, "n");
   if(ap.phy_lr)  strcat(phy, "L");
 
-  Serial.printf("[WIFI];assoc;%s;ssid;%s;bssid;%02X:%02X:%02X:%02X:%02X:%02X;chan;%d;rssi;%d;auth;%d;phy;%s;pmf;%d;wpa3;%d;live;%d;reason;%d;ms;%lu\n",
-    what, (const char*)ap.ssid,
-    ap.bssid[0], ap.bssid[1], ap.bssid[2], ap.bssid[3], ap.bssid[4], ap.bssid[5],
-    (int)ap.primary, (int)ap.rssi, (int)ap.authmode, phy,
-    esp_wifi_sta_pmf_enabled() ? 1 : 0, esp_wifi_sta_prof_is_wpa3_internal() ? 1 : 0,
-    live ? 1 : 0, reason, (unsigned long)millis());
+  mlog('I', "wifi.state to=assoc what=%s bssid=%02X:%02X:%02X:%02X:%02X:%02X chan=%d rssi=%d authmode=%d phy=%s pmf=%d wpa3=%d live=%d reason=%d ssid=\"%s\"",
+       what, ap.bssid[0], ap.bssid[1], ap.bssid[2], ap.bssid[3], ap.bssid[4], ap.bssid[5],
+       (int)ap.primary, (int)ap.rssi, (int)ap.authmode, phy,
+       esp_wifi_sta_pmf_enabled() ? 1 : 0, esp_wifi_sta_prof_is_wpa3_internal() ? 1 : 0,
+       live ? 1 : 0, reason, (const char*)ap.ssid);
 }
 
 // Laeuft auf dem Arduino-Ereignis-Task, nicht auf loopTask: nur Flags und Log.
@@ -453,11 +454,11 @@ static void wifiEventLog(WiFiEvent_t event, WiFiEventInfo_t info)
     case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
       s_wifiLastReason = (int)info.wifi_sta_disconnected.reason;
       s_wifiLastDiscMs = millis();
-      Serial.printf("[WIFI];event;disconnected;reason;%d;ms;%lu\n", s_wifiLastReason, (unsigned long)millis());
+      mlog('I', "wifi.state what=disconnected reason=%d", s_wifiLastReason);
       wifiAssocLog("disconnected", s_wifiLastReason);
       break;
     case ARDUINO_EVENT_WIFI_STA_CONNECTED:
-      Serial.printf("[WIFI];event;connected;ms;%lu\n", (unsigned long)millis());
+      mlog('I', "wifi.state what=connected");
       wifiAssocLog("connected", 0);
       break;
     case ARDUINO_EVENT_WIFI_STA_GOT_IP:
@@ -465,11 +466,11 @@ static void wifiEventLog(WiFiEvent_t event, WiFiEventInfo_t info)
       s_wifiGotIpCount++;
       s_wifiGotIpPending = true;
       netif_mtu::applyConfiguredMtu(meshcom_settings.node_ethmtu); // NMTU-01: TCP-MSS = mtu-40
-      Serial.printf("[WIFI];event;got_ip;ms;%lu\n", (unsigned long)millis());
+      mlog('I', "wifi.state what=got_ip");
       wifiAssocLog("got_ip", 0);
       break;
     case ARDUINO_EVENT_WIFI_STA_AUTHMODE_CHANGE:
-      Serial.printf("[WIFI];event;authmode;%d;ms;%lu\n", (int)info.wifi_sta_authmode_change.new_mode, (unsigned long)millis());
+      mlog('I', "wifi.state what=authmode authmode=%d", (int)info.wifi_sta_authmode_change.new_mode);
       break;
     case ARDUINO_EVENT_WIFI_STA_START:
       s_wifiStaUp = true;
@@ -507,7 +508,7 @@ static void wifiSetTxPower()
   const int8_t arg = wifi_power_idf_arg(meshcom_settings.node_wifi_power);
   const esp_err_t err = esp_wifi_set_max_tx_power(arg);
   if(err != ESP_OK)
-    Serial.printf("[WIFI]...set_max_tx_power(%d) failed: %s\n", (int)arg, esp_err_to_name(err));
+    mlog('W', "wifi.fail what=tx_power power=%d why=%s", (int)arg, esp_err_to_name(err));
 }
 
 // F2: Verbindung nur ueber die SSID; AP-Wahl macht der Treiber. Konfiguration
@@ -524,13 +525,13 @@ static void wifiBegin()
   if(strcmp(pwd, "empty") == 0 || strcmp(pwd, "none") == 0)
     pwd = NULL;
 
-  printfdeb("[WIFI]...try connecting to SSID: %s \n", meshcom_settings.node_ssid);
+  mlog('I', "wifi.state step=connect ssid=\"%s\"", meshcom_settings.node_ssid);
   WiFi.begin(meshcom_settings.node_ssid, pwd, 0, NULL, false);   // Konfiguration, noch kein connect
 
   #if WIFI_SAE_POLICY == 1
   {
     esp_err_t rc = esp_wifi_disable_pmf_config(WIFI_IF_STA);
-    Serial.printf("[WIFI];policy;pmf_off;rc;%d\n", (int)rc);
+    mlog('I', "wifi.state what=pmf_off rc=%d", (int)rc);
   }
   #elif WIFI_SAE_POLICY == 2
   {
@@ -539,11 +540,9 @@ static void wifiBegin()
     {
       c.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
       esp_err_t rc = esp_wifi_set_config(WIFI_IF_STA, &c);
-      Serial.printf("[WIFI];policy;sae_h2e_both;rc;%d\n", (int)rc);
+      mlog('I', "wifi.state what=sae_h2e rc=%d", (int)rc);
     }
   }
-  #else
-  Serial.printf("[WIFI];policy;driver_default\n");
   #endif
 
   esp_wifi_connect();
@@ -564,9 +563,9 @@ static void wifiLogScan(int nrAps)
      if(strcmp(WiFi.SSID(i).c_str(), meshcom_settings.node_ssid) == 0)
      {
         uint8_t *bssid = WiFi.BSSID(i);
-        printfdeb("[WIFI]...SSID: %s CHAN: %d RSSI: %d BSSID: %02X:%02X:%02X:%02X:%02X:%02X\n",
-          WiFi.SSID(i).c_str(), (int) WiFi.channel(i), (int) WiFi.RSSI(i),
-          bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
+        mlog('I', "wifi.scan chan=%d rssi=%d bssid=%02X:%02X:%02X:%02X:%02X:%02X ssid=\"%s\"",
+             (int) WiFi.channel(i), (int) WiFi.RSSI(i),
+             bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5], WiFi.SSID(i).c_str());
      }
   }
   WiFi.scanDelete();
@@ -645,7 +644,7 @@ static void wifiDnsStart(WifiDns *d, const char *host)
   }
   else
   {
-    Serial.printf("[WIFI];dns;%s;err;%d\n", host, (int)err);
+    mlog('W', "wifi.dns host=%s err=%d", host, (int)err);
     d->done = true;
   }
 }
@@ -686,19 +685,19 @@ void wifiDnsPoll()
     if(bench_srvip != IPAddress(0,0,0,0))
     {
       node_hostip = bench_srvip;
-      printfdeb("[WIFI]...BENCH srvip override -> %s\n", node_hostip.toString().c_str());
+      mlog('I', "wifi.dns what=override ip=%s", node_hostip.toString().c_str());
     }
     s_node_hostip = node_hostip.toString();
     if(bench_srvip != IPAddress(0,0,0,0))
       gwLinkSetDest("bench", s_node_hostip.c_str());   // GW-LINK: show the mock, as nRF52 does (nrf_eth.cpp startUDP)
-    Serial.printf("[WIFI];dns;%s;ip;%s;ms;%lu\n", s_dnsSrv.name, s_node_hostip.c_str(), (unsigned long)(millis() - s_dnsSrv.t0));
+    mlog('I', "wifi.dns host=%s ip=%s took_ms=%lu", s_dnsSrv.name, s_node_hostip.c_str(), (unsigned long)(millis() - s_dnsSrv.t0));
     if((uint32_t)node_hostip != 0 && hasIPaddress)
       sendMeshComHeartbeat();     // gateway activity (KEEP)
   }
   if(s_dnsNtp.done && !s_dnsNtp.applied)
   {
     s_dnsNtp.applied = true;
-    Serial.printf("[WIFI];dns;%s;ip;%s;ms;%lu\n", s_dnsNtp.name, s_dnsNtp.result.toString().c_str(), (unsigned long)(millis() - s_dnsNtp.t0));
+    mlog('I', "wifi.dns host=%s ip=%s took_ms=%lu", s_dnsNtp.name, s_dnsNtp.result.toString().c_str(), (unsigned long)(millis() - s_dnsNtp.t0));
     if((uint32_t)s_dnsNtp.result != 0)
       timeClient.setPoolServerIP(s_dnsNtp.result);
   }
@@ -710,8 +709,6 @@ void wifiDnsPoll()
 
       if(meshcom_settings.node_netmode == 1)
       {
-          printlndeb("[NET] Ethernet mode");
-          
           if(!meshcom_settings.node_hasIPaddress)
               neth.initethDHCP();
 
@@ -720,23 +717,15 @@ void wifiDnsPoll()
 
   #endif
 
-  #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+  // WIFI-OFF-01: the stored switch (--wifi on|off) holds for every caller. Ethernet mode returned above.
+  if(!meshcom_settings.node_wifion)
   {
-    if (!meshcom_settings.node_wifion)
-    {
-      printlndeb("[WIFI]...disabled by Settings (node_wifion=false)");
-      return false;
-    }
-
-    printlndeb("[WIFI]...enabled by Settings (node_wifion=true)");
+    mlog('W', "wifi.state to=off why=disabled");
+    return false;
   }
-  #endif
 
   if(meshcom_settings.node_netmode == 0 && meshcom_settings.node_hasIPaddress)
   {
-    if (bDEBUG)
-        printlndeb("[WIFI]...meshcom_settings.node_hasIPaddress=true");
-
     return false;
   }
 
@@ -753,9 +742,6 @@ void wifiDnsPoll()
 
   if (bWIFIAP)
   {
-    if (bDEBUG)
-        printlndeb("[WIFI]...bWIFIAP=true");
-
     { WifiStall st("disconnect"); WiFi.disconnect(true, true); }
     { WifiStall st("mode");       WiFi.mode(WIFI_OFF); }
     delay(1000);
@@ -767,7 +753,7 @@ void wifiDnsPoll()
     WiFi.softAP(meshcom_settings.node_call);
     wifiSetTxPower();
 
-    printfdeb("[WIFI]...AP mode ssid<%s> connected\n", meshcom_settings.node_call);
+    mlog('I', "wifi.state to=ap ssid=\"%s\"", meshcom_settings.node_call);
 
     startMeshComUDP();
     
@@ -775,18 +761,12 @@ void wifiDnsPoll()
   }
   else
   {
-    if (bDEBUG)
-        printlndeb("[WIFI]...bWIFIAP=false");
-
     if(strcmp(meshcom_settings.node_ssid, "none") == 0)
     {
-      printfdeb("[WIFI]...ST no ssid<%s> pwd<%s> not connected\n", meshcom_settings.node_ssid, maskSecret(meshcom_settings.node_pwd));
+      mlog('W', "wifi.state to=off why=no_ssid ssid=\"%s\"", meshcom_settings.node_ssid);
       return false;
     }
   }
-
-  if (bDEBUG)
-      printlndeb("[WIFI]...WiFi full radio reset");
 
   // Nicht blockieren (TM-20): Reset, asynchronen Scan starten, zurueck;
   // doWiFiConnect() (1-s-Takt der Hauptschleife) protokolliert das
@@ -821,8 +801,7 @@ void wifiDnsPoll()
   // OTA-LOWHEAP-01 fix A5: a scan costs ~10 KB of heap; during an Auto Update session connect directly.
   if(s_wifiBringupCount == 1 || fwNetSessionActive())
   {
-    Serial.printf("[WIFI];scan;skipped;%s;ms;%lu\n", s_wifiBringupCount == 1 ? "first_bringup" : "au_session",
-                  (unsigned long)millis());
+    mlog('W', "wifi.scan what=skip why=%s", s_wifiBringupCount == 1 ? "first_bringup" : "au_session");
     s_wifiScanPending = false;
     wifiBegin();
   }
@@ -855,14 +834,13 @@ bool wifiHarvestGotIp()
   if(hasIPaddress && ip == node_ip)
   {
     // Wiederverbinden mit derselben Adresse: Socket bleibt gueltig
-    Serial.printf("[WIFI];harvest;same_ip;%s;ms;%lu\n", ip.toString().c_str(), (unsigned long)millis());
+    mlog('I', "wifi.state what=same_ip ip=%s", ip.toString().c_str());
     s_wifiDownSince = 0;
     s_wifiWdStage = 0;
     return true;
   }
 
-  printlndeb("");
-  printlndeb("[WIFI]...connect OK");
+  mlog('I', "wifi.state to=up");
 
   iWlanWait = 0;
   s_wifiScanPending = false;
@@ -884,27 +862,25 @@ bool doWiFiConnect()
     {
       if(++s_wifiScanPolls <= 10)          // ein Scan dauert 3-5 s
       {
-        printdeb("s");
         return false;
       }
-      printlndeb("\n[WIFI]...scan timeout, connecting anyway");
+      mlog('W', "wifi.scan what=scan why=timeout");
       n = 0;
     }
     s_wifiScanPending = false;
     wifiLogScan(n < 0 ? 0 : n);
     wifiBegin();
     iWlanWait = 1;                         // Verbindungszaehler beginnt jetzt
-    printdeb("[WIFI]...Wait connect ");
+    mlog('I', "wifi.state step=wait");
   }
 
   if(wifiHarvestGotIp())
     return true;
 
-  printdeb(".");
   iWlanWait++;
 
   if(iWlanWait == 11)
-    printfdeb("\n[WIFI]...ssid<%s> connection error\n", meshcom_settings.node_ssid);
+    mlog('W', "wifi.state what=connect to=fail why=timeout ssid=\"%s\"", meshcom_settings.node_ssid);
 
   return false;
 }
@@ -922,6 +898,26 @@ bool wifiTrulyOffline()
     return true;
   uint32_t ref = ((int32_t)(s_wifiLastGotIpMs - s_wifiBringupMs) > 0) ? s_wifiLastGotIpMs : s_wifiBringupMs;
   return (uint32_t)(now - ref) > WIFI_OFFLINE_MAX_MS;
+}
+
+// WIFI-OFF-01: radio off for "--wifi off". The bring-up state is cleared as well: with a scan still pending
+// doWiFiConnect() would call wifiBegin() and switch the radio on again.
+void wifiRadioOff()
+{
+  Udp.stop();
+  { WifiStall st("disconnect"); WiFi.disconnect(true, true); }
+  { WifiStall st("mode");       WiFi.mode(WIFI_OFF); }
+  hasIPaddress = false;
+  meshcom_settings.node_hasIPaddress = hasIPaddress;
+  s_wifiScanPending = false;
+  s_wifiGotIpPending = false;
+  s_wifiRestartWanted = false;
+  s_wifiDownSince = 0;
+  s_wifiWdStage = 0;
+  // switched off on purpose, nothing failed: the next bring-up connects directly, without the diagnostic scan
+  // (an auto-update-only node has nobody in the loop who would poll that scan)
+  s_wifiBringupCount = 0;
+  iWlanWait = 0;
 }
 
 void wifiRequestRestart()
@@ -955,18 +951,18 @@ void wifiLinkLog(const char *tag)
     wifi_ap_record_t ap;
     if(esp_wifi_sta_get_ap_info(&ap) != ESP_OK)
       memset(&ap, 0, sizeof(ap));
-    Serial.printf("[WIFI];%s;up;rssi;%d;bssid;%02X:%02X:%02X:%02X:%02X:%02X;chan;%d;age_s;%lu;got_ip_n;%lu;ip;%d;ms;%lu\n",
-      tag, (int)ap.rssi,
-      ap.bssid[0], ap.bssid[1], ap.bssid[2], ap.bssid[3], ap.bssid[4], ap.bssid[5],
-      (int)ap.primary, (unsigned long)((now - s_wifiLastGotIpMs) / 1000),
-      (unsigned long)s_wifiGotIpCount, hasIPaddress ? 1 : 0, now);
+    mlog('I', "wifi.state to=up what=%s rssi=%d bssid=%02X:%02X:%02X:%02X:%02X:%02X chan=%d age_s=%lu got_ip_n=%lu ip=%d",
+         tag, (int)ap.rssi,
+         ap.bssid[0], ap.bssid[1], ap.bssid[2], ap.bssid[3], ap.bssid[4], ap.bssid[5],
+         (int)ap.primary, (unsigned long)((now - s_wifiLastGotIpMs) / 1000),
+         (unsigned long)s_wifiGotIpCount, hasIPaddress ? 1 : 0);
   }
   else
   {
-    Serial.printf("[WIFI];%s;down;sta;%d;status;%d;down_s;%lu;last_reason;%d;got_ip_n;%lu;ip;%d;ms;%lu\n",
-      tag, s_wifiStaUp ? 1 : 0, (int)WiFi.status(),
-      (unsigned long)(s_wifiLastDiscMs ? (now - s_wifiLastDiscMs) / 1000 : 0),
-      s_wifiLastReason, (unsigned long)s_wifiGotIpCount, hasIPaddress ? 1 : 0, now);
+    mlog('W', "wifi.state to=down what=%s sta=%d code=%d down_s=%lu reason=%d got_ip_n=%lu ip=%d",
+         tag, s_wifiStaUp ? 1 : 0, (int)WiFi.status(),
+         (unsigned long)(s_wifiLastDiscMs ? (now - s_wifiLastDiscMs) / 1000 : 0),
+         s_wifiLastReason, (unsigned long)s_wifiGotIpCount, hasIPaddress ? 1 : 0);
   }
 }
 
@@ -1154,17 +1150,14 @@ bool checkWifiPing()
       if(probe == 0 && wasArmed)
       {
         s_livenessFailRounds++;
-        Serial.printf("[WIFI];probe;fail;rounds;%lu\n", (unsigned long)s_livenessFailRounds);
+        mlog('W', "wifi.watchdog what=probe why=fail rounds=%lu", (unsigned long)s_livenessFailRounds);
       }
       else if(probe == 1)
         s_livenessFailRounds = 0;
-      if(!wasArmed && s_liveness.armed)
-        Serial.printf("[WIFI];probe;armed;ms;%lu\n", (unsigned long)millis());
 
-      uint32_t nowMs = millis();
       if(act == wifi_liveness::RECONNECT)
       {
-        Serial.printf("[WIFI];watchdog;ipdead;reconnect;rounds;%lu;ms;%lu\n", (unsigned long)s_livenessFailRounds, (unsigned long)nowMs);
+        mlog('W', "wifi.watchdog what=reconnect why=ip_dead rounds=%lu", (unsigned long)s_livenessFailRounds);
         s_livenessSelfReconnect = true;
         wifiProbeAbortRound();   // Runde ueberspannt unsere Aktion: naechster Check startet neu
         { WifiStall st("disconnect"); WiFi.disconnect(false, false); }
@@ -1173,7 +1166,7 @@ bool checkWifiPing()
       }
       else if(act == wifi_liveness::RESET)
       {
-        Serial.printf("[WIFI];watchdog;ipdead;reset;ms;%lu\n", (unsigned long)nowMs);
+        mlog('W', "wifi.watchdog what=reset why=ip_dead");
         s_livenessSelfReconnect = true;   // startNetwork() schaltet WiFi aus: Stufe 2 behalten
         wifiProbeAbortRound();             // Runde ueberspannt unsere Aktion: naechster Check startet neu
         Udp.stop();
@@ -1184,14 +1177,13 @@ bool checkWifiPing()
       }
       else if(act == wifi_liveness::RESTART)
       {
-        Serial.printf("[WIFI];watchdog;ipdead;restart;ms;%lu\n", (unsigned long)nowMs);
+        mlog('W', "wifi.watchdog what=restart why=ip_dead");
         Serial.flush();
+        flushDeferredCounters();
         ESP.restart();
       }
       wifiProbeStart();     // keine Aktion: naechste Runde, Auswertung beim naechsten Check
     }
-    if(bDEBUG && bDisplayCont)
-      printfdeb("%s [WIFI]..WiFi connected\n", getTimeString().c_str());
     return true;
   }
 
@@ -1205,19 +1197,19 @@ bool checkWifiPing()
   }
   uint32_t down_s = (uint32_t)(now - s_wifiDownSince) / 1000;
 
-  printfdeb("%s [WIFI]..WiFi not connected for %lu s (driver reconnecting, stage %d)\n", getTimeString().c_str(), (unsigned long)down_s, (int)s_wifiWdStage);
+  mlog('W', "wifi.watchdog what=wait down_s=%lu stage=%d", (unsigned long)down_s, (int)s_wifiWdStage);
 
   if(s_wifiWdStage == 0 && down_s >= WIFI_WD_GRACE_S)
   {
     s_wifiWdStage = 1;
-    Serial.printf("[WIFI];watchdog;reconnect;down_s;%lu;ms;%lu\n", (unsigned long)down_s, (unsigned long)now);
+    mlog('W', "wifi.watchdog what=reconnect why=no_wifi down_s=%lu", (unsigned long)down_s);
     { WifiStall st("disconnect"); WiFi.disconnect(false, false); }
     wifiBegin();
   }
   else if(s_wifiWdStage == 1 && down_s >= 2 * WIFI_WD_GRACE_S)
   {
     s_wifiWdStage = 2;
-    Serial.printf("[WIFI];watchdog;reset;down_s;%lu;ms;%lu\n", (unsigned long)down_s, (unsigned long)now);
+    mlog('W', "wifi.watchdog what=reset why=no_wifi down_s=%lu", (unsigned long)down_s);
     Udp.stop();
     hasIPaddress = false;
     meshcom_settings.node_hasIPaddress = hasIPaddress;
@@ -1237,14 +1229,13 @@ String udpUpdateTimeClient()
 
   if(!timeClient.isTimeSet())
   {
-    printlndeb("TimeClient no update possible --> CPU-Mode");
+    mlog('W', "clock.ntp res=fail");
     return "none";
   }
 
   if(bDisplayInfo)
   {
-    printdeb("TimeClient now (UTC): ");
-    printlndeb(timeClient.getFormattedTime());
+    mlog('I', "clock.ntp res=ok utc=%s", timeClient.getFormattedTime().c_str());
   }
 
   return timeClient.getFormattedTime();
@@ -1312,7 +1303,7 @@ void startMeshComUDP()
     // Configures static IP address
     if (!WiFi.config(node_ip, node_gw, node_ms, node_dns))
     {
-      printlndeb("[Error] STA Failed to configure");
+      mlog('E', "wifi.fail why=static_ip");
     }
   }
   else
@@ -1324,7 +1315,7 @@ void startMeshComUDP()
     snprintf(meshcom_settings.node_dns, sizeof(meshcom_settings.node_dns), "%i.%i.%i.%i", WiFi.dnsIP()[0], WiFi.dnsIP()[1], WiFi.dnsIP()[2], WiFi.dnsIP()[3]);
     snprintf(meshcom_settings.node_subnet, sizeof(meshcom_settings.node_subnet), "%i.%i.%i.%i", WiFi.subnetMask()[0], WiFi.subnetMask()[1], WiFi.subnetMask()[2], WiFi.subnetMask()[3]);
 
-    if(bDEBUG)
+    if(DBG_GEN)
     {
       printf("[localIP] %i.%i.%i.%i", WiFi.localIP()[0], WiFi.localIP()[1], WiFi.localIP()[2], WiFi.localIP()[3]);
     }
@@ -1352,14 +1343,14 @@ void startMeshComUDP()
     if(strcmp(s_node_ip.c_str(), "0.0.0.0") == 0)
     {
       hasIPaddress=false;
-      printfdeb("[WIFI]..not connected for UDP port %d\n",  s_localPort);
+      mlog('W', "udp.fail why=no_wifi port=%d", (int)s_localPort);
     }
     else
     {
       hasIPaddress=true;
       ifalseping=5;
 
-      printfdeb("[WIFI]...now listening at IP %s, UDP port %d\n",  s_node_ip.c_str(), s_localPort);
+      mlog('I', "udp.state to=up ip=%s port=%d", s_node_ip.c_str(), (int)s_localPort);
     }
 
     meshcom_settings.node_hasIPaddress = hasIPaddress;
@@ -1376,12 +1367,12 @@ void startMeshComUDP()
       if(!gwResolveNode(meshcom_settings.node_gwsrv, (uint8_t)meshcom_settings.node_hamnet_only, ownIp,
                         meshcom_settings.node_ownntp, true, &t, meshcom_settings.node_gwlab))
       {
-        printlndeb("[WIFI]...gw_servers table error, no server lookup");
+        mlog('E', "gw.fail why=server_table");
         return;
       }
       s_gwDestPort = t.srv_port;
       if(t.lab_fallback)
-        printfdeb("[WIFI]...GW LB not usable (%s), using OE\n", t.lab_fallback);
+        mlog('W', "gw.server why=lb_bad text=\"%s\"", t.lab_fallback);
 
       static char s_srvHostBuf[16];
       const char *srv_host = t.srv_host;
@@ -1395,13 +1386,11 @@ void startMeshComUDP()
       if(ntp_host == NULL)
         timeClient.setPoolServerIP(IPAddress(t.ntp_ip[0], t.ntp_ip[1], t.ntp_ip[2], t.ntp_ip[3]));
 
-      printfdeb("[WIFI]...GW %.2s %s UDP-DEST %s NTP-DEST %s\n", meshcom_settings.node_gwsrv, srv_path, srv_host,
-                ntp_host ? ntp_host : "literal");
 
       // TM-39: raw & unconditional, once per (re)connect -- before this the
       // host is not chosen yet, so there is nothing to log.
-      Serial.printf("[GW];srv;%.2s;host;%s;path;%s;ms;%lu\n",
-                     meshcom_settings.node_gwsrv, srv_host, srv_path, (unsigned long)millis());
+      mlog('I', "gw.server server=%.2s host=%s net=%s ntp=%s", meshcom_settings.node_gwsrv, srv_host, srv_path,
+           ntp_host ? ntp_host : "literal");
       gwLinkSetDest(srv_path, srv_host);
 
       wifiDnsStart(&s_dnsSrv, srv_host);
@@ -1414,8 +1403,7 @@ void startMeshComUDP()
   }
   else
   {
-    printdeb("[WIFIAP]...node_ip ");
-    printlndeb(node_ip);
+    mlog('I', "wifi.state to=ap ip=%s", node_ip.toString().c_str());
   
     hasIPaddress=true;
     meshcom_settings.node_hasIPaddress = hasIPaddress;
@@ -1459,7 +1447,7 @@ void resetMeshComUDP()
   web_timer = 0;
   wifiRequestRestart();
 
-  printlndeb("[WIFI-DBG] resetMeshComUDP: WiFi disconnected, flags reset for reconnect");
+  mlog('W', "udp.state what=reset why=no_wifi");
 
   sendDisplayHead(false);
 }
@@ -1485,14 +1473,13 @@ static portMUX_TYPE s_udpHoldMux = portMUX_INITIALIZER_UNLOCKED;
 static void udpHoldLock()   { portENTER_CRITICAL(&s_udpHoldMux); }
 static void udpHoldUnlock() { portEXIT_CRITICAL(&s_udpHoldMux); }
 #endif
+static_assert(UdpHold::MAX_FRAME == UDP_UPLOAD_MAX, "the outage hold must take the longest upload");
 static void udpHoldSink(uint8_t *b, uint16_t n) { addUdpOutBuffer(b, n); }
-static void udpHoldLog(const char *l) { Serial.print(l); }
-
 static void *udpHoldAlloc(size_t n) { return malloc(n); }
 
 void udpHoldEnsure(uint32_t now)
 {
-    udpHoldAttachHeap(UDP_HOLD_BYTES, now, udpHoldAlloc, udpHoldSink, udpHoldLog, udpHoldLock, udpHoldUnlock);
+    udpHoldAttachHeap(UDP_HOLD_BYTES, now, udpHoldAlloc, udpHoldSink, udpHoldLock, udpHoldUnlock);
 }
 #else
 void udpHoldEnsure(uint32_t) {}
@@ -1500,21 +1487,21 @@ void udpHoldEnsure(uint32_t) {}
 
 void addUdpOutBuffer(uint8_t* buffer, uint16_t len)
 {
-    if (len > UDP_TX_BUF_SIZE)
-        len = UDP_TX_BUF_SIZE; // just for safety
+    if (len > UDP_UPLOAD_MAX)
+        len = UDP_UPLOAD_MAX; // just for safety
 
     // CONC-16: addUdpOutBuffer() is reachable from OnRxDone via addNodeData()
     // (lora_functions.cpp) — the FreeRTOS timer-service task on nRF52,
     // priority 2, see C-01 — while sendMeshComUDP() drains the same ring
     // from the Main Loop task. Der Byte-Ring sperrt sich selbst.
     // WF-01: genau len Bytes, kein Byte hinter der Nutzlast des Aufrufers.
-    int lost = bf_push(&udpOutRing, buffer, (uint8_t)len);
+    int lost = bf_push(&udpOutRing, buffer, len);
 
     // DR-21 (Sichtbarkeitsklausel, 2026-09-12 entschieden): der Ausgangsring
     // war der EINZIGE, dessen Ueberlauf stumm blieb. Der Byte-Ring meldet,
     // wie viele UNGELESENE Frames die Verdraengung getroffen hat.
     if(lost > 0 && bLORADEBUG)
-        printfdeb("[MC-DBG] RING_OVERFLOW buf=udp lost=%i\n", lost);
+        mlog('W', "ring.drop why=full buf=udp lost=%d", lost);
 }
 
 // SNF-GW W3 (#1188, decisions SNF-D6/D7): tell the server which calls this
@@ -1580,7 +1567,7 @@ void storTick()
             addUdpOutBuffer((uint8_t *)buf, (uint16_t)(len + 1));   // incl. the NUL, like KEEP
     }
     storTimerSent(s_storTimer, s_cur, now);
-    Serial.printf("[STOR];tx;calls;%d;chunks;%d\n", s_cur.n, total);
+    mlog('I', "msg.store calls=%d chunks=%d", (int)s_cur.n, (int)total);
 #endif
 }
 
@@ -1614,7 +1601,7 @@ void sendKEEP()
   // add HB message to the ringbuffer
   if(bLORADEBUG)
   {
-    printfdeb("[KEEP]...%s\n", keep_buffer);
+    mlog('D', "gw.keep text=\"%s\"", keep_buffer);
   }
 
   addUdpOutBuffer(hb_buffer, hb_buffer_size);
@@ -1622,7 +1609,7 @@ void sendKEEP()
   // TM-39: raw & unconditional. "ok" reflects the ring enqueue only --
   // addUdpOutBuffer() has no failure path -- not confirmed on-wire delivery;
   // that is tracked separately by --udpstat's tx/tx_fail counters.
-  Serial.printf("[GW];keep;tx;ok;1;ms;%lu\n", (unsigned long)millis());
+  mlog('I', "gw.keep ok=1");
 }
 
 /**@brief Function to write our additional data into the UDP tx buffer
@@ -1661,7 +1648,7 @@ void addNodeData(uint8_t msg_buffer[UDP_TX_BUF_SIZE], uint16_t size, int16_t rss
   bool held_class = false;
   #if UDP_HOLD_BYTES > 0
   if(bGATEWAY)
-    held_class = udpHoldCapture(dt_buffer, (uint16_t)((dt_buffer_size+size) > UDP_TX_BUF_SIZE ? UDP_TX_BUF_SIZE : (dt_buffer_size+size)), millis(),
+    held_class = udpHoldCapture(dt_buffer, (uint16_t)(dt_buffer_size+size), millis(),
       #ifdef ESP32
       hasIPaddress);
       #else
@@ -1685,7 +1672,7 @@ void addNodeData(uint8_t msg_buffer[UDP_TX_BUF_SIZE], uint16_t size, int16_t rss
 
   if(bLORADEBUG)
   {
-    printfdeb("[DATA]...%s\n", data_buffer);
+    mlog('D', "gw.debug dir=up text=\"%s\"", data_buffer);
   }
 }
 

@@ -61,7 +61,7 @@ static inline bool dispHeadBlocked(bool setDisplay, int pageHold, bool init)
 // CLK-PING-01: the clock line is skipped only while a held full-screen frame was really drawn
 // (DisplayOffWait running AND heldFrameDrawn, set by DisplayPong's u8g2 branch and the hold-text
 // frame). DisplayOffWait alone is not enough: it is also set on boards whose DisplayPong draws
-// nothing, and on the T-Deck Pro it never resets. An expired hold clears the flag.
+// nothing. An expired hold clears the flag.
 static inline bool dispClkHeldFrame(unsigned long displayOffWait, bool &heldFrameDrawn)
 {
     if (displayOffWait == 0)

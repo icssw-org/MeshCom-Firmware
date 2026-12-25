@@ -55,6 +55,7 @@ void tdeck_reset_msg_tabs();
 void tdeck_add_system_message(const char *text);
 void tdeck_dm_callsign_set_explicit(const char *text);
 void tdeck_dm_callsign_prefill(void);
+void tdeck_msg_bad_dest(void);   // "Invalid call" below the message field
 // TD-11: send/delivery status of an own message (own_msg_id[][4]: 1 heard, 2 ACK,
 // 3 failed, 4 held) -> glyph on the bubble footer; prints [MSGSTAT];<id>;<status>;<found>
 void tdeck_set_msg_status(uint32_t msg_id, uint8_t status);

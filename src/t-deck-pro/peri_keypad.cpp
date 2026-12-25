@@ -5,6 +5,11 @@
 
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
+#include "display_sleep.h"
+#include "command_functions.h"
+
+void deckproKeyLight(bool on);   // tdeck_pro_refresh.cpp
+#include "mesh_log.h"
 
 #define KEYPAD_ROWS 4
 #define KEYPAD_COLS 10
@@ -22,7 +27,7 @@ const char keymap0[KEYPAD_ROWS][KEYPAD_COLS] = {
 
     // CAP
 const char keymap1[KEYPAD_ROWS][KEYPAD_COLS] = {
-    {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'L', 'O', 'P'},
+    {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'},
     {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', 0x7f},
     {0xfe, 'Z', 'X', 'C', 'V', 'B', 'N', 'M', 0x00, 0x0d},
     {' ', ' ', ' ', ' ', ' ', 0xfc, 0xfd, ' ', 0xff, 0xfc},
@@ -37,7 +42,7 @@ const char keymap2[KEYPAD_ROWS][KEYPAD_COLS] = {
 
     // ALT
 const char keymap3[KEYPAD_ROWS][KEYPAD_COLS] = {
-    {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'L', 'O', 'P'},
+    {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'},
     {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', 0x7f},
     {0xfe, 'Z', 'X', 'C', 'V', 'B', 'N', 'M', 0x00, 0x0d},
     {' ', ' ', ' ', ' ', ' ', 0xfc, 0xfd, ' ', 0xff, 0xfc},
@@ -48,6 +53,7 @@ keypad_cb keypad_listener = NULL;
 char keypad_curr_val = ' ';
 int keypad_state = KEYPAD_RELEASE;
 bool keypad_update = false;
+static int keypad_wake_key = -1;   // the key that woke an off display: its release does nothing either
 
 // 0...small characters
 // 1...large characters
@@ -128,6 +134,22 @@ void keypad_loop(void)
         state = KEYPAD_PRESS;
     }
 
+    // Display off: the first key only wakes. A locked keyboard wakes nothing.
+    if(state != -1 && !meshcom_settings.node_keyboardlock)
+    {
+        if(state == KEYPAD_PRESS && displayButtonWake(bDisplayOff))   // also restarts the 30 s while "off" is stored
+        {
+            keypad_wake_key = k;
+            return;
+        }
+        if(k == keypad_wake_key)
+        {
+            keypad_wake_key = -1;
+            if(state == KEYPAD_RELEASE)
+                return;
+        }
+    }
+
     if(state != -1)
     {
         row = k / KEYPAD_COLS;
@@ -153,7 +175,7 @@ void keypad_loop(void)
         }
 
         if(bTDECKDEBUG)
-            Serial.printf("state=%d k=%d, v=%d, layer:%i/%i press:%d, %d, %c\n", state, k, v, ikeypad_layer, ikeypad_layer_save, row, col, c);
+                        mlog('D', "ui.key what=keypad keystate=%d layer=%d", state, ikeypad_layer);
 
         keypad_curr_val = 0x00;
 
@@ -232,7 +254,7 @@ void keypad_loop(void)
                 else
                 if(c == 'G' || c == 'g') // ALT + G
                 {
-                    bGPSON = ! bGPSON;
+                    commandAction((char*)(bGPSON ? "--gps off" : "--gps on"), false);
 
                     bNORM = true;
                 }
@@ -248,10 +270,7 @@ void keypad_loop(void)
                 {
                     meshcom_settings.node_backlightlock = !meshcom_settings.node_backlightlock;
                     
-                    if(meshcom_settings.node_backlightlock)
-                        digitalWrite(BOARD_KEYBOARD_LED, HIGH);
-                    else
-                        digitalWrite(BOARD_KEYBOARD_LED, LOW);
+                    deckproKeyLight(meshcom_settings.node_backlightlock);
 
                     //if(!meshcom_settings.node_backlightlock)
                     //    tft_off();

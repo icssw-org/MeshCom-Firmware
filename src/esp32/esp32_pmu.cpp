@@ -1,4 +1,5 @@
 #include "configuration.h"
+#include "mesh_log.h"
 
 #include "esp32_pmu.h"
 #include <loop_functions.h>
@@ -64,7 +65,6 @@ void setupPMU()
      * just input the wire, because the wire has been initialized in main.cpp
      */
 
-     printfdeb("[INIT]...Start check AXP\n");
 
     if (!PMU)
     {
@@ -72,13 +72,9 @@ void setupPMU()
 
         if (!PMU->init())
         {
-            printfdeb("[INIT]...Failed to find AXP2101 power management\n");
+            mlog('I', "batt.pmu chip=axp2101 res=not_found");
             delete PMU;
             PMU = NULL;
-        }
-        else
-        {
-            printfdeb("[INIT]...AXP2101 PMU init succeeded, using AXP2101 PMU\n");
         }
     }
 
@@ -87,13 +83,9 @@ void setupPMU()
         PMU = new XPowersAXP192(*w);
         if (!PMU->init())
         {
-            printfdeb("[INIT]...Failed to find AXP192 power management\n");
+            mlog('I', "batt.pmu chip=axp192 res=not_found");
             delete PMU;
             PMU = NULL;
-        }
-        else
-        {
-            printfdeb("[INIT]...AXP192 PMU init succeeded, using AXP192 PMU\n");
         }
     }
 
@@ -104,14 +96,15 @@ void setupPMU()
          * In order not to affect other devices, if the initialization of the PMU fails, Wire needs to be re-initialized once,
          * if there are multiple devices sharing the bus.
          * * */
+        mlog('E', "batt.fail what=axp why=not_found");
         return;
     }
 
-    printfdeb("[INIT]...AXP-Chip-Model:%i AXP-Chip-ID:%i\n", PMU->getChipModel(), PMU->getChipID());
+    mlog('I', "batt.pmu model=%d chip_id=%d", PMU->getChipModel(), PMU->getChipID());
 
     if(PMU->getChipModel() == XPOWERS_AXP192)
     {
-        printfdeb("[INIT]...AXP192 chip\n");
+        mlog('I', "batt.pmu chip=axp192");
 
         //TODO PMU->setProtectedChannel(XPOWERS_DCDC3);
 
@@ -148,14 +141,13 @@ void setupPMU()
         // Set up the charging voltage
         PMU->setChargeTargetVoltage(XPOWERS_AXP192_CHG_VOL_4V2);
 
-        printlndeb("[INIT]...AXP192 PMU init succeeded, using AXP192 PMU");
     }
     else
     if(PMU->getChipModel() == XPOWERS_AXP2101)
     {
         #if defined(BOARD_TBEAM_V3)
 
-        printfdeb("[INIT]...AXP2101 SUPREME chip\n");
+        mlog('I', "batt.pmu chip=axp2101 board=supreme");
 
         //t-beam m.2 inface
         //gps
@@ -219,7 +211,7 @@ void setupPMU()
 
         #else
 
-        printfdeb("[INIT]...AXP2101 chip\n");
+        mlog('I', "batt.pmu chip=axp2101");
         // Unuse power channel
         PMU->disablePowerOutput(XPOWERS_DCDC2);
         PMU->disablePowerOutput(XPOWERS_DCDC3);
@@ -270,70 +262,15 @@ void setupPMU()
 
         #endif
 
-        printfdeb("=======================================================================\n");
-        if (PMU->isChannelAvailable(XPOWERS_DCDC1)) {
-            printfdeb("DC1  : %s   Voltage:%u mV \n", PMU->isPowerChannelEnable(XPOWERS_DCDC1) ? "+" : "-",
-                    PMU->getPowerChannelVoltage(XPOWERS_DCDC1));
-        }
-        if (PMU->isChannelAvailable(XPOWERS_DCDC2)) {
-            printfdeb("DC2  : %s   Voltage:%u mV \n", PMU->isPowerChannelEnable(XPOWERS_DCDC2) ? "+" : "-",
-                    PMU->getPowerChannelVoltage(XPOWERS_DCDC2));
-        }
-        if (PMU->isChannelAvailable(XPOWERS_DCDC3)) {
-            printfdeb("DC3  : %s   Voltage:%u mV \n", PMU->isPowerChannelEnable(XPOWERS_DCDC3) ? "+" : "-",
-                    PMU->getPowerChannelVoltage(XPOWERS_DCDC3));
-        }
-        if (PMU->isChannelAvailable(XPOWERS_DCDC4)) {
-            printfdeb("DC4  : %s   Voltage:%u mV \n", PMU->isPowerChannelEnable(XPOWERS_DCDC4) ? "+" : "-",
-                    PMU->getPowerChannelVoltage(XPOWERS_DCDC4));
-        }
-        if (PMU->isChannelAvailable(XPOWERS_LDO2)) {
-            printfdeb("LDO2 : %s   Voltage:%u mV \n", PMU->isPowerChannelEnable(XPOWERS_LDO2) ? "+" : "-",
-                    PMU->getPowerChannelVoltage(XPOWERS_LDO2));
-        }
-        if (PMU->isChannelAvailable(XPOWERS_LDO3)) {
-            printfdeb("LDO3 : %s   Voltage:%u mV \n", PMU->isPowerChannelEnable(XPOWERS_LDO3) ? "+" : "-",
-                    PMU->getPowerChannelVoltage(XPOWERS_LDO3));
-        }
-        if (PMU->isChannelAvailable(XPOWERS_ALDO1)) {
-            printfdeb("ALDO1: %s   Voltage:%u mV \n", PMU->isPowerChannelEnable(XPOWERS_ALDO1) ? "+" : "-",
-                    PMU->getPowerChannelVoltage(XPOWERS_ALDO1));
-        }
-        if (PMU->isChannelAvailable(XPOWERS_ALDO2)) {
-            printfdeb("ALDO2: %s   Voltage:%u mV \n", PMU->isPowerChannelEnable(XPOWERS_ALDO2) ? "+" : "-",
-                    PMU->getPowerChannelVoltage(XPOWERS_ALDO2));
-        }
-        if (PMU->isChannelAvailable(XPOWERS_ALDO3)) {
-            printfdeb("ALDO3: %s   Voltage:%u mV \n", PMU->isPowerChannelEnable(XPOWERS_ALDO3) ? "+" : "-",
-                    PMU->getPowerChannelVoltage(XPOWERS_ALDO3));
-        }
-        if (PMU->isChannelAvailable(XPOWERS_ALDO4)) {
-            printfdeb("ALDO4: %s   Voltage:%u mV \n", PMU->isPowerChannelEnable(XPOWERS_ALDO4) ? "+" : "-",
-                    PMU->getPowerChannelVoltage(XPOWERS_ALDO4));
-        }
-        if (PMU->isChannelAvailable(XPOWERS_BLDO1)) {
-            printfdeb("BLDO1: %s   Voltage:%u mV \n", PMU->isPowerChannelEnable(XPOWERS_BLDO1) ? "+" : "-",
-                    PMU->getPowerChannelVoltage(XPOWERS_BLDO1));
-        }
-        if (PMU->isChannelAvailable(XPOWERS_BLDO2)) {
-            printfdeb("BLDO2: %s   Voltage:%u mV \n", PMU->isPowerChannelEnable(XPOWERS_BLDO2) ? "+" : "-",
-                    PMU->getPowerChannelVoltage(XPOWERS_BLDO2));
-        }
-        if (PMU->isChannelAvailable(XPOWERS_VBACKUP)) {
-            printfdeb("VBACK: %s   Voltage:%u mV \n", PMU->isPowerChannelEnable(XPOWERS_VBACKUP) ? "+" : "-",
-                    PMU->getPowerChannelVoltage(XPOWERS_VBACKUP));
-        }
-        printfdeb("=======================================================================\n");
 
         #ifndef BOARD_TBEAM_V3
             BOARD_HARDWARE = TBEAM_AXP2101;
         #endif
 
-        printlndeb("[INIT]...All AXP2101 started");
     }
     else
     {
-        printlndeb("[INIT]...Failed to find AXP power management chip");
+        mlog('E', "batt.fail what=axp why=not_found");
         delete PMU;
         PMU = NULL;
     }
@@ -387,29 +324,32 @@ void pmuSleepRails()
 // GPS rail on/off for GPS_POWER_PMU boards (generic WZ_GPS_Deactivate()/WZ_GPS_Reset()). The rail follows the
 // chip that answered: AXP192 LDO3, AXP2101 ALDO3 (generic T-Beam, same rails as setupPMU() and pmuSleepRails()).
 // No-op without a PMU. T-Beam Supreme (BOARD_TBEAM_V3, GPS on ALDO4, possibly shared with the m.2 slot) is left alone.
-void pmuGpsRail(bool on)
+bool pmuGpsRail(bool on)
 {
     #if defined(XPOWERS_CHIP_AXP192) || defined(XPOWERS_CHIP_AXP2101)
     if (PMU == NULL)
-        return;
+        return false;
 
     if (PMU->getChipModel() == XPOWERS_AXP192)
     {
         if (on) { PMU->setPowerChannelVoltage(XPOWERS_LDO3, 3300); PMU->enablePowerOutput(XPOWERS_LDO3); }
         else    PMU->disablePowerOutput(XPOWERS_LDO3);
-        Serial.printf("[GPS];rail;LDO3;%d\n", PMU->isPowerChannelEnable(XPOWERS_LDO3) ? 1 : 0);   // read back from the PMU
+        mlog('I', "gps.power rail=ldo3 on=%d", PMU->isPowerChannelEnable(XPOWERS_LDO3) ? 1 : 0);   // read back from the PMU
+        return true;
     }
     #if !defined(BOARD_TBEAM_V3)
     else if (PMU->getChipModel() == XPOWERS_AXP2101)
     {
         if (on) { PMU->setPowerChannelVoltage(XPOWERS_ALDO3, 3300); PMU->enablePowerOutput(XPOWERS_ALDO3); }
         else    PMU->disablePowerOutput(XPOWERS_ALDO3);
-        Serial.printf("[GPS];rail;ALDO3;%d\n", PMU->isPowerChannelEnable(XPOWERS_ALDO3) ? 1 : 0);   // read back from the PMU
+        mlog('I', "gps.power rail=aldo3 on=%d", PMU->isPowerChannelEnable(XPOWERS_ALDO3) ? 1 : 0);   // read back from the PMU
+        return true;
     }
     #endif
     #else
     (void)on;
     #endif
+    return false;
 }
 
 #if defined(XPOWERS_CHIP_AXP192) || defined(XPOWERS_CHIP_AXP2101)

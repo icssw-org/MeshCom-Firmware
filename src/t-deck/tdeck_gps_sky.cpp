@@ -4,12 +4,11 @@
 #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
 
 #include <Arduino.h>
-#include <stdio.h>
-#include <string.h>
 #include "configuration.h"
 #include "loop_functions_extern.h"   // posinfo_fix
 #include "gps_functions.h"           // gpsData
 #include "gps_skyplot.h"
+#include "../ui_common/ui_sky.h"
 #include "tdeck_theme.h"
 #include "tdeck_gps_sky_layout.h"
 
@@ -17,20 +16,13 @@ LV_FONT_DECLARE(mc_font_latin_12);
 
 // plot geometry inside the card, all rects from tdeck_gps_sky_layout.h
 using skylayout::kCard;
-static const int kCx = skylayout::kCx, kCy = skylayout::kCy, kR = skylayout::kR;
 static const int kDot = 8;
 
 static lv_obj_t *s_cont = NULL;
 static lv_obj_t *s_text_view = NULL;
 static lv_obj_t *s_tab_sky = NULL;
 static lv_obj_t *s_tab_text = NULL;
-static lv_obj_t *s_info = NULL;
-static lv_obj_t *s_ring[3] = {NULL, NULL, NULL};
-static lv_obj_t *s_dot[GPS_SKY_MAX_SATS];
-static GpsSkySat s_sats[GPS_SKY_MAX_SATS];   // static: 480 B, not on the stack
-static uint32_t s_hash = 0;
-static bool s_hash_valid = false;
-static char s_info_txt[40] = "";
+static UiSky s_sky;
 
 static lv_color_t snr_color(int snr)
 {
@@ -44,6 +36,30 @@ static lv_color_t snr_color(int snr)
     }
 }
 
+static void label_style(lv_obj_t *l)
+{
+    lv_obj_add_style(l, &tdeck_style_text, LV_PART_MAIN);
+}
+
+static void dot_init(lv_obj_t *d)
+{
+    lv_obj_set_size(d, kDot, kDot);
+    lv_obj_set_style_bg_opa(d, LV_OPA_COVER, LV_PART_MAIN);
+}
+
+// colour encodes the SNR level
+static int dot_style(lv_obj_t *d, int snr)
+{
+    lv_obj_set_style_bg_color(d, snr_color(snr), LV_PART_MAIN);
+    return kDot;
+}
+
+// S: +5, clear of the 2 px container border
+static const UiSkyConfig kSkyCfg = {
+    skylayout::kCx, skylayout::kCy, skylayout::kR, 7, 5, 8,
+    &mc_font_latin_12, label_style, dot_init, dot_style
+};
+
 static bool sky_visible()
 {
     return s_cont != NULL && !lv_obj_has_flag(s_cont, LV_OBJ_FLAG_HIDDEN);
@@ -56,33 +72,9 @@ static void sky_theme_cb(void)
 {
     const TdeckPalette &p = tdeck_theme_pal();
     for(int i = 0; i < 3; i++)
-        if(s_ring[i] != NULL)
-            lv_obj_set_style_border_color(s_ring[i], lv_color_hex(p.muted), LV_PART_MAIN);
+        if(s_sky.ring[i] != NULL)
+            lv_obj_set_style_border_color(s_sky.ring[i], lv_color_hex(p.muted), LV_PART_MAIN);
     lv_async_call(tabs_theme_async, NULL);
-}
-
-static lv_obj_t *make_ring(lv_obj_t *parent, int radius)
-{
-    lv_obj_t *o = lv_obj_create(parent);
-    lv_obj_remove_style_all(o);
-    lv_obj_clear_flag(o, (lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
-    lv_obj_set_size(o, radius * 2, radius * 2);
-    lv_obj_set_pos(o, kCx - radius, kCy - radius);
-    lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(o, 1, LV_PART_MAIN);
-    lv_obj_set_style_border_opa(o, LV_OPA_COVER, LV_PART_MAIN);
-    return o;
-}
-
-static void make_label(lv_obj_t *parent, const char *txt, int cx, int cy)
-{
-    lv_obj_t *l = lv_label_create(parent);
-    lv_obj_add_style(l, &tdeck_style_text, LV_PART_MAIN);
-    lv_obj_set_style_text_font(l, &mc_font_latin_12, LV_PART_MAIN);
-    lv_label_set_text(l, txt);
-    lv_obj_update_layout(l);
-    lv_obj_set_pos(l, cx - lv_obj_get_width(l) / 2, cy - lv_obj_get_height(l) / 2);
 }
 
 // active tab: the visible card's own fill and border colour, border on top/right/bottom only (open towards the
@@ -151,7 +143,7 @@ static void tab_event_cb(lv_event_t *e)
     {
         lv_obj_clear_flag(s_cont, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_text_view, LV_OBJ_FLAG_HIDDEN);
-        s_hash_valid = false;   // force a redraw on the way back
+        s_sky.hash_valid = false;   // force a redraw on the way back
     }
     tabs_show(want_text);
     tdeckGpsSkyRefresh();
@@ -184,39 +176,16 @@ void tdeckGpsSkyCreate(lv_obj_t *tab, lv_obj_t *text_view)
     lv_obj_set_size(s_cont, kCard.w, kCard.h);
     lv_obj_set_pos(s_cont, kCard.x, kCard.y);
 
-    s_ring[0] = make_ring(s_cont, kR);               // horizon (elev 0)
-    s_ring[1] = make_ring(s_cont, kR * 2 / 3);       // 30 deg
-    s_ring[2] = make_ring(s_cont, kR / 3);           // 60 deg
-    sky_theme_cb();
+    uiSkyCreate(s_sky, kSkyCfg, s_cont);
+    sky_theme_cb();   // rings get the palette colour
     tdeck_theme_on_change(sky_theme_cb);
-
-    make_label(s_cont, "N", kCx, kCy - kR - 7);
-    make_label(s_cont, "S", kCx, kCy + kR + 5);   // +5: clear of the 2 px container border
-    make_label(s_cont, "W", kCx - kR - 8, kCy);
-    make_label(s_cont, "E", kCx + kR + 8, kCy);
-
-    for(int i = 0; i < GPS_SKY_MAX_SATS; i++)
-    {
-        lv_obj_t *d = lv_obj_create(s_cont);
-        lv_obj_remove_style_all(d);
-        lv_obj_clear_flag(d, (lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
-        lv_obj_set_size(d, kDot, kDot);
-        lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(d, LV_OPA_COVER, LV_PART_MAIN);
-        lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN);
-        s_dot[i] = d;
-    }
 
     s_tab_sky = make_tab(tab, "SKY");
     s_tab_text = make_tab(tab, "TEXT");
     tabs_show(false);   // boot view is the sky plot
 
-    s_info = lv_label_create(tab);
-    lv_obj_add_style(s_info, &tdeck_style_text, LV_PART_MAIN);
-    lv_obj_set_style_text_font(s_info, &mc_font_latin_12, LV_PART_MAIN);
-    lv_obj_set_pos(s_info, skylayout::kInfo.x, skylayout::kInfo.y);
-    lv_obj_set_width(s_info, skylayout::kInfo.w);
-    lv_label_set_text(s_info, "");
+    lv_obj_t *info = uiSkyCreateInfo(s_sky, tab, skylayout::kInfo.x, skylayout::kInfo.y);
+    lv_obj_set_width(info, skylayout::kInfo.w);
 
     lv_obj_add_flag(text_view, LV_OBJ_FLAG_HIDDEN);   // default view: sky plot
 }
@@ -226,10 +195,10 @@ static uint32_t s_notice_until = 0;
 
 void tdeckGpsSkyNotice(const char *txt)
 {
-    if(!sky_visible() || s_info == NULL || txt == NULL)
+    if(!sky_visible() || s_sky.info == NULL || txt == NULL)
         return;
-    lv_label_set_text(s_info, txt);
-    s_info_txt[0] = '\0';   // forces the SAT/AGE text back after the hold
+    lv_label_set_text(s_sky.info, txt);
+    s_sky.info_txt[0] = '\0';   // forces the SAT/AGE text back after the hold
     s_notice_until = millis() + 2000;
     if(s_notice_until == 0)
         s_notice_until = 1;
@@ -245,50 +214,7 @@ void tdeckGpsSkyRefresh()
     if(s_notice_until != 0 && (int32_t)(now - s_notice_until) >= 0)
         s_notice_until = 0;
 
-    char age[24];
-    gpsSkyFormatAge(age, sizeof(age), posinfo_fix, gpsData.age_ms);
-    char info[40];
-    snprintf(info, sizeof(info), "SAT %d\n%s", gpsSkySatsInView(now), age);
-    if(s_notice_until == 0 && strcmp(info, s_info_txt) != 0)
-    {
-        strncpy(s_info_txt, info, sizeof(s_info_txt) - 1);
-        s_info_txt[sizeof(s_info_txt) - 1] = '\0';
-        if(s_info != NULL)
-            lv_label_set_text(s_info, s_info_txt);
-    }
-
-    const int n = gpsSkyCopy(s_sats, GPS_SKY_MAX_SATS, now);
-
-    uint32_t h = 2166136261u;
-    for(int i = 0; i < n; i++)
-    {
-        const GpsSkySat &s = s_sats[i];
-        h = (h ^ s.prn) * 16777619u;
-        h = (h ^ (uint8_t)s.elev) * 16777619u;
-        h = (h ^ (uint16_t)s.az) * 16777619u;
-        h = (h ^ (s.snr <= 0 ? 255u : (uint32_t)gpsSkySnrLevel(s.snr))) * 16777619u;
-    }
-    h = (h ^ (uint32_t)n) * 16777619u;
-    if(s_hash_valid && h == s_hash)
-        return;
-    s_hash = h;
-    s_hash_valid = true;
-
-    int used = 0;
-    for(int i = 0; i < n && used < GPS_SKY_MAX_SATS; i++)
-    {
-        const GpsSkySat &s = s_sats[i];
-        if(s.elev < 0 || s.az < 0)
-            continue;
-        int x = 0, y = 0;
-        gpsSkyProject(s.elev, s.az, kCx, kCy, kR, &x, &y);
-        lv_obj_t *d = s_dot[used++];
-        lv_obj_set_pos(d, x - kDot / 2, y - kDot / 2);
-        lv_obj_set_style_bg_color(d, snr_color(s.snr), LV_PART_MAIN);
-        lv_obj_clear_flag(d, LV_OBJ_FLAG_HIDDEN);
-    }
-    for(int i = used; i < GPS_SKY_MAX_SATS; i++)
-        lv_obj_add_flag(s_dot[i], LV_OBJ_FLAG_HIDDEN);
+    uiSkyRefresh(s_sky, posinfo_fix, gpsData.age_ms, now, s_notice_until != 0);
 }
 
 #endif

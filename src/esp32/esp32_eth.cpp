@@ -1,4 +1,5 @@
 #include <configuration.h>
+#include "mesh_log.h"
 
 #include "printfdeb_functions.h"
 
@@ -10,7 +11,6 @@
 
 void EspETH::initethDHCP()
 {
-    printlndeb("[ETH] init");
 
     ETH.begin(
         ETH_PHY_W5500,
@@ -26,7 +26,7 @@ void EspETH::initethDHCP()
 
     delay(1000);
 
-    printlndeb(ETH.linkUp() ? "[ETH] LINK UP" : "[ETH] LINK DOWN");
+    mlog('I', "eth.state link=%s", ETH.linkUp() ? "up" : "down");
 
     IPAddress cfg_ip;
     cfg_ip.fromString(meshcom_settings.node_ownip);
@@ -46,8 +46,7 @@ void EspETH::initethDHCP()
 
         ETH.config(cfg_ip, gw, mask, dns);
 
-        printdeb("[ETH] STATIC IP: ");
-        printlndeb(cfg_ip);
+        mlog('I', "eth.state mode=static ip=%s", cfg_ip.toString().c_str());
 
         snprintf(meshcom_settings.node_ip, sizeof(meshcom_settings.node_ip), "%s", meshcom_settings.node_ownip);
         snprintf(meshcom_settings.node_gw, sizeof(meshcom_settings.node_gw), "%s", meshcom_settings.node_owngw);
@@ -55,14 +54,12 @@ void EspETH::initethDHCP()
         snprintf(meshcom_settings.node_subnet, sizeof(meshcom_settings.node_subnet), "%s", meshcom_settings.node_ownms);
 
         meshcom_settings.node_hasIPaddress = true;
-        printfdeb("[ETH] node_hasIPaddress=%d\n", meshcom_settings.node_hasIPaddress);
     }
     else
     {
         // -----------------------------
         // DHCP MODE
         // -----------------------------
-        printlndeb("[ETH] DHCP mode");
 
         IPAddress ip;
 
@@ -78,8 +75,7 @@ void EspETH::initethDHCP()
 
         if(ip[0] != 0)
         {
-            printdeb("[ETH] DHCP IP: ");
-            printlndeb(ip);
+            mlog('I', "eth.state mode=dhcp ip=%s", ip.toString().c_str());
 
             meshcom_settings.node_hasIPaddress = true;
 
@@ -101,7 +97,7 @@ void EspETH::initethDHCP()
         }
         else
         {
-            printlndeb("[ETH] DHCP failed -> fallback 192.168.4.1");
+            mlog('E', "eth.fail what=dhcp why=fail mode=fallback");   // fallback 192.168.4.1
 
             IPAddress ip(192,168,4,1);
             IPAddress gw(192,168,4,1);
@@ -120,7 +116,6 @@ void EspETH::initethDHCP()
 
 void EspETH::initethfixIP()
 {
-    printlndeb("[ETH] init FIX-IP");
 
     ETH.begin();
 
@@ -130,13 +125,12 @@ void EspETH::initethfixIP()
 
     if(ip[0] != 0)
     {
-        printdeb("[ETH] IP: ");
-        printlndeb(ip);
+        mlog('I', "eth.state mode=fixip ip=%s", ip.toString().c_str());
         meshcom_settings.node_hasIPaddress = true;
     }
     else
     {
-        printlndeb("[ETH] IP error");
+        mlog('E', "eth.fail why=no_ip");
         meshcom_settings.node_hasIPaddress = true;
     }
 

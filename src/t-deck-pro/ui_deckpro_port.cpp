@@ -9,8 +9,13 @@
 #include <TinyGPS++.h>
 #include "peripheral.h"
 #include "WiFi.h"
+#include "meshcom_settings.h"   // node_wifion
 #include <ctype.h>
 #include <TouchDrvCSTXXX.hpp>
+#include "mesh_log.h"
+#include "loop_functions.h"   // flushDeferredCounters()
+#include "loop_functions_extern.h"   // bGPSON
+#include "command_functions.h"
 
 
 // extern 
@@ -20,7 +25,6 @@ extern TouchDrvCSTXXX touch;
 volatile int default_language = DEFAULT_LANGUAGE_EN;
 volatile bool default_keypad_light = false;
 volatile bool default_motor_status = false;
-volatile bool default_gps_status = true;
 volatile bool default_lora_status = true;
 volatile bool default_gyro_status = true;
 volatile bool default_a7682_status = true;
@@ -71,7 +75,7 @@ void ui_setting_set_language(int language)
 }
 void ui_setting_set_keypad_light(bool on)
 {
-    digitalWrite(BOARD_KEYBOARD_LED, on);
+    deckproKeyLight(on);
     default_keypad_light = on;
 }
 void ui_setting_set_motor_status(bool on)
@@ -81,9 +85,7 @@ void ui_setting_set_motor_status(bool on)
 }
 void ui_setting_set_gps_status(bool on)
 {
-    // enable GPS module power
-    digitalWrite(BOARD_GPS_EN, on);
-    default_gps_status = on;
+    commandAction((char*)(on ? "--gps on" : "--gps off"), false);   // stored, and switches the module
 }
 void ui_setting_set_lora_status(bool on)
 {
@@ -120,7 +122,7 @@ bool ui_setting_get_motor_status(void)
 }
 bool ui_setting_get_gps_status(void)
 {
-    return default_gps_status;
+    return bGPSON;
 }
 bool ui_setting_get_lora_status(void)
 {
@@ -156,47 +158,18 @@ void ui_setting_get_sd_capacity(uint64_t *total, uint64_t *used)
 
         printf("total=%lluMB, used=%lluMB\n", *total, *used);
 
-        uint64_t cardSize = SD.cardSize() / (1024 * 1024);
-        Serial.printf("SD Card Size: %lluMB\n", cardSize);
-
-        uint64_t totalSize = SD.totalBytes() / (1024 * 1024);
-        Serial.printf("SD Card Total: %lluMB\n", totalSize);
-
-        uint64_t usedSize = SD.usedBytes() / (1024 * 1024);
-        Serial.printf("SD Card Used: %lluMB\n", usedSize);
     }
 }
 
 #endif
 //************************************[ screen 3 ]****************************************** GPS
-void ui_gps_task_suspend(void)
-{
-    gps_task_suspend();
-}
-void ui_gps_task_resume(void)
-{
-    gps_task_resume();
-}
 void ui_gps_get_coord(double *lat, double *lng, double *alt)
 {
     gps_get_coord(lat, lng, alt);
 }
-void ui_gps_get_data(uint16_t *year, uint8_t *month, uint8_t *day)
-{
-    gps_get_data(year, month, day);
-}
-void ui_gps_get_time(uint8_t *hour, uint8_t *minute, uint8_t *second)
-{
-    gps_get_time(hour, minute, second);
-}
-
 void ui_gps_get_satellites(uint32_t *vsat, int *hdop)
 {
     gps_get_satellites(vsat, hdop);
-}
-void ui_gps_get_speed(double *speed)
-{
-    gps_get_speed(speed);
 }
 void ui_gps_get_fix(uint8_t *fix)
 {
@@ -208,9 +181,22 @@ int is_chinese_utf8(const char *str) {
     return (c >= 0xE0 && c <= 0xEF);  // 检查第一个字节是否在 UTF-8 的中文字符范围内
 }
 
-void ui_wifi_get_scan_info(ui_wifi_scan_info_t *list, int list_len)
+bool ui_wifi_get_scan_info(ui_wifi_scan_info_t *list, int list_len)
 {
-    int n = WiFi.scanNetworks();
+    if(!meshcom_settings.node_wifion)   // WIFI-OFF-01: a scan would switch the radio on
+    {
+        memset(list, 0, (sizeof(*list) * list_len));
+        return true;
+    }
+    int n = WiFi.scanComplete();
+    if(n == WIFI_SCAN_RUNNING)
+        return false;
+    if(n < 0)   // no scan and no result yet
+    {
+        if(WiFi.scanNetworks(true) == WIFI_SCAN_RUNNING)
+            return false;
+        n = 0;  // could not start: empty list, next try after a full period
+    }
     if(n > list_len)
         n = list_len;
     
@@ -223,6 +209,12 @@ void ui_wifi_get_scan_info(ui_wifi_scan_info_t *list, int list_len)
         strncpy(list[i].name, WiFi.SSID(i).c_str(), 16);
         list[i].rssi = WiFi.RSSI(i);
     }
+    WiFi.scanDelete();  // the next call starts a new scan
+    return true;
+}
+void ui_wifi_scan_delete(void)
+{
+    WiFi.scanDelete();
 }
 //************************************[ screen 5 ]****************************************** Test
 bool ui_test_get(int peri_id)
@@ -305,36 +297,7 @@ const char * ui_batt_25896_get_ntc_st(void)
     return PPM.getNTCStatusString();
     // return "hello";
 }
-/* 27220 */
-bool ui_battery_27220_is_vaild(void) {return peri_init_st[E_PERI_BQ27220]; }
-bool ui_battery_27220_get_input(void) { return bq27220.getIsCharging();}
-bool ui_battery_27220_get_charge_finish(void) { return bq27220.getCharingFinish();}
-uint16_t ui_battery_27220_get_status(void) 
-{
-    BQ27220BatteryStatus batt;
-    if(!bq27220.getBatteryStatus(&batt))
-        return 0;   // LIVE-FU-02: failed bus read -- no status bits instead of an uninitialised union
-    return batt.full;
-}
-uint16_t ui_battery_27220_get_voltage(void) { return bq27220.getVoltage(); }
-int16_t ui_battery_27220_get_current(void) { return bq27220.getCurrent(); }
-uint16_t ui_battery_27220_get_temperature(void) { return bq27220.getTemperature(); }
-uint16_t ui_battery_27220_get_full_capacity(void) { return bq27220.getFullChargeCapacity(); }
-uint16_t ui_battery_27220_get_design_capacity(void) { return bq27220.getDesignCapacity(); }
-uint16_t ui_battery_27220_get_remain_capacity(void) { return bq27220.getRemainingCapacity(); }
-uint16_t ui_battery_27220_get_percent(void) { return bq27220.getStateOfCharge(); }
-uint16_t ui_battery_27220_get_health(void) { return bq27220.getStateOfHealth(); }
-const char * ui_battert_27220_get_percent_level(void)
-{
-    int percent = bq27220.getStateOfCharge();
-    const char * str = NULL;
-    if(percent < 20)      str =  LV_SYMBOL_BATTERY_EMPTY;
-    else if(percent < 40) str =  LV_SYMBOL_BATTERY_1;
-    else if(percent < 65) str =  LV_SYMBOL_BATTERY_2;
-    else if(percent < 90) str =  LV_SYMBOL_BATTERY_3;
-    else                  str =  LV_SYMBOL_BATTERY_FULL;
-    return str;
-}
+bool bqBatteryFound(void) { return peri_init_st[E_PERI_BQ27220]; }
 #endif
 //************************************[ screen 7 ]****************************************** Input
 int ui_input_get_touch_coord(int *x, int *y)
@@ -376,7 +339,7 @@ int ui_other_get_LTR(int *ch0, int *ch1, int *ps)
     }
     else
     {
-        Serial.printf("[%d] %s : Argument cannot be empty", __LINE__, __FILE__);
+        mlog('W', "ui.fail what=argument why=empty");
     }
     return 1;
 }
@@ -393,7 +356,7 @@ int ui_other_get_gyro(float *gyro_x, float *gyro_y, float *gyro_z)
     }
     else
     {
-        Serial.printf("[%d] %s : Argument cannot be empty", __LINE__, __FILE__);
+        mlog('W', "ui.fail what=argument why=empty");
     }
     return 1;
 }
@@ -442,8 +405,9 @@ void ui_a7682_loop_suspend(void)
 
 void ui_shutdown_on(void)
 {
+    flushDeferredCounters();
     PPM.shutdown();
-    Serial.println("Shutdown .....");
+    mlog('I', "sys.sleep why=menu");
 }
 
 //************************************[ screen 10 ]****************************************** PCM5102
@@ -460,7 +424,7 @@ void ui_pcm5102_stop(void)
 
 // optional
 void audio_info(const char *info){
-    Serial.print("info        "); Serial.println(info);
+        (void)info;
 }
 // void audio_id3data(const char *info){  //id3 metadata
 //     Serial.print("id3data     ");Serial.println(info);

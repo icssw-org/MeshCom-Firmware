@@ -5,6 +5,7 @@
 #include "gw_reg_state.h"
 #include "meshcom_settings.h"
 #include <loop_functions.h>   // save_settings()
+#include <mesh_log.h>
 
 static uint32_t s_keepDestIp = 0;
 static uint32_t s_keepMs = 0;
@@ -44,7 +45,7 @@ bool gwRegOnDatagram(uint32_t srcIp, const uint8_t *payload, size_t len, uint32_
         meshcom_settings.node_gwrf = st.flag;
         snprintf(meshcom_settings.node_gwrc, sizeof(meshcom_settings.node_gwrc), "%s", st.call);
 
-        Serial.printf("[GW];reg;failed\n");
+        mlog('W', "gw.state res=fail");
         gwRegSave();
     }
     return true;
@@ -75,7 +76,7 @@ void gwRegTick(void)
     {
         meshcom_settings.node_gwrf = 0;
         meshcom_settings.node_gwrc[0] = 0;
-        Serial.printf("[GW];reg;cleared;call\n");
+        mlog('I', "gw.state res=cleared");
         gwRegSave();
     }
 }

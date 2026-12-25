@@ -117,4 +117,35 @@ inline size_t commandFoldDashes(char *s)
     return len;
 }
 
+// Whether text (behind "--") is a command name: it starts with a letter, or is one of the three sensor names.
+inline bool commandNameStarts(const char *text)
+{
+    if ((text[0] >= 'a' && text[0] <= 'z') || (text[0] >= 'A' && text[0] <= 'Z'))
+        return true;
+    static const char *const sensors[] = {"680 o", "811 o", "390 o"};   // --680 on/off
+    for (const char *name : sensors)
+        if (strncmp(text, name, 4) == 0 && (text[4] == 'o' || text[4] == 'O'))
+            return true;
+    return false;
+}
+
+// CMD-SPLIT-01: a second command starts at pos: "--" and a command name, right after a blank. "my--secret" and
+// "a -- b" are values and stay whole.
+inline bool commandStartsAt(const char *s, size_t pos)
+{
+    return pos > 0 && (s[pos - 1] == ' ' || s[pos - 1] == '\t') && s[pos] == '-' && s[pos + 1] == '-' &&
+           commandNameStarts(s + pos + 2);
+}
+
+// Whether a command line "--<name> <value>" would run a second command out of value.
+inline bool commandValueStartsCommand(const char *value)
+{
+    if (value[0] == '-' && value[1] == '-' && commandNameStarts(value + 2))
+        return true;
+    for (size_t i = 1; value[i] != 0; i++)
+        if (commandStartsAt(value, i))
+            return true;
+    return false;
+}
+
 #endif // COMMAND_DASH_H

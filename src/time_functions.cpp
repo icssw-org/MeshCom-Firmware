@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <time.h>
+#include "date_format.h"   // IMAGE-SLIM-01: fixed formats without strftime()
 
 #if defined(ESP32)
 #include <Preferences.h>
@@ -10,6 +11,7 @@
 #include <time_functions.h>
 #include <loop_functions.h>
 #include <clock.h>
+#include <mesh_log.h>
 
 #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
 #include <t-deck/lv_obj_functions_extern.h>
@@ -94,7 +96,7 @@ String convertUNIXtoString(uint32_t timestamp)
     char buffer[22];
     struct tm tmLocal;
     localtime_r(&unix, &tmLocal); // reentrant: localtime() shares one static buffer across tasks
-    strftime(buffer, sizeof(buffer), "%Y.%m.%d %H:%M:%S", &tmLocal);
+    fmtDateTime(buffer, sizeof(buffer), &tmLocal, '.');
 
     String strDateTime=buffer;
 
@@ -138,7 +140,7 @@ void loadTimePersistence() {
     unsigned long max_time = saved_time;
     if(msg_time > max_time) max_time = msg_time;
 
-    Serial.printf("[TIME]...Loaded time persistence: saved_time=%lu, msg_time=%lu\n", saved_time, msg_time);
+    mlog('I', "clock.set src=saved saved=%lu msg_time=%lu", saved_time, msg_time);
 
     if(max_time > 1000000000)
     {

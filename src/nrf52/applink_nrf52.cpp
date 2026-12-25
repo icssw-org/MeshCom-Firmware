@@ -37,6 +37,7 @@
 #include "nbr_views.h"      // nbrHardwareName()
 #include "applink_conn.h"
 #include "ble_phone_drain.h"   // blePhoneCellToWire
+#include <mesh_log.h>
 
 extern NrfETH neth;   // nrf52_main.cpp
 
@@ -171,7 +172,7 @@ static void alNoSockLog(uint32_t now)
 {
     if (!s_gotNoSockLog || (uint32_t)(now - s_lastNoSockLog) > 30000UL)
     {
-        Serial.printf("[APPLINK] no free socket, retry\n");
+        mlog('W', "app.fail why=no_socket");
         s_gotNoSockLog = true;
         s_lastNoSockLog = now;
     }
@@ -277,7 +278,7 @@ static void alRxInfo(AlRxInfo *ri)
 static void alCloseSocket()
 {
     if (s_rxLeft)
-        Serial.printf("[APPLINK];rx_held_dropped;bytes=%u\n", (unsigned)s_rxLeft);
+        mlog('W', "app.drop why=rx_held len=%u", (unsigned)s_rxLeft);
     s_rxLeft = 0;   // closing the slot drops its held remainder
     if (s_sock == 0xFF)
         return;
@@ -375,26 +376,23 @@ static void alPeerStr(char *out, size_t n)
     snprintf(out, n, "%u.%u.%u.%u", s_peer[0], s_peer[1], s_peer[2], s_peer[3]);
 }
 
-// --applinkdebug: Serial.printf directly, every event
+// --applinkdebug: every event
 static AlRefuseLog s_refuse;
 
 static void alIoOnAuthEvent(void *, AlAuthEvent ev, uint32_t arg)
 {
     if (!bAPPLINKDEBUG)
         return;
-    char ip[16], l[120];
+    char ip[16];
     alPeerStr(ip, sizeof(ip));
-    size_t n = 0;
     switch (ev)
     {
-    case AL_EV_LOGIN_OK:         n = alLogLoginOk(l, sizeof(l), ip); break;
-    case AL_EV_LOGIN_FAIL:       n = alLogLoginFail(l, sizeof(l), ip); break;
-    case AL_EV_LOCKED_NOW:       n = alLogLockout(l, sizeof(l), ip, arg != 0); break;
-    case AL_EV_REFUSED_LOCKED:   n = alLogRefusedLocked(l, sizeof(l), &s_refuse, ip, arg, millis()); break;
-    case AL_EV_REFUSED_DISABLED: n = alLogRefusedDisabled(l, sizeof(l), ip); break;
+    case AL_EV_LOGIN_OK:         alLogLoginOk(ip); break;
+    case AL_EV_LOGIN_FAIL:       alLogLoginFail(ip); break;
+    case AL_EV_LOCKED_NOW:       alLogLockout(ip, arg != 0); break;
+    case AL_EV_REFUSED_LOCKED:   alLogRefusedLocked(&s_refuse, ip, arg, millis()); break;
+    case AL_EV_REFUSED_DISABLED: alLogRefusedDisabled(ip); break;
     }
-    if (n)
-        Serial.printf("%s\n", l);
 }
 
 static void alIoOnAuthed(void *)
@@ -408,10 +406,9 @@ static void alIoOnClosed(void *, bool wasAuthed)
         return;   // login never completed: no phone session to end
     if (bAPPLINKDEBUG && s_mem)
     {
-        char ip[16], l[120];
+        char ip[16];
         alPeerStr(ip, sizeof(ip));
-        alLogClosed(l, sizeof(l), ip, s_mem->conn.st.last_close);
-        Serial.printf("%s\n", l);
+        alLogClosed(ip, s_mem->conn.st.last_close);
     }
     phoneSessionEnded(PL_NET);
 }
@@ -487,10 +484,9 @@ void applinkCloseEx(uint16_t code, const char *reason, uint16_t back_s, const ch
     {
         if (alConnAuthed(&s_mem->conn) && bAPPLINKDEBUG && by && strcmp(by, "ble") == 0)   // the one place a BLE takeover is logged
         {
-            char ip[16], l[120];
+            char ip[16];
             alPeerStr(ip, sizeof(ip));
-            alLogTakeover(l, sizeof(l), ip, NULL);
-            Serial.printf("%s\n", l);
+            alLogTakeover(ip, NULL);
         }
         SpiGuard g;
         alConnCloseEx(&s_mem->conn, code, reason, back_s, by, by_ip);
@@ -511,7 +507,7 @@ void applinkChipReset()
         if (alOwnsSock())
             EthernetServer::server_port[s_sock] = 0;   // only our own claim
         s_sock = 0xFF;
-        Serial.printf("[APPLINK];event;chip_reset;socket;dropped;ms;%lu\n", (unsigned long)millis());
+        mlog('W', "app.fail why=chip_reset");
     }
     s_staleSweep = false;   // the reset closed every chip socket: nothing stale to sweep
     if (s_mem && alConnActive(&s_mem->conn))
@@ -627,7 +623,7 @@ void applinkLoop()
         // no listener without the memory to serve it; retried every pass, said every 30 s
         if (!s_gotNoSockLog || (uint32_t)(now - s_lastNoSockLog) > 30000UL)
         {
-            Serial.printf("[APPLINK] no memory, retry\n");
+            mlog('W', "app.fail why=no_memory");
             s_gotNoSockLog = true;
             s_lastNoSockLog = now;
         }
@@ -648,7 +644,7 @@ void applinkLoop()
     if (!alOwnsSock())
     {
         // our CLOSED slot was handed to another socket user earlier in this pass: forget it, end the session
-        Serial.printf("[APPLINK];event;socket_taken;ms;%lu\n", (unsigned long)now);
+        mlog('W', "app.fail why=socket_taken");
         s_sock = 0xFF;
         s_nextOpen = 0;
         if (alConnActive(&s_mem->conn))

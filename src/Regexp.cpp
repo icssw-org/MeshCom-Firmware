@@ -3,17 +3,14 @@
 #include <string.h>
 #include "Regexp.h"
 
-// for throwing errors
-//static
-jmp_buf regexp_error_return;
 typedef unsigned char byte;
 
 // error codes raised during regexp processing
 //static
-byte error (/*const*/ char err)
+byte error (MatchState *ms, /*const*/ char err)
 {
   // does not return
-  longjmp (regexp_error_return, err);
+  longjmp (ms->error_return, err);
   return 0;  // keep compiler happy
 }  // end of error
 
@@ -21,7 +18,7 @@ byte error (/*const*/ char err)
 int check_capture (MatchState *ms, int l) {
   l -= '1';
   if (l < 0 || l >= ms->level || ms->capture[l].len == CAP_UNFINISHED)
-    return error(ERR_INVALID_CAPTURE_INDEX);
+    return error(ms, ERR_INVALID_CAPTURE_INDEX);
   return l;
 } // end of check_capture
 
@@ -30,23 +27,22 @@ int capture_to_close (MatchState *ms) {
   int level = ms->level;
   for (level--; level>=0; level--)
     if (ms->capture[level].len == CAP_UNFINISHED) return level;
-  return error(ERR_INVALID_PATTERN_CAPTURE);
+  return error(ms, ERR_INVALID_PATTERN_CAPTURE);
 } // end of capture_to_close
 
 //static const
 char *classend (MatchState *ms, /*const*/ char *p) {
-  (void)ms;
   switch (*p++) {
     case REGEXP_ESC: {
       if (*p == '\0')
-        error(ERR_MALFORMED_PATTERN_ENDS_WITH_ESCAPE);
+        error(ms, ERR_MALFORMED_PATTERN_ENDS_WITH_ESCAPE);
       return p+1;
     }
     case '[': {
       if (*p == '^') p++;
       do {  /* look for a `]' */
         if (*p == '\0')
-          error(ERR_MALFORMED_PATTERN_ENDS_WITH_RH_SQUARE_BRACKET);
+          error(ms, ERR_MALFORMED_PATTERN_ENDS_WITH_RH_SQUARE_BRACKET);
         if (*(p++) == REGEXP_ESC && *p != '\0')
           p++;  /* skip escapes (e.g. `%]') */
       } while (*p != ']');
@@ -122,7 +118,7 @@ char *match (MatchState *ms, /*const*/ char *s, /*const*/ char *p);
 char *matchbalance (MatchState *ms, /*const*/ char *s,
                                  /*const*/ char *p) {
   if (*p == 0 || *(p+1) == 0)
-    error(ERR_UNBALANCED_PATTERN);
+    error(ms, ERR_UNBALANCED_PATTERN);
   if (*s != *p) return NULL;
   else {
     int b = *p;
@@ -177,7 +173,7 @@ char *start_capture (MatchState *ms, /*const*/ char *s,
   //const
   char *res;
   int level = ms->level;
-  if (level >= MAXCAPTURES) error(ERR_TOO_MANY_CAPTURES);
+  if (level >= MAXCAPTURES) error(ms, ERR_TOO_MANY_CAPTURES);
   ms->capture[level].init = s;
   ms->capture[level].len = what;
   ms->level = level+1;
@@ -237,7 +233,7 @@ init: /* using goto's to optimize tail recursion */
           char *ep; char previous;
           p += 2;
           if (*p != '[')
-            error(ERR_MISSING_LH_SQUARE_BRACKET_AFTER_ESC_F);
+            error(ms, ERR_MISSING_LH_SQUARE_BRACKET_AFTER_ESC_F);
           ep = classend(ms, p);  /* points to what is next */
           previous = (s == ms->src) ? '\0' : *(s-1);
           if (matchbracketclass(uchar(previous), p, ep-1) ||
@@ -305,14 +301,14 @@ init: /* using goto's to optimize tail recursion */
 char MatchState::Match (/*const*/ char * volatile pattern, volatile unsigned int index)
 {
   // set up for throwing errors
-  char rtn = setjmp (regexp_error_return);
+  char rtn = setjmp (error_return);
 
   // error return
   if (rtn)
     return ((result = rtn));
 
   if (!src)
-    error (ERR_NO_TARGET_STRING);
+    error (this, ERR_NO_TARGET_STRING);
 
   if (index > src_len)
     index = src_len;

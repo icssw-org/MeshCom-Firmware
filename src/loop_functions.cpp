@@ -1,3 +1,5 @@
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
+#include "scan_num.h"
 #include "mc_text.h"
 #include "fw_expiry_runtime.h"   // IDEE-08: firmware-age banner on the status line
 #include "sensor_refresh.h"   // SENS-07: sensorRefreshNow() for the weather page
@@ -13,17 +15,24 @@
 #endif
 
 #include "loop_functions.h"
+#include "mcp_password.h"
+#include <mesh_log.h>
 #include "display_clock_gate.h"   // CLK-01: sendDisplayTime() redraw decision (test_display_clock)
 #include "page_ring.h"           // DISP-PAGE-01/03: ring count, WP browse window (test_page_ring)
-#include "clock_instrument.h"    // CLK-01 W0: [DISPCLK] lines (INSTRUMENT builds only)
+#include "clock_instrument.h"    // CLK-01 W0: instr.disp_clock lines (INSTRUMENT builds only)
+#include "msg_body.h"      // msg_body_visible_len(): DM ACK marker, not shown
 #include "gfx_charmap.h"   // national characters on the GFXfont displays (E290, WP, E213)
 #include "text_fold.h"     // CHARS-01: fold what the display font lacks
 #include "ack_attribution.h"
 #include "txring_functions.h"
+#include "retx_status.h"   // bpNoticeEvictedText()
 #include "bp_notice_frame.h"
 #include "dedup_functions.h"
 #include "id_table_find.h"
 #include "beacon_rate.h"
+#include "country_profile.h"   // countryHasTrackFreq()
+#include "counter_flush.h"   // deferred message-counter write
+#include "rtc_functions.h"    // rtcTimeValid()
 #include "autosymbol.h"   // GPS-AUTOSYM-02/03
 #include "posinfo_next.h"   // POSINFO-NEXT-01: clamped NEXT countdown
 #include "hey_policy.h"     // F6: gateway keeps its HG alive through trickle suppression
@@ -49,6 +58,7 @@
 #include "cet_age.h"   // CET-AGE-01: back-step limits used by cet_filter.h
 #include "cet_filter.h" // CET-SCATTER-01 Part A: forward-only {CET} filter
 #include "time_rank.h"  // CET-SCATTER-01 Part B: time-source rank with holdover
+#include "net_time.h"   // cetApplyReceived()
 #include "board_led.h"
 #include "clock_valid.h"   // LIVE-08: mcUtcOffsetSeconds
 #include "num_parse.h"     // LIVE-HAZ-01: mcParseInt for received position fields
@@ -79,13 +89,14 @@
 #include "pos_builder.h"   // POSFRAME-BUILDER W2a: user-selected frame assembly
 #include "pos_tag_assemble.h"   // POS-NAN-01 / POS-PARM-01: tag block helpers
 #include "pos_uv_tag.h"   // POS-CFG-01 w3: /S= UV index tag and its validity
+#include "test_inject.h"   // POS-NAN-01 bench hook test_inject_temp()
 #include "deferred_save.h"   // QA-RX-02
 #include "prod_lock.h"   // production lock: {SET} hop range
 #include "instrument.h"   // INSTRUMENT_ENABLED
 #include "rm_client_cmd.h"   // client RM1 commands: reply stops their repeats
 #include "lora_functions.h"   // rm1StoppedForget()
 #include "dm_text_escape.h"   // P14/P15: {ping}/{SET}-Ausnahme vom Klammer-Escape
-#include "nbr_matrix.h"   // nbrMatrix, nbrBuildReport(), nbrLog -- sendNbrReport() unten
+#include "nbr_matrix.h"   // nbrMatrix, nbrBuildReport() -- sendNbrReport() unten
 #include "ping_target.h"   // LRF 2.1: one ping-target rule
 #include "pong_format.h"   // {pong} payload id as unsigned, display of last 3 digits
 #include "own_msg_status.h"   // durable delivery state of own text messages (web GUI ticks)
@@ -137,6 +148,17 @@ static inline String foldForDisplay(const char *utf8, TextFoldTarget t)
 #endif
     text_fold(utf8, strnlen(utf8, MC_PAYLOAD_LEN), buf, sizeof(buf), t);
     return String(buf);
+}
+
+// Text of a message as a reader sees it: without the "{NNN" ACK marker (msg_body.h). Display only,
+// the frame, the phone/web copy and the ACK handling keep msg_payload. Loop task only.
+static const char *displayPayload(const struct aprsMessage &aprsmsg)
+{
+    static char text[MC_PAYLOAD_LEN];
+    const size_t n = msg_body_visible_len(aprsmsg.msg_payload, strnlen(aprsmsg.msg_payload, sizeof(text) - 1));
+    memcpy(text, aprsmsg.msg_payload, n);
+    text[n] = '\0';
+    return text;
 }
 
 #if defined(HAS_TFT_CONNECT)
@@ -406,7 +428,7 @@ bool bDEBUGCSV = false;
 bool bDEBUGEN = false;
 bool bDEBUGLNG = false;
 bool bLORADEBUG = false;
-bool bNBRDEBUG = false;   // --nbrdebug: [NBR]-Zeilen der Nachbarschaftsmatrix, getrennt von bLORADEBUG
+bool bNBRDEBUG = false;   // --nbrdebug: nbr.rec-Zeilen der Nachbarschaftsmatrix, getrennt von bLORADEBUG
 // --nbrrelay off|count|on (Stufe 2, docs/nbr-wichtigkeit-konzept.md Abschnitt 5): count rechnet
 // Bedarfs- und Allein-Maske je Relay und zaehlt, was abgebrochen werden koennte, ohne Wirkung;
 // on bricht Fall-B-Relays gegen gehoerte fremde Wiederholungen ab und staffelt den Backoff nach Fall.
@@ -644,6 +666,7 @@ int wpMsgIdx = 0;
 // sendDisplayHead). The first click then goes to the next older message, not to the same one.
 bool wpLiveNewest = false;
 bool wpArrived = false;        // T114-DARK-01: a message arrived since the last click (also one stored with --msgwake off)
+static int wpLastOff = -1;     // bDisplayIsOff as mainStartTimeLoop() last saw it; 1 = the panel was cleared
 
 
 void wpApplyLayout(bool compact)
@@ -742,7 +765,7 @@ U8G2 *u8g2;
 #elif defined(BOARD_TBEAM_V3)
     // Wie bei Heltec V3/V4 (TM-09): Software-Bitbanging mit 1-Seiten-Puffer
     // kostete ein Bild ~570 ms auf dem Hauptschleifen-Task (Feldmeldung
-    // T-Beam Supreme, [INSTR-LOOP];gap;...;in;display_tick, 4x/min beim
+    // T-Beam Supreme, instr.loop_gap in=display_tick, 4x/min beim
     // 15-s-Uhr-Refresh). Anders als dort liegt das OLED hier auf DEMSELBEN
     // Bus wie PMU/RTC/Sensoren (SDA_PIN 17 / SCL_PIN 18), also Wire statt
     // Wire1. Vollbild-Puffer (_F_) statt _1_: ein Transfer je Bild, und ein
@@ -832,8 +855,8 @@ bool rawLogEnsure(void)
     rawLogLine_t *p = (rawLogLine_t *)calloc(MAX_LOG, sizeof(rawLogLine_t));
     if(p == NULL)
     {
-        Serial.printf("[RXLOG];alloc;failed;bytes;%u\n",
-                      (unsigned)(MAX_LOG * sizeof(rawLogLine_t)));
+        mlog('E', "sys.fail what=rxlog why=no_memory bytes=%u",
+             (unsigned)(MAX_LOG * sizeof(rawLogLine_t)));
         return false;
     }
 
@@ -850,9 +873,9 @@ bool ble_disconnect_requested = false;
 // zum Telefon -- sind Byte-Ringe (src/byte_fifo.h), keine Schlitzfelder mehr.
 // Vorher lagen sie als [MAX_RING][260], [MAX_RING][260] und [MAX_RING_UDP][256]
 // im statischen RAM, 15,2 kB auf der 20er-Klasse, davon im Dauerlauf 70 %
-// Luft. Die Erzeuger klemmen die Laenge wie bisher (UDP: UDP_TX_BUF_SIZE,
+// Luft. Die Erzeuger klemmen die Laenge wie bisher (UDP: UDP_UPLOAD_MAX,
 // Telefon: UDP_TX_BUF_SIZE-4 bzw. 255 fuer 'D'-Frames, Kommandos: 245); der
-// Ring selbst nimmt jeden Frame bis 255 Byte.
+// Ring selbst nimmt jeden Frame bis BF_MAX_FRAME.
 static uint8_t udpOutStore[RING_BYTES_UDP];
 byte_fifo_t udpOutRing = BYTE_FIFO_INIT(udpOutStore);
 
@@ -985,6 +1008,18 @@ static bool bHaveOwnPosTx = false;
 static unsigned long iShotSuppressed = 0;
 bool haveOwnPosTx(void) { return bHaveOwnPosTx; }
 unsigned long lastOwnPosTxMs(void) { return lastOwnPosTx; }
+static bool s_posSent = false;                     // result of the last sendPosition()
+static CmdShotState s_teleShot, s_trackShot;       // --sendtele / --sendtrack spacing
+bool posSendDone(void) { return s_posSent; }
+// A frame of this sendPosition() call was queued or uploaded.
+static void posSent(unsigned long uintervall)
+{
+    s_posSent = true;
+    if(uintervall == POS_SEND_TELE)
+        cmdShotSent(&s_teleShot, millis());
+    else if(uintervall == POS_SEND_TRACK)
+        cmdShotSent(&s_trackShot, millis());
+}
 // Dasselbe fuer den Sofort-Pfad von sendHey() (FL-02) -- eigener Zeitstempel,
 // unabhaengig vom Positions-Pfad. Siehe sendHeyShot() unten und beacon_rate.h.
 static unsigned long lastOwnHeyTx = 0;
@@ -1075,9 +1110,9 @@ void addBLEOutBuffer(uint8_t *buffer, uint16_t len)
     else
         lost = blePhonePush(&phoneRing, &g_blePhoneStats, buffer, &len, UDP_TX_BUF_SIZE, NULL);
 
-    if(bBLEDEBUG)
+    if(DBG_BLE)
     {
-        printfdeb("<%02X>BLEtoPhone RingBuff added len=%i unread=%u lost=%i\n", buffer[0], len, (unsigned)bf_unread(&phoneRing), lost);
+        mlog('D', "ble.stat ring=to_phone type=%02X len=%i unread=%u lost=%i", buffer[0], len, (unsigned)bf_unread(&phoneRing), lost);
         printBuffer(buffer, len);
     }
 }
@@ -1091,16 +1126,16 @@ void addBLEComToOutBuffer(uint8_t *buffer, uint16_t len)
         return;
 
     if (len > 245)
-        printfdeb("[ERR]...BLE out-buffer to long <%i> <%-245.245s>\n", len, buffer);
+        mlog('E', "ble.drop why=too_long len=%i", len);
 
     // clamp to 245 - length byte and destination buffer both size to this
     int lost = blePhonePush(&phoneComRing, &g_blePhoneStats, buffer, &len, 245, NULL);
 
-    if(bBLEDEBUG)
+    if(DBG_BLE)
     {
-        printfdeb("<%s> BLEComToPhone RingBuff added len=%i unread=%u\n", buffer, len, (unsigned)bf_unread(&phoneComRing));
+        mlog('D', "ble.stat ring=com len=%i unread=%u", len, (unsigned)bf_unread(&phoneComRing));
         if(lost > 0)
-            printfdeb("[ERR]...BLEComToPhoneRingBuff overflow! %i unread frame(s) evicted\n", lost);
+            mlog('W', "ble.drop what=ring why=full lost=%i", lost);
     }
 }
 
@@ -1138,8 +1173,6 @@ int checkOwnTx(unsigned int msg_id)
         return -1;
 
     const int ilo = idTableFindU32(own_msg_id, MAX_RING, msg_id);
-    if(ilo >= 0 && bDisplayInfo)
-        printfdeb("%s checkOwnTx:%08X own_msg_id:%08X <%02X%02X%02X%02X> %02X\n", getTimeString().c_str(), msg_id, msg_id, own_msg_id[ilo][3], own_msg_id[ilo][2], own_msg_id[ilo][1], own_msg_id[ilo][0], own_msg_id[ilo][4]);
 
     return ilo;
 }
@@ -1187,10 +1220,6 @@ void insertOwnTx(unsigned int msg_id)
 
     own_msg_id[iWriteOwn][4]=0x00;
 
-    if(bDisplayInfo)
-    {
-        printfdeb("%s Insert own_msg_id:%08X <%02X%02X%02X%02X>\n", getTimeString().c_str(), msg_id, own_msg_id[iWriteOwn][3], own_msg_id[iWriteOwn][2], own_msg_id[iWriteOwn][1], own_msg_id[iWriteOwn][0]);
-    }
 
     iWriteOwn++;
     if(iWriteOwn >= MAX_RING)
@@ -1355,11 +1384,11 @@ int esp32_isSSD1306(int address)
     // no display found
     if(!bFound)
     {
-        printlndeb("[INIT]...Display not found");
+        mlog('E', "disp.fail why=not_found");
         return -1;
     }
 
-    printfdeb("[INIT]...Display type: 0x%02X\n", buffer[0]);
+    mlog('I', "disp.init id=%02X", buffer[0]);
 
     // 0x00 == T-BEAM 1.3" 1106 !! sonst kommen artefakte
 
@@ -1391,12 +1420,12 @@ int esp32_isSSD1306(int address)
         // richtig ist. Bench-belegt 2026-09-17 auf DK5EN-93 (Heltec V3,
         // fest verdrahtet 1) und einem T-Beam (Sonde: 0x04 -> 1): beide
         // bekommen u8g2_1 (SSD1306) und stellen sauber dar.
-        printlndeb("[INIT]...OLED panel is 1.3 inch -> SH1106");
+        mlog('I', "disp.init panel=sh1106");
         return 2;
     }
 
     // 0,9"-Panel: SSD1306. Auch diese Zeile war verkehrt beschriftet.
-    printlndeb("[INIT]...OLED panel is 0.9 inch -> SSD1306");
+    mlog('I', "disp.init panel=ssd1306");
     return 1;
 }
 
@@ -1591,6 +1620,11 @@ void sendDisplay1306(bool bClear, bool bTransfer, int x, int y, char *text)
             dispStoreRingLines(bNeu);   // store-only: the ring write below, no panel push
         if(!bDispStoreOnly)
         {
+        #if MC_HAS_U8G2
+        if(!bDisplayIsOff)
+            displayWake();   // safety net: nothing is drawn into a sleeping OLED
+        #endif
+
         #if defined HAS_EPAPER
             if(pageLineAnz > 0)
             {
@@ -1695,7 +1729,8 @@ void sendDisplay1306(bool bClear, bool bTransfer, int x, int y, char *text)
             displayWake();   // message pages rely on this transfer to wake the display
 
         #if defined(HAS_TFT)
-        tftBacklight();   // #1182: dark on "#C" while bDisplayIsOff, even with no lines drawn
+        if(bDisplayIsOff || tftSpriteActive())   // lit only with a drawing buffer
+            tftBacklight();   // #1182: dark on "#C" while bDisplayIsOff, even with no lines drawn
         #endif
 
         if(pageLineAnz > 0)
@@ -1807,8 +1842,8 @@ void sendDisplay1306(bool bClear, bool bTransfer, int x, int y, char *text)
                 oled_skip = true;
                 oled_skipped++;
                 if(bOledLog)
-                    Serial.printf("[OLED];skip;n;%lu;crc;%08lx;page;%d\n", (unsigned long)oled_skipped,
-                                  (unsigned long)oled_last_crc, pagePointer);
+                    mlog('D', "disp.frame skip=1 n=%lu crc=%08lx page=%d", (unsigned long)oled_skipped,
+                         (unsigned long)oled_last_crc, pagePointer);
                 break;
             }
         } while (u8g2->nextPage());
@@ -1818,9 +1853,9 @@ void sendDisplay1306(bool bClear, bool bTransfer, int x, int y, char *text)
             oled_last_frame_us = micros() - t_oled_us;
             oled_frames++;
             if(bOledLog)
-                Serial.printf("[OLED];frame;us;%lu;n;%lu;page;%d;last;%d;lines;%d;crc;%08lx;skipped;%lu\n", (unsigned long)oled_last_frame_us,
-                              (unsigned long)oled_frames, pagePointer, pageLastPointer, pageLineAnz,
-                              (unsigned long)oled_last_crc, (unsigned long)oled_skipped);
+                mlog('D', "disp.frame us=%lu n=%lu page=%d last=%d lines=%d crc=%08lx skipped=%lu", (unsigned long)oled_last_frame_us,
+                     (unsigned long)oled_frames, pagePointer, pageLastPointer, pageLineAnz,
+                     (unsigned long)oled_last_crc, (unsigned long)oled_skipped);
         }
 
         #else
@@ -1869,8 +1904,8 @@ void sendDisplay1306(bool bClear, bool bTransfer, int x, int y, char *text)
                 oled_skip = true;
                 oled_skipped++;
                 if(bOledLog)
-                    Serial.printf("[OLED];skip;n;%lu;crc;%08lx;page;%d\n", (unsigned long)oled_skipped,
-                                  (unsigned long)oled_last_crc, pagePointer);
+                    mlog('D', "disp.frame skip=1 n=%lu crc=%08lx page=%d", (unsigned long)oled_skipped,
+                         (unsigned long)oled_last_crc, pagePointer);
                 break;
             }
         } while (u8g2->nextPage());
@@ -1880,9 +1915,9 @@ void sendDisplay1306(bool bClear, bool bTransfer, int x, int y, char *text)
             oled_last_frame_us = micros() - t_oled_us;
             oled_frames++;
             if(bOledLog)
-                Serial.printf("[OLED];frame;us;%lu;n;%lu;page;%d;last;%d;lines;%d;crc;%08lx;skipped;%lu\n", (unsigned long)oled_last_frame_us,
-                              (unsigned long)oled_frames, pagePointer, pageLastPointer, pageLineAnz,
-                              (unsigned long)oled_last_crc, (unsigned long)oled_skipped);
+                mlog('D', "disp.frame us=%lu n=%lu page=%d last=%d lines=%d crc=%08lx skipped=%lu", (unsigned long)oled_last_frame_us,
+                     (unsigned long)oled_frames, pagePointer, pageLastPointer, pageLineAnz,
+                     (unsigned long)oled_last_crc, (unsigned long)oled_skipped);
         }
         
         #endif
@@ -1938,13 +1973,22 @@ void oledStat()
 extern bool nrf52LastRxQuality(int16_t *rssi, int8_t *snr);   // nrf52_main.cpp
 #endif
 
+// E-paper: no panel access while off (no reset, clear or refresh), it keeps its image.
+void displayBlankFrame()
+{
+#if defined(HAS_EPAPER)
+    pageLineAnz = 0;
+#else
+    sendDisplay1306(true, true, 0, 0, (char*)"#C");
+#endif
+}
+
 // Applies bDisplayIsOff before a page is built. Returns false if the caller must not draw.
 static bool applyDisplayState()
 {
     if(bDisplayIsOff)
     {
-        displaySleep();
-        sendDisplay1306(true, true, 0, 0, (char*)"#C");   // blanks the display
+        displayBlankAndSleep();
         return false;
     }
 
@@ -2782,6 +2826,8 @@ void mainStartTimeLoop()
             #endif
 
             bDisplayIsOff = bDisplayOff;
+            if(bDisplayIsOff)
+                displayBlankAndSleep();
 
             DisplayTimeWait=0;
         }
@@ -2824,9 +2870,18 @@ void mainStartTimeLoop()
                 {
                     if(wpLastTrack != -1)
                     {
-                        epaper_display.clear();          // physischer Voll-Clear (weiss)
+                        if(!bDisplayIsOff)
+                            epaper_display.clear();      // physischer Voll-Clear (weiss)
                         if(bDisplayTrack)
+                        {
                             bDisplayDirty = true;        // Track-Seite sofort aufbauen (kein Tastendruck)
+                            // An off-timer is running: the gate below draws only after it, the panel would stay white.
+                            if(DisplayOffWait != 0)
+                            {
+                                sendDisplayTrack();      // draws only with the flag set, and clears it
+                                bDisplayDirty = true;
+                            }
+                        }
                         else
                             sendDisplayHead(true);       // normale Info-Seite wiederherstellen
                     }
@@ -2837,14 +2892,13 @@ void mainStartTimeLoop()
                 // auf bDisplayIsOff den Schirm daher physisch loeschen (--display off -> weiss).
                 // Das Wieder-Anzeigen bei --display on uebernimmt der Befehl selbst
                 // (sendDisplayHead). wpRefreshClock wird im aus-Zustand uebersprungen (s. unten).
-                static int wpLastOff = -1;
                 if(wpLastOff != (int)bDisplayIsOff)
                 {
                     if(wpLastOff != -1)
                     {
                         if(bDisplayIsOff)
                             epaper_display.clear();      // --display off -> Panel physisch weiss
-                        else
+                        else if(DisplayOffWait == 0)   // a wake for a message or a click draws itself
                             // --display on -> Info-Seite KOMPLETT neu aufbauen. bInit=true umgeht
                             // den pageHold/bSetDisplay-Guard in sendDisplayHead (der sonst nur die
                             // Statuszeile via wpRefreshClock durchkommen liesse).
@@ -3014,8 +3068,19 @@ static bool bHopSavedOnce = false;
 static uint32_t hopSaveLast = 0;
 static int hopSavedText = 0;    // max_hop_text in flash, valid while bHopSavePending
 
+// The message counter is only marked where a frame is built (also in the radio
+// task); the flash write happens here, in the loop task (counter_flush.h).
+static CounterFlush s_msgIdFlush;
+
+void flushDeferredCounters(void)
+{
+    s_msgIdFlush.flush(countersSave);
+}
+
 void flushDeferredSettingsSave(void)
 {
+    flushDeferredCounters();    // every pass, not subject to the window below
+
     if(bHopSavePending && (!bHopSavedOnce || deferredSaveDue(true, millis(), hopSaveLast)))
     {
         bHopSavePending = false;
@@ -3023,6 +3088,67 @@ void flushDeferredSettingsSave(void)
         hopSaveLast = millis();
         save_settings();    // max_hop_text is persistent (max_hop_pos is not)
     }
+}
+
+// One received network time (UTC), from a {CET} text: rank gate, forward-only
+// filter and quorum, so one beacon alone cannot turn a clock back. True when the clock was set. `src` goes into the log lines.
+bool cetApplyReceived(uint16_t Year, uint16_t Month, uint16_t Day, uint16_t Hour, uint16_t Minute, uint16_t Second, const char *src)
+{
+    if(mcClockYearValid(Year, mcBuildYear(__DATE__)))
+    {
+        // CET-SCATTER-01 Part A: forward-only filter. Delay only adds to the payload age, so
+        // a forward step never overshoots; a step back needs a quorum of stale beacons.
+        // delta = payload UTC - node clock UTC (node_date_* is local, minus node_utcoff).
+        static unsigned long cetLastAcceptMs = 0;
+        long cetDeltaS = 0;
+        uint32_t cetPlLocal = 0, cetNowLocal = 0;
+        const unsigned long cetSinceMs = millis() - cetLastAcceptMs;
+        const bool cetPlOk = cetEpochFromFields(Year, Month, Day, Hour, Minute, Second, &cetPlLocal);
+        const bool cetNowOk = cetEpochFromFields((uint32_t)meshcom_settings.node_date_year, (uint32_t)meshcom_settings.node_date_month,
+                              (uint32_t)meshcom_settings.node_date_day, (uint32_t)meshcom_settings.node_date_hour,
+                              (uint32_t)meshcom_settings.node_date_minute, (uint32_t)meshcom_settings.node_date_second,
+                              &cetNowLocal);
+        if(cetPlOk && cetNowOk)
+        {
+            const int32_t cetOffS = (int32_t)(meshcom_settings.node_utcoff * 3600.0f + (meshcom_settings.node_utcoff < 0 ? -0.5f : 0.5f));
+            cetDeltaS = (long)((int32_t)cetPlLocal - ((int32_t)cetNowLocal - cetOffS));
+        }
+        // live rank: NTP > GPS (fix, or valid module time without fix) > RTC
+        bool cetGpsLive = posinfo_fix;
+        #ifdef ENABLE_GPS
+        if(!cetGpsLive) cetGpsLive = WZ_GPS_TimeLive();
+        #endif
+        TimeRank cetLive = bNTPDateTimeValid ? TR_NTP : (cetGpsLive ? TR_GPS : (rtcTimeValid() ? TR_RTC : TR_NONE));
+        TimeRankState *cetRank = &s_timeRank;
+        #if INSTRUMENT_ENABLED
+        TimeRankState cetNoRank = {};
+        if(clockInstrCetOnly()) { cetLive = TR_NONE; cetRank = &cetNoRank; }   // --timesrc cet: bypass rank
+        #endif
+        const CetGateOut cetG = cetBeaconGate(cetRank, &s_cetFilter, cetLive, cetPlOk, cetNowOk, (int32_t)cetDeltaS, millis());
+        const CetVerdict cetV = cetG.v;
+
+        if(cetG.action == CETG_HOLD_RANK)
+            mlog('W', "clock.cet res=hold why=rank by=%s held_s=%lu src=%s", timeRankName(cetG.by), (unsigned long)cetG.held_s, src);
+        else if(cetG.action == CETG_BAD_PAYLOAD)
+            mlog('W', "clock.cet res=skip why=bad_payload src=%s", src);
+        else if(cetV == CET_V_BACK)
+            mlog('W', "clock.cet res=skip why=back back_s=%ld since_s=%lu quorum=%u src=%s", -cetDeltaS, cetSinceMs / 1000UL, (unsigned)s_cetFilter.n_back, src);
+        else if(cetV == CET_V_BAND)
+            mlog('W', "clock.cet res=hold why=band delta_s=%ld src=%s", cetDeltaS, src);
+        else if(cetV == CET_V_BIG)
+            mlog('W', "clock.cet res=hold why=bigfwd delta_s=%ld src=%s", cetDeltaS, src);
+
+        if(cetG.action == CETG_FILTER && cetVerdictApplies(cetV))
+        {
+            mlog('I', "clock.cet res=apply why=%s delta_s=%ld src=%s", cetVerdictName(cetV), cetDeltaS, src);
+            CLK_SRC("CET");
+            MyClock.setCurrentTime(meshcom_settings.node_utcoff, Year, Month, Day, Hour, Minute, Second);
+            snprintf(cTimeSource, sizeof(cTimeSource), (char*)"{CET}");
+            cetLastAcceptMs = millis();
+            return true;
+        }
+    }
+    return false;
 }
 
 void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
@@ -3049,7 +3175,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
         char cPongId[4];
         pongDisplayId(aprsmsg.msg_payload, cPongId);
 
-        printfdeb("[PONG] from:%s <%s> rssi:%i snr:%i\n", aprsmsg.msg_source_call, cPongId, rssi, snr);
+        mlog('I', "msg.ping kind=pong call=%s msg=%03lX rssi=%i snr=%i", aprsmsg.msg_source_call, strtoul(cPongId, NULL, 16), rssi, snr);
 
         snprintf(cmsg, sizeof(cmsg), "PONG %s", cPongId);
         snprintf(cset, sizeof(cset), "R:%i S:%i", rssi, snr);
@@ -3062,18 +3188,12 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
         #if defined(BOARD_E290)
         wxBtnForeignDraw();   // WXPAGE-01: the pong replaces the BOOT weather page
         #endif
-        DisplayPong((char*)cmsg, (char*)aprsmsg.msg_source_call, (char*)cset, (char*)cdur);
-
         // text immer meshcom_settings.node_pingtime stehenlassen und Display immer ON
         // T114: with --display off and --msgwake off the PONG is still received, but the display stays dark
         if(dispPingWakes())
-        {
-            DisplayOffWait = millis() + (meshcom_settings.node_pingtime * 1000);
-            bDisplayIsOff=false;
-            #if defined(BOARD_HELTEC_T114)
-            displayWake();   // DisplayPong draws nothing on the T114: wake the panel here, before the dim phase lights it
-            #endif
-        }
+            displayWakeFor(meshcom_settings.node_pingtime * 1000);
+
+        DisplayPong((char*)cmsg, (char*)aprsmsg.msg_source_call, (char*)cset, (char*)cdur);
 
         return;
     }
@@ -3084,39 +3204,22 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
 
         // R2-04: Praezision statt blankem %s. Gekuerzt wurde hier immer schon
         // (snprintf ist auf sizeof(cset) begrenzt); mit fester Feldbreite
-        // sieht GCC es nun und verlangt, dass es dasteht. Gelesen werden
-        // ohnehin nur die Bytes 12..16 (cpasswd unten).
+        // sieht GCC es nun und verlangt, dass es dasteht.
         snprintf(cset, sizeof(cset), "%.*s", (int)sizeof(cset) - 1, aprsmsg.msg_payload);
-        char cpasswd[6];
-        memcpy(cpasswd, cset+5+2+2+3, 5);
 
         char clfd[10];
         memset(clfd, 0x00, sizeof(clfd));
         snprintf(clfd, sizeof(clfd), "%03i", (int)(aprsmsg.msg_id & 0x3FF));   // fix: was sizeof(cset)=30 written into clfd[10] (cppcheck bufferAccessOutOfBounds)
 
         // check pwd
-        bool bpass=true;
-        for(int ip=0;ip<5;ip++)
-        {
-            if(cpasswd[ip] != 0x00 && bpass)
-            {
-                bool bp=false;
-                for(int ic=0;ic<15;ic++)
-                {
-                    if(meshcom_settings.node_passwd[ic] == cpasswd[ip])
-                        bp=true;
-                }
-
-                bpass = bp;
-            }
-        }
+        bool bpass = mcpPasswordOk(cset, meshcom_settings.node_passwd);
 
         if(bpass)
         {
             if(!(cset[5] == clfd[0] && cset[8] == clfd[1] && cset[11] == clfd[2]))
             {
                 bpass=false;
-                printfdeb("[MCP] wrong lfd:%s\n", clfd);
+                mlog('W', "msg.mcp res=fail why=bad_seq");
             }
         }
 
@@ -3132,7 +3235,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
                     if(memcmp(cset+9, "ON", 2) == 0 || memcmp(cset+9, "on", 2) == 0)
                         bON = true;
 
-                    printfdeb("[MCP] key:%-5.5s command: %c%i %s\n", cpasswd, cset[6], iswitch, (bON?"on":"off"));
+                    mlog('I', "msg.mcp res=ok cmd=%c port=%i to=%s", cset[6], iswitch, (bON?"on":"off"));
 
                     char cBefehl[30];
                     if(bON)
@@ -3144,17 +3247,17 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
                 }
                 else
                 {
-                    printlndeb("[MCP] wrong switch number");
+                    mlog('W', "msg.mcp res=fail why=bad_switch");
                 }
             }
             else
             {
-                printlndeb("[MCP] no command recognized");
+                mlog('W', "msg.mcp res=fail why=no_cmd");
             }
         }
         else
         {
-            printlndeb("[MCP] wrong keyword");
+            mlog('W', "msg.mcp res=fail why=bad_key");
         }
 
         return;
@@ -3229,57 +3332,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
             Minute = (uint16_t)mcSliceToLong(aprsmsg.msg_payload, 19, 21);
             Second = (uint16_t)mcSliceToLong(aprsmsg.msg_payload, 22, 24);
 
-            if(mcClockYearValid(Year, mcBuildYear(__DATE__)))
-            {
-                // CET-SCATTER-01 Part A: forward-only filter. Delay only adds to the payload age, so
-                // a forward step never overshoots; a step back needs a quorum of stale beacons.
-                // delta = payload UTC - node clock UTC (node_date_* is local, minus node_utcoff).
-                static unsigned long cetLastAcceptMs = 0;
-                long cetDeltaS = 0;
-                uint32_t cetPlLocal = 0, cetNowLocal = 0;
-                const unsigned long cetSinceMs = millis() - cetLastAcceptMs;
-                const bool cetPlOk = cetEpochFromFields(Year, Month, Day, Hour, Minute, Second, &cetPlLocal);
-                const bool cetNowOk = cetEpochFromFields((uint32_t)meshcom_settings.node_date_year, (uint32_t)meshcom_settings.node_date_month,
-                                      (uint32_t)meshcom_settings.node_date_day, (uint32_t)meshcom_settings.node_date_hour,
-                                      (uint32_t)meshcom_settings.node_date_minute, (uint32_t)meshcom_settings.node_date_second,
-                                      &cetNowLocal);
-                if(cetPlOk && cetNowOk)
-                {
-                    const int32_t cetOffS = (int32_t)(meshcom_settings.node_utcoff * 3600.0f + (meshcom_settings.node_utcoff < 0 ? -0.5f : 0.5f));
-                    cetDeltaS = (long)((int32_t)cetPlLocal - ((int32_t)cetNowLocal - cetOffS));
-                }
-                // live rank: NTP > GPS (fix, or valid module time without fix) > RTC
-                bool cetGpsLive = posinfo_fix;
-                #ifdef ENABLE_GPS
-                if(!cetGpsLive) cetGpsLive = WZ_GPS_TimeLive();
-                #endif
-                TimeRank cetLive = bNTPDateTimeValid ? TR_NTP : (cetGpsLive ? TR_GPS : (bRTCON ? TR_RTC : TR_NONE));
-                TimeRankState *cetRank = &s_timeRank;
-                #if INSTRUMENT_ENABLED
-                TimeRankState cetNoRank = {};
-                if(clockInstrCetOnly()) { cetLive = TR_NONE; cetRank = &cetNoRank; }   // --timesrc cet: bypass rank
-                #endif
-                const CetGateOut cetG = cetBeaconGate(cetRank, &s_cetFilter, cetLive, cetPlOk, cetNowOk, (int32_t)cetDeltaS, millis());
-                const CetVerdict cetV = cetG.v;
-
-                if(cetG.action == CETG_HOLD_RANK)
-                    Serial.printf("[CET];hold;why;rank;by;%s;held_s;%lu;src;%s;ms;%lu\n", timeRankName(cetG.by), (unsigned long)cetG.held_s, aprsmsg.msg_source_call, (unsigned long)millis());
-                else if(cetG.action == CETG_BAD_PAYLOAD)
-                    Serial.printf("[CET];skip;why;bad_payload;src;%s;ms;%lu\n", aprsmsg.msg_source_call, (unsigned long)millis());
-                else if(cetV == CET_V_BACK)
-                    Serial.printf("[CET];skip;back_s;%ld;since_s;%lu;quorum;%u;src;%s;ms;%lu\n", -cetDeltaS, cetSinceMs / 1000UL, (unsigned)s_cetFilter.n_back, aprsmsg.msg_source_call, (unsigned long)millis());
-                else if(cetV == CET_V_BAND)
-                    Serial.printf("[CET];hold;why;band;delta_s;%ld;src;%s;ms;%lu\n", cetDeltaS, aprsmsg.msg_source_call, (unsigned long)millis());
-
-                if(cetG.action == CETG_FILTER && cetVerdictApplies(cetV))
-                {
-                    Serial.printf("[CET];apply;why;%s;delta_s;%ld;src;%s;ms;%lu\n", cetVerdictName(cetV), cetDeltaS, aprsmsg.msg_source_call, (unsigned long)millis());
-                    CLK_SRC("CET");
-                    MyClock.setCurrentTime(meshcom_settings.node_utcoff, Year, Month, Day, Hour, Minute, Second);
-                    snprintf(cTimeSource, sizeof(cTimeSource), (char*)"{CET}");
-                    cetLastAcceptMs = millis();
-                }
-            }
+            cetApplyReceived(Year, Month, Day, Hour, Minute, Second, aprsmsg.msg_source_call);
         }
 
         return;
@@ -3319,10 +3372,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     const bool bMsgWakes = dispMsgWakes(bMsgWake, bDisplayIsOff);
     const DispStoreOnlyScope storeOnlyScope(!bMsgWakes);   // suppressed: stored only, nothing is pushed to a panel
     if(bMsgWakes)
-    {
-        DisplayOffWait = millis() + (30 * 1000); // 30 seconds
-        bDisplayIsOff=false;
-    }
+        displayWakeFor(30 * 1000);
 
     #if defined(BOARD_HELTEC_T114)
     t114GpsPageClose();   // draws nothing: the GPS page must be inactive so the next click shows the message
@@ -3338,6 +3388,10 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     ///////////////////////////////////////////////////////////
     
     iDisplayType = 0;
+
+    // one strip for every board branch below (the T-Deck strips in tdeck_add_MSG)
+    const char *dispText = displayPayload(aprsmsg);
+    (void)dispText;
 
     #ifdef BOARD_T5_EPAPER
 
@@ -3369,7 +3423,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
 
         cursor_x = 20;
         cursor_y = t5_cursor_y;
-        strMsgT5=foldForDisplay(aprsmsg.msg_payload, TF_UTF8_LATIN1);   // FiraSans: Latin-1 + punctuation, rest folded
+        strMsgT5=foldForDisplay(dispText, TF_UTF8_LATIN1);   // FiraSans: Latin-1 + punctuation, rest folded
         disp_next_status(strMsgT5, &cursor_x, &cursor_y, false);
         
         bSetDisplay = false;
@@ -3391,7 +3445,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
                 strPath = String("DM <") + aprsmsg.msg_source_call + ">";
             }
 
-        String strAscii = foldForDisplay(aprsmsg.msg_payload, TF_ASCII);   // Font_Mono_Bold_14: 0x20-0x7F
+        String strAscii = foldForDisplay(dispText, TF_ASCII);   // Font_Mono_Bold_14: 0x20-0x7F
 
         TDeck_pro_lora_disp(strPath, strAscii);
 
@@ -3455,11 +3509,11 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
         // National characters: WP_FONT9 (FreeSans9pt7b / FreeSansBold9pt7b) has the glyphs at 0x80..0x9A,
         // gfx_utf8_to_font() maps UTF-8 to those codes (see gfx_charmap.h). Not listed -> folded via text_fold(TF_ASCII).
         char gfxText[sizeof(aprsmsg.msg_payload) + 1];
-        gfx_utf8_to_font(aprsmsg.msg_payload, strnlen(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload)), gfxText, sizeof(gfxText));
+        gfx_utf8_to_font(dispText, strlen(dispText), gfxText, sizeof(gfxText));
         strAscii = String(gfxText);
     }
     #else
-    strAscii = foldForDisplay(aprsmsg.msg_payload, TF_ASCII);   // T-Echo: FreeMonoBold, ASCII only
+    strAscii = foldForDisplay(dispText, TF_ASCII);   // T-Echo: FreeMonoBold, ASCII only
     #endif
 
     #if defined(WP_DISP)
@@ -3536,7 +3590,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     String strAscii = "";//aprsmsg.msg_payload;
 
     // TF_ASCII for now (no setCp437, no bench board); upgrade path for T114: TF_CP437 + setCp437(true)
-    strAscii = foldForDisplay(aprsmsg.msg_payload, TF_ASCII);
+    strAscii = foldForDisplay(dispText, TF_ASCII);
 
     strncpy(pageLastTextLong1[pagePointer], strPath.c_str(), sizeof(pageLastTextLong1[pagePointer]) - 1);
     pageLastTextLong1[pagePointer][sizeof(pageLastTextLong1[pagePointer]) - 1] = '\0';
@@ -3596,7 +3650,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
 #else
     char oledText[MC_PAYLOAD_LEN];
 #endif
-    size_t oledLen = text_fold(aprsmsg.msg_payload, strnlen(aprsmsg.msg_payload, MC_PAYLOAD_LEN), oledText, sizeof(oledText), TF_LATIN1);
+    size_t oledLen = text_fold(dispText, strlen(dispText), oledText, sizeof(oledText), TF_LATIN1);
 
     for(itxt=0; itxt<oledLen; itxt++)
     {
@@ -3728,15 +3782,11 @@ void initAnalogPin()
             meshcom_settings.node_analog_pin = ANALOG_PIN;
             save_settings();
 
-            printfdeb("%s [ANALOG] GPIO not set, using board default GPIO %i (--analog gpio N to change)\n", getTimeString().c_str(), ANAGPIO);
+            mlog('W', "io.analog why=default gpio=%i", ANAGPIO);
         }
 
         pinMode(ANAGPIO, INPUT);
 
-        if(bDEBUG && bDisplayInfo)
-        {
-            printfdeb("%s [ANALOG]...GPIO%i SET\n", getTimeString().c_str(), ANAGPIO);
-        }
     }
     
     #endif
@@ -3860,7 +3910,7 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
             // LIVE-HAZ-01: network input, write only on a complete, finite, in-range parse
             {
                 double dlat = 0.0;
-                if(sscanf(scan_text, "%lf", &dlat) == 1 && isfinite(dlat) && dlat >= -90.0 && dlat <= 90.0)
+                if(scanNum(scan_text, &dlat) == 1 && isfinite(dlat) && dlat >= -90.0 && dlat <= 90.0)
                     lat = dlat;
             }
 
@@ -3897,7 +3947,7 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
         {
             {
                 double dlon = 0.0;
-                if(sscanf(scan_text, "%lf", &dlon) == 1 && isfinite(dlon) && dlon >= -180.0 && dlon <= 180.0)
+                if(scanNum(scan_text, &dlon) == 1 && isfinite(dlon) && dlon >= -180.0 && dlon <= 180.0)
                     lon = dlon;
             }
 
@@ -4133,23 +4183,14 @@ void printAsciiBuffer(uint8_t *buffer, int len)
 
     if(buffer[0] != 0x21 && buffer[0] != 0x3A && buffer[0] != 0x40 && buffer[0] != 0x41)
     {
-        printfdeb("LoRa starting with 0x%02X and %02X%02X%02X ... no decode\n", buffer[0], buffer[1], buffer[2], buffer[3]);
+        mlog('D', "rx.debug what=no_decode start=%02X head=%02X%02X%02X", buffer[0], buffer[1], buffer[2], buffer[3]);
         return;
     }
 
-    int ulen = len;
-    if(ulen > 255)
-        ulen = 255;
-
-    for (int i = 0; i < ulen; i++)
-    {
-        if(buffer[i] < 0x20 || buffer[i] > 0x7e)
-            printdeb("#");
-        else
-            printfdeb("%c", buffer[i]);
-    }
-
-    printlndeb("");
+    // one line, so that the formatter escapes it and masks a remote switch message; it ends at the first 0x00
+    if(len > 6)
+        mlog('D', "rx.debug what=ascii len=%d head=%02X%02X%02X%02X%02X%02X text=\"%.*s\"", len, buffer[0], buffer[1], buffer[2],
+             buffer[3], buffer[4], buffer[5], (len > 255 ? 255 : len) - 6, (const char *)buffer + 6);
 }
 
 String getDateString()
@@ -4166,17 +4207,6 @@ String getTimeString()
     snprintf(currTime, sizeof(currTime), "%02i:%02i:%02i", meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second);
 
     return (String)currTime;
-}
-
-// SL -- `HH:MM:SS [LOG] <body>` ohne die String-Allokation von
-// getTimeString(): die RX-Pfade drucken zwei bis vier solcher Zeilen je Frame.
-void setlogPrint(const char *body)
-{
-    char ts[10];
-    snprintf(ts, sizeof(ts), "%02i:%02i:%02i", meshcom_settings.node_date_hour,
-             meshcom_settings.node_date_minute, meshcom_settings.node_date_second);
-
-    printfdeb("%s [LOG] %s\n", ts, body);
 }
 
 // WQ-01 (2026-09-05): queue panel on the rxlog web page -- Kopie des zuletzt
@@ -4235,20 +4265,14 @@ void setlogFillStat(struct setlogStatFields *f, uint32_t heap)
     stat_last_window = *f;
     stat_last_window_ms = f->t_ms;
 
-    // 0.4: DM counters/RTT histogram as a second setlog line, same channel
-    // (setlogPrint -> printfdeb) and the same bDisplayLog gate as STAT.
+    // 0.4: DM counters/RTT histogram and store node counters, same gate as ring.stat.
     if(bDisplayLog)
     {
-        char dmbuf[200];
-        dmStatFormat(dmbuf, sizeof(dmbuf));
-        setlogPrint(dmbuf);
+        dmStatLog();
 
 #if defined(ENABLE_MSGSTORE)
         if(msgstoreMode() != MSGSTORE_OFF)
-        {
-            msgstoreFormatLine(dmbuf, sizeof(dmbuf));   // S3: MBOX line, same gate
-            setlogPrint(dmbuf);
-        }
+            msgstoreLogStats();   // S3
 #endif
     }
 }
@@ -4288,21 +4312,59 @@ void charBuffer_aprs(struct aprsMessage &aprsmsg)
     memcpy(raw[RAWLoRaWrite], internal_message, UDP_TX_BUF_SIZE-1);
 }
 
-// SL-01: `tail` haengt VOR dem `\n` an die bestehende Zeile an -- leer bei
-// jedem Aufrufer ausser der RX-Zeile, die Zeile bleibt damit byteidentisch.
-void printBuffer_aprs(char *msgSource, struct aprsMessage &aprsmsg, const char *tail)
+void printBuffer_aprs(PktDir dir, const char *via, struct aprsMessage &aprsmsg, const PktRx *rx)
 {
-    printfdeb("%s %s %03i %c x%08X H%02X S%i T%i M%02X %s>%s%c%s HW:%02i MOD:%01X/%01i FCS:%04X FW:%02i:%c LH:%02X%s\n", getTimeString().c_str(), msgSource, aprsmsg.msg_len, aprsmsg.payload_type, aprsmsg.msg_id, aprsmsg.max_hop,
-        aprsmsg.msg_server, aprsmsg.msg_track, aprsmsg.msg_mesh, aprsmsg.msg_source_path, aprsmsg.msg_destination_path, aprsmsg.payload_type, aprsmsg.msg_payload,
-        aprsmsg.msg_source_hw, (aprsmsg.msg_source_mod>>4), (aprsmsg.msg_source_mod & 0xf), aprsmsg.msg_fcs, aprsmsg.msg_source_fw_version, aprsmsg.msg_source_fw_sub_version, aprsmsg.msg_last_hw, tail);
+    // source path "CALL,RELAY,..": src is the first call, path the rest
+    const int srclen = (int)strcspn(aprsmsg.msg_source_path, ",");
+    const char *path = aprsmsg.msg_source_path + srclen + (aprsmsg.msg_source_path[srclen] == ',' ? 1 : 0);
+    if(rx != nullptr)
+        mlog('I', "rx.pkt via=%s len=%i type=%c msg=%08X hop=%02X srv=%i track=%i mesh=%02X src=%.*s path=%s dst=%s "
+                  "hw=%i mod=%01X/%01i fcs=%04X fw=%i fwsub=%c lh=%02X rssi=%d snr=%d dupflag=%c own=%c text=\"%s\"",
+             via, aprsmsg.msg_len, aprsmsg.payload_type, aprsmsg.msg_id, aprsmsg.max_hop,
+             aprsmsg.msg_server, aprsmsg.msg_track, aprsmsg.msg_mesh, srclen, aprsmsg.msg_source_path, path, aprsmsg.msg_destination_path,
+             aprsmsg.msg_source_hw, (aprsmsg.msg_source_mod>>4), (aprsmsg.msg_source_mod & 0xf), aprsmsg.msg_fcs,
+             aprsmsg.msg_source_fw_version, aprsmsg.msg_source_fw_sub_version, aprsmsg.msg_last_hw,
+             rx->rssi, rx->snr, rx->dup ? 'd' : 'n', rx->own ? 'e' : '-', aprsmsg.msg_payload);
+    else if(dir == PKT_TX)
+        mlog('I', "tx.pkt via=%s len=%i type=%c msg=%08X hop=%02X srv=%i track=%i mesh=%02X src=%.*s path=%s dst=%s "
+                  "hw=%i mod=%01X/%01i fcs=%04X fw=%i fwsub=%c lh=%02X text=\"%s\"",
+             via, aprsmsg.msg_len, aprsmsg.payload_type, aprsmsg.msg_id, aprsmsg.max_hop,
+             aprsmsg.msg_server, aprsmsg.msg_track, aprsmsg.msg_mesh, srclen, aprsmsg.msg_source_path, path, aprsmsg.msg_destination_path,
+             aprsmsg.msg_source_hw, (aprsmsg.msg_source_mod>>4), (aprsmsg.msg_source_mod & 0xf), aprsmsg.msg_fcs,
+             aprsmsg.msg_source_fw_version, aprsmsg.msg_source_fw_sub_version, aprsmsg.msg_last_hw, aprsmsg.msg_payload);
+    else
+        mlog('I', "rx.pkt via=%s len=%i type=%c msg=%08X hop=%02X srv=%i track=%i mesh=%02X src=%.*s path=%s dst=%s "
+                  "hw=%i mod=%01X/%01i fcs=%04X fw=%i fwsub=%c lh=%02X text=\"%s\"",
+             via, aprsmsg.msg_len, aprsmsg.payload_type, aprsmsg.msg_id, aprsmsg.max_hop,
+             aprsmsg.msg_server, aprsmsg.msg_track, aprsmsg.msg_mesh, srclen, aprsmsg.msg_source_path, path, aprsmsg.msg_destination_path,
+             aprsmsg.msg_source_hw, (aprsmsg.msg_source_mod>>4), (aprsmsg.msg_source_mod & 0xf), aprsmsg.msg_fcs,
+             aprsmsg.msg_source_fw_version, aprsmsg.msg_source_fw_sub_version, aprsmsg.msg_last_hw, aprsmsg.msg_payload);
 }
 
-void printBuffer_ack(char *msgSource, uint8_t payload[UDP_TX_BUF_SIZE+10], int16_t size, const char *tail)
+// ACK frames: 7 bytes (flags) or 12 bytes (acked id and two flag bytes).
+void printBuffer_ack(uint8_t payload[UDP_TX_BUF_SIZE+10], int16_t size, const PktRx *rx)
 {
-    if(size == 7)
-        printfdeb("%s %s 007 %c x%02X%02X%02X%02X H%02X %02X%s\n", getTimeString().c_str(), msgSource, payload[0], payload[4], payload[3], payload[2], payload[1], payload[5], payload[6], tail);
+    if(rx != nullptr)
+    {
+        if(size == 7)
+            mlog('I', "rx.pkt via=%s len=7 type=%c msg=%02X%02X%02X%02X hop=%02X flags=%02X rssi=%d snr=%d dupflag=%c own=%c",
+                 "log", payload[0], payload[4], payload[3], payload[2], payload[1], payload[5], payload[6],
+                 rx->rssi, rx->snr, rx->dup ? 'd' : 'n', rx->own ? 'e' : '-');
+        else
+            mlog('I', "rx.pkt via=%s len=12 type=%c msg=%02X%02X%02X%02X hop=%02X ack=%02X%02X%02X%02X flags=%02X flags2=%02X rssi=%d snr=%d dupflag=%c own=%c",
+                 "log", payload[0], payload[4], payload[3], payload[2], payload[1], payload[5], payload[9], payload[8], payload[7], payload[6],
+                 payload[10], payload[11], rx->rssi, rx->snr, rx->dup ? 'd' : 'n', rx->own ? 'e' : '-');
+    }
     else
-        printfdeb("%s %s 012 %c x%02X%02X%02X%02X H%02X x%02X%02X%02X%02X %02X %02X%s\n", getTimeString().c_str(), msgSource, payload[0], payload[4], payload[3], payload[2], payload[1], payload[5], payload[9], payload[8], payload[7], payload[6], payload[10], payload[11], tail);
+    {
+        if(size == 7)
+            mlog('I', "tx.pkt via=%s len=7 type=%c msg=%02X%02X%02X%02X hop=%02X flags=%02X",
+                 "rf", payload[0], payload[4], payload[3], payload[2], payload[1], payload[5], payload[6]);
+        else
+            mlog('I', "tx.pkt via=%s len=12 type=%c msg=%02X%02X%02X%02X hop=%02X ack=%02X%02X%02X%02X flags=%02X flags2=%02X",
+                 "rf", payload[0], payload[4], payload[3], payload[2], payload[1], payload[5], payload[9], payload[8], payload[7], payload[6],
+                 payload[10], payload[11]);
+    }
 }
 
 
@@ -4311,7 +4373,16 @@ void printBuffer_ack(char *msgSource, uint8_t payload[UDP_TX_BUF_SIZE+10], int16
 void DisplayPong(char line1[20], char line2[20], char line3[20], char line4[20])
 {
     #if (defined(BOARD_E290) || defined(BOARD_WIRELESS_PAPER) || defined(BOARD_E213))
-    // do nothing
+    // No ping frame on these panels.
+    #if defined(WP_DISP)
+    // A ping or pong that woke an off display finds the panel cleared, and mainStartTimeLoop() leaves a wake with a
+    // running timer to whoever woke it: draw the info page here.
+    if(wpLastOff == 1)
+    {
+        wpLastOff = 0;
+        sendDisplayHead(true);
+    }
+    #endif
     #elif defined(BOARD_T_ECHO) || defined(BOARD_HELTEC_T114) || defined(BOARD_STICK_V3)
     // do nothing
     #elif defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_TRACKER) || defined (BOARD_T5_EPAPER) || defined(BOARD_T_DECK_PRO) || defined(BOARD_T_CONNECT_PRO)
@@ -4337,7 +4408,7 @@ void DisplayPong(char line1[20], char line2[20], char line3[20], char line4[20])
             u8g2->drawStr(36, 52, cvers);
             u8g2->drawStr(36, 62, "icssw.org");
         #else
-            u8g2->setFont(u8g2_font_10x20_mf);
+            u8g2->setFont(u8g2_font_10x20_mr);   // ASCII only: call signs and numbers, 2.2 KB smaller than _mf
             u8g2->drawStr(5, 18, line1);
             u8g2->drawStr(5, 34, line2);
             u8g2->drawStr(5, 50, line3);
@@ -4371,7 +4442,7 @@ int oledShotSource(const uint8_t **buf, size_t *len, int *w, int *h)
 }
 
 // --oledtext: the message path's fold (text_fold -> Latin-1) and fonts (6x10_tf as sendDisplay1306,
-// 10x20_mf as DisplayPong), drawn straight into the panel like DisplayPong. Nothing is transmitted.
+// 10x20 as DisplayPong, here with umlauts), drawn straight into the panel like DisplayPong. Nothing is transmitted.
 // DisplayOffWait holds the frame; when it runs out esp32_main/nrf52_main resume the normal pages.
 int oledTextTest(const char *utf8, int font, int hold_s)
 {
@@ -4418,6 +4489,10 @@ int oledTextTest(const char *utf8, int font, int hold_s)
         nl++;
     }
 
+    if(hold_s < 1) hold_s = 1;
+    if(hold_s > 600) hold_s = 600;
+    displayWakeFor((uint32_t)hold_s * 1000UL);
+
     u8g2->clearDisplay();
     oledInvalidate();
     u8g2->firstPage();
@@ -4428,13 +4503,8 @@ int oledTextTest(const char *utf8, int font, int hold_s)
             u8g2->drawStr(0, base + i * step, lines[i]);   // Latin-1 bytes, as the message display
     } while (u8g2->nextPage());
 
-    if(hold_s < 1) hold_s = 1;
-    if(hold_s > 600) hold_s = 600;
-    DisplayOffWait = millis() + (unsigned long)hold_s * 1000UL;
     bHeldFrameDrawn = true;   // CLK-PING-01
     heldFrameUntilMs = 0;     // PING-HOLD-01: hold text keeps its own duration (DisplayOffWait)
-    if(DisplayOffWait == 0) DisplayOffWait = 1;
-    bDisplayIsOff = false;
     return 0;
 }
 #endif
@@ -4456,7 +4526,7 @@ static void finalizeAndSendAPRS(struct aprsMessage &aprsmsg, uint8_t *msg_buffer
 
     // Flash rewrite, but only at a high-water mark -- msgid_counter.h
     if(msgIdNeedsPersist(meshcom_settings.node_msgid))
-        countersSave();
+        s_msgIdFlush.mark();    // written by flushDeferredCounters()
 
     checkVia(aprsmsg);
 
@@ -4478,7 +4548,7 @@ PingResult sendPing(char msg_call[10])
     {
         if(!bPingTrackNoticeShown)
         {
-            printfdeb("[PING]...suppressed: TRACK mode active (--track off to ping)\n");
+            mlog('W', "msg.ping kind=ping why=track_mode");
             bPingTrackNoticeShown = true;
         }
         return PING_SUPPRESSED_TRACK;
@@ -4493,7 +4563,7 @@ PingResult sendPing(char msg_call[10])
     {
         if(!bPingInvalidNoticeShown)
         {
-            printfdeb("[PING]...invalid target %s, ping not sent\n", msg_call);
+            mlog('W', "msg.ping kind=ping why=bad_target target=%s", msg_call);
             bPingInvalidNoticeShown = true;
         }
         return PING_INVALID_TARGET;
@@ -4529,8 +4599,7 @@ PingResult sendPing(char msg_call[10])
 
     if(bDisplayInfo)
     {
-        printBuffer_aprs((char*)"NEW-PING", aprsmsg);
-        printfdeb("");
+        printBuffer_aprs(PKT_TX, "new_ping", aprsmsg);
     }
 
     // store last message to compare later on
@@ -4550,9 +4619,14 @@ PingResult sendPing(char msg_call[10])
     // (MSG_PRIO_CRITICAL) eingestuft werden, nicht als Relay (siehe dort).
     if(addTxRingEntryOnce(msg_buffer, (uint16_t)aprsmsg.msg_len, "phone_msg") < 0)
     {
-        printfdeb("[PING]...not queued: TX ring refused the frame\n");
+        mlog('W', "msg.ping kind=ping why=full");
         return PING_RING_REFUSED;
     }
+
+    // text immer meshcom_settings.node_pingtime stehenlassen und Display immer ON
+    // T114: --display off + --msgwake off keeps the display dark; the ping is sent regardless
+    if(dispPingWakes())
+        displayWakeFor(meshcom_settings.node_pingtime * 1000);
 
     if(!bPingSend)
     {
@@ -4563,17 +4637,6 @@ PingResult sendPing(char msg_call[10])
         DisplayPong((char*)cmsg1, (char*)msg_call, (char*)"SENT", (char*)"");
     }
 
-    // text immer meshcom_settings.node_pingtime stehenlassen und Display immer ON
-    // T114: --display off + --msgwake off keeps the display dark; the ping is sent regardless
-    if(dispPingWakes())
-    {
-        DisplayOffWait = millis() + (meshcom_settings.node_pingtime * 1000);
-        bDisplayIsOff=false;
-        #if defined(BOARD_HELTEC_T114)
-        displayWake();   // DisplayPong draws nothing on the T114: wake the panel here, before the dim phase lights it
-        #endif
-    }
-
     meshcom_settings.node_pingduration = millis();
     bPingSend=true;
 
@@ -4582,38 +4645,17 @@ PingResult sendPing(char msg_call[10])
 
 void PongFail(String msg_call)
 {
-    DisplayPong((char*)"PONG", (char*)msg_call.c_str(), (char*)"FAILED", (char*)"");
-
     // text immer meshcom_settings.node_pingtime stehenlassen und Display immer ON
     // T114: --display off + --msgwake off keeps the display dark; the ping is sent regardless
     if(dispPingWakes())
-    {
-        DisplayOffWait = millis() + (meshcom_settings.node_pingtime * 1000);
-        bDisplayIsOff=false;
-        #if defined(BOARD_HELTEC_T114)
-        displayWake();   // DisplayPong draws nothing on the T114: wake the panel here, before the dim phase lights it
-        #endif
-    }
+        displayWakeFor(meshcom_settings.node_pingtime * 1000);
+
+    DisplayPong((char*)"PONG", (char*)msg_call.c_str(), (char*)"FAILED", (char*)"");
 }
 
 void SendPong(String msg_call, unsigned int msg_id)
 {
-    // no ping within track mode
-    //
-    // Gleiches stummes Verhalten wie bei sendPing() -- Marker-only, Signatur
-    // bleibt void, static-Flag unabhaengig von der in sendPing().
-    static bool bPongTrackNoticeShown = false;
-    if(bDisplayTrack)
-    {
-        if(!bPongTrackNoticeShown)
-        {
-            printfdeb("[PONG]...suppressed: TRACK mode active\n");
-            bPongTrackNoticeShown = true;
-        }
-        return;
-    }
-    bPongTrackNoticeShown = false;
-
+    // a pong goes out in TRACK mode too, like the ACK of a direct message; only sendPing() is suppressed there.
     uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
 
     struct aprsMessage aprsmsg;
@@ -4639,8 +4681,7 @@ void SendPong(String msg_call, unsigned int msg_id)
 
     if(bDisplayInfo)
     {
-        printBuffer_aprs((char*)"NEW-PONG", aprsmsg);
-        printfdeb("");
+        printBuffer_aprs(PKT_TX, "new_pong", aprsmsg);
     }
 
     // store last message to compare later on
@@ -4782,10 +4823,8 @@ uint32_t bpNextMsgId(void)
 /**
  * Put one notice in front of the operator, on their own transport.
  *
- * The raw [BP];notice; line is unconditional and deliberately Serial.printf,
- * not printfdeb/DEBUG_MSG: those compile away with debug off, and the bench
- * has to be able to assert the notice regardless of which transport (or
- * none) carried it.
+ * The ring.bp state=notice line is unconditional: the bench has to be able to assert
+ * the notice regardless of which transport (or none) carried it.
  */
 /**
  * BP notice to phone app / web GUI, framed under the node's own callsign.
@@ -4815,7 +4854,7 @@ static void bpNoticeToPhone(const char *text, const char *dst)
 // BP-07: the transport switch, split out of bpEmitNotice() so bpEmitNack()
 // (below) can share it verbatim -- both a notice and a nack are, at this
 // point, just "some already-composed text going to some origin/dst"; only
-// the [BP] console marker in front of them differs by message class.
+// the ring.bp state in the log line differs by message class.
 //
 // BP-06: dst is the destination of the message that triggered the
 // notice/nack (a group, a DM call, or "*") -- forwarded from bp_origin_dst /
@@ -4876,9 +4915,8 @@ static void bpEmitNotice(BpNotice notice, MsgOrigin origin, const char *dst)
     if(notice == BP_NOTICE_NONE)
         return;
 
-    Serial.printf("[BP];notice;%s;depth;%d;max;%d;ms;%lu\n",
-                  bpNoticeCode(notice), txRingDepth(), (int)MAX_RING,
-                  (unsigned long)millis());
+    mlog('W', "ring.bp state=%s depth=%d max=%d",
+         bpNoticeCode(notice), txRingDepth(), (int)MAX_RING);
 
     bpDeliver(bpNoticeText(notice), origin, dst);
 }
@@ -4897,10 +4935,10 @@ static void bpEmitNack(BpNack n, MsgOrigin origin, const char *dst, const char *
     // via bpNextMsgId(), never a real one -- BP-01 refuses on purpose to
     // consume none for a message that never went out).
     //
-    // H3: composed BEFORE the [BP];nack; marker below and logged instead of
+    // H3: composed BEFORE the ring.bp state=nack line below and logged instead of
     // the raw msg_text. msg_text is operator content, unsanitized -- a real
     // LF in it (e.g. EXTUDP {"msg":"a\nb"}) used to split the marker line in
-    // two and could forge a bogus [MC-DBG] marker inside it, misleading
+    // two and could forge a bogus log line inside it, misleading
     // tools/serial_monitor.py and tools/loganalyse.sh. body has already been
     // through bpNackCompose()'s control-byte-to-space rule (rule 2 in
     // bp_notice_frame.h), so it cannot contain a raw LF or any other
@@ -4918,18 +4956,17 @@ static void bpEmitNack(BpNack n, MsgOrigin origin, const char *dst, const char *
 #endif
     bpNackCompose(body, sizeof(body), bpNackPrefix(n), msg_text);
 
-    // [BP];nack; is its own marker, never [BP];notice; -- the Runbook's BP-01
-    // bench assertion greps for "notice;" specifically and must stay valid.
+    // state=nack is its own value, never state=notice -- the Runbook's BP-01
+    // bench assertion looks for the notice specifically and must stay valid.
     // E6: the message text is operator content and goes out only with
     // bLORADEBUG on; the rest of the line is unconditional, same as every
-    // other [BP] marker. txt; is last because body can itself contain
-    // semicolons -- a left-to-right parser stays intact either way.
+    // other ring.bp line. text= is last and quoted.
     if(bLORADEBUG)
-        Serial.printf("[BP];nack;%s;dst;%s;ms;%lu;txt;%s\n",
-                      bpNackCode(n), dst, (unsigned long)millis(), body);
+        mlog('W', "ring.bp state=nack why=%s dst=%s text=\"%s\"",
+             bpNackCode(n), dst, body);
     else
-        Serial.printf("[BP];nack;%s;dst;%s;ms;%lu\n",
-                      bpNackCode(n), dst, (unsigned long)millis());
+        mlog('W', "ring.bp state=nack why=%s dst=%s",
+             bpNackCode(n), dst);
 
     // M4: mirror bpRoute()'s non-QRV latch below -- without this, a sender
     // refused in the middle of an episode a DIFFERENT transport opened gets
@@ -4990,6 +5027,19 @@ static void bpRoute(BpNotice notice)
     bpEmitNotice(notice, target, bp_episode_dst);
 }
 
+// FNK-01: the full ring evicted a queued or parked own group text. Which
+// transport it came from is not kept, so every local one that shows notices
+// gets it. Nothing goes over the air.
+void bpNoticeEvictedText(const char *dst)
+{
+    bpEmitNotice(BP_NOTICE_QTA, ORIGIN_GUI, dst);   // log line and T-Deck screen
+
+    if(g_ble_uart_is_connected || bWEBSERVER)
+        bpNoticeToPhone(bpNoticeText(BP_NOTICE_QTA), dst);
+
+    sendExternNotice(bpNoticeText(BP_NOTICE_QTA), dst);
+}
+
 void bpPollDrain(void)
 {
     bpRoute(bp_state.poll(txRingDepth(), millis()));
@@ -5011,8 +5061,6 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
 {
     if(memcmp(msg_text, "-", 1) == 0)
     {
-        if(bDisplayInfo)
-            printfdeb("COMMAND:%s\n", msg_text);
 
         commandAction(msg_text, false);
         return BP_SEND_OK;
@@ -5065,10 +5113,6 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
 
     memcpy(msg_text_check, msg_text+ispos, len_check);
 
-    if(bDisplayCont)
-    {
-        printfdeb("SendMessage in:%s\n", msg_text_check);
-    }
 
     int iulng=0;
 
@@ -5135,10 +5179,6 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
         }
     }
 
-    if(bDisplayCont)
-    {
-        printfdeb("SendMessage out:%s\n", msg_text_checked);
-    }
 
     /*
     printlndeb(msg_text_check);
@@ -5156,10 +5196,10 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
     
     if(strMsg.length() < 1 || strMsg.length() > 160)
     {
-        printfdeb("sendMessage wrong text length:%i\n", strMsg.length());
+        mlog('W', "msg.send_fail why=bad_len len=%u", strMsg.length());
         if(strMsg.length() > 160)
         {
-            Serial.printf("[MC] text too long: %d > 160, not sent\n", (int)strMsg.length());
+            mlog('W', "msg.send_fail why=too_long len=%d max=160", (int)strMsg.length());
             textTooLongNotice(160, "*");
         }
         return BP_SEND_INVALID;
@@ -5193,9 +5233,17 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
         // check no message to own-call
         if(strDestinationCall.compareTo(meshcom_settings.node_call) == 0)
         {
-            printfdeb("[ERROR]...DM to own-all not allowed\n");
+            mlog('W', "msg.send_fail why=own_all");
             return BP_SEND_INVALID;
         }
+    }
+
+    // Nothing to send once the {DEST} prefix is cut off: the caller gets
+    // BP_SEND_INVALID, no msg_id is used.
+    if(strMsg.length() < 1)
+    {
+        mlog('W', "msg.send_fail why=bad_len len=%u", strMsg.length());
+        return BP_SEND_INVALID;
     }
 
     // LRF 2.1 (D1): a manual {ping} only makes sense towards a callsign. After the
@@ -5203,7 +5251,7 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
     if(strMsg.startsWith("{ping}") &&
        !pingTargetValid(strDestinationCall.c_str(), meshcom_settings.node_call))
     {
-        printfdeb("[ERROR]...{ping} needs a callsign target\n");
+        mlog('W', "msg.send_fail why=no_target");
         return BP_SEND_INVALID;
     }
 
@@ -5217,11 +5265,11 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
     // receipt for an echo is what opens the next loop. Unconditional on
     // bp_origin: every sendMessage() caller is a local text input (BLE,
     // serial, web, EXTUDP, T-Deck), relay traffic never comes through here.
-    // Marker carries no text, ever (BP-10 H3: a raw text in a [BP] line can
+    // Marker carries no text, ever (BP-10 H3: a raw text in a ring.bp line can
     // forge a marker for tools/serial_monitor.py and loganalyse.sh).
     if(bpIsOwnWording(strMsg.c_str()))
     {
-        Serial.printf("[BP];echo;ms;%lu\n", (unsigned long)millis());
+        mlog('W', "ring.bp state=echo");
         return BP_SEND_INVALID;
     }
 
@@ -5263,8 +5311,8 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
     // relay/ACK/beacon traffic flowing through a congested node.
     if(bp_origin != ORIGIN_NONE && bp_state.refusing())
     {
-        Serial.printf("[BP];refuse;depth;%d;max;%d;ms;%lu\n",
-                      txRingDepth(), (int)MAX_RING, (unsigned long)millis());
+        mlog('W', "ring.bp state=refuse depth=%d max=%d",
+             txRingDepth(), (int)MAX_RING);
 
         bpEmitNack(bp_state.onRefuse(), bp_origin, bp_origin_dst, strMsg.c_str());
         return BP_SEND_REFUSED;
@@ -5326,8 +5374,8 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
             int iMax = (UDP_TX_BUF_SIZE - 10) - (int)uReserve - iBase;
             if(iMax > 160)
                 iMax = 160;
-            Serial.printf("[MC] text too long for %d hops: frame %d + reserve %d > %d, not sent\n",
-                          iHops, iBase + (int)strlen(aprsmsg.msg_payload), (int)uReserve, UDP_TX_BUF_SIZE - 10);
+            mlog('W', "msg.send_fail why=too_long hops=%d frame=%d reserve=%d max=%d",
+                 iHops, iBase + (int)strlen(aprsmsg.msg_payload), (int)uReserve, UDP_TX_BUF_SIZE - 10);
             textTooLongNotice(iMax, bp_origin_dst);
             return BP_SEND_INVALID;
         }
@@ -5384,8 +5432,7 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
 
     if(bDisplayInfo)
     {
-        printBuffer_aprs((char*)"NEW-TXT", aprsmsg);
-        printfdeb("");
+        printBuffer_aprs(PKT_TX, "new_txt", aprsmsg);
     }
 
     // Master RingBuffer for transmission
@@ -5399,7 +5446,7 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
     // iRead/iWrite ring). The eviction itself (which slot, why) is decided and
     // logged inside addTxRingEntry() below; this line is only a heads-up.
     if (txRingDepth() >= MAX_RING) {   // pool full: addTxRingEntry() will evict or refuse
-        Serial.printf("[RING] full, depth %d of %d\n", txRingDepth(), (int)MAX_RING);
+        mlog('W', "ring.bp state=full depth=%d max=%d", txRingDepth(), (int)MAX_RING);
     }
     // Status vorab aus msg_buffer bestimmen (statt aus dem Ring zu lesen): der
     // Slot wird erst im Einreihen unter Lock gewaehlt/beschrieben.
@@ -5435,11 +5482,6 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
         w = bUseOnce ? addTxRingEntryOnce(msg_buffer, (uint16_t)aprsmsg.msg_len, bKissOrigin ? "kiss_msg" : "user_msg", 0)
                       : addTxRingEntry(msg_buffer, (uint16_t)aprsmsg.msg_len, user_msg_status, "user_msg", 0);
 
-    if(bDisplayRetx && w >= 0)
-    {
-        unsigned int ring_msg_id = (ringBuffer[w][6]<<24) | (ringBuffer[w][5]<<16) | (ringBuffer[w][4]<<8) | ringBuffer[w][3];
-        printfdeb("einfügen retid:%i status:%02X lng;%02X msg-id: %c-%08X\n", w, ringBuffer[w][1], ringBuffer[w][0], ringBuffer[w][2], ring_msg_id);
-    }
 
     if(w < 0)
     {
@@ -5475,11 +5517,11 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
         // Reason (1) or (2): the ring is not under pressure, so this is not
         // a back-pressure event -- no bp_state.onSend() call (no state
         // transition), no nack (nothing to apologize for congestion-wise).
-        // Own marker, distinct from [BP];refuse;/[BP];nack;, so the
+        // Own state value, distinct from refuse and nack, so the
         // bench/console can still tell "operator typed something the ring
         // can never accept" apart from a real refuse/drop cycle.
-        Serial.printf("[BP];invalid;depth;%d;max;%d;ms;%lu\n",
-                      txRingDepth(), (int)MAX_RING, (unsigned long)millis());
+        mlog('W', "ring.bp state=invalid depth=%d max=%d",
+             txRingDepth(), (int)MAX_RING);
         return BP_SEND_INVALID;
     }
 
@@ -5521,7 +5563,7 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
 
     #if defined(BOARD_T_DECK_PRO)
     String strCall=String("<")+aprsmsg.msg_source_call+"> "+aprsmsg.msg_destination_call;
-    TDeck_pro_lora_disp(strCall, foldForDisplay(aprsmsg.msg_payload, TF_ASCII));
+    TDeck_pro_lora_disp(strCall, foldForDisplay(displayPayload(aprsmsg), TF_ASCII));
     #endif
 
     // store last message to compare later on
@@ -5623,7 +5665,7 @@ unsigned int sendInjectedPosition(const char *srcCall, const char *posData)
 
     // Flash rewrite, but only at a high-water mark -- msgid_counter.h
     if(msgIdNeedsPersist(meshcom_settings.node_msgid))
-        countersSave();
+        s_msgIdFlush.mark();    // written by flushDeferredCounters()
 
     insertOwnTx(aprsmsg.msg_id);
     if(bGATEWAY && meshcom_settings.node_hasIPaddress)
@@ -5637,8 +5679,7 @@ unsigned int sendInjectedPosition(const char *srcCall, const char *posData)
 
     if(bDisplayInfo)
     {
-        printBuffer_aprs((char*)"KISS-POS", aprsmsg);
-        printfdeb("");
+        printBuffer_aprs(PKT_TX, "kiss_pos", aprsmsg);
     }
 
     addTxRingEntry(msg_buffer, (uint16_t)aprsmsg.msg_len, 0xFF, "kiss_pos");   // position: no retransmission
@@ -5712,12 +5753,14 @@ static void posBuilderVals(float *v, float press, float hum, float tmain, float 
             case 'O': x = tsec; break;
             case 'F': x = (float)qfe; break;
             case 'Q': x = qnh; break;
-            case 'G': x = bBME680ON ? gasres : NAN; break;
-            case 'C': x = bMCU811ON ? co2 : NAN; break;
-            case 'U': x = bINA226ON ? meshcom_settings.node_vbus : NAN; break;
-            case 'I': x = bINA226ON ? meshcom_settings.node_vcurrent : NAN; break;
+            case 'G': x = (bBME680ON || test_inject_sens_has(TI_GAS)) ? gasres : NAN; break;
+            case 'C': x = (bMCU811ON || test_inject_sens_has(TI_CO2)) ? co2 : NAN; break;
+            case 'U': x = test_inject_sens_or(TI_VBUS, bINA226ON ? meshcom_settings.node_vbus : NAN); break;
+            case 'I': x = test_inject_sens_or(TI_VCURRENT, bINA226ON ? meshcom_settings.node_vcurrent : NAN); break;
 #if defined(ENABLE_LTR390)
-            case 'S': x = (bUVON && ltr390_found && posUvValid(&wx_uv_state, (uint32_t)millis())) ? wx_uv_last : NAN; break;
+            case 'S': x = test_inject_sens_or(TI_UV, (bUVON && ltr390_found && posUvValid(&wx_uv_state, (uint32_t)millis())) ? wx_uv_last : NAN); break;
+#else
+            case 'S': x = test_inject_sens_or(TI_UV, NAN); break;   // bench: injected UV index on a board without the sensor
 #endif
             default: break;   // 'D' has its bits, not a value
         }
@@ -5757,7 +5800,7 @@ void posBudgetInputs(size_t *atxtLen, size_t *nameLen, size_t *grcLen, bool *tel
         posGrcTag(g, sizeof(g));
         *grcLen = strlen(g);
     }
-    // Never reserved: /Y=1 goes out only with the manual --sendtele frame (bSsendTele, 0xEEEE), not with the periodic
+    // Never reserved: /Y=1 goes out only with the manual --sendtele frame (bSsendTele, POS_SEND_TELE), not with the periodic
     // beacon, and --parm alone adds no tag to the builder frame. A --sendtele frame that overflows drops values from
     // the end (pos_builder.h). The parameter stays for the callers' signature.
     if(teleOn != NULL)
@@ -5767,7 +5810,7 @@ void posBudgetInputs(size_t *atxtLen, size_t *nameLen, size_t *grcLen, bool *tel
 size_t posValuesNow(PosValueNow *out, size_t max)
 {
     float v[16];
-    float t = posTempReading(node_temp_ok, meshcom_settings.node_temp);
+    float t = posTempReading(node_temp_ok, test_inject_temp(meshcom_settings.node_temp));
     float t2 = posTempReading(node_temp2_ok, meshcom_settings.node_temp2);
     posBuilderVals(v, meshcom_settings.node_press, meshcom_settings.node_hum, t, t2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
 
@@ -5801,6 +5844,7 @@ size_t posValuesNow(PosValueNow *out, size_t max)
 
 String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, char lat_c, double plon, char lon_c, int alt,  float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh, bool dryRun, PosTextFit *fitOut)
 {
+    temp = test_inject_temp(temp);   // POS-NAN-01 bench hook (INSTRUMENT only): forced NaN temperature
     double lat=abs(plat);
     double lon=abs(plon);
 
@@ -5808,6 +5852,7 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     // 0.0 C is a reading, NAN = none (boot value, failed read, dropped-out sensor)
     temp = posTempReading(node_temp_ok, temp);
     temp2 = posTempReading(node_temp2_ok, temp2);
+    test_inject_pos_args(&press, &hum, &temp, &temp2, &gasres, &co2, &qfe, &qnh);   // bench: --inject sens (INSTRUMENT only)
 
     // POSFRAME-BUILDER W2a: node_posvals set -> builder frame; its temperatures stay unswapped (posValTag swaps)
     const bool useBuilder = posValsInUse(meshcom_settings.node_posvals);
@@ -5826,7 +5871,7 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
 
     if(lat >= 0.0 && lat <= 2.0 && lon >= 0.0 && lon <= 2.0)
     {
-        printfdeb("[APRS] Error PositionToAPRS\n");
+        mlog('W', "pos.invalid why=encode");
         if(!posValsNoRecord)
             posValsDropped[0] = 0;   // no frame, nothing left out
         return "";
@@ -5979,7 +6024,7 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
             posTagClearNan(cqnh);
         }
 
-        if(gasres > 0 && bBME680ON)
+        if(gasres > 0 && (bBME680ON || test_inject_sens_has(TI_GAS)))
         {
             snprintf(cversion, sizeof(cversion), "%s", "/V=3");
 
@@ -5987,7 +6032,7 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
             posTagClearNan(cgasres);
         }
 
-        if(co2 > 0 && bMCU811ON)
+        if(co2 > 0 && (bMCU811ON || test_inject_sens_has(TI_CO2)))
         {
             snprintf(cversion, sizeof(cversion),  "%s", "/V=2");
 
@@ -6071,15 +6116,18 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
 
     // Tags + Kommentar + Name sind auf POS_TEXT_BUDGET Bytes begrenzt: zuerst entfaellt
     // der Kommentar, dann der Name (pos_text_budget.h). APRS-TXT-03: nicht mehr still,
-    // sondern mit Marker, einmal je Wechsel des Ergebnisses (Rohes Serial.printf wie bei
-    // [POS];shot, damit der Marker auch bei --debug off sichtbar ist).
+    // sondern mit Logzeile, einmal je Wechsel des Ergebnisses (auch bei --debug off
+    // sichtbar, wie pos.shot).
     PosTextFit txtFit = posTextFit(strlen(strconcat), catxt, cname, POS_TEXT_BUDGET);
     {
         if(!dryRun && posTextDropRecord(txtFit, strlen(strconcat)))
         {
             char cmark[64];
             if(posTextDropMarker(cmark, sizeof(cmark), txtFit, strlen(strconcat), POS_TEXT_BUDGET) > 0)
-                Serial.print(cmark);
+            {
+                cmark[strcspn(cmark, "\n")] = 0;
+                mlog('W', "pos.invalid marker=txtdrop text=\"%s\"", cmark);
+            }
         }
     }
 
@@ -6135,8 +6183,16 @@ String buildOwnPositionPayload(bool dryRun, char *dropped, size_t droppedLen, in
 
 void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, char lon_c, int alt, float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh)
 {
+    s_posSent = false;
+
     // position 0.0/0.0 no message sent
     if(lat == 0.0 && lon == 0.0)
+        return;
+
+    // --sendtrack with TRACK off: doTX() would drop the LoRa-APRS frame,
+    // so nothing is queued or uploaded and posSendDone() stays false.
+    // The same without a LoRa-APRS frequency (country 868).
+    if(uintervall == POS_SEND_TRACK && (!bDisplayTrack || !countryHasTrackFreq(meshcom_settings.node_track_freq)))
         return;
 
     // WEB-UI-02 D2: reduced precision of the own position on LoRa (beacon and
@@ -6147,27 +6203,41 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
     // Mindestabstand fuer den Sofort-Pfad (0x9999: --sendpos, User-Button,
     // EXTUDP-Telemetrie). Begruendung und Feldbefund: src/beacon_rate.h.
     // Der periodische Pfad (uintervall == posinfo_interval) und die
-    // Track-/WX-Pfade (0xEEEE/0xFFFF) bleiben unberuehrt, sie tragen ihre
+    // Track-/WX-Pfade (POS_SEND_TELE/POS_SEND_TRACK) bleiben unberuehrt, sie tragen ihre
     // eigene Kadenz.
     if(uintervall == 0x9999 &&
        !beaconShotAllowed(millis(), lastOwnPosTx, bHaveOwnPosTx, BEACON_SHOT_MIN_MS))
     {
-        // Roher Serial.printf statt printfdeb: der Marker muss auch bei
-        // --debug off sichtbar sein, und ';' darf nicht gefiltert werden.
+        // Die Logzeile muss auch bei --debug off sichtbar sein.
         // Nur die ERSTE Unterdrueckung je Sperrfenster wird gemeldet -- unter
         // einem Ausloeser-Sturm waeren es sonst 20 Zeilen/s (TM-21).
         if(iShotSuppressed == 0)
-            Serial.printf("[POS];shot;suppressed;since_ms;%lu;min_ms;%lu\n",
-                          (unsigned long)(millis() - lastOwnPosTx),
-                          (unsigned long)BEACON_SHOT_MIN_MS);
+            mlog('I', "pos.shot state=suppressed since_ms=%lu min_ms=%lu",
+                 (unsigned long)(millis() - lastOwnPosTx),
+                 (unsigned long)BEACON_SHOT_MIN_MS);
         iShotSuppressed++;
         return;
     }
 
     if(uintervall == 0x9999 && iShotSuppressed > 0)
     {
-        Serial.printf("[POS];shot;resumed;suppressed;%lu\n", (unsigned long)iShotSuppressed);
+        mlog('I', "pos.shot state=resumed suppressed=%lu", (unsigned long)iShotSuppressed);
         iShotSuppressed = 0;
+    }
+
+    // --sendtele and --sendtrack each keep their own spacing.
+    // The window starts with a frame that really went out, see posSent().
+    if(uintervall == POS_SEND_TELE || uintervall == POS_SEND_TRACK)
+    {
+        CmdShotState &shot = (uintervall == POS_SEND_TELE) ? s_teleShot : s_trackShot;
+        if(!cmdShotAllowed(&shot, millis()))
+        {
+            if(shot.refused == 1)   // once per window
+                mlog('I', "pos.shot state=suppressed since_ms=%lu min_ms=%lu",
+                     (unsigned long)(millis() - shot.last_ms),
+                     (unsigned long)BEACON_SHOT_MIN_MS);
+            return;
+        }
     }
 
     lastOwnPosTx = millis();
@@ -6175,22 +6245,18 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
 
     uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
 
-    bool bSendViaAPRS = false;
-    bool bSendViaMesh = true;
-
     // TRACk only allowed on receivind GPS singnals with having fix
-    if(bDisplayTrack && posinfo_fix)
-    {
-        bSendViaAPRS = bDisplayTrack;
-        bSendViaMesh = !bDisplayTrack;
-    }
+    const bool bTrackFreq = countryHasTrackFreq(meshcom_settings.node_track_freq);
+    const PosRoute route = posRoute(bDisplayTrack, posinfo_fix, bTrackFreq, millis(), posfixinterall);
+    bool bSendViaAPRS = route.aprs;
+    bool bSendViaMesh = route.mesh;
 
     unsigned long intervall = uintervall;
 
     bool bGateway_done = false;
 
     bool bsendTele = false;
-    if(intervall == 0xEEEE)
+    if(intervall == POS_SEND_TELE)
     {
         intervall = 0;
         bsendTele = true;
@@ -6198,7 +6264,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
         bSendViaAPRS=false;
     }
 
-    if(intervall == 0xFFFF)
+    if(intervall == POS_SEND_TRACK)
     {
         intervall = 0;
         bsendTele = false;
@@ -6209,18 +6275,10 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
     if((uint32_t)(millis() - lastHeardTime) >= 15000 && (intervall == POSINFO_INTERVAL || intervall == 0x9999)) // wenn die letzte gehörte LoRa-Nachricht < 5sec dann auch via MeshCom
     {
         bSendViaMesh = true;
-
-        // Zeitmessung
-        posfixinterall = millis();
     }
 
-    if((uint32_t)(millis() - posfixinterall) >= (POSINFO_INTERVAL * 1000))
-    {
-        bSendViaMesh = true;
-
-        // Zeitmessung
-        posfixinterall = millis();
-    }
+    if(bSendViaMesh)
+        posfixinterall = millis();   // Zeitmessung
 
     #ifdef BOARD_TLORA_OLV216
         bSendViaAPRS = false;
@@ -6260,11 +6318,12 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
 
         if(bDisplayInfo)
         {
-            printfdeb("%s [LO-APRS]...%c%02X%02X%s\n", getTimeString().c_str(), msg_buffer[0], msg_buffer[1], msg_buffer[2], msg_buffer+3);
+            mlog('D', "tx.debug what=loaprs text=\"%s\"", msg_buffer+3);
         }
 
         // local LoRa-APRS position-messages send to LoRa TX
-        addTxRingEntry(msg_buffer, (uint16_t)ilng, 0xFF, "user_pos"); // 0xFF no retransmission
+        if(addTxRingEntry(msg_buffer, (uint16_t)ilng, 0xFF, "user_pos") >= 0) // 0xFF no retransmission
+            posSent(uintervall);
 
         // BOARD_T5_EPAPER gehoert in diese Kaskade, weil ihr #else-Zweig u8g2
         // benutzt und u8g2 auf diesem Board gar nicht existiert (:364 schliesst
@@ -6297,7 +6356,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
         #elif defined(BOARD_STICK_V3)
         // none -- hat u8g2, aber keine Track-Seite
         #elif MC_HAS_U8G2
-            if(u8g2 != NULL)
+            if(u8g2 != NULL && !bDisplayIsOff)
             {
                 char cvers[20];
 
@@ -6307,7 +6366,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
 
                 do
                 {
-                    u8g2->setFont(u8g2_font_10x20_mf);
+                    u8g2->setFont(u8g2_font_10x20_mr);
                     u8g2->drawStr(5, 16, MESHCOM_TITLE);
                     u8g2->setFont(u8g2_font_6x10_mf);
                     u8g2->drawStr(5, 30, (char*)"");
@@ -6361,13 +6420,14 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
             {
                 if(bDisplayInfo)
                 {
-                    printfdeb("%s [NEW-UDP]...%s\n", getTimeString().c_str(), msg_buffer+3);
+                    mlog('I', "gw.pkt dir=up text=\"%s\"", msg_buffer+3);
                 }
 
                 bGateway_done = true;
 
                 // UDP out
                 addNodeData(msg_buffer, aprsmsg.msg_len, 0, 0);
+                posSent(uintervall);
             }
         }
 
@@ -6403,12 +6463,12 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
 
         if(bDisplayInfo)
         {
-            printBuffer_aprs((char*)"NEW-POS", aprsmsg);
-            printfdeb("");
+            printBuffer_aprs(PKT_TX, "new_pos", aprsmsg);
         }
 
         // local position-messages send to LoRa TX
-        addTxRingEntry(msg_buffer, (uint16_t)aprsmsg.msg_len, 0xFF, "user_wx"); // 0xFF no retransmission
+        if(addTxRingEntry(msg_buffer, (uint16_t)aprsmsg.msg_len, 0xFF, "user_wx") >= 0) // 0xFF no retransmission
+            posSent(uintervall);
 
         #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
             tdeck_send_track_view();
@@ -6419,11 +6479,12 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
         {
             if(bDisplayInfo)
             {
-                printfdeb("%s [NEW-UDP]...%s\n", getTimeString().c_str(), msg_buffer+3);
+                mlog('I', "gw.pkt dir=up text=\"%s\"", msg_buffer+3);
             }
             
             // UDP out
             addNodeData(msg_buffer, aprsmsg.msg_len, 0, 0);
+            posSent(uintervall);
         }
         
         // store last message to compare later on
@@ -6492,8 +6553,7 @@ void sendAPPPosition(double lat, char lat_c, double lon, char lon_c, float temp2
 
     if(bDisplayInfo)
     {
-        printBuffer_aprs((char*)"NEW-POS", aprsmsg);
-        printfdeb("");
+        printBuffer_aprs(PKT_TX, "new_pos", aprsmsg);
     }
 
     // local position-messages send to LoRa TX
@@ -6555,7 +6615,7 @@ unsigned int SendAckMessage(String dest_call, unsigned int iAckId, const char *s
 
     // Flash rewrite, but only at a high-water mark -- msgid_counter.h
     if(msgIdNeedsPersist(meshcom_settings.node_msgid))
-        countersSave();
+        s_msgIdFlush.mark();    // written by flushDeferredCounters()
 
     uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
     
@@ -6574,8 +6634,7 @@ unsigned int SendAckMessage(String dest_call, unsigned int iAckId, const char *s
     // ACK-Message send to LoRa TX
     if(bDisplayInfo)
     {
-        printBuffer_aprs((char*)"NEW-ACK", aprsmsg);
-        printfdeb("");
+        printBuffer_aprs(PKT_TX, "new_ack", aprsmsg);
     }
 
     // P15: klassifiziert als eigene Ziel-Message (MSG_PRIO_CRITICAL), aber
@@ -6647,7 +6706,7 @@ void gwAnnounceTick()
     const bool alive = gwLinkAnnounceAlive(bGATEWAY, now);
     if(gwAnnounceUpdate(s_gw_announce, bGATEWAY, alive, now))
     {
-        Serial.printf("[GW];announce;%s\n", s_gw_announce.announced_gw ? "HG" : "H");
+        mlog('I', "gw.state role=%s", s_gw_announce.announced_gw ? "HG" : "H");
         s_gw_announce_pending = !heyGatewayChanged();
     }
     else if(s_gw_announce_pending)
@@ -6698,8 +6757,7 @@ void sendHey()
 
     if(bDisplayInfo)
     {
-        printBuffer_aprs((char*)"NEW-HEY", aprsmsg);
-        printfdeb("");
+        printBuffer_aprs(PKT_TX, "new_hey", aprsmsg);
     }
 
     // F6: time of the last own HEY (trickle path AND shot path), for
@@ -6767,12 +6825,8 @@ void sendNbrReport()
         // wie eine normale RPTTX-Zeile (docs/nbr-logformat.md), nur mit
         // leerem Payload-Feld, damit ein Auswerter, der immer vier Felder
         // hinter "RPTTX" erwartet, nicht auf einer fehlenden Spalte stolpert.
-        if(bNBRDEBUG && nbrLog != NULL)
-        {
-            char nbr_line[32];
-            snprintf(nbr_line, sizeof(nbr_line), "[NBR]|RPTTX|%u|-1|", (unsigned)now_min);
-            nbrLog(nbr_line);
-        }
+        if(bNBRDEBUG)
+            mlog('D', "nbr.rec kind=RPTTX up=%u len=-1 text=\"\"", (unsigned)now_min);
         return;
     }
 
@@ -6797,12 +6851,8 @@ void sendNbrReport()
 
     finalizeAndSendAPRS(aprsmsg, msg_buffer);
 
-    if(bNBRDEBUG && nbrLog != NULL)
-    {
-        char nbr_line[160];
-        snprintf(nbr_line, sizeof(nbr_line), "[NBR]|RPTTX|%u|%d|%s", (unsigned)now_min, nbr_plen, nbr_payload);
-        nbrLog(nbr_line);
-    }
+    if(bNBRDEBUG)
+        mlog('D', "nbr.rec kind=RPTTX up=%u len=%d text=\"%s\"", (unsigned)now_min, nbr_plen, nbr_payload);
 
     // store last message to compare later on
     insertOwnTx(aprsmsg.msg_id);
@@ -6856,21 +6906,20 @@ bool sendHeyShot()
 {
     if(!beaconShotAllowed(millis(), lastOwnHeyTx, bHaveOwnHeyTx, BEACON_SHOT_MIN_MS))
     {
-        // Roher Serial.printf statt printfdeb: der Marker muss auch bei
-        // --debug off sichtbar sein, und ';' darf nicht gefiltert werden.
+        // Die Logzeile muss auch bei --debug off sichtbar sein.
         // Nur die ERSTE Unterdrueckung je Sperrfenster wird gemeldet -- unter
         // einem Ausloeser-Sturm waeren es sonst 20 Zeilen/s (TM-21).
         if(iHeyShotSuppressed == 0)
-            Serial.printf("[HEY];shot;suppressed;since_ms;%lu;min_ms;%lu\n",
-                          (unsigned long)(millis() - lastOwnHeyTx),
-                          (unsigned long)BEACON_SHOT_MIN_MS);
+            mlog('I', "hey.shot state=suppressed since_ms=%lu min_ms=%lu",
+                 (unsigned long)(millis() - lastOwnHeyTx),
+                 (unsigned long)BEACON_SHOT_MIN_MS);
         iHeyShotSuppressed++;
         return false;
     }
 
     if(iHeyShotSuppressed > 0)
     {
-        Serial.printf("[HEY];shot;resumed;suppressed;%lu\n", (unsigned long)iHeyShotSuppressed);
+        mlog('I', "hey.shot state=resumed suppressed=%lu", (unsigned long)iHeyShotSuppressed);
         iHeyShotSuppressed = 0;
     }
 
@@ -7158,11 +7207,14 @@ static bool telemetryBuildFrame(int ID, bool dryRun, char *msg_text, size_t msg_
             // log the window and start the next one
             if(!dryRun)
             {
-                if(bWXDEBUG)
+                if(DBG_WX)
                 {
-                    char cwx[96];
-                    wxTelemetryDebugLine(&wx_uv_mean, &wx_wind_mean, &wx_wind_gust, cwx, sizeof(cwx));
-                    Serial.println(cwx);
+                    float uvi, wind, gust;   // NAN: no sample in the window
+                    if(!wxMeanGet(&wx_uv_mean, &uvi)) uvi = NAN;
+                    if(!wxMeanGet(&wx_wind_mean, &wind)) wind = NAN;
+                    if(!wxGustGet(&wx_wind_gust, &gust)) gust = NAN;
+                    mlog('D', "wx.read uvindex=%.1f n=%lu", uvi, (unsigned long)wxMeanCount(&wx_uv_mean));
+                    mlog('D', "wx.read wind=%.1f gust=%.1f n=%lu", wind, gust, (unsigned long)wxMeanCount(&wx_wind_mean));
                 }
                 wxMeanReset(&wx_uv_mean);
                 wxMeanReset(&wx_wind_mean);
@@ -7221,12 +7273,14 @@ void sendTelemetry(int ID)
 
         if(bDisplayInfo)
         {
-            printBuffer_aprs((char*)"NEW-TMY", aprsmsg);
-            printfdeb("");
+            printBuffer_aprs(PKT_TX, "new_tmy", aprsmsg);
         }
 
         // store last message to compare later on
         insertOwnTx(aprsmsg.msg_id);
+
+        // TRACK sends the values as a LoRa-APRS frame instead, where the country has a frequency for it
+        const bool bViaAprs = bDisplayTrack && countryHasTrackFreq(meshcom_settings.node_track_freq);
 
         // if GATEWAY only to Server
         if(bGATEWAY)
@@ -7238,12 +7292,12 @@ void sendTelemetry(int ID)
         {
             // Master RingBuffer for transmission
             // local messages send to LoRa TX
-            if(!bDisplayTrack)
+            if(!bViaAprs)
                 addTxRingEntry(msg_buffer, (uint16_t)aprsmsg.msg_len, 0xFF, "phone_msg"); // 0xFF no retransmission
         }
 
         // send value messages to Lora-APRS
-        if(bDisplayTrack && !bGATEWAY)
+        if(bViaAprs && !bGATEWAY)
         {
             uint16_t tlng=0;
 
@@ -7311,7 +7365,7 @@ unsigned int setSMartBeaconing(double dlat, double dlon)
             meshcom_settings.node_symcd = target_symbol;
 
             if(iGPSDEBUG > 0)
-                printfdeb("Auto-Symbol switch to '%c'\n", target_symbol);
+                mlog('D', "pos.invalid what=symbol why=switch symbol=%c", target_symbol);
         }
     }
 
@@ -7319,7 +7373,7 @@ unsigned int setSMartBeaconing(double dlat, double dlon)
     if(!bDisplayTrack)
     {
         if(iGPSDEBUG > 0)
-            printfdeb("%s [POSINFO]...Stationary -> Suppressing drift (Rate: %is)\n", getTimeString().c_str(), POSINFO_INTERVAL);
+            mlog('D', "pos.rate why=drift rate=%i", POSINFO_INTERVAL);
         
         return POSINFO_INTERVAL;
     }
@@ -7372,14 +7426,14 @@ unsigned int setSMartBeaconing(double dlat, double dlon)
             posinfo_last_rate = POSINFO_INTERVAL;
 
             if(iGPSDEBUG > 0)
-                printfdeb("%s [POSINFO]...STATIONARY (Speed %.1f, Dist %.0f) --> RATE:%i\n", getTimeString().c_str(), speed_mps, distance, (int)posinfo_last_rate);
+                mlog('D', "pos.rate why=stationary speed=%.1f dist=%.0f rate=%i", speed_mps, distance, (int)posinfo_last_rate);
 
             return posinfo_last_rate;
         }
     }
 
     if(iGPSDEBUG > 0)
-        printfdeb("%s [POSINFO]...dir:%.1lf° dist:%.1lf speed:%.1lf intervall:%.1lf\n", getTimeString().c_str(), posinfo_direction, distance, speed_mps, gps_refresh_intervall);
+        mlog('D', "pos.rate what=calc heading=%.1f dist=%.1f speed=%.1f rate=%.1f", posinfo_direction, distance, speed_mps, gps_refresh_intervall);
 
     // WiFi Stationary Check
     // If connected to WiFi AND speed is low, we assume we are indoors/stationary to prevent GPS drift
@@ -7393,7 +7447,7 @@ unsigned int setSMartBeaconing(double dlat, double dlon)
         // Also suppress distance triggers unless very large (e.g. moving to another building)
         if(distance < 200.0) 
         {
-            if(iGPSDEBUG > 0) printfdeb("%s [POSINFO]...WiFi connected & Stationary -> Suppressing drift (Rate: %i)\n", getTimeString().c_str(), POSINFO_INTERVAL);
+            if(iGPSDEBUG > 0) mlog('D', "pos.rate why=wifi_drift rate=%i", POSINFO_INTERVAL);
             return POSINFO_INTERVAL;
         }
     }
@@ -7418,7 +7472,7 @@ unsigned int setSMartBeaconing(double dlat, double dlon)
     }
 
     if(iGPSDEBUG > 0)
-        printfdeb("%s [POSINFO]...speed:%.1lf -> fast rate:%i\n", getTimeString().c_str(), speed_mps, (int)gps_send_rate);
+        mlog('D', "pos.rate why=fast speed=%.1f rate=%i", speed_mps, (int)gps_send_rate);
 
     // Distance Trigger: Force send if distance threshold exceeded
     double dist_threshold = 500.0;
@@ -7429,7 +7483,7 @@ unsigned int setSMartBeaconing(double dlat, double dlon)
     {
         posinfo_shot = true;
         if(iGPSDEBUG > 0)
-            printfdeb("%s [POSINFO]...one-shot set - distance > %.0fm (%.1lf)\n", getTimeString().c_str(), dist_threshold, distance);
+            mlog('D', "pos.shot why=distance dist=%.1f thresh=%.0f", distance, dist_threshold);
     }
 
     if(gps_send_rate < 200)  // seit letzter position
@@ -7452,7 +7506,7 @@ unsigned int setSMartBeaconing(double dlat, double dlon)
                 posinfo_shot=true;
 
                 if(iGPSDEBUG > 0)
-                    printfdeb("%s [POSINFO]...one-shot set - direction_diff:%i (thresh:%i) last_lat:%.1lf last_lon:%.1lf\n", getTimeString().c_str(), direction_diff, turn_threshold, posinfo_prev_lat, posinfo_prev_lon);
+                    mlog('D', "pos.shot why=turn diff=%i thresh=%i last_lat=%.1f last_lon=%.1f", direction_diff, turn_threshold, posinfo_prev_lat, posinfo_prev_lon);
             }
         }
     }
@@ -7465,7 +7519,7 @@ unsigned int setSMartBeaconing(double dlat, double dlon)
     posinfo_last_rate = gps_send_rate;
 
     if(iGPSDEBUG > 0)
-        printfdeb("%s [POSINFO]...RATE:%i\n", getTimeString().c_str(), (int)posinfo_last_rate);
+        mlog('D', "pos.rate rate=%i", (int)posinfo_last_rate);
 
     return posinfo_last_rate;
 }
@@ -7495,8 +7549,8 @@ double cround4(double dvar)
 {
     char cvar[20];
     snprintf(cvar, sizeof(cvar), "%.4lf", dvar);
-    double rvar;
-    sscanf(cvar, "%lf", &rvar);
+    double rvar = 0.0;
+    scanNum(cvar, &rvar);
 
     return rvar;
 }
@@ -7505,8 +7559,8 @@ double cround4abs(double dvar)
 {
     char cvar[20];
     snprintf(cvar, sizeof(cvar), "%.4lf", dvar);
-    double rvar;
-    sscanf(cvar, "%lf", &rvar);
+    double rvar = 0.0;
+    scanNum(cvar, &rvar);
 
     rvar = abs(rvar);
 
@@ -7571,7 +7625,7 @@ void addRingPointer(volatile int &pWrite, volatile int &pRead, int iMAX, const c
             // unbeobachtbar.
             if(bLORADEBUG && strcmp(bufName, "raw_rx") != 0 && strcmp(bufName, "phone") != 0)
             {
-                printfdeb("[MC-DBG] RING_OVERFLOW buf=%s\n", bufName);
+                mlog('W', "ring.drop why=full buf=%s", bufName);
             }
         }
     }

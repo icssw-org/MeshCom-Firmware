@@ -2,7 +2,7 @@
 // Arduino, no heap, no libc time functions (test/test_au_schedule).
 //
 // THIS MODULE NEVER STARTS AN INSTALL. It only computes a time and a sentence. AU_AUTO_INSTALL stays 0
-// (fw_update.h, decision D14); when the plan is due the caller logs "[AU];sched;due;blocked;auto_install_off"
+// (fw_update.h, decision D14); when the plan is due the caller logs "au.state step=sched_due why=auto_off"
 // and does nothing else. The notice therefore never claims that the node installs by itself.
 //
 // Rule (operator decision):

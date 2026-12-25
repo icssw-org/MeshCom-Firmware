@@ -111,7 +111,7 @@
 #endif
 
 #ifndef TX_POWER_MIN
-#define TX_POWER_MIN -9                         // dBm, floor for --txpower
+#define TX_POWER_MIN 1                          // dBm, floor for --txpower (TXP-MIN-01: nothing below 1)
 #endif
 
 /*

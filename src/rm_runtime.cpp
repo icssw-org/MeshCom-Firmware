@@ -1,5 +1,6 @@
 // rm_runtime.cpp -- see rm_runtime.h. Loop task only.
 #include <Arduino.h>
+#include <mesh_log.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,7 @@
 #include "rm_runtime.h"
 #include "rm_sender_policy.h"
 #include "clock_valid.h"
+#include "rtc_functions.h"   // rtcTimeValid()
 #include "rm_validate.h"
 #if defined(LED_PIN) && !defined(BOARD_LED) && !defined(NRF52_SERIES) && defined(LED_PIXEL) && LED_PIXEL > 0
 #include <Adafruit_NeoPixel.h>
@@ -66,8 +68,8 @@ SentSlot s_sent[kSentN];   // newest first
 uint8_t s_nsent = 0;
 uint32_t s_lastSent = 0;   // persisted ("rm_snd"), loaded at rmInit()
 
-// One command waiting behind an automatic sync (sender without a trusted clock and without a learnt
-// counter mark for the target). It holds the target's key like a sent entry does and is wiped on every exit.
+// One command waiting behind an automatic sync (rmSendFirst(): no usable counter for the target, or the
+// last commands to it went unanswered). It holds the target's key like a sent entry does and is wiped on every exit.
 struct PendingCmd
 {
     bool used;
@@ -76,6 +78,7 @@ struct PendingCmd
     char cmd[16];
     char args[RM_MAX_ARGS + 1];
     uint32_t syncMs;       // sentMs of the sync entry this command waits for
+    bool sendAnyway;       // the command goes out even when the sync gets no answer (RM_FIRST_SYNC_THEN_COMMAND)
 };
 PendingCmd s_pend;
 RmProof s_proof[RM_PROOF_N]; // per-target key proof, RAM only (rm_sender_policy.h)
@@ -96,6 +99,7 @@ struct PeerHwm
     char dst[10];
     uint32_t hwm;
     bool used;
+    bool stale;            // not used for the counter any more; hwm stays as the floor for sync answers
 };
 PeerHwm s_peer[4];
 uint8_t s_peerNext = 0;
@@ -175,14 +179,14 @@ void sendReply(const RmCmd &c, const char *result, const char *src)
     size_t n = rmReply(c, clean, meshcom_settings.node_call, src, meshcom_settings.node_passwd, wire, sizeof(wire));
     if (n == 0)
     {
-        Serial.printf("[RM];reply;build_failed\n");
+        mlog('E', "rm.reply why=build");
         return;
     }
     // DM form as the KISS inject path builds it (kiss_functions.cpp): ":{CALL}text"
     snprintf(out, sizeof(out), ":{%s}%s", src, wire);
     int rc = sendMessage(out, (int)strlen(out));
     if (rc != BP_SEND_OK)
-        Serial.printf("[RM];reply;send_failed;%d\n", rc);
+        mlog('E', "rm.reply res=send_fail rc=%d", rc);
 }
 
 // Executes an RM_OK command through the fixed table. Fills result ("ok ..." / "err ...") and
@@ -225,6 +229,11 @@ bool execute(const RmCmd &c, char *res, size_t n, bool *reboot)
     if (strcmp(cmd, "sendpos") == 0 || strcmp(cmd, "sendtrack") == 0)
     {
         runConsole(strcmp(cmd, "sendpos") == 0 ? "--sendpos" : "--sendtrack");
+        if (!posSendDone()) // nothing queued or uploaded: 30 s spacing, no position, TRACK off
+        {
+            snprintf(res, n, "err wait");
+            return false;
+        }
         snprintf(res, n, "ok sent");
         return true;
     }
@@ -377,7 +386,7 @@ void wipeKey(SentSlot &e)
     if (rmCopyCancelTake(e.copies, &origId))
     {
         int slot = findAndStopRingSlot(origId);  // -1: copy READY / on air, the ladder releases it
-        Serial.printf("[RM];stop;ctr;%lu;slot;%d\n", (unsigned long)e.pub.ctr, slot);
+        mlog('I', "rm.stop ctr=%lu slot=%d", (unsigned long)e.pub.ctr, slot);
     }
     hmac_sha256_detail::wipe(e.key, sizeof(e.key));
     e.keyLive = false;
@@ -430,6 +439,7 @@ void peerSet(const char *dst, uint32_t hwm)
         {
             if (hwm > s_peer[i].hwm)
                 s_peer[i].hwm = hwm;
+            s_peer[i].stale = false;
             return;
         }
     PeerHwm &p = s_peer[s_peerNext];
@@ -437,31 +447,21 @@ void peerSet(const char *dst, uint32_t hwm)
     snprintf(p.dst, sizeof(p.dst), "%s", dst);
     p.hwm = hwm;
     p.used = true;
+    p.stale = false;
 }
 
-// CR-02: drops the learnt counter mark of dst (decision: rmPeerMarkStale(), rm_sender_policy.h)
-void peerForget(const char *dst)
+PeerHwm *peerFind(const char *dst)
 {
     for (uint8_t i = 0; i < 4; i++)
         if (s_peer[i].used && strcmp(s_peer[i].dst, dst) == 0)
-            memset(&s_peer[i], 0, sizeof(s_peer[i]));
-}
-
-bool peerGet(const char *dst, uint32_t &hwm)
-{
-    for (uint8_t i = 0; i < 4; i++)
-        if (s_peer[i].used && strcmp(s_peer[i].dst, dst) == 0)
-        {
-            hwm = s_peer[i].hwm;
-            return true;
-        }
-    return false;
+            return &s_peer[i];
+    return nullptr;
 }
 
 // true when the node clock is trustworthy (NTP, RTC or GPS fix) and plausible (year >= the firmware build year, LIVE-12 D2)
 bool clockUnix(uint32_t &out)
 {
-    if (!(bNTPDateTimeValid || bRTCON || posinfo_fix) || !mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)))
+    if (!(bNTPDateTimeValid || rtcTimeValid() || posinfo_fix) || !mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)))
         return false;
     const uint32_t t = (uint32_t)getUnixClock();
     if (t < 1704067200u)
@@ -519,8 +519,17 @@ void handleReply(const char *src, const char *text)
             continue;
 
         char result[RM_MAX_RESULT + 1];
-        const bool ok =
+        bool ok =
             rmVerifyReply(text, e.pub.dst, meshcom_settings.node_call, e.pub.ctr, e.key, result, sizeof(result));
+        uint32_t h = 0;
+        const bool isSyncAnswer = ok && e.pub.ctr == 0 && parseSyncCtr(result, h);
+        const PeerHwm *known = isSyncAnswer ? peerFind(e.pub.dst) : nullptr;
+        // RM-01: an authentic but old sync answer is treated as unverified: no proof, the key stays live
+        if (isSyncAnswer && rmSyncAnswerOld(h, known != nullptr, known != nullptr ? known->hwm : 0))
+        {
+            ok = false;
+            mlog('I', "rm.reply why=old dst=%s", e.pub.dst);
+        }
         e.pub.replied = true;
         e.pub.verified = ok;
         if (ok)
@@ -531,17 +540,16 @@ void handleReply(const char *src, const char *text)
             rmProofVerified(s_proof, e.pub.dst, fp);
             snprintf(e.pub.reply, sizeof(e.pub.reply), "%s", result);
             wipeKey(e);
-            uint32_t h = 0;
             // only verified replies may reach this (inside the `if (ok)` branch)
             learnTxRange(e.pub.dst, e.pub.cmd, result);
-            if (e.pub.ctr == 0 && parseSyncCtr(result, h))
+            if (isSyncAnswer)
                 peerSet(e.pub.dst, h);
             else if (e.pub.ctr != 0)
                 peerSet(e.pub.dst, e.pub.ctr); // the target accepted this ctr (ok and err alike)
         }
         else // keep the key: an authentic reply may still follow and then overwrites this one
             snprintf(e.pub.reply, sizeof(e.pub.reply), "%.*s", (int)(sizeof(e.pub.reply) - 1), text);
-        Serial.printf("[RM];reply;%s;ctr;%lu;verified;%d\n", e.pub.dst, (unsigned long)e.pub.ctr, ok ? 1 : 0);
+        mlog('I', "rm.reply res=got dst=%s ctr=%lu verified=%d", e.pub.dst, (unsigned long)e.pub.ctr, ok ? 1 : 0);
         refreshReplyWanted();
         return;
     }
@@ -553,7 +561,7 @@ void handleReply(const char *src, const char *text)
     if (cid != 0)
     {
         int slot = findAndStopRingSlot(cid); // -1: copy READY / on air, the ladder releases it
-        Serial.printf("[RM];stop;client;%s;ctr;%lu;slot;%d\n", src, (unsigned long)ctr, slot);
+        mlog('I', "rm.stop client=%s ctr=%lu slot=%d", src, (unsigned long)ctr, slot);
     }
 }
 
@@ -580,7 +588,6 @@ void rmInit(void)
     rmStateInit(s_state, rmHwmLoad());
     s_lastSent = rmSndLoad();
     s_inited = true;
-    Serial.printf("[RM];init;hwm;%lu\n", (unsigned long)s_state.hwm);
 }
 
 void rmDrain(void)
@@ -592,7 +599,7 @@ void rmDrain(void)
     if (s_rebootPending && (int32_t)(millis() - s_rebootAtMs) >= 0)
     {
         s_rebootPending = false;
-        Serial.printf("[RM];reboot\n");
+        mlog('I', "sys.reset why=rm");
         runConsole("--reboot now"); // the --reboot path: net console stop, delay, ESP.restart()/NVIC_SystemReset()
         return;
     }
@@ -640,7 +647,7 @@ void rmDrain(void)
     if (!rmParse(text, cmd))
     {
         g_rmStats.rej_format++;
-        Serial.printf("[RM];reject;format\n");
+        mlog('W', "rm.reject why=format");
         return;
     }
 
@@ -673,11 +680,11 @@ void rmDrain(void)
         if (!saved || hwm != cmd.ctr)
         {
             if (!rmHwmSave(hwm))
-                Serial.printf("[RM];hwm_save;failed\n");
+                mlog('E', "rm.fail what=hwm why=save");
         }
 
         logExecuted(src, cmd, result, millis());
-        Serial.printf("[RM];%s;ctr;%lu\n", done ? "ok" : "fail", (unsigned long)cmd.ctr);
+        mlog('I', "rm.exec res=%s ctr=%lu", done ? "ok" : "fail", (unsigned long)cmd.ctr);
         sendReply(cmd, result, src);
 
         if (reboot)
@@ -706,11 +713,11 @@ void rmDrain(void)
         if (!saved || hwm != cmd.ctr)
         {
             if (!rmHwmSave(hwm))
-                Serial.printf("[RM];hwm_save;failed\n");
+                mlog('E', "rm.fail what=hwm why=save");
         }
 
         logExecuted(src, cmd, result, millis());
-        Serial.printf("[RM];refused;ctr;%lu\n", (unsigned long)cmd.ctr);
+        mlog('I', "rm.exec res=refused ctr=%lu", (unsigned long)cmd.ctr);
         sendReply(cmd, result, src);
         break;
     }
@@ -729,12 +736,12 @@ void rmDrain(void)
         g_rmStats.cached++;
         if (rmReplyTooSoon(s_haveCached, s_lastCachedMs, nowCached, RM_RATE_MS))
         {
-            Serial.printf("[RM];cached;ctr;%lu;suppressed\n", (unsigned long)cmd.ctr);
+            mlog('I', "rm.exec res=cached why=suppressed ctr=%lu", (unsigned long)cmd.ctr);
             break;
         }
         s_haveCached = true;
         s_lastCachedMs = nowCached;
-        Serial.printf("[RM];cached;ctr;%lu\n", (unsigned long)cmd.ctr);
+        mlog('I', "rm.exec res=cached ctr=%lu", (unsigned long)cmd.ctr);
         sendReply(cmd, s_state.lastReply, src); // lost-reply recovery: same result, nothing executed
         break;
     }
@@ -749,7 +756,7 @@ void rmDrain(void)
         const uint32_t nowSync = millis();
         if (rmReplyTooSoon(s_haveSyncReply, s_lastSyncReplyMs, nowSync, RM_RATE_MS))
         {
-            Serial.printf("[RM];sync;ctr;%lu;suppressed\n", (unsigned long)s_state.hwm);
+            mlog('I', "rm.sync why=suppressed ctr=%lu", (unsigned long)s_state.hwm);
             break;
         }
         s_haveSyncReply = true;
@@ -758,13 +765,13 @@ void rmDrain(void)
         snprintf(result, sizeof(result), "ok ctr=%lu v=%s%s", (unsigned long)s_state.hwm,
                  SOURCE_VERSION, SOURCE_VERSION_SUB);
         rmSanitizeResult(result);
-        Serial.printf("[RM];sync;ctr;%lu\n", (unsigned long)s_state.hwm);
+        mlog('I', "rm.sync ctr=%lu", (unsigned long)s_state.hwm);
         sendReply(cmd, result, src);
         break;
     }
     default: // every reject: silent on the air, counter and marker only
         countReject(v);
-        Serial.printf("[RM];reject;%s\n", rmVerdictName(v));
+        mlog('W', "rm.reject why=%s", rmVerdictName(v));
         break;
     }
 }
@@ -851,13 +858,14 @@ RmPolDecision policyFor(const char *to, uint32_t now, bool force = false)
 
 // CR-02: true when the learnt counter mark of `to` (upper-case call) is stale: the last
 // RM_MARK_STALE_UNANSWERED commands to it got no reply at all (rmPeerMarkStale, rm_sender_policy.h)
-bool markStaleFor(const char *to, uint32_t now)
+bool markStaleFor(const char *to, uint32_t now, bool &syncSilent)
 {
     RmPolEntry pe[kSentN];
     uint8_t n = 0;
     for (uint8_t i = 0; i < s_nsent; i++)
         if (strcmp(s_sent[i].pub.dst, to) == 0)
             polEntryOf(s_sent[i], pe[n++]);
+    syncSilent = rmSyncWasSilent(pe, n, now);
     return rmPeerMarkStale(pe, n, now);
 }
 
@@ -916,7 +924,7 @@ bool bookAndSend(const char *to, const uint8_t key[32], uint32_t ctr, const char
     if (!isSync && !rmSndSave(ctr))
     {
         memset(wire, 0, sizeof(wire));
-        Serial.printf("[RM];snd_save;failed\n");
+        mlog('E', "rm.fail what=snd why=save");
         setErr(err, errN, "store");
         return false;
     }
@@ -932,7 +940,7 @@ bool bookAndSend(const char *to, const uint8_t key[32], uint32_t ctr, const char
     rmClientCmdForget((uint32_t)origMsgId); // sendMessage() armed it as a client command: ours stops on a VERIFIED reply only
     if (rc != BP_SEND_OK)
     {
-        Serial.printf("[RM];send_failed;%d\n", rc);
+        mlog('E', "rm.send res=send_fail rc=%d", rc);
         setErr(err, errN, "send");
         return false;
     }
@@ -965,7 +973,7 @@ bool bookAndSend(const char *to, const uint8_t key[32], uint32_t ctr, const char
     if (s_chainErr.tok != nullptr && strcmp(s_chainErr.dst, to) == 0)
         s_chainErr.tok = nullptr; // an accepted send to that target ends the old chain error
 
-    Serial.printf("[RM];send;%s;ctr;%lu\n", to, (unsigned long)ctr);
+    mlog('I', "rm.send dst=%s ctr=%lu", to, (unsigned long)ctr);
     return true;
 }
 
@@ -1001,7 +1009,7 @@ bool sendKeyImpl(const char *dst, const uint8_t key[32], const char *cmd, const 
     }
 
     // txpower: the shape check runs against the widest range (a refusal there is `cmd`), then the value is
-    // held against the range learnt for THIS target (or 0..22 while unknown); the sender's own TX_POWER_MAX
+    // held against the range learnt for THIS target (or 1..22 while unknown); the sender's own TX_POWER_MAX
     // does not bound a remote target
     if (cmd == nullptr || !rmCommandAllowed(cmd, args, 0, 99) || strlen(cmd) >= sizeof(s_pend.cmd) ||
         strlen(args) >= sizeof(s_pend.args))
@@ -1046,21 +1054,30 @@ bool sendKeyImpl(const char *dst, const uint8_t key[32], const char *cmd, const 
 
     uint32_t t = 0;
     const bool clock = clockUnix(t);
-    uint32_t ph = 0;
-    bool mark = peerGet(to, ph);
+    const PeerHwm *peer = peerFind(to);   // counter once confirmed by this target, stale or not
+    bool mark = peer != nullptr && !peer->stale;
 
-    // CR-02: a stale mark (the target's HWM moved on without us, our counters are rejected as replays, silent
-    // on air) is dropped after two dead commands in a row; without a trusted clock the automatic sync below
-    // then runs on THIS send. Flag independent: correctness, not policy.
-    if (mark && !isSync && markStaleFor(to, now))
+    // CR-02: after two dead commands in a row the target's HWM may have moved on without us (our counters are
+    // rejected as replays, silent on air). A learnt mark is then no longer used, and the automatic sync below
+    // runs on THIS send, with or without a clock. Flag independent: correctness, not policy.
+    bool syncSilent = false;
+    const bool stale = markStaleFor(to, now, syncSilent) && !isSync;
+    if (mark && stale)
     {
-        peerForget(to);
+        peerFind(to)->stale = true;
         mark = false;
-        Serial.printf("[RM];peer;%s;stale\n", to);
+        mlog('I', "rm.peer what=stale dst=%s", to);
     }
 
-    // automatic sync: only without a trusted clock AND without a learnt mark for this target
-    if (!fromChain && rmPolicyNeedSync(clock, mark, isSync))
+    // counter or sync first (rmSendFirst, rm_sender_policy.h)
+    RmSendFirst first = fromChain ? RM_FIRST_COMMAND
+                                  : rmSendFirst(clock, mark, stale, isSync, d.unanswered + 2u <= d.limit,
+                                                peer != nullptr, syncSilent);
+    // the optional sync never refuses a command that could go out on its own
+    if (first == RM_FIRST_SYNC_THEN_COMMAND && clock && (s_pend.used || bookRoom(now) < 2))
+        first = RM_FIRST_COMMAND;
+
+    if (first != RM_FIRST_COMMAND)
     {
         if (s_pend.used) // one chain at a time (one key, one command held)
         {
@@ -1082,7 +1099,8 @@ bool sendKeyImpl(const char *dst, const uint8_t key[32], const char *cmd, const 
         snprintf(s_pend.cmd, sizeof(s_pend.cmd), "%s", cmd);
         snprintf(s_pend.args, sizeof(s_pend.args), "%s", args);
         s_pend.syncMs = now;
-        Serial.printf("[RM];chain;%s;sync_first\n", to);
+        s_pend.sendAnyway = (first == RM_FIRST_SYNC_THEN_COMMAND);
+        mlog('I', "rm.chain what=sync_first dst=%s", to);
         if (viaSync != nullptr)
             *viaSync = true;
         if (ctrOut != nullptr)
@@ -1091,27 +1109,15 @@ bool sendKeyImpl(const char *dst, const uint8_t key[32], const char *cmd, const 
         return true;
     }
 
-    // counter: max(last sent + 1, unix time, known hwm of the target + 1); sync always 0
+    // counter: rmNextCounter(); sync always 0
     uint32_t ctr = 0;
     if (!isSync)
     {
-        if (s_lastSent == 0xFFFFFFFFu)
+        ctr = rmNextCounter(s_lastSent, clock, t, peer != nullptr, peer != nullptr ? peer->hwm : 0);
+        if (ctr == 0)
         {
             setErr(err, errN, "ctr");
             return false;
-        }
-        ctr = s_lastSent + 1;
-        if (clock && t > ctr)
-            ctr = t;
-        if (mark)
-        {
-            if (ph == 0xFFFFFFFFu)
-            {
-                setErr(err, errN, "ctr");
-                return false;
-            }
-            if (ph + 1 > ctr)
-                ctr = ph + 1;
         }
     }
 
@@ -1146,7 +1152,7 @@ void pendingStep(uint32_t now)
     const SentSlot *e = gone ? nullptr : &s_sent[idx];
     const RmPendAction act =
         rmPendingDecide(!gone && e->pub.verified, !gone && e->pub.replied, !gone && e->expired, gone,
-                        (uint32_t)(now - s_pend.syncMs), gone ? 0u : (uint32_t)(now - e->verifiedMs));
+                        (uint32_t)(now - s_pend.syncMs), gone ? 0u : (uint32_t)(now - e->verifiedMs), s_pend.sendAnyway);
     if (act == RM_PEND_WAIT)
         return;
 
@@ -1158,13 +1164,17 @@ void pendingStep(uint32_t now)
         char err[16] = {0};
         uint32_t c = 0;
         const bool ok = sendKeyImpl(s_pend.dst, s_pend.key, s_pend.cmd, s_pend.args, err, sizeof(err), &c, nullptr, true);
-        Serial.printf("[RM];chain;%s;%s\n", dst, ok ? "sent" : err);
-        if (!ok)
+        if (ok)
+            mlog('I', "rm.chain dst=%s res=sent", dst);
+        else
+        {
+            mlog('W', "rm.chain dst=%s res=%s", dst, err);
             setChainErr(dst, rmTokenStatic(err, "send"));
+        }
     }
     else
     {
-        Serial.printf("[RM];chain;%s;%s\n", dst, gone ? "lost" : "no_sync_answer");
+        mlog('W', "rm.chain dst=%s res=%s", dst, gone ? "lost" : "no_sync_answer");
         setChainErr(dst, gone ? "lost" : "nosync");
     }
     dropPending();
@@ -1324,13 +1334,16 @@ void rmForgetTarget(const char *dst)
     if (s_chainErr.tok != nullptr && strcmp(s_chainErr.dst, to) == 0)
         s_chainErr.tok = nullptr;
     rmProofForget(s_proof, to);
+    PeerHwm *peer = peerFind(to); // mark and floor go too: a node that was reset starts fresh here
+    if (peer != nullptr)
+        memset(peer, 0, sizeof(*peer));
     rmTxRangeForget(s_txRange, RM_TXRANGE_MAX, to);
     // keys go, the entries STAY and keep counting toward the budget until they leave the window
     for (uint8_t i = 0; i < s_nsent; i++)
         if (strcmp(s_sent[i].pub.dst, to) == 0)
             wipeKey(s_sent[i]);
     refreshReplyWanted();
-    Serial.printf("[RM];forget;%s\n", to);
+    mlog('I', "rm.peer what=forget dst=%s", to);
 }
 
 bool rmTargetTxRange(const char *dst, int *minDbm, int *maxDbm)
@@ -1344,5 +1357,5 @@ bool rmTargetTxRange(const char *dst, int *minDbm, int *maxDbm)
 void rmRuntimeReceiverUnlock(void)
 {
     rmReceiverUnlock(s_state);
-    Serial.printf("[RM];unlock\n");
+    mlog('I', "rm.peer what=unlock");
 }

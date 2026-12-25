@@ -49,6 +49,7 @@
 #include "clock_tick.h"   // CLK-01: tick arithmetic (test_clock_tick)
 
 #include <time.h>
+#include "date_format.h"   // IMAGE-SLIM-01: fixed formats without strftime()
 
 #include "configuration.h"
 #include "nbr_matrix.h"   // nbrMatrix, nbrSetClock() -- Clock::SetClock(time_t, bool) below
@@ -58,6 +59,11 @@
 #include "tz_anchor.h"    // TZ-01: tzReanchor() (test_tz_anchor)
 #include "rtc_offset.h"   // rtcOffsetSec(), rtcEpochFromFields()
 #include "clock_instrument.h"   // CLK-01 W0 (INSTRUMENT builds only)
+#include "clock_log.h"    // LOG-FORMAT-01: when sys.clock is due
+#include "mesh_log.h"     // mlogSysClock()
+#include "loop_functions_extern.h"   // cTimeSource
+
+static ClockLog g_clockLog;
 
 //----------------------------------------------------------------------------
 // TZ-01: parse cache. node_tz is re-parsed only when it differs from the copy
@@ -119,10 +125,6 @@ Clock::EEvent Clock::CheckEvent()
 #endif
 		tsClock_m += u32Diff;
 		localtime_r(&tsClock_m, &suClock_m);
-#if defined(TEST)
-		Serial.printf("[clock] clock %02u:%02u:%02u\n",
-		              suClock_m.tm_hour, suClock_m.tm_min, suClock_m.tm_sec);
-#endif
 
 		// check for overrun
 		if (u8Day != suClock_m.tm_mday)
@@ -159,9 +161,6 @@ Clock::EEvent Clock::CheckEvent()
 		}
 
 		// new update cycle: u32Start_m / u32Next_m were set by clockTickStep() above
-#if defined(TEST)
-		Serial.printf("[clock] now %lu -> then %lu\n", u32Start_m, u32Next_m);
-#endif
 
 		// TZ-01: once per wall-clock minute re-derive the offset from node_tz,
 		// so a DST switch is caught without a new time source. This block runs
@@ -208,7 +207,7 @@ bool Clock::EnableAlarm(/*const*/ bool boEnable /*= true*/)
 //const
 char* Clock::GetDateStr()
 {
-	strftime(szDateStr_m, sizeof(szDateStr_m), "%e. %b. %Y", &suClock_m);
+	fmtDateShort(szDateStr_m, sizeof(szDateStr_m), &suClock_m);
 	return szDateStr_m;
 }
 
@@ -380,13 +379,10 @@ bool Clock::SetAlarmRelative(/*const*/ int iHourRel /*= 0*/, /*const*/ int iMinR
 //----------------------------------------------------------------------------
 bool Clock::SetClock(/*const*/ struct tm suNow)
 {
-#if defined(TEST)
-	Serial.printf("[clock] new date/time: %04u/%02u/%02u %2u:%02u:%02u\n",
-                      1900 + suNow.tm_year, 1 + suNow.tm_mon, suNow.tm_mday,
-		      suNow.tm_hour, suNow.tm_min, suNow.tm_sec);
-#endif
 	suClock_m = suNow;
-	tsClock_m = mktime(&suClock_m);
+	const time_t tsNew = mktime(&suClock_m);
+	clockLogNoteSet(g_clockLog, (int64_t)tsClock_m, (int64_t)tsNew, u32Start_m, millis());
+	tsClock_m = tsNew;
 	return SetClock();
 }
 
@@ -433,6 +429,7 @@ bool Clock::SetClock(/*const*/ time_t tsNow, /*const*/ bool boUseUTC /*= true*/)
 		clockInstrOnSet(tsOld, tsNow, u32Into, u32Now);
 	}
 #endif
+	clockLogNoteSet(g_clockLog, (int64_t)tsClock_m, (int64_t)tsNow, u32Start_m, millis());
 	tsClock_m = tsNow;
 	(boUseUTC) ? gmtime_r(&tsClock_m, &suClock_m)
 	           : localtime_r(&tsClock_m, &suClock_m);
@@ -445,12 +442,6 @@ bool Clock::SetClock(/*const*/ time_t tsNow, /*const*/ bool boUseUTC /*= true*/)
 	// VOR diesem Aufruf ein, siehe z. B. setCurrentTime() oben), also exakt
 	// dieselbe Epochen-Konvention wie ueberall sonst in der Matrix.
 	nbrSetClock(nbrMatrix, (uint32_t)tsNow, uptimeMin16());
-#if defined(SETTEST)
-	Serial.printf("[clock] new date/time: %04u/%02u/%02u %2u:%02u:%02u\n",
-                      1900 + suClock_m.tm_year, 1 + suClock_m.tm_mon,
-		      suClock_m.tm_mday, suClock_m.tm_hour,
-		      suClock_m.tm_min,  suClock_m.tm_sec);
-#endif
 	return SetClock();
 }
 
@@ -462,11 +453,6 @@ bool Clock::SetClock()
 	// set new update cycle
 	u32Start_m = millis();
 	u32Next_m  = u32Start_m + 1000; //((60 - suClock_m.tm_sec) * 1000);
-#if defined(SETTEST)
-	Serial.printf("[clock] set clock %02u:%02u:%02u (%lu -> %lu)\n",
-	              suClock_m.tm_hour, suClock_m.tm_min, suClock_m.tm_sec,
-		      u32Start_m, u32Next_m);
-#endif
 
 	// return success
 	return true;
@@ -595,6 +581,15 @@ void syncNodeDateFromClock()
 	meshcom_settings.node_date_hour = MyClock.Hour();
 	meshcom_settings.node_date_minute = MyClock.Minute();
 	meshcom_settings.node_date_second = MyClock.Second();
+}
+
+void clockLogPoll()
+{
+	if (!clockLogDue(g_clockLog, mcClockYearValid(MyClock.Year(), mcBuildYear(__DATE__)), millis()))
+		return;
+	char src[sizeof(cTimeSource)];
+	clockLogSourceWord(src, sizeof(src), cTimeSource);
+	mlogSysClock(MyClock.Year(), MyClock.Month(), MyClock.Day(), MyClock.Hour(), MyClock.Minute(), MyClock.Second(), src);
 }
 
 //----------------------------------------------------------------------------

@@ -1,4 +1,5 @@
 #include "loop_functions.h"
+#include "mesh_log.h"
 #include "loop_functions_extern.h"
 #include "gateway_service.h"
 #include "udp_functions.h"
@@ -9,6 +10,7 @@
 #include "gw_port_rotate.h"
 #include "gw_link_status.h"   // gwLinkRxCount()
 #include "gw_reg_runtime.h"   // gwRegBlocked()
+#include "test_inject.h"      // --inject portrot
 #include <WiFi.h>
 #include <IPAddress.h>
 
@@ -35,7 +37,8 @@ if(bGATEWAY)
     static GwPortRotate s_rot = {};
     const bool linkUp = bGATEWAY && meshcom_settings.node_hasIPaddress;
     const bool eligible = linkUp && WiFi.status() == WL_CONNECTED && (uint32_t)node_hostip != 0 && !gwRegBlocked();
-    if(gwPortRotateTick(s_rot, eligible, gwLinkRxCount(), millis()))
+    const bool inj = linkUp && test_inject_portrot_take();
+    if(gwPortRotateTick(s_rot, eligible, gwLinkRxCount(), millis()) || inj)
         udpReopenOnNewPort();
 }
 
@@ -63,14 +66,13 @@ if(bGATEWAY && meshcom_settings.node_hasIPaddress)
             if (hb_age > (HB_WARN_TIME * 1000) && !hb_warn_logged)
             {
                 bool wifi_ok = (WiFi.status() == WL_CONNECTED);
-                printfdeb("[UDP] Server not responding for %lus — WiFi %s\n",
-                              hb_age / 1000, wifi_ok ? "CONNECTED" : "NOT_CONNECTED");
+                mlog('W', "udp.fail why=server_silent age_s=%lu link=%s", (unsigned long)(hb_age / 1000), wifi_ok ? "CONNECTED" : "NOT_CONNECTED");
                 hb_warn_logged = true;
 
                 // WiFi actually down → reset immediately, don't wait
                 if (!wifi_ok)
                 {
-                    printfdeb("[UDP] WiFi down — resetting\n");
+                    mlog('W', "udp.fail why=no_wifi");
                     resetMeshComUDP();
                     last_upd_timer = millis();
                     hb_warn_logged = false;
@@ -84,14 +86,12 @@ if(bGATEWAY && meshcom_settings.node_hasIPaddress)
 
                 if (!wifi_ok)
                 {
-                    printfdeb("[UDP] Heartbeat timeout %lus — WiFi NOT_CONNECTED, resetting\n",
-                                  hb_age / 1000);
+                    mlog('W', "udp.fail why=no_wifi what=heartbeat age_s=%lu", (unsigned long)(hb_age / 1000));
                     resetMeshComUDP();
                 }
                 else
                 {
-                    printfdeb("[UDP] Heartbeat timeout %lus — WiFi CONNECTED, server unresponsive, waiting\n",
-                                  hb_age / 1000);
+                    mlog('W', "udp.fail why=server_silent link=up age_s=%lu", (unsigned long)(hb_age / 1000));
                     // QA-STAB-02: the server address may have changed (ESP32 only,
                     // nRF52 has no DNS resolver)
                     wifiDnsRefreshServer();

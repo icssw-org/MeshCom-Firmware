@@ -1,9 +1,9 @@
-// D1-10 loop scheduler: ESP32 action/enabled bodies, moved verbatim out of
-// esp32loop() (src/esp32/esp32_main.cpp). See src/loop_scheduler.h for the
-// audit trail and why some of these are duplicated rather than shared with
-// src/nrf52/loop_actions_nrf52.cpp.
+// D1-10 loop scheduler: ESP32 enabled() gates, heap monitor and battery bodies.
+// The action bodies both platforms share are in src/loop_actions_common.cpp;
+// see src/loop_scheduler.h for the audit trail.
 
 #include <Arduino.h>
+#include "mesh_log.h"
 #include <WiFi.h>
 #include <configuration.h>
 #include "loop_scheduler.h"
@@ -11,31 +11,7 @@
 #include "loop_functions_extern.h"
 #include "batt_functions.h"
 #include "batt_pipeline.h"
-#include "lora_functions.h"
-#define CET_AGE_WITH_CLOCK
-#include "cet_age.h"
-#include "txring_functions.h"
-#include "command_functions.h"
-#if defined(ENABLE_MSGSTORE)
-#include "msgstore_api.h"
-#endif
 #include <printfdeb_functions.h>
-
-#if defined(ENABLE_MCP23017)
-#include "io_functions.h"
-#endif
-#if defined(ENABLE_BMP390)
-#include "bmp390.h"
-#include "gps_functions.h"
-#include "alt_qnh.h"
-#include "sens_valid.h"
-#endif
-#if defined(ENABLE_MC811)
-#include "mcu811.h"
-#endif
-#if defined(ENABLE_INA226)
-#include "ina226_functions.h"
-#endif
 
 #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
 #include <t-deck/tdeck_main.h>
@@ -71,30 +47,6 @@ bool loopEnabled_retransmit(void)
     // guard (see loop_scheduler.h).
     return bRadio;
 }
-
-void loopAction_retransmit(void)
-{
-    updateRetransmissionStatus();
-#if defined(ENABLE_MSGSTORE)
-    msgstoreLoop();   // S3: the main radio tick (advisor F1), not the EXTERNAL_RADIO one
-#endif
-    // BP-03 (DJ8MEH-RCA): age out stale BACKGROUND (HEY) ring
-    // entries here, in the main-loop tick -- NOT in getNextTxSlot(),
-    // which also runs on the nRF52 timer task (Advisor F1).
-    txRingAgeBackground(millis(), cetDeviceClock());
-}
-
-// ---- mcp_refresh_timer -------------------------------------------------
-
-#if defined(ENABLE_MCP23017)
-void loopAction_mcpRefresh(void)
-{
-    // get i/o state
-    if(loopMCP23017())
-    {
-    }
-}
-#endif
 
 // ---- heapMonTimer --------------------------------------------------------
 
@@ -144,9 +96,9 @@ static uint8_t s_heapMarksDone = 0;
     do                                                                                     \
     {                                                                                      \
         s_heapMarksDone |= (bit);                                                          \
-        printfdeb("[HEAP];%s;%lu;%d;%d;(" label ")\n", getTimeString().c_str(),            \
-                  (unsigned long)ESP.getFreeHeap(), (int)ESP.getMinFreeHeap(),             \
-                  (int)ESP.getMaxAllocHeap());                                             \
+        mlog('I', "sys.heap free=%lu min=%d max_alloc=%d tag=%s",                              \
+             (unsigned long)ESP.getFreeHeap(), (int)ESP.getMinFreeHeap(),                          \
+             (int)ESP.getMaxAllocHeap(), label);                                                   \
     } while (0)
 
 void heapMarkBle(void)
@@ -206,66 +158,15 @@ void loopAction_heapMon(void)
         lFreeHeap = ESP.getFreeHeap();
         lFreePsram = ESP.getFreePsram();
 
-        printfdeb("[HEAP];%s;%lu;%d;%d;(mon)\n",
-            getTimeString().c_str(),
-            lFreeHeap,
-            ESP.getMinFreeHeap(),
-            ESP.getMaxAllocHeap());
-        #if defined(BOARD_HAS_PSRAM)
-        printfdeb("[PSRM];%s;%lu;(mon)\n",
-            getTimeString().c_str(),
-            lFreePsram);
-        #endif
-    }
-}
-
-// ---- BMP3TimeWait ----------------------------------------------------
-
-#if defined(ENABLE_BMP390)
-void loopAction_bmp3(void)
-{
-    if(loopBMP390())
-    {
-        // APP-SENS-01: a bad read never overwrites a quantity another good read stamped within the limit (sensMayWrite)
-        const uint32_t now = (uint32_t)millis();
-        const bool press_good = isfinite(getPress3()) && getPress3() > 0.0;   // a pressure of 0 is no reading
-        if(sensMayWrite(SENSQ_PRES, press_good, now))
-        {
-            meshcom_settings.node_press = getPress3();
-            if(press_good)
-                sensStamp(SENSQ_PRES, now);
-        }
-        if(!aht20_found)
-        {
-            const bool temp_good = isfinite(getTemp3());
-            if(sensMayWrite(SENSQ_TEMP, temp_good, now))
-            {
-                meshcom_settings.node_temp = getTemp3();
-                node_temp_ok = temp_good;   // concept B.8: loopBMP390() delivered
-                if(temp_good)
-                    sensStamp(SENSQ_TEMP, now);
-            }
-        }
-        // ALT-QNH wave 6b: one QNH formula (0.0 = unknown). /F= is the barometric altitude against the base
-        // (bmp390BaseSet via baroBaseRelatch), the same meaning as on BMx280/BME680; 0 until a base exists.
-        const float qnh_bmp3 = qnhFromQfe((float)getPress3(), (float)getTemp3(), nodeAltNow());
-        if(sensMayWrite(SENSQ_QNH, press_good && isfinite(qnh_bmp3), now))
-        {
-            meshcom_settings.node_press_asl = isfinite(qnh_bmp3) ? qnh_bmp3 : 0.0f;
-            if(press_good && isfinite(qnh_bmp3))
-                sensStamp(SENSQ_QNH, now);
-        }
-        baroBaseEnsure();   // a stored altitude anchors the base before the altitude is read
-        const int alt_bmp3 = getPressALT3();
-        if(sensMayWrite(SENSQ_ALT, press_good && alt_bmp3 != 0, now))   // 0 = no base yet
-        {
-            meshcom_settings.node_press_alt = alt_bmp3;
-            if(press_good && alt_bmp3 != 0)
-                sensStamp(SENSQ_ALT, now);
-        }
-    }
-}
+#if defined(BOARD_HAS_PSRAM)
+        mlog('I', "sys.heap free=%lu min=%u max_alloc=%u tag=mon psram=%lu",
+             (unsigned long)lFreeHeap, (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMaxAllocHeap(), (unsigned long)lFreePsram);
+#else
+        mlog('I', "sys.heap free=%lu min=%u max_alloc=%u tag=mon",
+             (unsigned long)lFreeHeap, (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 #endif
+    }
+}
 
 // ---- MCU811TimeWait ----------------------------------------------------
 
@@ -275,23 +176,6 @@ bool loopEnabled_mcu811(void)
     // ESP32 never seeds MCU811TimeWait (unlike nRF52 -- see loop_scheduler.h);
     // it starts at its 0 default and fires whenever it first crosses 60 s.
     return bMCU811ON && mcu811_found;
-}
-
-void loopAction_mcu811(void)
-{
-    // read MCU-811 Sensor
-    if(loopMCU811())
-    {
-        meshcom_settings.node_co2 = geteCO2();
-        if(isfinite(geteCO2()))
-            sensStamp(SENSQ_CO2, (uint32_t)millis());   // APP-SENS-01: loopMCU811() is true only for a good read
-
-        if(wx_shot)
-        {
-            commandAction((char*)"--wx", isPhoneReady, false);
-            wx_shot = false;
-        }
-    }
 }
 #endif
 
@@ -311,27 +195,6 @@ bool loopEnabled_ina226(void)
         INA226TimeWait = millis() - 10000;
 
     return on;
-}
-
-void loopAction_ina226(void)
-{
-    // read INA226 Sensor
-    if(loopINA226())
-    {
-        // APP-SENS-01: after a bus error the library returns 0 for all four: that is no reading, it does not overwrite a
-        // value read within the limit (sensMayWrite), and it never stamps
-        const uint32_t now = (uint32_t)millis();
-        const bool ina_good = ina226ReadOk();
-        if(sensMayWrite(SENSQ_INA, ina_good, now))
-        {
-            meshcom_settings.node_vbus = getvBUS();
-            meshcom_settings.node_vshunt = getvSHUNT();
-            meshcom_settings.node_vcurrent = getvCURRENT();
-            meshcom_settings.node_vpower = getvPOWER();
-            if(ina_good)
-                sensStamp(SENSQ_INA, now);
-        }
-    }
 }
 #endif
 
@@ -408,7 +271,7 @@ void loopAction_battCheck(void)
             if(pmu_proz < 0)
             {
                 if(bDisplayCont)
-                    printfdeb("[readBatteryVoltage]...no battery is connected\n");
+                    mlog('D', "batt.state why=no_pack");
 
                 // Fresh seed when a cell is plugged in later.
                 battEmaInit(&s_pmuEma, BATT_EMA_TAU_MS_DEFAULT);
@@ -452,7 +315,7 @@ void loopAction_battCheck(void)
             char chgtxt[40];
             const BattChargeInfo chg_snap = global_batt_charge;
             battChargeFormat(chgtxt, sizeof(chgtxt), chg_snap);
-            printfdeb("[readBatteryVoltage]...PMU.volt %.1f PMU.proz %i %i %s\n", global_batt, global_proz, pmu_proz, chgtxt);
+            mlog('D', "batt.state raw_v=%.1f pct=%d pmu_pct=%d text=\"%s\"", global_batt, global_proz, pmu_proz, chgtxt);
         }
     #else
 
@@ -500,7 +363,7 @@ void loopAction_battCheck(void)
             {
                 s_lastBattPrint = millis();
                 #if not defined(BOARD_T_DECK_PRO) and not defined(BOARD_TBEAM_1W)
-                printfdeb("[readBatteryVoltage] %s ... %.2f V %i %% max_batt %.3f V\n", getTimeString().c_str(), global_batt/1000., global_proz, meshcom_settings.node_maxv);
+                mlog('D', "batt.state v=%.2f pct=%d max_v=%.3f", global_batt/1000., global_proz, meshcom_settings.node_maxv);
                 #endif
             }
             #endif

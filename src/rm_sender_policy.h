@@ -130,6 +130,7 @@ struct RmPolDecision
     uint8_t unanswered;  // unanswered sends inside the window
     bool canForce;       // refused with LIMIT and the one-shot after a re-key is armed (send with force=1)
     bool usedForce;      // allowed only because the one-shot was spent: the caller must disarm it
+    uint8_t limit;       // the unanswered budget this decision was taken against
 };
 
 inline uint32_t rmPolicyCeilS(uint32_t ms)
@@ -144,7 +145,7 @@ inline RmPolDecision rmPolicyMaySend(const RmPolEntry *e, uint8_t n, uint32_t no
                                       uint8_t limit = RM_POLICY_LIMIT_UNPROVEN, bool oneShot = false, bool force = false,
                                       bool strict = true)
 {
-    RmPolDecision d = {true, RM_POL_OK, 0, 0, false, false};
+    RmPolDecision d = {true, RM_POL_OK, 0, 0, false, false, limit};
     // BF-01 (D3): without strict security the whole policy (budget, cooldown, one-shot force) is off
     if (e == nullptr || !strict)
         return d;
@@ -207,6 +208,47 @@ inline bool rmPolicyNeedSync(bool clockTrusted, bool haveTargetMark, bool cmdIsS
     return !cmdIsSync && !clockTrusted && !haveTargetMark;
 }
 
+// What leaves first for a command: the command itself, or a counter sync with the command queued behind it.
+enum RmSendFirst : uint8_t
+{
+    RM_FIRST_COMMAND = 0,
+    RM_FIRST_SYNC,               // no usable counter: the command is dropped when the sync stays silent
+    RM_FIRST_SYNC_THEN_COMMAND   // a counter from the clock or from an earlier mark exists: the command goes out, answered or not
+};
+
+// haveTargetMark / markStale: see rmPeerMarkStale() below. haveFloor: a counter this target once confirmed is
+// known, stale or not. roomForTwo: the send policy has room for the sync AND the command, so an optional sync
+// can never cost the command its place in the budget. syncSilent: rmSyncWasSilent(), a node that hears but is
+// not heard would otherwise get every command RM_NOANSWER_MS late.
+inline RmSendFirst rmSendFirst(bool clockTrusted, bool haveTargetMark, bool markStale, bool cmdIsSync, bool roomForTwo,
+                               bool haveFloor, bool syncSilent)
+{
+    if (rmPolicyNeedSync(clockTrusted, haveTargetMark && !markStale, cmdIsSync))
+        return haveFloor ? RM_FIRST_SYNC_THEN_COMMAND : RM_FIRST_SYNC;
+    return (!cmdIsSync && markStale && roomForTwo && !syncSilent) ? RM_FIRST_SYNC_THEN_COMMAND : RM_FIRST_COMMAND;
+}
+
+// Counter of a command: max(last sent + 1, unix time, floor + 1). The floor counts even when stale: a target that
+// was reset accepts any counter, and its lower sync answer looks like an old one (rmSyncAnswerOld()). 0 = exhausted.
+inline uint32_t rmNextCounter(uint32_t lastSent, bool clockTrusted, uint32_t unixTime, bool haveFloor, uint32_t floorHwm)
+{
+    if (lastSent == 0xFFFFFFFFu || (haveFloor && floorHwm == 0xFFFFFFFFu))
+        return 0;
+    uint32_t ctr = lastSent + 1u;
+    if (clockTrusted && unixTime > ctr)
+        ctr = unixTime;
+    if (haveFloor && floorHwm + 1u > ctr)
+        ctr = floorHwm + 1u;
+    return ctr;
+}
+
+// An authentic sync answer that reports a lower counter than this sender already had confirmed for the
+// target is an old answer sent again.
+inline bool rmSyncAnswerOld(uint32_t answerHwm, bool haveFloor, uint32_t floorHwm)
+{
+    return haveFloor && answerHwm < floorHwm;
+}
+
 // CR-02: a learnt counter mark (the target's HWM as of the last verified reply) goes stale when the
 // target's HWM moves on without this sender, e.g. a clock-based sender (ctr about 1.79e9) manages the same
 // node. The mark-based sender then sends ctr = mark + 1, which the target rejects as a replay: silent on
@@ -218,10 +260,11 @@ inline bool rmPolicyNeedSync(bool clockTrusted, bool haveTargetMark, bool cmdIsS
 // dead one leaves the window, which is when this rule fires.
 #define RM_MARK_STALE_UNANSWERED RM_POLICY_MAX_UNANSWERED
 
-// e[0..n) = ALL entries of ONE target (any order). Counts the commands (not syncs) that got no reply at all
+// e[0..n) = ALL entries of ONE target (any order). Counts the commands (not syncs) that got no verified reply
 // and are dead (expired, or older than RM_NOANSWER_MS) and newer than the newest verified entry of any kind
-// (a verified reply, a sync included, refreshed the mark). A reply with a bad tag is no answer but is also
-// not silence, so it is not counted. Expired entries have no usable age: they count unless a LIVE (not
+// (a verified reply, a sync included, refreshed the mark). A reply that did not verify (bad tag, or an old
+// answer sent again) proves nothing about the target and counts like silence; the entry keeps `replied`, so
+// its state stays "unverified". Expired entries have no usable age: they count unless a LIVE (not
 // expired) verified entry exists, which is surely newer than any expired one. With only an expired verified
 // entry the order is unknown and they count anyway: a user retrying slower than RM_CACHE_MS (10 min) must
 // still recover, and a false positive costs one sync frame.
@@ -249,7 +292,7 @@ inline uint8_t rmPeerMarkMisses(const RmPolEntry *e, uint8_t n, uint32_t nowMs)
     uint8_t k = 0;
     for (uint8_t i = 0; i < n; i++)
     {
-        if (e[i].isSync || e[i].verified || e[i].replied)
+        if (e[i].isSync || e[i].verified)
             continue;
         if (e[i].expired)
         {
@@ -267,6 +310,15 @@ inline uint8_t rmPeerMarkMisses(const RmPolEntry *e, uint8_t n, uint32_t nowMs)
 inline bool rmPeerMarkStale(const RmPolEntry *e, uint8_t n, uint32_t nowMs)
 {
     return rmPeerMarkMisses(e, n, nowMs) >= RM_MARK_STALE_UNANSWERED;
+}
+
+// e[0..n) = all entries of ONE target: a sync got no verified answer and is not older than RM_CACHE_MS.
+inline bool rmSyncWasSilent(const RmPolEntry *e, uint8_t n, uint32_t nowMs)
+{
+    for (uint8_t i = 0; e != nullptr && i < n; i++)
+        if (e[i].isSync && !e[i].verified && !e[i].expired && rmPolicyAgeMs(nowMs, e[i].sentMs) >= RM_NOANSWER_MS)
+            return true;
+    return false;
 }
 
 // Airtime guard for replies a node gives to frames ANYONE can replay (RM_CACHED, RM_SYNC): at most one
@@ -287,7 +339,8 @@ inline bool rmReplyTooSoon(bool haveLast, uint32_t lastMs, uint32_t nowMs, uint3
 //   sinceVerifiedMs  now - time the verified reply was booked (only read when syncVerified)
 // SEND only RM_PEND_SEND_DELAY_MS after a VERIFIED sync reply (the sender's own RM_POLICY_COOLDOWN_MS
 // spacing after the sync send; the target's sync limiter is separate since W0a). DROP when the sync is gone or expired, or when it is not verified and RM_NOANSWER_MS have
-// passed, whatever replied says. WAIT otherwise. All ages are unsigned differences (millis() wrap safe).
+// passed, whatever replied says. WAIT otherwise. sendAnyway (RM_FIRST_SYNC_THEN_COMMAND): every DROP
+// becomes SEND, the command has a usable counter and a node that hears but is not heard must still get it. All ages are unsigned differences (millis() wrap safe).
 enum RmPendAction : uint8_t
 {
     RM_PEND_WAIT = 0,
@@ -296,14 +349,15 @@ enum RmPendAction : uint8_t
 };
 
 inline RmPendAction rmPendingDecide(bool syncVerified, bool syncReplied, bool syncExpired, bool syncGone,
-                                    uint32_t ageMs, uint32_t sinceVerifiedMs)
+                                    uint32_t ageMs, uint32_t sinceVerifiedMs, bool sendAnyway = false)
 {
     (void)syncReplied;
+    const RmPendAction giveUp = sendAnyway ? RM_PEND_SEND : RM_PEND_DROP;
     if (syncGone || syncExpired)
-        return RM_PEND_DROP;
+        return giveUp;
     if (syncVerified)
         return sinceVerifiedMs >= RM_PEND_SEND_DELAY_MS ? RM_PEND_SEND : RM_PEND_WAIT;
-    return ageMs >= RM_NOANSWER_MS ? RM_PEND_DROP : RM_PEND_WAIT;
+    return ageMs >= RM_NOANSWER_MS ? giveUp : RM_PEND_WAIT;
 }
 
 // ---- RM1 repeats: reply matching and copy cancel (wave 3) -----------------------------------------------
@@ -405,6 +459,7 @@ inline const RmTokenMsg *rmTokenTable(size_t *n)
         {"noasset", "The update server has no firmware file for this node."},
         {"safeboot", "The node cannot apply an update: its Safeboot is missing or too old, or it already tried this one."},
         {"notready", "The node is not ready to download: its clock is not set, a phone is connected, or its battery is too low."},
+        {"wait", "Nothing was sent. The node may have sent less than 30 seconds ago, have no position, or have TRACK off."},
         // sender-side refusals
         {"limit", "Two tries to this node are still unanswered. Wait before trying again, a third "
                   "wrong try could lock you out for 5 minutes."},
@@ -597,7 +652,7 @@ inline bool rmStatusParse(const char *res, RmStatusInfo &o)
 // ---- per-target TX power range (sender side, RAM only) ---------------------------------------------------
 // The sender learns what a target accepts for `txpower` from VERIFIED replies only: `status` and `radio`
 // carry p=<cur>/<min>/<max>, and the target answers an out-of-range value with `err range <min>..<max>`.
-// Until a range is known, 0..RM_TXPOWER_UNKNOWN_MAX goes out and the target's own `err range` decides.
+// Until a range is known, 1..RM_TXPOWER_UNKNOWN_MAX goes out and the target's own `err range` decides.
 #define RM_TXRANGE_MAX 8
 #define RM_TXPOWER_UNKNOWN_MAX 22
 struct RmTxRange
@@ -753,7 +808,7 @@ inline void rmTxRangeForget(RmTxRange *t, uint8_t n, const char *dst)
             memset(&t[i], 0, sizeof(t[i]));
 }
 
-// Sender clamp for `txpower <v>`: a learned range decides; without one, 0..RM_TXPOWER_UNKNOWN_MAX goes out.
+// Sender clamp for `txpower <v>`: a learned range decides; without one, 1..RM_TXPOWER_UNKNOWN_MAX goes out.
 enum RmTxSend
 {
     RM_TXSEND_OK = 0,
@@ -763,7 +818,7 @@ inline int rmTxPowerSendAllowed(bool learned, int mn, int mx, int value)
 {
     if (!learned)
     {
-        mn = 0;
+        mn = 1;
         mx = RM_TXPOWER_UNKNOWN_MAX;
     }
     return (value >= mn && value <= mx) ? RM_TXSEND_OK : RM_TXSEND_RANGE;

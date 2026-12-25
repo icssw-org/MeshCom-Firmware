@@ -6,7 +6,8 @@
 #include <aprs_structures.h>
 
 void initAPRS(struct aprsMessage &aprsMessage, char msgType);
-uint16_t decodeAPRS(uint8_t RcvBuffer[UDP_TX_BUF_SIZE], uint16_t size, struct aprsMessage &aprsMessage);
+// bLog false: no log line, for a second decode of a frame the caller has decoded (and logged) before.
+uint16_t decodeAPRS(uint8_t RcvBuffer[UDP_TX_BUF_SIZE], uint16_t size, struct aprsMessage &aprsMessage, bool bLog = true);
 uint16_t encodeAPRS(uint8_t RcvBuffer[UDP_TX_BUF_SIZE], struct aprsMessage &aprsMessage);
 // Path growth per relay hop: 9 character call plus ','
 #define MC_HOP_PATH_RESERVE 10

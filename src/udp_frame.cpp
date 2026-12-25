@@ -1,9 +1,11 @@
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // Ethernet only on nRF52 (ETH-less boards compile this empty); host twins do not define NRF52_SERIES
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "mc_text.h"
 #include "udp_frame_platform.h"   // IPAddress (nRF52: SPI + W5100S first), the hooks, handleUdpFrame()
 #include <Arduino.h>
 #include <extudp_functions.h>
 #include <debugconf.h>
+#include <mesh_log.h>
 #include <command_functions.h>
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
@@ -25,9 +27,9 @@
 #include <printfdeb_functions.h>   // angled: the native tests shadow it with inline no-ops (test/support)
 #include "via_functions.h"
 #include "regex_functions.h"
+#include "mcp_password.h"
 #include "gw_phone_route.h"   // GW-GROUP-01/GW-DM-01: phone/display follow the LoRa rule
 #include "conf_frame.h"
-#include "setlog_lines.h"
 #include "udp_frame.h"
 #include "udp_frame_parse.h"      // FORMAL-02: zero scan, indicator class, GATE span
 #include "gw_udp_ring.h"   // GWRX-01: udp_rx enqueue (text -> RING_KIND_RELAY)
@@ -35,6 +37,7 @@
 #include "gw_reg_runtime.h"
 #include "gw_reg_state.h"
 #include "blocked_calls.h"   // BLK-01
+#include "ack_text.h"       // ackTextParse(): text acknowledgements (every board)
 #if defined(ENABLE_MSGSTORE)
 #include "msgstore_hook.h"  // SNF-GW-01: shared ack/store classification
 #include "msgstore_api.h"   // SNF-GW-03: store node hook on the server ingress
@@ -92,8 +95,8 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
     udpFrameClassify(inc_udp_buffer, packetSize > 0 ? (size_t)packetSize : 0, &frame);
 
     // C4 (the more informative trace of the two former copies, bDEBUG on both)
-    if(packetSize > 0 && bDEBUG)
-      printfdeb("[UDP_ETH] UDP zerocount: %i ? > %i\n", frame.zero_run, MAX_ZEROS);
+    if(packetSize > 0 && DBG_GEN)
+      mlog('W', "udp.fail why=zeros n=%i max=%i", frame.zero_run, MAX_ZEROS);
 
     if (frame.cls != UDPF_REJECT_ZEROS)
     {
@@ -105,8 +108,8 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
 
       if (frame.cls == UDPF_GATE)
       {
-        if(bDEBUG)
-          printfdeb("[GATE] Received a LoRa packet to transmit\n");
+        if(DBG_GEN)
+          mlog('D', "gw.rx kind=GATE");
 
         // D1 (operator decision 2026-11-27): every GATE frame from the server is a
         // sign of life, whatever its type byte says (nRF52's rule; ESP32 used to stamp
@@ -243,8 +246,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
 
           bool bUDPtoLoraSend = !bSrcUnconfigured;
 
-          // TM-39: raw & unconditional (printfdeb needs --debug and strips ';'
-          // outside csv) -- classify by the same {SET}/{CET} prefixes the
+          // TM-39: unconditional -- classify by the same {SET}/{CET} prefixes the
           // dispatch below matches; everything else in a GATE frame is a
           // relayed mesh frame (position/text/hey) going back down to LoRa.
           {
@@ -258,7 +260,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
             }
             // DATA (a relayed mesh frame) is high-rate on a busy gateway: only with --udplog
             if(gwRxType[0] != 'D' || bUDPLOG)
-              Serial.printf("[GW];rx;type;%s;len;%d;ms;%lu\n", gwRxType, packetSize, (unsigned long)millis());
+              mlog('I', "gw.rx kind=%s len=%d", gwRxType, packetSize);
 
 #ifndef UNIT_TEST   // Messzeile braucht die echte Uhr, nicht die Twin-Stubs
             // TXP W0: {CET}-Alter am Gateway-Eingang (Messung, kein Verhalten)
@@ -268,8 +270,8 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
               char cetAge[16];
               bool cetOk = cetParsePayload(aprsmsg.msg_payload, strlen(aprsmsg.msg_payload), &cetUtc);
               int cetTr = cetAgeText(cetAge, sizeof(cetAge), cetOk, cetUtc);
-              Serial.printf("[CET];gw_rx;src;%s;age_s;%s;trusted;%d;hop;%d;ms;%lu\n",
-                            aprsmsg.msg_source_call, cetAge, cetTr, (int)(aprsmsg.max_hop & 0x0F), (unsigned long)millis());
+              mlog('I', "clock.cet what=gw_rx src=%s age_s=%s trusted=%d hops=%d",
+                   aprsmsg.msg_source_call, cetAge, cetTr, (int)(aprsmsg.max_hop & 0x0F));
             }
 #endif
           }
@@ -310,8 +312,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
           // print aprs message
           if(bDisplayInfo)
           {
-            printBuffer_aprs((char*)"RX-UDP ", aprsmsg);
-            printlndeb("");
+            printBuffer_aprs(PKT_RX, "udp", aprsmsg);
           }
 
           udpPlatformNoteRelayedFrame();
@@ -353,8 +354,8 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
           mcAppendChar(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), ',');
           mcAppend(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
 
-          if(bDEBUG)
-            printfdeb("RX-UDP Source-Path:%s\n", aprsmsg.msg_source_path);
+          if(DBG_GEN)
+            mlog('D', "gw.debug dir=down path=%s", aprsmsg.msg_source_path);
 
           aprsmsg.msg_server = true;
 
@@ -373,8 +374,8 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
           if(size > UDP_TX_BUF_SIZE)
               size = UDP_TX_BUF_SIZE;
 
-          if(bDEBUG)
-            printfdeb("RX-UDP Check-payload (%i):%02X \n", size, msg_type_b);
+          if(DBG_GEN)
+            mlog('D', "gw.debug dir=down len=%i type=%02X", size, msg_type_b);
 
           // GW-GROUP-01/GW-DM-01: decided once; gates only what the phone and the display get.
           // The relay to LoRa, the dedup and the gateway ack do not depend on it.
@@ -404,20 +405,18 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
                 bool bStoConsumed = false; // stage 4: :sto notice consumed, don't display/forward
                 uint16_t stoNnn = 0;
 
-                int iAckPos=mcIndexOfStr(aprsmsg.msg_payload, ":ack");
-                int iRefPos=mcIndexOfStr(aprsmsg.msg_payload, ":rej");
-                int iEnqPos=mcIndexOfStrFrom(aprsmsg.msg_payload, "{", 1);
+                AckText ack = ackTextParse(aprsmsg.msg_payload);
+                int iEnqPos=mcpMessageNumberAt(aprsmsg.msg_payload, mcIndexOfStrFrom(aprsmsg.msg_payload, "{", 1));
 
                 if(strcmp(destination_call, "*") == 0)
                 {
-                  iAckPos=0;
-                  iRefPos=0;
+                  ack = AckText{ACK_TEXT_NONE, 0, 0};
                   iEnqPos=0;
                 }
                 
-                if(iAckPos > 0 || iRefPos > 0)
+                if(ack.kind != ACK_TEXT_NONE)
                 {
-                    unsigned int iAckId = (unsigned int)mcSliceToLong(aprsmsg.msg_payload, (size_t)((iAckPos > 0 ? iAckPos : iRefPos)+4), strlen(aprsmsg.msg_payload));
+                    unsigned int iAckId = (unsigned int)ack.number;
                     msg_counter = ((_GW_ID & 0x3FFFFF) << 10) | (iAckId & 0x3FF);
 
                     uint8_t print_buff[30];
@@ -437,8 +436,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
                         // Ein RM1-Kommando stoppt nur die RM-Schicht (verifizierte Antwort): NoRm1.
                         int ackSlot = findAndStopRingSlotNoRm1(msg_counter);
                         if(ackSlot >= 0 && bDisplayRetx)
-                            printfdeb("\n[RETX] server ACK for retid:%i stop retransmit msg-id:%08X\n",
-                                      ackSlot, msg_counter);
+                            mlog('I', "ring.stop why=server_ack slot=%i msg=%08X", ackSlot, msg_counter);
 
                         // stage 4: the destination's own ack is the final word --
                         // forget any store node(s) that were holding this DM.
@@ -447,7 +445,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
                         // F1: server-delivered ACK for an own DM -- ack=/rtt= count once
                         // per DM at the FIRST ack (LoRa or server), see dm_stats.h.
                         // DM-17: a :rej is not an ack -- count only on :ack.
-                        if(iAckPos > 0 && dmStatNoteAck((uint16_t)(iAckId & 0x3FF), millis()))
+                        if(ack.kind == ACK_TEXT_ACK && dmStatNoteAck((uint16_t)(iAckId & 0x3FF), millis()))
                             dmstat_peer_ack.fetch_add(1);
                         ack_status = 0x02;  // 02...ACK
                       }
@@ -455,7 +453,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
                     uint16_t plen = buildAckPhoneFrame(print_buff, msg_counter, ack_status, aprsmsg.msg_source_call);
 
                     if(bDisplayInfo)
-                      printfdeb("[UDP-MSGID] ack_msg_id:%02X%02X%02X%02X ACK...%02X\n", print_buff[4], print_buff[3], print_buff[2], print_buff[1], print_buff[5]);
+                      mlog('I', "msg.ack by=udp msg=%02X%02X%02X%02X status=%02X", print_buff[4], print_buff[3], print_buff[2], print_buff[1], print_buff[5]);
 
                     if(bForNode)   // an ack for a group or DM that is not ours stays off the phone
                         addBLEOutBuffer(print_buff, plen);
@@ -501,7 +499,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
                         externAckMirror(false, msg_counter, ACK_STATUS_HELD, aprsmsg.msg_source_call, "udp");   // EXTUDP-STATUS-01 A8: loop ring
 
                         if(bDisplayInfo)
-                            printfdeb("[HELD] by %s nnn:%03u\n", aprsmsg.msg_source_call, (unsigned)stoNnn);
+                            mlog('I', "msg.held by=%s num=%03u", aprsmsg.msg_source_call, (unsigned)stoNnn);
                     }
 
                     bStoConsumed = true;
@@ -526,13 +524,13 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
                 // command or a reply (rm_rx_gate.h, same hook as OnRxDone). A command is consumed: not
                 // shown, not handed to the phone; a reply is only copied to the verifier.
                 bool bRmConsumed = false;
-                if(iAckPos <= 0 && iRefPos <= 0 && bDmDedupNew && !bStoConsumed &&
+                if(ack.kind == ACK_TEXT_NONE && bDmDedupNew && !bStoConsumed &&
                    strcmp(destination_call, meshcom_settings.node_call) == 0)
                     bRmConsumed = rmRxTryQueue(aprsmsg.msg_source_call, aprsmsg.msg_payload,
                                                rmRxEnabled(meshcom_settings.node_rm, meshcom_settings.node_passwd),
                                                (uint32_t)aprsmsg.msg_id, (uint32_t)millis());
 
-                if(iAckPos <= 0 && bDmDedupNew && !bStoConsumed && !bRmConsumed && bForNode)
+                if(ack.kind != ACK_TEXT_ACK && bDmDedupNew && !bStoConsumed && !bRmConsumed && bForNode)
                 {
                   sendDisplayText(aprsmsg, 99, 0);
                 }
@@ -581,7 +579,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
                               dmstat_reack_limited.fetch_add(1);
 
                           if(bDisplayInfo)
-                              printfdeb("[DMDUP] from %s nnn:%03u\n", aprsmsg.msg_source_call, (unsigned)iAckId);
+                              mlog('I', "msg.dup src=%s num=%03u", aprsmsg.msg_source_call, (unsigned)iAckId);
                       }
                   }
                   else
@@ -598,8 +596,6 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
             // Knoten seine eigene Kopie noch einmal, sobald sie aus dem Dedup-Ring ist.
             int icheck = checkOwnTx(pnOwnTxLookupId(aprsmsg.msg_id, _GW_ID));
 
-            if(bDisplayInfo)
-              printfdeb("OWN-TX-CHECK-UDP msg_id:%08X check:%i\n", aprsmsg.msg_id, icheck);
             if(icheck < 0)
             {
               // Finding 7: the own-tx ring wraps in ~10 min on a busy gateway; a server
@@ -614,7 +610,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
                     stat_newid.fetch_add(1); // S2: same slot accounting as the relay path
                 }
                 if(bDisplayLog)
-                    Serial.println("[GW] own msg reflected, not queued");
+                    mlog('W', "gw.pkt why=own_echo");
               }
               else
               if(bUDPtoLoraSend)
@@ -629,14 +625,12 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
                 if(bFitsLora)
                     gwUdpRxEnqueue(udpFrameBuf, (uint16_t)size, aprsmsg.payload_type, srcPathAsRx, aprsmsg.msg_id); // 0xFF no retransmission for UDP relay messages (GWRX-01: text may become RING_KIND_RELAY)
                 else if(bDisplayLog)
-                    Serial.println("[GW] frame too long for LoRa, not queued");
+                    mlog('W', "gw.pkt why=too_long");
 
                 if(bDisplayLog && bFitsLora)   // not queued: no GWI line
                 {
-                    char buf[96];
-                    setlogFormatGwi(buf, sizeof(buf), aprsmsg.msg_id, aprsmsg.payload_type,
-                                     aprsmsg.max_hop & 0x0F, aprsmsg.msg_source_call, (uint32_t)millis());
-                    setlogPrint(buf);
+                    mlog('I', "gw.pkt dir=down msg=%08X type=%c hop=%02X src=%s", aprsmsg.msg_id, aprsmsg.payload_type,
+                         (unsigned)(aprsmsg.max_hop & 0x0F), aprsmsg.msg_source_call);
                 }
 
                 // TM-31: position frames were already entered into the dedup ring
@@ -654,9 +648,6 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
                 // (position, HEY, {SET}/{CET}) goes to the phone; a text frame not for this node does not.
                 if(isPhoneReady == 1 && bBLELoopOut && gwUdpPhoneWants(msg_type_b, aprsmsg.msg_payload, bForNode))
                 {
-                    if(bDEBUG)
-                      printfdeb("RX-UDP addBLEOutBuffer\n");
-
                     addBLEOutBuffer(udpFrameBuf, size);
                 }
               }
@@ -681,14 +672,8 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
       else if (frame.cls == UDPF_CONF)
       {
         // C12: the time-stamped form of the two former copies, bDisplayInfo on both
-        if(bDisplayInfo)
-        {
-          printdeb(getTimeString());
-          printfdeb(" [CONF] received from server\n");
-        }
-
         // TM-39: raw & unconditional, so rx-by-type sums match total RX
-        Serial.printf("[GW];rx;type;CONF;len;%d;ms;%lu\n", packetSize, (unsigned long)millis());
+        mlog('I', "gw.rx kind=CONF len=%d", packetSize);
 
         udpPlatformNoteServerRx(millis(), true);
         gwLinkNoteRx(millis());
@@ -709,13 +694,13 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
         const IPAddress serverAddr = udpPlatformServerAddr();
         if((uint32_t)serverAddr == 0 || !(src_ip == serverAddr))   // nRF52 IPAddress has no operator!=
         {
-          printfdeb("[CONF] ignored: source %d.%d.%d.%d does not match gateway server %d.%d.%d.%d\n",
+          mlog('W', "gw.fail why=source ip=%d.%d.%d.%d host=%d.%d.%d.%d",
                      src_ip[0], src_ip[1], src_ip[2], src_ip[3],
                      serverAddr[0], serverAddr[1], serverAddr[2], serverAddr[3]);
         }
         else if(!frame.conf_size_ok)
         {
-          printfdeb("[CONF] ignored: size %d out of bounds\n", packetSize);
+          mlog('W', "gw.fail why=bad_size size=%d", packetSize);
         }
         else
         {
@@ -723,26 +708,27 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
 
           if(!parseConfFrame(inc_udp_buffer + UDP_MSG_INDICATOR_LEN, packetSize - UDP_MSG_INDICATOR_LEN, cf))
           {
-            printfdeb("[CONF] ignored: malformed frame\n");
+            mlog('W', "gw.fail why=malformed");
           }
           else
           {
             // lat/lon/alt: parsed for visibility, not applied -- out of
             // scope for TM-39's callsign/shortname provisioning.
-            if(cf.hasLat)
-              printfdeb("[CONF] lat received (not applied): %ld\n", (long)cf.lat);
-            if(cf.hasLon)
-              printfdeb("[CONF] lon received (not applied): %ld\n", (long)cf.lon);
-            if(cf.hasAlt)
-              printfdeb("[CONF] alt received (not applied): %ld\n", (long)cf.alt);
-
             String sCall = String(cf.call);
             sCall.trim();
             sCall.toUpperCase();
 
-            if(!checkRegexCall(sCall))
+            // a call that does not fit node_call is refused, never shortened. parseConfFrame() cuts
+            // cf.call, so look behind the cut in the wire bytes (length at [1], call from [2], checked there).
+            const unsigned char *conf = inc_udp_buffer + UDP_MSG_INDICATOR_LEN;
+            bool bFits = true;
+            for(int i = CONF_FRAME_CALL_MAX; i < conf[1]; i++)
+              if(conf[2 + i] != 0x00 && conf[2 + i] != ' ')
+                bFits = false;
+
+            if(!bFits || !checkRegexCall(sCall) || !normalizeOwnCall(sCall))
             {
-              printfdeb("[CONF] ignored: callsign <%s> from server not valid\n", sCall.c_str());
+              mlog('W', "gw.fail why=bad_call call=%s", sCall.c_str());
             }
             else
             {
@@ -754,7 +740,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
               else
                 snprintf(meshcom_settings.node_short, sizeof(meshcom_settings.node_short), "%s", convertCallToShort(meshcom_settings.node_call).c_str());
 
-              printfdeb("[CONF] Call:%s Short:%s set from server\n", meshcom_settings.node_call, meshcom_settings.node_short);
+              mlog('I', "gw.conf call=%s short=%s", meshcom_settings.node_call, meshcom_settings.node_short);
 
               save_settings();
 
@@ -770,14 +756,8 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
       {
 
         // we got an heartbeat from server which we use to check connection (saving time we got it)
-        if(bDisplayInfo)
-        {
-          printdeb(getTimeString());
-          printfdeb(" [BEAT] Heartbeat from server\n");
-        }
-
         // TM-39: raw & unconditional
-        Serial.printf("[GW];rx;type;BEAT;len;%d;ms;%lu\n", packetSize, (unsigned long)millis());
+        mlog('I', "gw.rx kind=BEAT len=%d", packetSize);
 
         /**
          * TODO check HB accordingly to format not only BEAT at beginning
@@ -791,10 +771,8 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
       else
       {
         // C13
-        if(bDEBUG)
-          printfdeb("[ERROR] Received udp message without indicator\n");
         // TM-39: raw & unconditional
-        Serial.printf("[GW];rx;type;OTHER;len;%d;ms;%lu\n", packetSize, (unsigned long)millis());
+        mlog('I', "gw.rx kind=OTHER len=%d", packetSize);
         // UDP-03 (#1231): no server frame -- leave the HB watchdog and its warn latch alone
       }
     } 

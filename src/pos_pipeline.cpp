@@ -1,4 +1,5 @@
 #include "pos_pipeline.h"
+#include "scan_num.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -90,8 +91,8 @@ static double r4(double v)
 {
     char cvar[20];
     snprintf(cvar, sizeof(cvar), "%.4lf", v);
-    double rvar;
-    sscanf(cvar, "%lf", &rvar);
+    double rvar = 0.0;
+    scanNum(cvar, &rvar);
     return rvar;
 }
 

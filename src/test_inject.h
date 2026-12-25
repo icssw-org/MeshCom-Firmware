@@ -15,6 +15,9 @@
 
 #include <Arduino.h>
 
+#include "instrument.h"          // INSTRUMENT_ENABLED
+#include "test_inject_sens.h"   // TiSensId (pure): the ids the one-line hooks below take
+
 #if MC_INJECT_HOOKS
 
 // Injects a text message as if it had just arrived over LoRa from src_call.
@@ -116,6 +119,35 @@ void test_inject_service();
 // original byte length and decodeAPRS()'s return value.
 void test_inject_raw_report(uint16_t len, uint16_t res);
 
+// POS-NAN-01 bench: --injecttempnan on|off. While on, test_inject_temp() returns NaN instead of the
+// reading, so PositionToAPRS() sees a NaN temperature (RAM only, cleared by a reboot).
+void test_inject_tempnan_set(bool on);
+float test_inject_temp(float t);
+
+// Bench switches, RAM only (never saved, cleared by a reboot).
+//  rxdrop:  frames whose last hop equals the set call are dropped (one-way link).
+//  fakegw:  a HEY from the set call counts as if its destination were "HG".
+//  g9alias: group 9999 is treated like group 9 for the radio-only rule.
+// test_inject_command() parses "rxdrop <CALL>|off", "fakegw <CALL>|off",
+// "g9alias on|off"; returns true when handled.
+void test_inject_rxdrop_set(const char *call);
+bool test_inject_rxdrop(const char *last_hop);
+void test_inject_fakegw_set(const char *call);
+bool test_inject_fakegw(const char *src);
+void test_inject_g9alias_set(bool on);
+bool test_inject_g9alias();
+// portrot: "portrot" asks the gateway service to reopen the server socket on a new local port at
+// its next pass (udpReopenOnNewPort() / neth.reopenUDP()); portrot_take() returns true once per request.
+void test_inject_portrot_request();
+bool test_inject_portrot_take();
+bool test_inject_command(const char *args);
+
+// Sensor values fed in over the console, "--inject sens <name>=<value>" (RAM only; test_inject_sens.h). The hooks are
+// one-liners at the point where a driver's value enters the tag or frame builder; with nothing injected they change nothing.
+//   test_inject_sens_has(id)        an injected value exists (counts as "sensor enabled")
+//   test_inject_sens_or(id, real)   the injected value, else `real`
+//   test_inject_pos_args(...)       PositionToAPRS() inputs: replaces the injected ones among them
+
 #else
 
 // MC_INJECT_HOOKS=0: compiled out. Callers may call this unconditionally --
@@ -142,5 +174,65 @@ inline void test_inject_service()
 inline void test_inject_raw_report(uint16_t, uint16_t)
 {
 }
+inline void test_inject_tempnan_set(bool)
+{
+}
+inline float test_inject_temp(float t)
+{
+    return t;
+}
+
+inline void test_inject_rxdrop_set(const char *)
+{
+}
+inline bool test_inject_rxdrop(const char *)
+{
+    return false;
+}
+inline void test_inject_fakegw_set(const char *)
+{
+}
+inline bool test_inject_fakegw(const char *)
+{
+    return false;
+}
+inline void test_inject_g9alias_set(bool)
+{
+}
+inline bool test_inject_g9alias()
+{
+    return false;
+}
+inline void test_inject_portrot_request()
+{
+}
+inline bool test_inject_portrot_take()
+{
+    return false;
+}
+inline bool test_inject_command(const char *)
+{
+    return false;
+}
 
 #endif // MC_INJECT_HOOKS
+
+// The sensor hooks exist only in INSTRUMENT builds, like the command that feeds them.
+#define MC_INJECT_SENS (MC_INJECT_HOOKS && INSTRUMENT_ENABLED)
+#if MC_INJECT_SENS
+bool test_inject_sens_has(int id);
+float test_inject_sens_or(int id, float real);
+void test_inject_pos_args(float *press, float *hum, float *temp, float *temp2, float *gas, float *co2, int *qfe, float *qnh);
+#else
+inline bool test_inject_sens_has(int)
+{
+    return false;
+}
+inline float test_inject_sens_or(int, float real)
+{
+    return real;
+}
+inline void test_inject_pos_args(float *, float *, float *, float *, float *, float *, int *, float *)
+{
+}
+#endif // MC_INJECT_SENS

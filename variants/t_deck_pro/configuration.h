@@ -112,6 +112,8 @@
 
 // EN
 #define BOARD_GPS_EN  39  // enable GPS module
+#define GPS_POWER_PIN BOARD_GPS_EN
+#define GPS_POWER_ON  HIGH
 #define BOARD_1V8_EN  38  // enable gyroscope module
 #define BOARD_6609_EN 41  // enable 7682 module
 #define BOARD_LORA_EN 46  // enable LORA module

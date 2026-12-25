@@ -11,13 +11,14 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include "aprs_path_scan.h"   // aprsPathScan(): the decoder's path field split
 
 #ifndef CET_MAX_AGE_S
 #define CET_MAX_AGE_S 150   // halbes Kombi-Intervall der beiden Server-Quellen (D1)
 #endif
 
 // Tage seit 1970-01-01 fuer ein buergerliches Datum (Howard Hinnant, days_from_civil).
-static inline int32_t cetDaysFromCivil(int32_t y, uint32_t m, uint32_t d)
+inline int32_t cetDaysFromCivil(int32_t y, uint32_t m, uint32_t d)
 {
     y -= (m <= 2);
     const int32_t era = (y >= 0 ? y : y - 399) / 400;
@@ -27,13 +28,13 @@ static inline int32_t cetDaysFromCivil(int32_t y, uint32_t m, uint32_t d)
     return era * 146097 + (int32_t)doe - 719468;
 }
 
-static inline bool cetIsLeap(uint32_t y)
+inline bool cetIsLeap(uint32_t y)
 {
     return (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
 }
 
 // UTC-Epoche aus Datum/Zeit; false bei unmoeglichen Feldern oder Jahr < 2024.
-static inline bool cetEpochFromFields(uint32_t y, uint32_t mo, uint32_t d,
+inline bool cetEpochFromFields(uint32_t y, uint32_t mo, uint32_t d,
                                       uint32_t h, uint32_t mi, uint32_t s,
                                       uint32_t *utc_epoch)
 {
@@ -48,7 +49,7 @@ static inline bool cetEpochFromFields(uint32_t y, uint32_t mo, uint32_t d,
     return true;
 }
 
-static inline bool cetDigits(const char *p, int n, uint32_t *out)
+inline bool cetDigits(const char *p, int n, uint32_t *out)
 {
     uint32_t v = 0;
     for(int i = 0; i < n; i++)
@@ -62,7 +63,7 @@ static inline bool cetDigits(const char *p, int n, uint32_t *out)
 
 // "{CET}YYYY-MM-DD hh:mm:ss" (UTC trotz des Namens). "{CET}<" (falsche Zeit) und
 // alles Kuerzere/Fehlerhafte -> false.
-static inline bool cetParsePayload(const char *payload, size_t len, uint32_t *utc_epoch)
+inline bool cetParsePayload(const char *payload, size_t len, uint32_t *utc_epoch)
 {
     if(payload == NULL || len < 24 || memcmp(payload, "{CET}", 5) != 0) return false;
     const char *t = payload + 5;   // YYYY-MM-DD hh:mm:ss
@@ -88,6 +89,18 @@ static inline int32_t cetAgeS(uint32_t now_utc, uint32_t payload_utc)
     return (int32_t)(now_utc - payload_utc);
 }
 
+// offset of the payload of a text frame (frame[0] = 0x3A), split like decodeAPRS(): the
+// source path ends at '>', the destination path at the type byte. A ':' inside a path member therefore
+// does not count. 0 when the frame has no such payload.
+static inline uint16_t cetPayloadOffset(const uint8_t *frame, uint16_t len)
+{
+    if(frame == NULL || len < 8 || frame[0] != 0x3A) return 0;
+    const AprsPathField src = aprsPathScan(frame, 6, len, '>');
+    if(!src.found) return 0;
+    const AprsPathField dst = aprsPathScan(frame, (uint16_t)(src.end + 1), len, frame[0]);
+    return dst.found ? (uint16_t)(dst.end + 1) : 0;
+}
+
 // Sucht die {CET}-Nutzlast in einem rohen Text-Frame. `frame` ist der Frame so,
 // wie ihn addTxRingEntry() bekommt, also ringBuffer[slot] + 2 (NICHT der Slot
 // selbst): [0]=Typ 0x3A, [1..4]=msg_id, [5]=Flags, ab [6] "SRC[,via..]>DEST:" und
@@ -95,13 +108,8 @@ static inline int32_t cetAgeS(uint32_t now_utc, uint32_t payload_utc)
 // Frame-Offset 6 sucht). `len` ist die Frame-Laenge (= ringBuffer[slot][0]).
 static inline bool cetFindInFrame(const uint8_t *frame, uint16_t len, uint32_t *utc_epoch)
 {
-    if(frame == NULL || len < 8 || frame[0] != 0x3A) return false;
-    for(uint16_t i = 6; i < len; i++)
-    {
-        if(frame[i] == ':')
-            return cetParsePayload((const char *)frame + i + 1, (size_t)(len - i - 1), utc_epoch);
-    }
-    return false;
+    const uint16_t p = cetPayloadOffset(frame, len);
+    return p != 0 && cetParsePayload((const char *)frame + p, (size_t)(len - p), utc_epoch);
 }
 
 // Uhr-Eingaenge fuer die {CET}-Entscheidung (Geraet fuellt sie mit cetDeviceClock()).
@@ -120,19 +128,15 @@ struct CetClock
 static inline bool cetFrameStale(const uint8_t *frame, uint16_t len, bool trusted,
                                  bool now_ok, uint32_t now_utc)
 {
-    if(frame == NULL || len < 8 || frame[0] != 0x3A) return false;
-    for(uint16_t i = 6; i < len; i++)
-    {
-        if(frame[i] != ':') continue;
-        const uint16_t rest = (uint16_t)(len - i - 1);
-        if(rest < 5 || memcmp(frame + i + 1, "{CET}", 5) != 0) return false;
-        if(!trusted || !now_ok) return true;
-        uint32_t pl;
-        if(!cetParsePayload((const char *)frame + i + 1, (size_t)rest, &pl)) return true;
-        const int32_t age = cetAgeS(now_utc, pl);
-        return age > (int32_t)CET_MAX_AGE_S || age < -(int32_t)CET_MAX_AGE_S;
-    }
-    return false;
+    const uint16_t p = cetPayloadOffset(frame, len);
+    if(p == 0) return false;
+    const uint16_t rest = (uint16_t)(len - p);
+    if(rest < 5 || memcmp(frame + p, "{CET}", 5) != 0) return false;
+    if(!trusted || !now_ok) return true;
+    uint32_t pl;
+    if(!cetParsePayload((const char *)frame + p, (size_t)rest, &pl)) return true;
+    const int32_t age = cetAgeS(now_utc, pl);
+    return age > (int32_t)CET_MAX_AGE_S || age < -(int32_t)CET_MAX_AGE_S;
 }
 
 static inline bool cetFrameStale(const uint8_t *frame, uint16_t len, const CetClock &c)
@@ -166,12 +170,14 @@ static inline bool cetStepAllowed(long delta_s, bool have_last, unsigned long si
 // ---- Uhrseite: Includer definiert CET_AGE_WITH_CLOCK vor dem Include (die Firmware-
 // Dateien; der reine Test test_cet_age nicht, er braucht keine Globals). ----
 #include <stdio.h>
-#include <Arduino.h>                 // Serial, millis() fuer cetLogDrop()
-#include "loop_functions_extern.h"   // bRTCON, posinfo_fix, bNTPDateTimeValid, meshcom_settings
+#include <Arduino.h>                 // millis()
+#include <mesh_log.h>
+#include "loop_functions_extern.h"   // posinfo_fix, bNTPDateTimeValid, meshcom_settings
+#include "rtc_functions.h"           // rtcTimeValid()
 
 static inline bool cetDeviceTrusted(void)
 {
-    return cetClockTrusted(bRTCON, posinfo_fix, bNTPDateTimeValid);
+    return cetClockTrusted(rtcTimeValid(), posinfo_fix, bNTPDateTimeValid);
 }
 
 // Jetzt in UTC-Epoche. node_date_* ist Ortszeit (node_utcoff Stunden vor UTC,
@@ -203,7 +209,7 @@ static inline CetClock cetDeviceClock(void)
     return c;
 }
 
-// Fuer die [CET]-Logzeilen: schreibt Alter ("na" wenn Uhr nicht vertrauenswuerdig,
+// Fuer die clock.cet-Logzeilen: schreibt Alter ("na" wenn Uhr nicht vertrauenswuerdig,
 // Nutzlast nicht parsbar oder Uhr ungestellt) und liefert trusted (0/1).
 static inline int cetAgeText(char *buf, size_t n, bool payload_ok, uint32_t payload_utc)
 {
@@ -216,25 +222,25 @@ static inline int cetAgeText(char *buf, size_t n, bool payload_ok, uint32_t payl
     return trusted ? 1 : 0;
 }
 
-// TXP W0: [CET];rx-Zeile beim LoRa-Empfang eines {CET}-Beacons.
+// TXP W0: clock.cet what=rx Zeile beim LoRa-Empfang eines {CET}-Beacons.
 static inline void cetLogRx(const char *payload, const char *src, int hop, int path_cnt)
 {
     uint32_t cetUtc = 0;
     char cetAge[16];
     bool cetOk = cetParsePayload(payload, strlen(payload), &cetUtc);
     int cetTr = cetAgeText(cetAge, sizeof(cetAge), cetOk, cetUtc);
-    Serial.printf("[CET];rx;src;%s;age_s;%s;trusted;%d;hop;%d;path;%d;ms;%lu\n",
-                  src, cetAge, cetTr, hop, path_cnt, (unsigned long)millis());
+    mlog('I', "clock.cet what=rx src=%s age_s=%s trusted=%d hops=%d path_n=%d",
+         src, cetAge, cetTr, hop, path_cnt);
 }
 
-// TXP W1a: eine [CET];drop-Zeile fuer ein verworfenes Beacon (where: "relay", "gw").
+// TXP W1a: eine clock.cet res=drop Zeile fuer ein verworfenes Beacon (where: "relay", "gw").
 static inline void cetLogDrop(const char *where, const uint8_t *frame, uint16_t len)
 {
     char cetAge[16];
     uint32_t cetUtc = 0;
     bool cetOk = cetFindInFrame(frame, len, &cetUtc);
     int cetTr = cetAgeText(cetAge, sizeof(cetAge), cetOk, cetUtc);
-    Serial.printf("[CET];drop;where;%s;age_s;%s;trusted;%d;ms;%lu\n",
-                  where, cetAge, cetTr, (unsigned long)millis());
+    mlog('I', "clock.cet res=drop where=%s age_s=%s trusted=%d",
+         where, cetAge, cetTr);
 }
 #endif

@@ -1,6 +1,7 @@
 // NOTIFY-01: ESP32 output of the unified beeper. See beep_esp32.h.
 
 #include "beep_esp32.h"
+#include "mesh_log.h"
 
 #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
 
@@ -31,7 +32,7 @@ static int usablePin(PinFunc f, int pin)
 {
     if(pin != 0 && !pinBoardLoadedUsable(f, pin))
     {
-        Serial.printf("[BEEP] stored gpio %i not usable for the %s on this board, output off\n", pin, f == PIN_FN_BUZZER ? "buzzer" : "beep LED");
+        mlog('W', "flash.fix field=beep_gpio gpio=%d new=off", pin);
         return -1;
     }
     return pin != 0 ? pin : -1;   // 0 = off; a forbidden or strapping pin is never driven

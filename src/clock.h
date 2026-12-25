@@ -205,6 +205,10 @@ extern Clock MyClock;
 // Copy MyClock (year..second) into meshcom_settings.node_date_*; hundredths untouched.
 void syncNodeDateFromClock();
 
+// LOG-FORMAT-01: print sys.clock when due (clock_log.h). Once per main loop
+// pass, from the loop task only.
+void clockLogPoll();
+
 // TZ-01 (docs/ntp-tz-rtc-wave-plan.md W3): POSIX-TZ-Regel aus
 // meshcom_settings.node_tz. Leer oder ungueltig = fester node_utcoff wie bisher.
 // Ist eine Regel gesetzt, ist node_utcoff ein abgeleiteter Laufzeitwert: jeder

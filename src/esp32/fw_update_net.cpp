@@ -69,7 +69,8 @@ struct TlsOwnerTag
     TlsOwnerTag() {}
 };
 #endif
-#include "../net_console.h"  // Serial -> MSerial: the AU log lines reach the net console too
+#include "../net_console.h"  // Serial -> MSerial: the command answers reach the net console too
+#include <mesh_log.h>
 #include "../instrument_heapmark.h" // AU-33: [HMARK] task mark for the job task (INSTRUMENT only)
 #include "../safeboot/fw_apply.h"  // fwInflateStream (shared with Safeboot)
 #include "../safeboot/safeboot_id.h" // sbIdParse: the board marker in the inflated head
@@ -179,7 +180,7 @@ void fwNetLastInstalledTag(char *out, size_t n)
 #define FWNET_CHECK_DEADLINE_MS (5u * 60u * 1000u)     // whole CHECK body
 #define FWNET_DL_DEADLINE_MS (30u * 60u * 1000u)       // whole DOWNLOAD body
 // Job task stack in BYTES (ESP-IDF xTaskCreate takes bytes, StackType_t is uint8_t;
-// uxTaskGetStackHighWaterMark() in the [AU];heap line "stk;" is the minimum FREE bytes, never
+// uxTaskGetStackHighWaterMark() in the au.heap line "stack_hwm=" is the minimum FREE bytes, never
 // used). Real TLS check + download runs on the T-Beam (tools/bench/runs/harness/
 // au13_tbeam92_20261017-075802/{run1,run2,download,download3}.log): stk;5692-5800 free of 12288,
 // i.e. about 6.5 KB peak use. Earlier 9.5 KB free values came from jobs refused at the gate that
@@ -206,8 +207,9 @@ extern volatile bool deviceConnected; // esp32_main.cpp
 
 // AU-31: exported (declared in fw_update_net.h) for au_heapmap.cpp.
 // ---------------------------------------------------------------------------
-// markers: formatted into a stack buffer, written in one call (Print::printf
-// mallocs above 64 B, which starves NimBLE on the classic ESP32)
+// Command answers of `--autest` (fwNetAutest), the only users; log lines go through mlog().
+// Formatted into a stack buffer, written in one call (Print::printf mallocs above 64 B, which
+// starves NimBLE on the classic ESP32)
 // ---------------------------------------------------------------------------
 
 void auLog(const char *fmt, ...)
@@ -271,7 +273,7 @@ LanArg s_lan;
 #if INSTRUMENT_ENABLED
 void heapMark(const char *when)
 {
-    auLog("[AU];heap;%s;free;%u;min;%u;blk;%u;stk;%u;ifree;%u;imin;%u;iblk;%u\n", when,
+    mlog('D', "au.heap step=%s heap=%u min=%u blk=%u stack_hwm=%u ifree=%u imin=%u iblk=%u", when,
           (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size(),
           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
           (unsigned)uxTaskGetStackHighWaterMark(nullptr), // bytes of stack never used
@@ -280,7 +282,7 @@ void heapMark(const char *when)
           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 }
 
-// W3 heap measurement (bench only): fixed-format lines, iblk from the same source as fwNetHeapNow().
+// W3 heap measurement (bench only): au.heap lines, ifree/iblk from fwNetHeapNow().
 uint32_t s_lowFree = 0xFFFFFFFFu; // lowest internal free sampled since the job started
 uint32_t s_sampMs = 0;
 uint32_t s_sampBytes = 0;
@@ -292,11 +294,14 @@ void auHeapLine(const char *where, const char *tail, bool withLowest)
     if (fr < s_lowFree)
         s_lowFree = fr;
     if (withLowest)
-        auLog("[AU];heap;%s;free;%u;iblk;%u;min;%u;lowest;%u\n", where, (unsigned)fr, (unsigned)bk,
-              (unsigned)esp_get_minimum_free_heap_size(), (unsigned)s_lowFree);
+        mlog('D', "au.heap step=%s ifree=%u iblk=%u min=%u lowest=%u", where, (unsigned)fr, (unsigned)bk,
+             (unsigned)esp_get_minimum_free_heap_size(), (unsigned)s_lowFree);
+    else if (tail[0] == '\0')
+        mlog('D', "au.heap step=%s ifree=%u iblk=%u min=%u", where, (unsigned)fr, (unsigned)bk,
+             (unsigned)esp_get_minimum_free_heap_size());
     else
-        auLog("[AU];heap;%s;free;%u;iblk;%u;min;%u%s\n", where, (unsigned)fr, (unsigned)bk,
-              (unsigned)esp_get_minimum_free_heap_size(), tail);
+        mlog('D', "au.heap step=%s ifree=%u iblk=%u min=%u res=%s", where, (unsigned)fr, (unsigned)bk,
+             (unsigned)esp_get_minimum_free_heap_size(), tail);
 }
 
 // Called per received chunk of CHECK and DOWNLOAD: sample every ~1 KB or 250 ms.
@@ -319,7 +324,7 @@ inline void auHeapSample(uint32_t) {}
 #endif
 
 // AU-31: what the BLE pause freed. Internal free / largest block before (f0, b0) and after the esp32BlePause() that
-// just ran, one line under 64 B (Print::printf mallocs from there on). Both targets, production too.
+// just ran. Both targets, production too.
 static void auBleHeapNow(uint32_t *f, uint32_t *b)
 {
     *f = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -330,7 +335,8 @@ static void auBleHeapLog(uint32_t f0, uint32_t b0)
 {
     uint32_t f1 = 0, b1 = 0;
     auBleHeapNow(&f1, &b1);
-    auLog("[AU];hm;ble;f;%u;%u;b;%u;%u\n", (unsigned)f0, (unsigned)f1, (unsigned)b0, (unsigned)b1);
+    mlog('D', "au.heap step=ble ifree_before=%u ifree=%u iblk_before=%u iblk=%u", (unsigned)f0, (unsigned)f1,
+         (unsigned)b0, (unsigned)b1);
 }
 
 // AU-13: the prebuilt arduino-esp32 2.0.14 mbedTLS is built with CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC
@@ -468,7 +474,7 @@ bool tlsAllocInstall()
     if (!s_tlsPsram && s_tlsHookInstalled && psramFound())
     {
         s_tlsPsram = true;
-        auLog("[AU];tlsalloc;psram\n");
+        mlog('I', "au.state step=tls_alloc what=psram");
     }
 #endif
     return s_tlsPsram;
@@ -489,7 +495,7 @@ void tlsCapDisarm()
     s_tlsCapArmed = false;
     const uint32_t r = __atomic_load_n(&s_tlsCapRefused, __ATOMIC_RELAXED);
     if (r != 0u)
-        auLog("[AU];tlscap;refused;%lu\n", (unsigned long)r);
+        mlog('W', "au.fail what=tls_cap n=%lu", (unsigned long)r);
 }
 
 // Job start (fwNetTask, TLS jobs, after BLE pause / TFT shed and before the gate and the first TLS session): the
@@ -511,7 +517,7 @@ bool buf32Acquire()
     portEXIT_CRITICAL(&s_buf32Mux);
     if (adopted)
     {
-        auLog("[AU];buf32;ok;%u;adopt\n", (unsigned)FWNET_BUF32_LEN);
+        mlog('I', "au.state step=buf32 what=adopt len=%u", (unsigned)FWNET_BUF32_LEN);
         return true;
     }
     buf32Release(); // a previous job's AU buffer that could not be freed then (live record) is retried here
@@ -522,14 +528,14 @@ bool buf32Acquire()
                                         : nullptr;
     if (b == nullptr)
     {
-        auLog("[AU];buf32;none;iblk;%u\n", (unsigned)blk);
+        mlog('W', "au.fail what=buf32 why=noblk iblk=%u", (unsigned)blk);
         return false;
     }
     portENTER_CRITICAL(&s_buf32Mux);
     fwAuBufInit(&s_buf32, b, FWNET_BUF32_LEN);
     s_buf32Task = xTaskGetCurrentTaskHandle();
     portEXIT_CRITICAL(&s_buf32Mux);
-    auLog("[AU];buf32;ok;%u\n", (unsigned)FWNET_BUF32_LEN);
+    mlog('I', "au.state step=buf32 what=ok len=%u", (unsigned)FWNET_BUF32_LEN);
     return true;
 }
 
@@ -555,14 +561,14 @@ void buf32Release()
     if (b != nullptr)
         heap_caps_free(b);
     else
-        auLog("[AU];buf32;busy;%u\n", live);
+        mlog('W', "au.fail what=buf32 why=busy live=%u", live);
     const uint32_t hit = __atomic_exchange_n(&s_buf32Hit, 0u, __ATOMIC_RELAXED);
     const uint32_t miss = __atomic_exchange_n(&s_buf32Miss, 0u, __ATOMIC_RELAXED);
     if (hit != 0 || miss != 0)
-        auLog("[AU];buf32;rec;hit;%lu;miss;%lu\n", (unsigned long)hit, (unsigned long)miss);
+        mlog('I', "au.state step=buf32_rec hit=%lu miss=%lu", (unsigned long)hit, (unsigned long)miss);
     const uint32_t bad = __atomic_exchange_n(&s_buf32BadFree, 0u, __ATOMIC_RELAXED);
     if (bad != 0)
-        auLog("[AU];buf32;badfree;%lu\n", (unsigned long)bad);
+        mlog('E', "au.fail what=buf32 why=badfree n=%lu", (unsigned long)bad);
 }
 
 #if AU_BLE_PAUSE
@@ -620,9 +626,9 @@ void allocFailMark(const char *when)
 {
     const uint32_t n = s_afN;
     const char *fn = s_afFirstFn;
-    auLog("[AU];alloc;%s;fails;%u;first;%u;caps;%x;max;%u;fn;%s\n", when, (unsigned)n,
-          (unsigned)s_afFirstSize, (unsigned)s_afFirstCaps, (unsigned)s_afMaxSize,
-          fn != nullptr ? fn : "-");
+    mlog('D', "au.heap step=%s afail=%u afsz=%u afcaps=%x afmax=%u affn=%s", when, (unsigned)n,
+         (unsigned)s_afFirstSize, (unsigned)s_afFirstCaps, (unsigned)s_afMaxSize,
+         fn != nullptr ? fn : "-");
 }
 
 void copyStr(char *dst, size_t n, const char *src)
@@ -840,7 +846,7 @@ const char *httpFail(int code, McTlsClient &c)
     const int le = c.lastError(eb, sizeof(eb));
     if (le != 0)
     {
-        auLog("[AU];tls;%d;%s\n", le, eb);
+        mlog('E', "au.fail what=tls err=%d text=\"%s\"", le, eb);
         // -9984 alone cannot tell "alloc failed" from "untrusted": the fail counter and the
         // heap low-water mark can (fails > 0 and min near 0 = heap, else the chain)
         allocFailMark("tls");
@@ -1023,8 +1029,8 @@ bool shedHold(uint8_t add)
     s_shedMask |= add;
     s_shedDone = true;
     auShedHold(s_shedMask);
-    auLog("[AU];shed;services;console;%u;kiss;%u;tft;%u\n", (unsigned)(add & FW_SHED_CONSOLE),
-          (unsigned)((add & FW_SHED_KISS) >> 1), (unsigned)((add & FW_SHED_TFT) >> 2));
+    mlog('I', "au.state step=shed console=%u kiss=%u tft=%u", (unsigned)(add & FW_SHED_CONSOLE),
+         (unsigned)((add & FW_SHED_KISS) >> 1), (unsigned)((add & FW_SHED_TFT) >> 2));
     uint32_t waited = 0;
     while (waited < FW_SHED_MAX_MS && (waited < FW_SHED_MIN_MS || !auShedSettled(s_shedMask)))
     {
@@ -1041,7 +1047,7 @@ void shedRestore()
     s_shedDone = false;
     s_shedMask = 0;
     auShedHold(0);
-    auLog("[AU];shed;restore\n");
+    mlog('I', "au.state step=shed_restore");
 }
 
 // Pre-TLS gate shared by CHECK and DOWNLOAD; logs the numbers on refusal. Shedding order (8.1): BLE pause and the
@@ -1056,11 +1062,11 @@ bool heapGateOk()
     {
         const uint32_t purged0 = twPurge();
         vTaskDelay(pdMS_TO_TICKS(FWNET_GATE_SETTLE_MS));
-        auLog("[AU];shed;tw0;%u\n", (unsigned)purged0);
+        mlog('I', "au.state step=tw0 n=%u", (unsigned)purged0);
     }
     if (heapGateEval(fr, bk, pb, ps, need))
     {
-        auHeapLine("gate", ";ok", false);
+        auHeapLine("gate", "ok", false);
         return true;
     }
     // Costs no service: drop the closed web sockets, let the idle task free what the BLE stop left behind.
@@ -1069,10 +1075,10 @@ bool heapGateOk()
         const uint32_t purged = twPurge();
         vTaskDelay(pdMS_TO_TICKS(FWNET_GATE_SETTLE_MS));
         const bool ok = heapGateEval(fr, bk, pb, ps, need);
-        auLog("[AU];shed;tw;%u;free;%u;%u\n", (unsigned)purged, (unsigned)before, (unsigned)fr);
+        mlog('I', "au.state step=tw n=%u ifree_before=%u ifree=%u", (unsigned)purged, (unsigned)before, (unsigned)fr);
         if (ok)
         {
-            auHeapLine("gate", ";ok", false);
+            auHeapLine("gate", "ok", false);
             return true;
         }
     }
@@ -1082,33 +1088,33 @@ bool heapGateOk()
         const uint8_t avail = auShedAvail();
         if (shedHold(fwShedFirst(s_shedAllowed, avail)))
         {
-            auHeapLine("pregate", ";shed", false);
+            auHeapLine("pregate", "shed", false);
             if (heapGateEval(fr, bk, pb, ps, need))
             {
-                auHeapLine("gate", ";ok", false);
+                auHeapLine("gate", "ok", false);
                 return true;
             }
         }
         if (shedHold(fwShedSecond(s_shedAllowed, avail, fr, need)))
         {
-            auHeapLine("pregate", ";shed", false);
+            auHeapLine("pregate", "shed", false);
             if (heapGateEval(fr, bk, pb, ps, need))
             {
-                auHeapLine("gate", ";ok", false);
+                auHeapLine("gate", "ok", false);
                 return true;
             }
         }
     }
-    auHeapLine("gate", ";refuse", false);
+    auHeapLine("gate", "refuse", false);
     s_gateFragmented = (fr >= need);
-    auLog("[AU];refuse;lowheap;ifree;%u;iblk;%u;pblk;%u;psram;%u;twobuf;%u\n", (unsigned)fr, (unsigned)bk,
-          (unsigned)pb, (unsigned)ps, (unsigned)s_twoBuf);
+    mlog('W', "au.fail what=refuse why=lowheap ifree=%u iblk=%u pblk=%u psram=%u twobuf=%u", (unsigned)fr,
+         (unsigned)bk, (unsigned)pb, (unsigned)ps, (unsigned)s_twoBuf);
 #if INSTRUMENT_ENABLED
     if (s_shedDone) // only when something was shed and the gate still refuses
     {
         uint32_t f4, b4;
         fwNetHeapNow(&f4, &b4);
-        auLog("[AU];shed;fail;free;%u;iblk;%u\n", (unsigned)f4, (unsigned)b4);
+        mlog('D', "au.heap step=shed res=fail ifree=%u iblk=%u", (unsigned)f4, (unsigned)b4);
     }
 #endif
     return false;
@@ -1188,9 +1194,9 @@ const char *runCheck(FwChannel ch)
     const uint32_t zlen = installable ? iz.size : 0;
     const uint32_t ilen = ir.found ? ir.size : 0;
     if (newer && !iz.found)
-        auLog("[AU];refuse;noasset\n");
+        mlog('W', "au.fail what=refuse why=noasset");
     else if (newer && !installable)
-        auLog("[AU];refuse;nodigest\n");
+        mlog('W', "au.fail what=refuse why=nodigest");
 
     bool clkOk = false;
     const int64_t nowUtc = fwNetNodeUtc(clkOk);
@@ -1207,7 +1213,7 @@ const char *runCheck(FwChannel ch)
     memcpy(s_av.sha, iz.sha256, sizeof(s_av.sha));
     memcpy(s_av.url, iz.url, sizeof(s_av.url));
     portEXIT_CRITICAL(&s_mux);
-    auLog("[AU];check;tag;%s;newer;%u\n", iz.tag, newer ? 1u : 0u);
+    mlog('I', "au.state step=check ver=%s newer=%u", iz.tag, newer ? 1u : 0u);
     return nullptr;
 }
 
@@ -1346,7 +1352,7 @@ const char *layoutReason(FwRefuse r)
 
 const char *refuse(const char *why)
 {
-    auLog("[AU];refuse;%s\n", why);
+    mlog('W', "au.fail what=refuse why=%s", why);
     return why;
 }
 
@@ -1433,7 +1439,7 @@ const char *stageDryRun(const Stage &sg, uint8_t *in, uint32_t ilen)
     if (!psramFound())
     {
         if (buf32Dict != nullptr)
-            auLog("[AU];dry;dict;buf32\n");
+            mlog('I', "au.state step=dry_dict what=buf32");
         else
         {
             unsigned live = 0, lent = 0, have = 0;
@@ -1442,7 +1448,7 @@ const char *stageDryRun(const Stage &sg, uint8_t *in, uint32_t ilen)
             live = fwAuBufLive(&s_buf32);
             lent = s_buf32.lent ? 1u : 0u;
             portEXIT_CRITICAL(&s_buf32Mux);
-            auLog("[AU];dry;dict;heap;buf32;%u;live;%u;lent;%u\n", have, live, lent);
+            mlog('I', "au.state step=dry_dict what=heap buf32=%u live=%u lent=%u", have, live, lent);
         }
     }
     for (int i = psramFound() ? 0 : 1; i < 2; i++)
@@ -1457,7 +1463,7 @@ const char *stageDryRun(const Stage &sg, uint8_t *in, uint32_t ilen)
     // (fwDryDeferOk) instead of refusing; it logs the outcome.
     if (m == nullptr || dict == nullptr)
     {
-        auLog("[AU];dry;nomem;dict;%u;mem;%u\n", dict != nullptr ? 1u : 0u, m != nullptr ? 1u : 0u);
+        mlog('W', "au.fail what=dry why=nomem dict=%u mem=%u", dict != nullptr ? 1u : 0u, m != nullptr ? 1u : 0u);
         why = "nomem";
     }
     else
@@ -1472,8 +1478,8 @@ const char *stageDryRun(const Stage &sg, uint8_t *in, uint32_t ilen)
         SbIdReason sr = SB_ID_NO_IMAGE;
         if (r != FWI_OK)
         {
-            auLog("[AU];refuse;inflate_chk;%s;total;%u;ilen;%u\n", fwInflateReason(r),
-                  (unsigned)total, (unsigned)ilen);
+            mlog('W', "au.fail what=refuse why=inflate_chk cause=%s total=%u ilen=%u", fwInflateReason(r),
+                 (unsigned)total, (unsigned)ilen);
             why = "inflate_chk"; // not "inflate": that one is the layout refusal (layoutReason)
         }
         else if (m->wr.have < SB_ID_HEAD_LEN || m->wr.head[0] != 0xE9 ||
@@ -1481,7 +1487,7 @@ const char *stageDryRun(const Stage &sg, uint8_t *in, uint32_t ilen)
             why = refuse("image"); // no ESP image header, or no app descriptor at 0x20
         else if (sr == SB_ID_OK && strcmp(id.env, MC_ENV_NAME) != 0)
         {
-            auLog("[AU];refuse;env;%s;own;%s\n", id.env, MC_ENV_NAME);
+            mlog('W', "au.fail what=refuse why=env own=%s text=\"%s\"", MC_ENV_NAME, id.env);
             why = "env";
         }
     }
@@ -1543,7 +1549,7 @@ const char *stagePrepare(Stage &sg, uint32_t zlen, uint32_t ilen, uint32_t minBl
     if (minBlock != 0 && !heapGateOk())
     {
         stageFlashDisarm();
-        return "lowheap";   // heapGateOk() already logged [AU];refuse;lowheap;ifree;..;iblk;..
+        return "lowheap";   // heapGateOk() already logged au.fail what=refuse why=lowheap
     }
     uint8_t *blk = (uint8_t *)heap_caps_malloc(FWNET_BLK, MALLOC_CAP_8BIT);
     if (blk == nullptr)
@@ -1581,14 +1587,14 @@ const char *stagePrepare(Stage &sg, uint32_t zlen, uint32_t ilen, uint32_t minBl
     const uint32_t eraseLen = (zlen + 0xFFFu) & ~0xFFFu;
     const uint32_t nBlk = (eraseLen + FW_ERASE_STEP - 1u) / FW_ERASE_STEP;
     uint32_t maxBlkMs = 0, maxGapMs = 0, failAt = 0;
-    auLog("[AU];erase;start;len;%u;blk;%u\n", (unsigned)eraseLen, (unsigned)nBlk);
+    mlog('I', "au.state step=erase_start len=%u n=%u", (unsigned)eraseLen, (unsigned)nBlk);
     s_idle0Ran = false;
     const int64_t t0 = esp_timer_get_time();
     s_idle0Last = (uint32_t)t0; // before the hook is registered: its first run must not see stale stamps
     s_idle0MaxUs = 0;
     const bool hooked = esp_register_freertos_idle_hook_for_cpu(idle0Hook, 0) == ESP_OK;
     if (!hooked) // no idle guarantee then, only the fixed gap: say so, the idle0max below is meaningless
-        auLog("[AU];erase;nohook\n");
+        mlog('W', "au.fail what=erase why=nohook");
     for (uint32_t e = 0; e < eraseLen && err == nullptr; e += FW_ERASE_STEP)
     {
         uint32_t n = eraseLen - e < FW_ERASE_STEP ? eraseLen - e : FW_ERASE_STEP;
@@ -1614,11 +1620,11 @@ const char *stagePrepare(Stage &sg, uint32_t zlen, uint32_t ilen, uint32_t minBl
         esp_deregister_freertos_idle_hook_for_cpu(idle0Hook, 0);
     const uint32_t idle0Max = (uint32_t)(s_idle0MaxUs / 1000);
     if (err == nullptr)
-        auLog("[AU];erase;ok;ms;%u;maxblk;%u;maxgap;%u;idle0max;%u\n",
-              (unsigned)((esp_timer_get_time() - t0) / 1000), (unsigned)maxBlkMs, (unsigned)maxGapMs, (unsigned)idle0Max);
+        mlog('I', "au.state step=erase ok=1 took_ms=%u max_blk_ms=%u max_gap_ms=%u idle0max_ms=%u",
+             (unsigned)((esp_timer_get_time() - t0) / 1000), (unsigned)maxBlkMs, (unsigned)maxGapMs, (unsigned)idle0Max);
     if (err != nullptr)
     {
-        auLog("[AU];erase;fail;at;%u\n", (unsigned)failAt);
+        mlog('E', "au.fail what=erase at_bytes=%u", (unsigned)failAt);
         heap_caps_free(blk);
         sg.blk = nullptr;
         stageFlashDisarm();
@@ -1674,7 +1680,7 @@ const char *stageFinish(Stage &sg, const char *err, const char *tag, uint32_t il
         if (s_dryNomem) // bench: `--update drynomem`, one-shot; never reaches the verify-boot dry run
         {
             s_dryNomem = false;
-            auLog("[AU];inject;drynomem\n");
+            mlog('I', "au.state step=inject what=drynomem");
             err = "nomem";
         }
         else
@@ -1686,7 +1692,7 @@ const char *stageFinish(Stage &sg, const char *err, const char *tag, uint32_t il
         // runs the dry run on a verify boot.
         if (fwDryDeferOk(FWNET_CLASSIC_TARGET, psramFound(), nomem, expectSha != nullptr))
         {
-            auLog("[AU];dry;defer;nomem\n");
+            mlog('I', "au.state step=dry_defer why=nomem");
             err = nullptr;
             vfyPending = true;
         }
@@ -1763,7 +1769,10 @@ const char *stageFinish(Stage &sg, const char *err, const char *tag, uint32_t il
     s_st.stagedIlen = ilen;
     s_stagedKnown = true;
     portEXIT_CRITICAL(&s_mux);
-    auLog("[AU];stage;ok;tag;%s;zlen;%u%s\n", tag, (unsigned)zlen, vfyPending ? ";vfy;pending" : "");
+    if (vfyPending)
+        mlog('I', "au.state step=stage ok=1 ver=%s zlen=%u vfy=pending", tag, (unsigned)zlen);
+    else
+        mlog('I', "au.state step=stage ok=1 ver=%s zlen=%u", tag, (unsigned)zlen);
     return nullptr;
 }
 
@@ -1819,7 +1828,7 @@ const char *runDownload()
     }
     if (err == nullptr && sg.dl.written == zlen)
     {
-        auLog("[AU];dl;bytes;%u;ms;%u\n", (unsigned)sg.dl.written, (unsigned)(millis() - t0));
+        mlog('I', "au.state step=dl bytes=%u took_ms=%u", (unsigned)sg.dl.written, (unsigned)(millis() - t0));
         auHeapMap("dlend");
     }
     return stageFinish(sg, err, tag, ilen, av.sha);
@@ -1885,7 +1894,7 @@ const char *runStageLan()
     http.end();
     if (err == nullptr && sg.dl.written == zlen)
     {
-        auLog("[AU];dl;bytes;%u;ms;%u\n", (unsigned)sg.dl.written, (unsigned)(millis() - t0));
+        mlog('I', "au.state step=dl bytes=%u took_ms=%u", (unsigned)sg.dl.written, (unsigned)(millis() - t0));
         auHeapMap("dlend");
     }
     return stageFinish(sg, err, a.tag, a.ilen, nullptr);
@@ -1927,7 +1936,7 @@ void fwNetTask(void *)
     {
         // a chained DOWNLOAD finds BLE already down (the pause is kept for the whole guard)
         blePaused = esp32BleForcePause();
-        auLog("[AU];shed;guard\n");
+        mlog('I', "au.state step=shed what=guard");
     }
     else if (tlsJob)
     {
@@ -1942,7 +1951,7 @@ void fwNetTask(void *)
         // esp32BlePause() tests): a lowheap below is then transient, not the node's own shortfall.
         phoneHeld = !blePaused && fwNetPhoneHeld();
         if (blePaused)
-            auLog("[AU];shed;ble\n");
+            mlog('I', "au.state step=shed what=ble");
     }
 #else
     // AU-31 fix C / AU-32: no forced pause, guard or restart here (AU_BLE_PAUSE is classic-only), but every ESP32-S3
@@ -1958,14 +1967,14 @@ void fwNetTask(void *)
             auBleHeapLog(bleF0, bleB0);
         phoneHeld = !blePaused && fwNetPhoneHeld();
         if (blePaused)
-            auLog("[AU];shed;ble\n");
+            mlog('I', "au.state step=shed what=ble");
     }
 #endif
     // AU-21: the TFT sprite is released before every CHECK/DOWNLOAD (unconditional); the loop frees it, shedRestore() returns it
     if (tlsJob && (auShedAvail() & FW_SHED_TFT))
     {
         shedHold(FW_SHED_TFT);
-        auLog("[AU];shed;tft\n");
+        mlog('I', "au.state step=shed what=tft");
     }
     // OTA-LOWHEAP-01 (a'): after the BLE pause / TFT release (they only add free memory, so the block is the biggest
     // it gets) and before the gate and the first TLS session. The restart path runs this again in the new task.
@@ -1987,8 +1996,8 @@ void fwNetTask(void *)
     if (tlsJob && fwJobEarlyRestartDue(blePaused || (guarded && esp32BleDown()), restarted, psramFound(),
                                        haveBuf32 || !s_tlsHookInstalled || s_buf32.buf != nullptr))
     {
-        auLog("[AU];shed;restart;buf32;iblk;%u\n",
-              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        mlog('I', "au.state step=restart why=buf32 iblk=%u",
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
         // AU-30 (advisor rework): hold the current biggest internal block while the new task is created, so its stack
         // lands in some other heap and cannot split the block the AU buffer needs (the old stack, freed behind us, joins
         // it again). The hold lives only around the create call. Poisoning may make the exact size unobtainable: one
@@ -2019,17 +2028,17 @@ void fwNetTask(void *)
             s_afFirstFn = afFn;
         }
         if (hold == nullptr)
-            auLog("[AU];shed;restart;noheld\n"); // go on here without the AU buffer, as before AU-30
+            mlog('W', "au.fail what=restart why=noheld"); // go on here without the AU buffer, as before AU-30
         else
         {
             if (made)
             {
-                auLog("[AU];shed;restart;placed\n");
+                mlog('I', "au.state step=restart what=placed");
                 vTaskDelete(nullptr);
             }
             s_jobRestart = false;
             tlsCapArm(); // no stack outside the big block: go on here without the AU buffer, as before AU-30
-            auLog("[AU];shed;restart;noblk\n");
+            mlog('W', "au.fail what=restart why=noblk");
         }
     }
 #endif
@@ -2053,7 +2062,7 @@ void fwNetTask(void *)
                         err != nullptr && strcmp(err, "lowheap") == 0))
     {
         s_jobRestart = true;
-        auLog("[AU];shed;restart\n");
+        mlog('I', "au.state step=restart");
         // (a') the idle AU buffer goes to the new task (it adopts it in buf32Acquire): freeing it first would let the new
         // stack land in that block. All TLS sessions of the job body are closed here.
         buf32Detach();
@@ -2067,7 +2076,7 @@ void fwNetTask(void *)
     // buf32Acquire), so the DOWNLOAD task's stack, created by the loop before that, cannot land in the freed block. When
     // no DOWNLOAD follows, the loop frees it on releasing the guard (fwNetDropIdleBuf32).
     if (s_argJob == FWJ_CHECK && guarded && err == nullptr && auBleGuardChainPending() && buf32Detach())
-        auLog("[AU];buf32;keep;chain\n");
+        mlog('I', "au.state step=buf32 what=keep why=chain");
     else
 #endif
         buf32Release(); // all TLS sessions of the job body are closed (every exit; a failed restart lands here too)
@@ -2086,7 +2095,7 @@ void fwNetTask(void *)
     else if (phoneHeld && err != nullptr && strcmp(err, "lowheap") == 0)
         err = "lowheap_phone";
     if (err != nullptr)
-        auLog("[AU];fail;%s\n", err);
+        mlog('E', "au.fail what=job text=\"%s\"", err);
 
     // BLE comes back BEFORE the status leaves BUSY: nothing else starts a job meanwhile, and the
     // loop treats BLE as down for the whole pause (esp32_main.cpp guards every BLE path).
@@ -2166,7 +2175,7 @@ void bootCheckOnce()
             p.end();
         }
         if (markOld)
-            auLog("[AU];refuse;old_safeboot\n");
+            mlog('W', "au.fail what=refuse why=old_safeboot");
     }
     bool old = markOld;
     if (!old)
@@ -2181,7 +2190,7 @@ void bootCheckOnce()
                 // AU-12: earned under another Safeboot (a web-flasher reflash does not run Safeboot's
                 // setup(), so nothing else clears it): the verdict no longer applies
                 p.remove(FWNET_KEY_NOCAP);
-                auLog("[AU];safeboot;nocap;cleared;ver;%d\n", fwNetSafebootVersion());
+                mlog('I', "au.state step=nocap_clear have=%d", fwNetSafebootVersion());
             }
             p.end();
         }
@@ -2276,8 +2285,8 @@ bool startJob(FwNetJob job, uint8_t channel)
         portEXIT_CRITICAL(&s_mux);
         // AU-30: no block for the task stack (e.g. right after a CHECK whose stack the idle task has not freed yet while
         // the AU buffer is kept for the chained DOWNLOAD): say so, the caller retries or gives up
-        auLog("[AU];task;nostack;iblk;%u\n",
-              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        mlog('E', "au.fail what=task why=nostack iblk=%u",
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
         return false;
     }
     return true;
@@ -2377,7 +2386,7 @@ void fwNetDropIdleBuf32(void)
     if (b != nullptr)
     {
         heap_caps_free(b);
-        auLog("[AU];buf32;drop\n");
+        mlog('I', "au.state step=buf32 what=drop");
     }
 }
 
@@ -2570,7 +2579,7 @@ void fwNetSchedTick(void)
     if (strncmp(s_dueLogged, tag, sizeof(s_dueLogged) - 1) == 0 && s_dueLogged[0] != '\0')
         return;
     copyStr(s_dueLogged, sizeof(s_dueLogged), tag);
-    auLog("[AU];sched;due;blocked;auto_install_off\n");
+    mlog('I', "au.state step=sched_due why=auto_off");
 }
 
 #if INSTRUMENT_ENABLED
@@ -2709,7 +2718,7 @@ bool fwNetLoadRecord(FwStageRecord &out)
         p.remove(FWNET_KEY_REC);
         p.remove(FWNET_KEY_TRIES);
         p.remove(FWNET_KEY_VPEND); // AU-30
-        auLog("[AU];refuse;stalerec\n");
+        mlog('W', "au.fail what=refuse why=stalerec");
         // the cached "staged" flag must follow, or fwTick would hand over every second
         portENTER_CRITICAL(&s_mux);
         s_st.staged = false;
@@ -2817,7 +2826,7 @@ FwVerifyBoot fwNetVerifyBoot(char *tagOut, size_t n)
     {
         // the record asked for is there but carries no verify mark: it is already verified (a verify boot that
         // removed the mark and then could not hand over). Never drop a verified record: hand it over.
-        auLog("[AU];verify_boot;ok;%s;already\n", vfy);
+        mlog('I', "au.state step=verify_boot ok=1 why=already ver=%s", vfy);
         return FWVB_OK;
     }
     else
@@ -2851,10 +2860,10 @@ FwVerifyBoot fwNetVerifyBoot(char *tagOut, size_t n)
             p.remove(FWNET_KEY_VPEND);
             p.end();
         }
-        auLog("[AU];verify_boot;ok;%s;free;%u;blk;%u\n", vfy, (unsigned)fr, (unsigned)bk);
+        mlog('I', "au.state step=verify_boot ok=1 ver=%s ifree=%u iblk=%u", vfy, (unsigned)fr, (unsigned)bk);
         return FWVB_OK;
     }
-    auLog("[AU];verify_boot;fail;%s;free;%u;blk;%u\n", why, (unsigned)fr, (unsigned)bk);
+    mlog('E', "au.fail what=verify_boot why=%s ifree=%u iblk=%u", why, (unsigned)fr, (unsigned)bk);
     // as a dry run that failed inside the DOWNLOAD: no record and no reinstall guard for the tag (stageFinish writes
     // "last" only with a proven record), and the reason in the status for the web page after this boot
     fwNetClearRecord();
@@ -2886,6 +2895,8 @@ bool fwNetSafebootOld(void)
 }
 
 // Safeboot capability version (AU-12): one scan of the "safeboot" partition per boot, cached.
+// It stops at the version marker (about 21 KB in): the whole 704 KB held the loop and LoRa for 400 to 500 ms when a
+// web page asked first (TDECK-LAG-01). Only a Safeboot without marker is still read to its end.
 // State 0 = unclaimed, 1 = a task is scanning, 2 = s_sbVer is final. Never holds s_mux over flash reads.
 static uint8_t s_sbState = 0;
 static int s_sbVer = -1;
@@ -2922,7 +2933,7 @@ int fwNetSafebootVersion(void)
         SafebootVerScan sc;
         uint8_t buf[256];
         bool ok = true;
-        for (size_t off = 0; off < p->size; off += sizeof(buf))
+        for (size_t off = 0; off < p->size && !sc.settled(); off += sizeof(buf))
         {
             const size_t n = (p->size - off) < sizeof(buf) ? (p->size - off) : sizeof(buf);
             if (esp_partition_read(p, off, buf, n) != ESP_OK)
@@ -2939,7 +2950,7 @@ int fwNetSafebootVersion(void)
     s_sbVer = ver;
     s_sbState = 2;
     portEXIT_CRITICAL(&s_mux);
-    auLog("[AU];safeboot;ver;%d;need;%d\n", ver, (int)AU_SAFEBOOT_MIN);
+    mlog('I', "au.state step=safeboot have=%d min_ver=%d", ver, (int)AU_SAFEBOOT_MIN);
     return ver;
 }
 

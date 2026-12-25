@@ -110,3 +110,14 @@ inline bool mcPinReservedNrf52840(int pin)
     return pin == 0 || pin == 1 || pin == 18;
 }
 
+// TXP-MIN-01 / TXP-SX127-01: a TX power an older firmware could store or export. Above the limit it becomes the limit;
+// -9..0 becomes 1 dBm, because such a node was meant to be quiet. Everything else is returned as it is.
+inline int txPowerFromOlderFirmware(int power, int lo, int hi, bool zeroIsNotSet)
+{
+    if (power > hi && power <= 22)
+        return hi;
+    if (lo == 1 && power >= -9 && power <= 0 && !(power == 0 && zeroIsNotSet))
+        return lo;
+    return power;
+}
+

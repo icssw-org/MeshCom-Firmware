@@ -50,7 +50,9 @@ public:
     // (see test/test_ntp_async/test_main.cpp for the ordering this reflects).
     bool isPending() const { return _pendingSince != 0; }
 
-    // offer a received datagram; returns true if it was our NTP reply
+    // offer a received datagram. true: it is an NTP server reply (port 123) and handled here, the
+    // caller must not parse it. The clock is only set by a reply from the configured server that
+    // echoes the transmit timestamp of the last request, once; a late one still counts.
     bool tryConsume(IPAddress remoteIp, uint16_t remotePort, const uint8_t *buf, int len);
 
     bool isTimeSet() const { return _haveTime; }
@@ -64,11 +66,16 @@ public:
 
 private:
     bool sendRequest();
+    void forgetRequest() { _awaitEcho = false; _echoLogged = false; }
 
     UDP *_udp = nullptr;
     IPAddress _serverIp = IPAddress(0, 0, 0, 0);
     bool _udpSetup = false;
     bool _haveTime = false;
+
+    uint8_t _cookie[8] = {0};   // transmit timestamp of the last request
+    bool _awaitEcho = false;    //   not yet answered
+    bool _echoLogged = false;   // one log line per server for a reply with the wrong echo
 
     unsigned long _epoch = 0;   // seconds since 1970 at _epochAtMs
     uint32_t _epochAtMs = 0;

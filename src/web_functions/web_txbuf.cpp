@@ -3,6 +3,8 @@
  * Device binding of the web send buffer (web_txbuf.h): CommonWebClient::write/stop/txEnd.
  * One file-static WebTxBuf shared by all copies of the client (only one web client at a time).
  */
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
+#include "mesh_log.h"
 #include <Arduino.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -95,13 +97,13 @@ static WebTxIo txIo(CommonWebClient *c)
 // transfer with a gap >= 200 ms, also the ones that completed.
 static void txLogGap(const char *how)
 {
-    Serial.printf("[WEB];tx;gap;%s;max_ms;%lu;at_bytes;%lu;eagain;%lu;sent;%lu;total_ms;%lu\n", how,
+    mlog('W', "web.tx what=gap res=%s max_ms=%lu at_bytes=%lu eagain=%lu sent=%lu took_ms=%lu", how,
                   (unsigned long)s_tx.maxGapMs, (unsigned long)s_tx.gapAtBytes,
                   (unsigned long)s_tx.eagain, (unsigned long)s_tx.sentBytes,
                   (unsigned long)(millis() - s_tx.startMs));
     LoraWebWaitStats w;   // TDECK-LAG-01: LoRa service during this transfer (armed span of the request)
     loraWebWaitStats(&w);
-    Serial.printf("[WEB];radio;svc;n;%lu;tx;%lu;max_gap_ms;%lu\n", (unsigned long)w.svc,
+    mlog('W', "web.tx what=radio n=%lu tx=%lu max_gap_ms=%lu", (unsigned long)w.svc,
                   (unsigned long)w.tx, (unsigned long)w.maxGapMs);
 }
 #endif
@@ -111,7 +113,7 @@ static void txLogAbort()
     if (!s_tx.aborted || s_txLogged)
         return;
     s_txLogged = true;
-    Serial.printf("[WEB];tx;abort;%s;sent;%lu;ms;%lu;errno;%d\n", webTxAbortName(s_tx.abortReason),
+    mlog('W', "web.fail why=%s sent=%lu took_ms=%lu errno=%d", webTxAbortName(s_tx.abortReason),
                   (unsigned long)s_tx.sentBytes, (unsigned long)(millis() - s_tx.startMs), s_txErrno);
 #if INSTRUMENT_ENABLED
     txLogGap("abort");
@@ -126,7 +128,7 @@ static void txLazyBegin()
     if (mem == nullptr && !s_noBufLogged)
     {
         s_noBufLogged = true;
-        Serial.println("[WEB];tx;nobuf");
+        mlog('W', "web.fail what=txbuf why=no_memory");
     }
     webTxBegin(s_tx, mem, mem ? WEB_TX_BUF_SIZE : 0, millis());
     s_txLogged = false;
@@ -163,9 +165,9 @@ void CommonWebClient::txEnd()
         txLogAbort();
         Base::stop();
     }
-    else if (!s_tx.aborted && bDEBUG)
+    else if (!s_tx.aborted && DBG_GEN)
     {
-        Serial.printf("[WEB];tx;done;sent;%lu;ms;%lu;flushes;%u\n", (unsigned long)s_tx.sentBytes,
+        mlog('D', "web.tx what=done sent=%lu took_ms=%lu flushes=%u", (unsigned long)s_tx.sentBytes,
                       (unsigned long)(millis() - s_tx.startMs), (unsigned)s_tx.flushes);
     }
 #if INSTRUMENT_ENABLED

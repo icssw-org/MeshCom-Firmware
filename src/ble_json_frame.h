@@ -8,13 +8,14 @@
 #include <ArduinoJson.h>
 #ifndef NATIVE_BUILD
 #include <Arduino.h>
+#include <mesh_log.h>
 #endif
 
 // LIVE-FU-03 (c): ArduinoJson 7 documents are elastic; when the heap cannot
 // grow them they set overflowed() and silently drop members. A document that
 // is longer than its output buffer is truncated by serializeJson(). Both give
 // a wrong frame without any trace, so every builder asks jsonDocFits() and
-// does not emit a document that failed. Logs "[JSON];overflow;<site>" once
+// does not emit a document that failed. Logs sys.fail what=json once
 // per site (warned = the site's own static flag).
 // cap = output buffer size including the terminating NUL.
 static inline bool jsonDocFits(const JsonDocument &doc, size_t cap, const char *site, bool &warned)
@@ -27,7 +28,7 @@ static inline bool jsonDocFits(const JsonDocument &doc, size_t cap, const char *
 #ifdef NATIVE_BUILD
         printf("[JSON];overflow;%s\n", site);
 #else
-        Serial.printf("[JSON];overflow;%s\n", site);
+        mlog('E', "sys.fail what=json why=full site=%s", site);
 #endif
     }
     return false;

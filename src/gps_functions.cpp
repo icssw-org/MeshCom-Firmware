@@ -13,18 +13,24 @@
 #include "configuration.h"
 
 #include "gps_functions.h"
+#include "pin_board.h"   // pinBoardClaimed()
 #include "clock_valid.h"   // LIVE-HAZ-01: build-year clock validity
 #include "cet_restamp.h"   // CET-RESTAMP-01: gpsStampFromSentence(), gpsStampNowMs(), GPS_NMEA_LATENCY_MS
 
-// GSV (satellites in view) feeds the graphic GPS page: Heltec T114 and T-Deck / T-Deck Plus
-#if defined(BOARD_HELTEC_T114) || defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+// The three T-Decks: GSV on and a larger receive buffer
+#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
+#define GPS_TDECK 1
+#endif
+
+// GSV (satellites in view) feeds the graphic GPS page: Heltec T114 and the T-Decks
+#if defined(BOARD_HELTEC_T114) || defined(GPS_TDECK)
 #define GPS_SKY_FEED 1
 #include "gps_skyplot.h"   // GSV parser for the GPS page
 #endif
 
-// T-Deck / T-Deck Plus: with GSV on, the default 256 B UART RX buffer overflows within ~70 ms at 38400 baud
+// T-Decks: with GSV on, the default 256 B UART RX buffer overflows within ~70 ms at 38400 baud
 // while LVGL renders. setRxBufferSize() only works on a stopped port, hence end() first (no-op if not started).
-#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+#if defined(GPS_TDECK)
 #define GPS_RXBUF_PREPARE() do { GPSSerial.end(); GPSSerial.setRxBufferSize(2048); } while(0)
 #else
 #define GPS_RXBUF_PREPARE() do { } while(0)
@@ -48,6 +54,7 @@
 #endif
 
 #include "printfdeb_functions.h"
+#include "mesh_log.h"
 
 #include "watchdog_feed.h"
 
@@ -387,6 +394,12 @@ static int gpsScanBauds()
         GPSSerial.flush();
         #endif
 
+        if (iGpsBaud == 0)
+        {
+            GPS_UART.write(0xFF);   // a module left in backup (--gps off, deep sleep) wakes on this edge
+            delay(500);
+        }
+
         uint32_t start = millis();
 
         NMEAlineIndex = 0;
@@ -435,9 +448,6 @@ static int gpsScanBauds()
             }
         }
 
-        if(iGPSDEBUG >= 2 && GPS_BAUDS_RX[iGpsBaud] > 0)
-          Serial.printf("[GPS ]...%lu baud --> %i chars%s\n", GPS_BAUDS[iGpsBaud], GPS_BAUDS_RX[iGpsBaud],
-                        bFrameOK ? " (NMEA ok)" : "");
 
         GPS_UART.end();
 
@@ -472,8 +482,8 @@ unsigned long detectBaudrate()
     // wenn der erste nichts gefunden hat.
     if(ipos < 0)
     {
-        Serial.printf("[GPS ]...nichts auf RX=%d TX=%d, zweiter Versuch auf RX=%d TX=%d (Belegung bis 4.35d)\n",
-                      (int)GPS_RX_PIN, (int)GPS_TX_PIN, (int)GPS_FALLBACK_RX_PIN, (int)GPS_FALLBACK_TX_PIN);
+        mlog('I', "gps.detect what=pins why=retry rx_pin=%d tx_pin=%d",
+             (int)GPS_RX_PIN, (int)GPS_TX_PIN);
 
         s_gpsRxPin = GPS_FALLBACK_RX_PIN;
         s_gpsTxPin = GPS_FALLBACK_TX_PIN;
@@ -484,8 +494,8 @@ unsigned long detectBaudrate()
 
         if(ipos >= 0)
         {
-            Serial.printf("[GPS ]...Modul auf RX=%d TX=%d gefunden -- bitte Draehte tauschen, Standard ist RX=%d TX=%d\n",
-                          (int)s_gpsRxPin, (int)s_gpsTxPin, (int)GPS_RX_PIN, (int)GPS_TX_PIN);
+            mlog('I', "gps.detect what=pins why=swapped rx_pin=%d tx_pin=%d",
+                 (int)s_gpsRxPin, (int)s_gpsTxPin);
         }
         else
         {
@@ -501,8 +511,8 @@ unsigned long detectBaudrate()
 
     if(ipos >= 0)
     {
-        Serial.printf("[GPS ]...found with %lu baud (%i chars, NMEA-Pruefsumme gueltig, %lu ms)\n",
-                      GPS_BAUDS[ipos], GPS_BAUDS_RX[ipos], (unsigned long)(millis() - tScan));
+        mlog('I', "gps.detect what=nmea why=found baud=%lu chars=%i took_ms=%lu",
+             GPS_BAUDS[ipos], GPS_BAUDS_RX[ipos], (unsigned long)(millis() - tScan));
 
         gpsDetected = true;
 
@@ -513,8 +523,8 @@ unsigned long detectBaudrate()
     // verkabelt oder stumm. Frueher lieferte hier der Argmax ueber die
     // Zeichenzaehler eine Phantom-Baudrate (B-15) und der Aufrufer lief in
     // GPSprobe() gegen nichts.
-    Serial.printf("[GPS ]...keine gueltige NMEA-Sequenz auf %d Baudraten (%lu ms)\n",
-                  (int)GPS_BAUD_COUNT, (unsigned long)(millis() - tScan));
+    mlog('E', "gps.fail why=no_nmea n=%d took_ms=%lu",
+         (int)GPS_BAUD_COUNT, (unsigned long)(millis() - tScan));
 
     return 0;
 }
@@ -547,8 +557,6 @@ const uint8_t UBX_CFG_PRT[] = {
 
 void sendUBX_CFG_PRT() {  // Binäres Paket senden
 
-  if(iGPSDEBUG >= 2)
-    Serial.printf("[GPS ]...UBX_CFG_PRT %li\n", new_baud);
 
   for (int i = 0; i < (int)sizeof(UBX_CFG_PRT); i++)
   {
@@ -570,8 +578,6 @@ const uint8_t UBX_CFG_RATE[] = {
 
 void sendUBX_CFG_RATE() {  // Binäres Paket senden
 
-  if(iGPSDEBUG >= 2)
-    Serial.println("[GPS ]...Sende UBX_CFG_RATE");
 
   for (int i = 0; i < (int)sizeof(UBX_CFG_RATE); i++)
   {
@@ -589,8 +595,6 @@ const uint8_t UBX_MON_VER[] = {  // Size 8, swVersion, hwVersion
 
 void sendUBX_MON_VER() {  // Binäres Paket senden
   
-  if(iGPSDEBUG >= 2)
-    Serial.println("[GPS ]...Sende UBX_MON_VER");
 
   #if defined(USE_HELTEC_T114) or defined(BOARD_T_ECHO)
   Serial1.write(UBX_MON_VER, sizeof(UBX_MON_VER));
@@ -614,8 +618,6 @@ const uint8_t UBX_CFG_CFG[] = {  // Size 21, 'Configuration'
 
 void sendUBX_CFG_CFG() {  // Binäres Paket senden
   
-  if(iGPSDEBUG >= 2)
-    Serial.println("[GPS ]...Sende UBX_CFG_CFG");
   
     #if defined(USE_HELTEC_T114) or defined(BOARD_T_ECHO)
   Serial1.write(UBX_CFG_CFG, sizeof(UBX_CFG_CFG));
@@ -669,8 +671,6 @@ void WaitPause() {
   meshcom_wdt_feed();   // N-25: die erste Schleife wartet bis zu 1000 ms
   startTimeout = millis() + 1000;
   while ((!GPS_UART.available()) && ((int32_t)(millis() - startTimeout) < 0)) { delay(5); } // auf Block von Zeichen warten
-  if(iGPSDEBUG >= 2)
-    Serial.printf("[GPS ]...wait");
   startTimeout = millis() + 50;  // für Serial Sync Zeichenblock lesen und Pause von 50ms abwarten
   while ((int32_t)(millis() - startTimeout) < 0) {
     meshcom_wdt_feed();   // N-25: 50-ms-Timeout wird pro Byte neu gesetzt
@@ -710,12 +710,10 @@ void SetupUBLOX()
     GPSSerial.updateBaudRate(new_baud);
     delay(200);
     #endif
-    if(iGPSDEBUG >= 2)
-      Serial.printf("[GPS ]...UBLOX changed to %li baud\n", new_baud);
   }
 
   // 1. Alle Nachrichten (GSV) ausschalten, um Flut an Daten zu reduzieren
-  #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+  #if defined(GPS_TDECK)
   // T-Deck: GSV on (UART1 rate 1) for the sky plot. GSV is ~1 kB/s and would saturate 9600 baud; the
   // guard follows the compile-time new_baud (38400 today). If the module stays at 9600 it cannot decode
   // this 38400 command, so GSV is never enabled on a slow link.
@@ -743,11 +741,6 @@ void SetupUBLOX()
 
   //Save the current settings to flash and BBR
   sendUBX_CFG_CFG();
-  if(iGPSDEBUG >= 2)
-  {
-    Serial.printf("[GPS ]...UBLOX Flash save\n");
-    Serial.printf("[GPS ]...UBLOX config finished\n");
-  }
 
   // TM-16 (Bootzeit): die Versionsabfrage kostet jeden Boot fest ueber eine
   // halbe Sekunde -- WaitPause() wartet auf den naechsten Zeichenblock (bis
@@ -763,7 +756,7 @@ void SetupUBLOX()
 
     sendUBX_MON_VER();
     ver = readUBXbin();
-    Serial.printf("[GPS_VER] %s\n", ver.c_str());
+    mlog('I', "gps.detect what=version text=\"%s\"", ver.c_str());
   }
 }
 
@@ -773,27 +766,21 @@ void SetupUBLOX()
  */
 void SetupL76K() {
   // Initialize the L76K Chip, use GPS + GLONASS + GALILEO
-  Serial.printf("[GPS ]>>> $PCAS04,D,D,9*10\n");
   GPS_UART.write("$PCAS04,D,D,9*10\r\n");
   delay(250);
   // Wiederholrate 1s
-  Serial.printf("[GPS ]>>> $PCAS02,1000*2E\n");
   GPS_UART.write("$PCAS02,1000*2E\r\n");
   delay(250);
   // Switch to portable Mode
-  Serial.printf("[GPS ]>>> $PCAS11,0*1D\n");
   GPS_UART.write("$PCAS11,0*1D\r\n");
   delay(250);
   // ask for only RMC and GGA
   #if defined(GPS_SKY_FEED)
   // T114 / T-Deck: GSV (satellites in view) in addition, for the graphic GPS page
-  Serial.printf("[GPS ]>>> $PCAS03,1,0,0,1,1,0,0,0,0,0,,,0,0*03\n");
   GPS_UART.write("$PCAS03,1,0,0,1,1,0,0,0,0,0,,,0,0*03\r\n");
   #else
-  Serial.printf("[GPS ]>>> $PCAS03,1,0,0,0,1,0,0,0,0,0,,,0,0*02\n");
   GPS_UART.write("$PCAS03,1,0,0,0,1,0,0,0,0,0,,,0,0*02\r\n");
   #endif
-  Serial.printf("[GPS ]...L76K config finished\n");
 
   // Baudrate auf 38400 umstellen falls erforderlich
   if (detectedBaud != 38400) {
@@ -812,7 +799,6 @@ void SetupL76K() {
     GPSSerial.write("$PCAS00*01\r\n");  // save to Flash
     #endif
 
-    Serial.printf("[GPS ]...L76K set to 38400 baud & Flash saved\n");
   }
 }
 
@@ -830,26 +816,23 @@ bool GPSprobe() {
 
   #if defined(ENABLE_L76K)
     on_L76K = true;
-    Serial.printf("[GPS ]...set fix to L76K\n");
+    mlog('I', "gps.detect what=l76k why=fix");
     return true;
   #elif defined(ENABLE_UBLOX)
     on_UBLOX = true;
-    Serial.printf("[GPS ]...set fix to UBLOX\n");
+    mlog('I', "gps.detect what=ublox why=fix");
     return true;
   #else
 
-  Serial.printf("[GPS ]...Try to init L76K/UBLOX\n");
   ver = "";
   startTimeout = millis() + WAIT_DURATION;
-  if(iGPSDEBUG >= 2)
-    Serial.printf("[GPS ]...clear NMEA-Buffer\n");
   while (GPS_UART.available()) {  // clear RX-Buffer
     ver = ver + char(GPS_UART.read());
 
     meshcom_wdt_feed();   // N-25: bis zu WAIT_DURATION = 2000 ms
 
     if ((int32_t)(millis() - startTimeout) > 0) { // RC-Buffer muss nach WAIT_DURATION leer sein
-      Serial.printf("[GPS_ERR] wait stop NMEA timeout!\n");
+      mlog('E', "gps.fail what=ublox_stop why=timeout");
       return false;
     }
   }
@@ -859,7 +842,7 @@ bool GPSprobe() {
   // dient dazu um einen GPS-Modul L76K fix zu setzen
   if (bGPSL76K)
   {
-    Serial.printf("[GPS ]...set L76K GNSS\n");
+    mlog('I', "gps.detect what=l76k why=setup");
     on_L76K = true;
     SetupL76K();
     return true;
@@ -870,26 +853,23 @@ bool GPSprobe() {
   if (bGPSUBLOX)
   {
     // getestet auf UBLOX
-    Serial.printf("[GPS ]...set UBLOX\n");
+    mlog('I', "gps.detect what=ublox why=setup");
     on_UBLOX = true;
     SetupUBLOX();
     return true;
   }
   
   // get device info
-  Serial.printf("[GPS ]>>> $PCAS06,0*1B\n");
   WaitPause(); // Pause zwischen Blöcken erreicht
   GPS_UART.write("$PCAS06,0*1B\r\n");
 
   ver = readUBX();
 
-  Serial.printf("[GPS ]<<< %s ...\n", ver.c_str());
-  Serial.printf("check Input\n");
   // bei L76K kommt: $GxTXT,01,01,02, ...
   // bei UBLOX kommt: $GxTXT,01,01,01,PCAS inv format (P || N)
 
   if (ver.indexOf("TXT,01,01,02") >= 0) {  // 02 = general information, zuvor startsWith
-    Serial.printf("[GPS ]...L76K GNSS erfolgreich getestet\n");
+    mlog('I', "gps.detect what=l76k why=test_ok");
     SetupL76K();
     on_L76K = true;
     return true;
@@ -897,13 +877,13 @@ bool GPSprobe() {
 
   if (ver.indexOf("TXT,01,01,01,PCAS") >= 0) {  // 01 = warning message => no PCAS
     // getestet auf UBLOX
-    Serial.printf("[GPS ]...UBLOX connected\n");
+    mlog('I', "gps.detect what=ublox why=connected");
     SetupUBLOX();
     on_UBLOX = true;
     return true;
   }
 
-  Serial.printf("[GPS_ERR] unbekanntes GPS Modul\n");
+  mlog('E', "gps.fail why=unknown text=\"%s\"", ver.c_str());
   on_UBLOX = false;
   on_L76K = false;
 
@@ -918,21 +898,16 @@ bool GPSprobe() {
 // GPS power switching, generic. Each variant describes in its configuration.h how its GPS is switched off
 // (any subset of the following):
 //   GPS_POWER_PIN + GPS_POWER_ON   dedicated enable switch; GPS_POWER_ON is the level for "on"
-//   GPS_STANDBY_PIN                LOW = standby, released (INPUT) = run (L76K WAKEUP); never driven HIGH
+//   GPS_STANDBY_PIN                LOW = standby, released (INPUT) = run (L76K WAKEUP)
 //   GPS_POWER_PMU 1                GPS rail on the PMU, chosen by chip model in pmuGpsRail()
 // optional extras: GPS_WAKE_PIN (HIGH = run, LOW when off), GPS_RESET_PIN / RST_GPS (active LOW reset pulse of
 // GPS_RESET_MS), GPS_POWER_SETTLE_MS (warm-up after power on, default 100), GPS_POWER_CYCLE_MS (opt-in: off-pulse
 // before power on, WZ_GPS_Reset() only; T-Beam 1W 200 ms). GPS_TX_PIN and the reset pin are released (INPUT) while
 // off so the unpowered module is not fed through its clamp diodes.
 //
-// No define, deliberately (a GPS that cannot be cut cleanly stays on):
-//   RAK4631          WB_IO2 also powers Ethernet and the whole WisBlock
-//   T-Echo           standby pin unconfirmed; VEXT also powers the display
-//   T-Beam Supreme   ALDO4 may be shared with the M.2 slot
-//   T-Deck, T-Deck Plus, Wireless Tracker   rail shared (LoRa, keyboard, TFT)
-//   T-Deck Pro       the UI manages BOARD_GPS_EN
-//   Heltec V3 and UART-only boards   no switch
-//   Vision Master    GPS_SWITCH is handled in the main loop
+// Without a supply switch the rail is shared (LoRa, display, keyboard, WisBlock slots) or always on: a u-blox is
+// sent to backup over its UART instead. An L76K without the WAKEUP pin keeps running, its protocol specification
+// names no sleep command. Vision Master (GPS_SWITCH) is switched in the main loop.
 #if defined(GPS_POWER_PMU)
     #include "esp32/esp32_pmu.h"
 #endif
@@ -950,10 +925,60 @@ bool GPSprobe() {
 #elif defined(RST_GPS)
     #define GPS_RESET_LINE RST_GPS
 #endif
+#if defined(GPS_POWER_PIN) || defined(GPS_POWER_PMU) || defined(GPS_SWITCH)
+    #define GPS_SUPPLY_SWITCHED 1
+#endif
+#if !defined(GPS_SUPPLY_SWITCHED) && (defined(ENABLE_GPS) || defined(ENABLE_RAK_GPS))
+    #define GPS_SLEEP_BY_UART 1
+#endif
+#if defined(ENABLE_RAK_GPS) && !defined(ENABLE_GPS)
+    #define GPS_UART Serial1
+    extern bool on_UBLOX;   // nrf52_main.cpp
+    extern bool GPSprobe();
+#endif
+#ifdef ENABLE_GPS
+static void gpsDetectModule();
+#endif
+
+static bool s_gpsAsleep = false;   // the u-blox took the sleep command
+static GpsOffState s_gpsOffState = GPS_OFF_RUNS;
+
+GpsOffState WZ_GPS_OffState() { return s_gpsOffState; }
+
+#if defined(GPS_SLEEP_BY_UART)
+// u-blox does not acknowledge the sleep command: a module that took it stops sending (it reports every second).
+static bool gpsSleepUblox()
+{
+    if (!GPS_UART)
+        return false;
+
+    uint8_t frame[GPS_PMREQ_LEN];
+    gpsUbloxPmreq(frame);
+    GPS_UART.write(frame, sizeof(frame));
+    GPS_UART.flush();
+
+    const uint32_t start = millis();
+    while ((uint32_t)(millis() - start) < GPS_QUIET_MS)
+    {
+        meshcom_wdt_feed();
+        if (!GPS_UART.available())
+            delay(2);
+        else if (gpsStillSends((char)GPS_UART.read(), millis() - start))
+            return false;
+    }
+    return true;
+}
+#endif
 
 void WZ_GPS_Deactivate() {
 
     const char *how = "none";
+    bool cut = false, standbyPin = false, ublox = false;
+
+    #if defined(GPS_SLEEP_BY_UART)
+    ublox = on_UBLOX;
+    if (ublox && !s_gpsAsleep) s_gpsAsleep = gpsSleepUblox();   // before the UART is closed
+    #endif
 
     // Every power cut: close the nRF52 UART (FakeTec opens Serial1 at boot, T114 in WZ_GPS_Init()), so its TX line
     // does not feed the dead module. Serial1.end() only on an open port: on a closed one it hangs, because
@@ -970,6 +995,7 @@ void WZ_GPS_Deactivate() {
         pinMode(GPS_STANDBY_PIN, OUTPUT);
         digitalWrite(GPS_STANDBY_PIN, LOW);
         how = "standby";
+        standbyPin = true;
     #endif
 
     #if defined(GPS_POWER_PIN)
@@ -989,8 +1015,8 @@ void WZ_GPS_Deactivate() {
     #endif
 
     #if defined(GPS_POWER_PMU)
-        pmuGpsRail(false);
-        if (how[0] == 'n') how = "pmu";
+        cut = pmuGpsRail(false);
+        if (cut) how = "pmu";
     #endif
 
     // Release the UART TX line into the unpowered module (it idles HIGH), so the module is not fed through its
@@ -1000,7 +1026,16 @@ void WZ_GPS_Deactivate() {
         pinMode(GPS_TX_PIN, INPUT);
     #endif
 
-    Serial.printf("[GPS];power;off;%s\n", how);
+    #if defined(GPS_POWER_PIN) || defined(GPS_SWITCH)
+    cut = true;
+    if (how[0] == 'n') how = "pin";
+    #endif
+
+    s_gpsOffState = gpsOffState(cut, standbyPin, ublox, s_gpsAsleep);
+    if (s_gpsOffState == GPS_OFF_RUNS) how = "none";
+    else if (ublox && s_gpsAsleep) how = "sleep";
+
+    mlog('I', "gps.power to=off how=%s", how);
 }
 
 void WZ_GPS_Reset() {
@@ -1011,6 +1046,17 @@ void WZ_GPS_Reset() {
         WZ_GPS_Deactivate();
         return;
     }
+
+    #if defined(GPS_SLEEP_BY_UART) && !defined(ENABLE_GPS)
+    // no WZ_GPS_Init() on this board: wake the module and repeat the boot-time setup
+    if (s_gpsAsleep && GPS_UART)
+    {
+        GPS_UART.write(0xFF);
+        delay(500);
+        GPSprobe();
+    }
+    #endif
+    s_gpsAsleep = false;
 
     #if defined(GPS_POWER_PIN)
         #if defined(ARDUINO_ARCH_ESP32)
@@ -1072,8 +1118,37 @@ void WZ_GPS_Reset() {
 // Boot with GPS off: the module would run unmanaged otherwise. Called once by the platform mains after the
 // settings are loaded and the PMU / GPS probe is done.
 void gpsBootApplyPower() {
-    if(!bGPSON)
-        WZ_GPS_Deactivate();
+    if(bGPSON)
+        return;
+
+    bool heard = false, l76k = false;
+
+    // Without a supply switch the module runs again since the restart: find it once, so it can be put to sleep.
+    // Where the GPS is an add-on only if the last --gps off put one to sleep and its pins have no other user now:
+    // the pins may drive something else.
+    #if defined(ENABLE_GPS) && !defined(GPS_SUPPLY_SWITCHED) && !defined(PIN_VEXT_CTL)
+        #if defined(BOARD_T_DECK_PLUS) || defined(BOARD_TRACKER) || defined(BOARD_TBEAM_V3)
+    const bool builtIn = true;
+        #else
+    const bool builtIn = false;
+        #endif
+    if (gpsSearchAtBoot(builtIn, meshcom_settings.node_gpssleep, pinBoardClaimed(PIN_FN_COUNT), {GPS_RX_PIN, GPS_TX_PIN},
+                        bSOFTSERON, {meshcom_settings.node_ss_rx_pin, meshcom_settings.node_ss_tx_pin}))
+    {
+        gpsDetectModule();
+        heard = detectedBaud > 0;
+        l76k = on_L76K;
+        gpsDetected = false;
+    }
+    #endif
+
+    WZ_GPS_Deactivate();
+
+    if (meshcom_settings.node_gpssleep && !gpsKeepSleepMark(s_gpsOffState == GPS_OFF_ASLEEP, heard, l76k))
+    {
+        meshcom_settings.node_gpssleep = false;   // module gone or replaced: no search at the next start
+        save_settings();
+    }
 }
 
 #ifdef ENABLE_GPS
@@ -1109,7 +1184,13 @@ void WZ_GPS_Init()
   // GPS-11: new session, new position filter.
   posPipelineReset(&s_pos);
 
-  Serial.printf("[GPS ]...Init GPIO RX=%d TX=%d\n", GPS_RX_PIN, GPS_TX_PIN);
+  gpsDetectModule();
+}
+
+// Open the UART, find the baud rate, identify and set up the module.
+static void gpsDetectModule()
+{
+  mlog('I', "gps.detect what=pins rx_pin=%d tx_pin=%d", GPS_RX_PIN, GPS_TX_PIN);
   
   #if defined(USE_HELTEC_T114) or defined(BOARD_T_ECHO)
   Serial1.setPins(GPS_RX_PIN, GPS_TX_PIN);
@@ -1131,7 +1212,7 @@ void WZ_GPS_Init()
   
   if (detectedBaud > 0)
   {
-    Serial.printf("[GPS ]...erkannte Baudrate: %ld\n", detectedBaud);
+    mlog('I', "gps.detect what=baud baud=%ld", detectedBaud);
 
     // UART mit der erkannten Baudrate starten:
     #if defined(USE_HELTEC_T114) or defined(BOARD_T_ECHO)
@@ -1146,14 +1227,14 @@ void WZ_GPS_Init()
     if (GPSprobe())
     {
       if(on_L76K)
-        Serial.printf("[GPS ]...L76K erkannt\n");
+        mlog('I', "gps.detect what=l76k why=found");
       if(on_UBLOX)
-        Serial.printf("[GPS ]...UBLOX erkannt\n");
+        mlog('I', "gps.detect what=ublox why=found");
     }
   }
   else
   {
-    Serial.println("[GPS_ERR] Erkennung fehlgeschlagen (Timeout oder kein Signal)");
+    mlog('E', "gps.fail what=detect why=timeout");
     gpsDetected = false;
   }
 }
@@ -1249,10 +1330,6 @@ int WZ_GPS_Loop() {
 
     int igps = POSINFO_INTERVAL;
 
-    if(iGPSDEBUG > 2)
-    {
-      Serial.printf("[GPS ]...igps: %i\n", igps);
-    }
 
     if (!gpsDetected) return igps;
 
@@ -1329,10 +1406,10 @@ int WZ_GPS_Loop() {
                     s_gpsRejectCount++;
 
                 if(iGPSDEBUG > 0)
-                    printfdeb("[GPS ]...reject: lat:%.6lf lon:%.6lf date:%04d.%02d.%02d n:%u\n",
-                              gpsData.latitude, gpsData.longitude,
-                              (int)gpsData.year, (int)gpsData.month, (int)gpsData.day,
-                              (unsigned int)s_gpsRejectCount);
+                    mlog('W', "gps.reject why=range lat=%.6f lon=%.6f date=%04d.%02d.%02d n=%u",
+                         gpsData.latitude, gpsData.longitude,
+                         (int)gpsData.year, (int)gpsData.month, (int)gpsData.day,
+                         (unsigned int)s_gpsRejectCount);
             }
 
             posinfo_fix = false;
@@ -1381,11 +1458,11 @@ int WZ_GPS_Loop() {
                 {
                     double klat, klon;
                     posFilterGet(&s_pos.filter, &klat, &klon);
-                    printfdeb("[GPS ]pos raw:%.6f,%.6f kf:%.6f,%.6f held:%.6f,%.6f hdop:%.1f sig:%.1f rej:%u spd:%.2f crs:%.1f st:%s nm:%u\n",
-                              gpsData.latitude, gpsData.longitude, klat, klon, olat, olon,
-                              gpsData.hdop, (double)posFilterSigmaM(&s_pos.filter), (unsigned)s_pos.filter.rejects,
-                              (double)spd, (double)gpsData.course,
-                              posFilterIsStill(&s_pos.filter) ? "still" : "moving", (unsigned)s_pos.filter.n_moving);
+                    mlog('D', "gps.debug raw_lat=%.6f raw_lon=%.6f kf_lat=%.6f kf_lon=%.6f lat=%.6f lon=%.6f hdop=%.1f sig_m=%.1f rej=%u spd_ms=%.2f heading=%.1f mode=%s n_moving=%u",
+                         gpsData.latitude, gpsData.longitude, klat, klon, olat, olon,
+                         gpsData.hdop, (double)posFilterSigmaM(&s_pos.filter), (unsigned)s_pos.filter.rejects,
+                         (double)spd, (double)gpsData.course,
+                         posFilterIsStill(&s_pos.filter) ? "still" : "moving", (unsigned)s_pos.filter.n_moving);
                 }
             }
 
@@ -1440,8 +1517,8 @@ int WZ_GPS_Loop() {
                                 altOut = altFusionUpdate(&s_altFusion, s_alt.x, baroAlt, fdtMs);
 
                                 if(iGPSDEBUG > 1)
-                                    printfdeb("[GPS ]...alt fused: %.1f m (kf %.1f baro %.1f)\n",
-                                              (double)altOut, (double)s_alt.x, (double)baroAlt);
+                                    mlog('D', "gps.debug what=alt_fused alt=%.1f kf_m=%.1f baro_m=%.1f",
+                                         (double)altOut, (double)s_alt.x, (double)baroAlt);
                             }
                         }
                         #endif
@@ -1467,8 +1544,8 @@ int WZ_GPS_Loop() {
                         baroBaseRelatch((float)lroundf(s_alt.x));
 
                     if(iGPSDEBUG > 0)
-                        printfdeb("[GPS ]...alt converged: %d m (P=%.1f)\n",
-                                  (int)lroundf(s_alt.x), (double)s_alt.P);
+                        mlog('D', "gps.debug what=alt_converged alt=%d p=%.1f",
+                             (int)lroundf(s_alt.x), (double)s_alt.P);
                 }
             }
 

@@ -17,6 +17,7 @@
 // through the bridge, with the local RadioLib RX/CAD/TX path bypassed.
 
 #include "external_radio_glue.h"
+#include "mesh_log.h"
 
 #if defined(EXTERNAL_RADIO)
 
@@ -205,7 +206,7 @@ void externalRadioSetup() {
     // macro is already a build error (see the #error above), so this covers only
     // the explicit-but-unusable case.
     if (g_host[0] == '\0' || g_port == 0) {
-        Serial.println("[EXTRADIO] disabled: no bridge host/port provisioned");
+        mlog('E', "radio.config_fail what=extradio why=no_host");
         g_enabled = false;
         return;
     }
@@ -235,7 +236,7 @@ void externalRadioSetup() {
                           meshcom_settings.node_preamplebits,
                           getPower(),
                           true /* MeshCom CRC is always enabled */)) {
-        Serial.println("[EXTRADIO] disabled: active radio config could not be mapped");
+        mlog('E', "radio.config_fail what=extradio why=unmappable");
         g_enabled = false;
         return;
     }
@@ -245,10 +246,12 @@ void externalRadioSetup() {
     g_transport.setRxSink(glueRxSink, nullptr);
     g_transport.setTxSink(glueTxSink, nullptr);
     // Never log the password.
-    Serial.printf("[EXTRADIO] %s, bridge %s:%u, auth=%s\n",
-                  g_enabled ? "enabled" : "config-error",
-                  g_host, static_cast<unsigned>(g_port),
-                  g_password ? "password" : "open");
+    char state[128];
+    snprintf(state, sizeof(state), "%s, bridge %s:%u, auth=%s",
+             g_enabled ? "enabled" : "config-error",
+             g_host, static_cast<unsigned>(g_port),
+             g_password ? "password" : "open");
+    mlog('I', "radio.state what=extradio text=\"%s\"", state);
 }
 
 void externalRadioConfigChanged() {
@@ -263,7 +266,7 @@ void externalRadioConfigChanged() {
         g_transport.reconfigure(cfg);   // no-op if unchanged, else controlled reset + reconnect
     } else {
         g_transport.configInvalid();    // unmappable runtime settings: stop, no stale config active
-        Serial.println("[EXTRADIO] runtime radio config unmappable; transport stopped");
+        mlog('E', "radio.config_fail what=extradio why=unmappable action=stop");
     }
 }
 

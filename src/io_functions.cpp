@@ -14,6 +14,7 @@ Adafruit_MCP23X17 mcp;
 #include "io_functions.h"
 
 #include "io_functions.h"
+#include "mesh_log.h"
 
 uint8_t status_0 = 0xFF;
 
@@ -23,7 +24,7 @@ void setupMCP23017()
 {
     if (!mcp.begin_I2C(0x20))
     {
-        Serial.println("[INIT]...MCP23017 not found");
+        mlog('W', "io.fail what=mcp23017 why=not_found");
         bMCP23017=false;
         return;
     }
@@ -45,7 +46,7 @@ void setupMCP23017()
         t_io >>= 1;
     }
 
-    Serial.printf("[INIT]...MCP23017 set [%04X] out[%04X]\n", meshcom_settings.node_mcp17io, meshcom_settings.node_mcp17out);
+    mlog('I', "io.state what=mcp_set io_dir=%04X out=%04X", meshcom_settings.node_mcp17io, meshcom_settings.node_mcp17out);
 
     bMCP23017=true;
 }
@@ -60,7 +61,6 @@ bool loopMCP23017()
     uint16_t t_out = meshcom_settings.node_mcp17out;
     uint16_t t_t = 0;
 
-    //Serial.printf("[LOOP]...MCP23017 out [%04X] check [%04X]\n", meshcom_settings.node_mcp17out, meshcom_settings.node_mcp17io);
 
     for(int io=0;io<16;io++)
     {
@@ -90,7 +90,7 @@ bool loopMCP23017()
     }
 
     if(t_in != meshcom_settings.node_mcp17in)
-        Serial.printf("MCP23017 BITS: %04X\n", t_in);
+        mlog('I', "io.state what=bits value=%04X", t_in);
 
     meshcom_settings.node_mcp17in = t_in;
 

@@ -8,9 +8,7 @@ int checkRX(bool bRadio);
 
 // TD-30: runtime BLE / WLAN switches (header icons, console). The caller stores node_bleon itself.
 void esp32SetBleEnabled(bool on);
-#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
-void esp32SetWifiEnabled(bool on);
-#endif
+void esp32SetWifiEnabled(bool on);   // WIFI-OFF-01: stores node_wifion on every ESP32 board, starts or stops the radio
 
 // FORMAL-02 B8: RX hand-over around the spectrum sweep (spectral_sweep.cpp).
 bool loraRxDisarmForScan(void);   // false: no radio, TX/read/RX pending or a packet mid-air; radio untouched

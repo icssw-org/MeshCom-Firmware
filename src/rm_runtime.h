@@ -129,6 +129,9 @@ bool rmSendCommand(const char *dst, const char *passwd, const char *cmd, const c
 // sync and keeps the command (one slot, key included) until that sync is answered and verified and
 // 10 s have passed; then it goes out by itself from rmDrain(). The call then returns true with
 // *viaSync = true and *ctrOut = 0. A sync that stays unanswered drops the queued command.
+// The same sync also runs, with or without a clock, after two commands in a row without a verified reply; a
+// sender with a trusted clock, or one that knows an earlier counter of dst, then sends the command even when that
+// sync stays unanswered. With a clock a silent sync is not repeated for the same dst within 10 min.
 // false + short reason in err: "passwd", "cmd", "dst", "busy" (10 s spacing, or a command is already
 // queued behind a sync for dst), "limit" (the unanswered-send budget inside 90 s is used up: 2 while the key is unproven, 10 once proven),
 // "ctr" (counter exhausted), "store" (counter not persisted), "send" (sendMessage refused).

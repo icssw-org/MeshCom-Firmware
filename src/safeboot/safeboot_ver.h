@@ -103,6 +103,9 @@ struct SafebootVerScan
         carryLen = keep;
     }
 
+    // The marker wins over everything that follows: once it is found, the rest of the image cannot change version().
+    bool settled() const { return marker >= 1; }
+
     // 0 old, 1 first AU-aware image, N>=2 marker version
     int version() const
     {

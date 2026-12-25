@@ -14,7 +14,9 @@
 #include <crc32_util.h>
 #include <maxhop.h>
 #include "tz_rule.h" // TZ-02: tzParse() validates node_tz on import
+#include <settings_sanitize.h> // txPowerFromOlderFirmware()
 #include "pos_values.h" // POSFRAME-BUILDER: posValsLettersValid() validates node_posvals on import
+#include "ipv4_check.h" // CMD-06: address fields of an imported file
 
 #include <meshcom_settings.h> // the one settings struct, both platforms (D1-04)
 
@@ -25,6 +27,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <mesh_log.h>
 
 /* BOARD_HARDWARE lives in loop_functions.cpp; declared here instead of pulling
  * in loop_functions_extern.h, which drags the whole firmware in and does not
@@ -348,11 +351,11 @@ size_t configExportJson(char *out, size_t cap)
     if (!ok)
     {
         out[0] = '\0';
-        Serial.printf("[CONFIG];export;len;0;crc;00000000\n");
+        mlog('E', "store.config op=export len=0 crc=00000000");
         return 0;
     }
 
-    Serial.printf("[CONFIG];export;len;%u;crc;%08x\n", (unsigned int)len, (unsigned int)crc);
+    mlog('I', "store.config op=export len=%u crc=%08x", (unsigned int)len, (unsigned int)crc);
 
     return len;
 }
@@ -391,6 +394,52 @@ static bool cfg_type_ok(const CfgField &f, JsonVariantConst v)
         return v.is<const char *>();
 
     return v.is<const char *>() || v.is<double>() || v.is<int>() || v.is<bool>();
+}
+
+/* CMD-10: nan/inf in a float or double field (a float also overflows to inf). An
+ * older setter could store one, so it must not refuse the file: the field is skipped. */
+static bool cfg_non_finite(const CfgField &f, JsonVariantConst v)
+{
+    if (f.type == CFG_FLT)
+        return !isfinite((float)cfg_num_from_json(v));
+
+    return f.type == CFG_DBL && !isfinite(cfg_num_from_json(v));
+}
+
+/* Appends " key" to a list of field names for the import message. */
+static void cfg_name(char *list, size_t cap, const char *key)
+{
+    const size_t n = strlen(list);
+    snprintf(list + n, cap - n, " %s", key);
+}
+
+/* CMD-06: the address fields of an imported file, blanks trimmed. A value that is no
+ * IPv4 address is cleared (the node then uses DHCP) instead of refusing the backup.
+ * The NTP and external UDP targets are not checked, they may be host names. */
+static void cfg_repair_ipv4(char *dst, const char *key, char *cleared, size_t cap)
+{
+    const bool mask = strcmp(key, "node_ownms") == 0;
+
+    if (!mask && strcmp(key, "node_ownip") != 0 && strcmp(key, "node_owngw") != 0 &&
+        strcmp(key, "node_owndns") != 0)
+        return;
+
+    size_t start = strspn(dst, " \t\r\n");
+    size_t len = strlen(dst + start);
+    while (len > 0 && strchr(" \t\r\n", dst[start + len - 1]) != NULL)
+        len--;
+    memmove(dst, dst + start, len);
+    dst[len] = '\0';
+
+    if (!(mask ? ipv4MaskOk(dst) : ipv4SettingOk(dst)))
+    {
+        dst[0] = '\0';
+        cfg_name(cleared, cap, key);
+    }
+#if defined(NRF52_SERIES)
+    else if (strcmp(dst, "0.0.0.0") == 0)
+        dst[0] = '\0';   // as the setter does: empty, not an address
+#endif
 }
 
 int configImportJson(const char *in, size_t len, char *err, size_t errcap)
@@ -516,6 +565,9 @@ int configImportJson(const char *in, size_t len, char *err, size_t errcap)
 
                 /* NaN/inf compare false against every bound, so they would
                  * slip through the range test below unnoticed. */
+                if (cfg_non_finite(*f, kv.value()))
+                    continue;   /* step 4 skips the field and names it */
+
                 if (!isfinite(d))
                 {
                     cfg_err(err, errcap, "%s: not a finite number", f->key);
@@ -524,6 +576,11 @@ int configImportJson(const char *in, size_t len, char *err, size_t errcap)
                 }
 
                 bool escaped = (f->has_esc != 0) && (d == f->esc);
+
+                /* a backup from before the lower TX power limits still restores, see step 4 */
+                if (strcmp(f->key, "node_power") == 0 && fabs(d) < 100.0 &&
+                    txPowerFromOlderFirmware((int)d, (int)f->lo, (int)f->hi, false) != (int)d)
+                    continue;
 
                 if (f->lo <= f->hi && !escaped && (d < f->lo || d > f->hi))
                 {
@@ -562,7 +619,9 @@ int configImportJson(const char *in, size_t len, char *err, size_t errcap)
 
         if (want == NULL || strcmp(have, want) != 0)
         {
-            cfg_err(err, errcap, "crc32 %s, computed %s", want ? want : "(none)", have);
+            /* WEB-01: the file's text ends up on an HTML page; echo it only if it looks like a checksum */
+            const bool hex = want != NULL && strlen(want) == 8 && strspn(want, "0123456789abcdefABCDEF") == 8;
+            cfg_err(err, errcap, "crc32 %s, computed %s", hex ? want : "is not a checksum", have);
             rc = CFG_IMP_ECRC;
         }
     }
@@ -570,6 +629,9 @@ int configImportJson(const char *in, size_t len, char *err, size_t errcap)
     /* 4. everything passed -- now, and only now, write. */
     if (rc == CFG_IMP_OK)
     {
+        char cleared[64] = "";
+        char skipped[96] = "";
+
         for (size_t i = 0; i < CFG_FIELD_COUNT; i++)
         {
             const CfgField &f = cfg_fields[i];
@@ -578,6 +640,17 @@ int configImportJson(const char *in, size_t len, char *err, size_t errcap)
             if (v.isNull())
                 continue;
 
+            if (cfg_non_finite(f, v))
+            {
+                /* keep the node's value; if that is nan/inf as well, 0 */
+                if (f.type == CFG_FLT && !isfinite(*(const float *)f.ptr))
+                    *(float *)f.ptr = 0.0f;
+                if (f.type == CFG_DBL && !isfinite(*(const double *)f.ptr))
+                    *(double *)f.ptr = 0.0;
+                cfg_name(skipped, sizeof(skipped), f.key);
+                continue;
+            }
+
             switch (f.type)
             {
             case CFG_STR:
@@ -585,6 +658,7 @@ int configImportJson(const char *in, size_t len, char *err, size_t errcap)
                 char *dst = (char *)f.ptr;
                 memset(dst, 0, f.size);
                 snprintf(dst, f.size, "%s", v.as<const char *>());
+                cfg_repair_ipv4(dst, f.key, cleared, sizeof(cleared));
                 break;
             }
             case CFG_CHR:
@@ -608,11 +682,19 @@ int configImportJson(const char *in, size_t len, char *err, size_t errcap)
 
             applied++;
         }
+        #if defined(NRF52_SERIES)
+        const bool zeroIsNotSet = true;
+        #else
+        const bool zeroIsNotSet = false;
+        #endif
+        meshcom_settings.node_power = txPowerFromOlderFirmware(meshcom_settings.node_power, TX_POWER_MIN, TX_POWER_MAX, zeroIsNotSet);
 
-        cfg_err(err, errcap, "%d fields applied, %d unknown key(s) ignored", applied, unknown);
+        cfg_err(err, errcap, "%d fields applied, %d unknown key(s) ignored%s%s%s%s", applied, unknown,
+                cleared[0] ? "; cleared, not an IPv4 address:" : "", cleared,
+                skipped[0] ? "; skipped, not a number:" : "", skipped);
     }
 
-    Serial.printf("[CONFIG];import;rc;%d;fields;%d;unknown;%d\n", rc, applied, unknown);
+    mlog('I', "store.config op=import rc=%d fields=%d unknown=%d", rc, applied, unknown);
 
     return rc;
 }

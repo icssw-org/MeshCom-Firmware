@@ -1,11 +1,11 @@
 #pragma once
 // APP-SENS-01: which quantities of the phone register "W" carry a valid current reading (VOK) and which are missing
-// from a switched-on sensor (VBAD).
+// from a switched-on sensor (VBAD). Contract: docs/campaign-app-sens-20261219.md, "Decision 2026-12-19".
 //
 // A driver result that was read GOOD (no NaN, no fallback 0.0, no bus error, not the old value again) is stamped with
 // sensStamp(q, millis()) where it is copied into meshcom_settings. A quantity is valid while its stamp is younger than
-// SENS_VALID_MS. Header-only (no heap, 44 bytes of RAM), host-tested with a fake clock (no Arduino). The values
-// themselves, telemetry, position frame, web and MeshCom 5 do not look at the stamps.
+// SENS_VALID_MS. Header-only (no heap, 44 bytes of RAM), host-tested with a fake clock. The values
+// themselves, telemetry, position frame, web do not look at the stamps.
 //
 // Read intervals (esp32_main.cpp, nrf52_main.cpp, loop_scheduler.h, sensor_refresh.cpp):
 //   BMx280 / AHT20 / SHT21 group 60 s (a retry 2 s later while a BMx measurement is not ready), BME680 60 s,

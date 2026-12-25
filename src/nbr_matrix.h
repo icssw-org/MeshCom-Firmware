@@ -310,15 +310,11 @@ struct NbrEdgeView
 
 // --- Instrumentierung fuer den 24-h-Dauertest (docs/nbr-logformat.md) -----
 //
-// Diese Datei bleibt Arduino-frei (siehe Kopfkommentar), darum kein direkter
-// printfdeb()-Aufruf: der Aufrufer (lora_functions.cpp) haengt einen
-// Funktionszeiger ein. NULL = Instrumentierung aus, keine einzige Zeile wird
-// formatiert. Das Zeilenformat (Trennzeichen '|', Feldreihenfolge je Typ)
-// steht verbindlich in docs/nbr-logformat.md; wer es hier aendert, aendert
-// dort mit. Eine Zeile kommt OHNE abschliessendes '\n' -- das haengt der
-// Aufrufer an.
-typedef void (*NbrLogFn)(const char *line);
-extern NbrLogFn nbrLog;
+// The matrix writes its nbr.rec lines itself with mlog() (mesh_log.h has no
+// Arduino include), only while nbrLogOn is set. nbrDebugApply()
+// (lora_functions.cpp) keeps it equal to bNBRDEBUG; off, nothing is computed for
+// a line. Kinds, names and their order: docs/nbr-logformat.md.
+extern bool nbrLogOn;
 
 // --- Aufbau und Alterung --------------------------------------------------
 
@@ -407,7 +403,7 @@ uint16_t nbrRowAgeMin(const NbrMatrix &m, int row, uint16_t now_min);
 // bekommt der Absender einen Horizont-Eintrag (Hops Absender->Eintritt =
 // ntok-2, Minimum ueber laufende und vorige 6-h-Epoche, G aus dest_gw bei
 // '@', Eintrittszeile in der Maske). Voll: der am laengsten nicht gesehene
-// weicht (Log: [NBR]|EVICT-H|<up>|<alt>|<neu>). Jedes Fenster-Token (und der
+// weicht (Log: nbr.rec kind=EVICT-H). Jedes Fenster-Token (und der
 // letzte Hop eines Textes) gibt seinen Horizont-Eintrag frei, sobald es eine
 // Zeile hat. Echo -- ist das erste Token mein Rufzeichen, traegt der Frame
 // X = Token 1 (erste Hand) und Y = Token 2 (zweite Hand) in den juengsten
@@ -479,7 +475,7 @@ uint16_t nbrRowAgeMin(const NbrMatrix &m, int row, uint16_t now_min);
 // werden frei und ihr Bit verschwindet aus jeder Maske (Zeile 0 ist davon
 // nie betroffen). Ist der Kantenpool voll, weicht die aelteste Kante, die
 // weder Zeile noch Spalte 0 beruehrt, erst danach die aelteste ueberhaupt
-// (Log: [NBR]|EVICT-E|<up>|<from>|<to>). <cnt> in EDGE/ME ist seit Welle 2
+// (Log: nbr.rec kind=EVICT-E). <cnt> in EDGE/ME ist seit Welle 2
 // der EINE Zaehler der Kante ueber alle Typen.
 //
 // Bei '@' setzt dest_gw=true das GW-Flag auf die Zeile des Absenders
@@ -526,7 +522,7 @@ enum NbrGwHint : int8_t
 //     JA setzt NBR_FLAG_GW und stempelt den Verfallszeitgeber (NBR_GW_HOLD_MIN,
 //     nbrSweep() loescht das Flag danach), NEIN loescht es sofort, UNBEKANNT
 //     laesst es. Jede Aenderung des Flags einer FREMDEN Zeile (setzen, loeschen,
-//     Verfall im Sweep) erzeugt eine Zeile [NBR]|GW|<min>|<call>|<0|1>|<HG|H|EXP>
+//     Verfall im Sweep) erzeugt eine Zeile nbr.rec kind=GW
 //     (docs/nbr-logformat.md); ein erneutes HG bei gesetztem Flag stempelt nur.
 //   - Zeile 0 (eigenes Echo, Absender == ich): JA setzt das Flag wie bisher,
 //     NEIN/UNBEKANNT laesst es -- Zeile 0 gehoert dem Aufrufer (bGATEWAY,
@@ -545,7 +541,7 @@ int nbrNoteFrameGw(NbrMatrix &m, const char *path, char type, const char *payloa
 // ':' '!' '@' (auch HN), nicht fuer das eigene Echo (last_hop == ich). Legt
 // keine Zeile an; ohne Zeile folgenlos. Slot wird beim ersten Mal vergeben;
 // sind alle belegt, weicht der Slot des am laengsten nicht direkt gehoerten
-// Nachbarn (Log: [NBR]|EVICT-X|<up>|<old>|<new>), die Zeile bleibt.
+// Nachbarn (Log: nbr.rec kind=EVICT-X), die Zeile bleibt.
 // fw nur uebernehmen, wenn source == last_hop (der Rahmen nennt den Stand des
 // Absenders); lat/lon/alt ebenso nur aus eigenen Positionsrahmen.
 #define NBR_ALT_UNKNOWN INT32_MIN
@@ -588,7 +584,7 @@ void nbrNoteFw(NbrMatrix &m, const char *call, uint8_t ver, char sub);
 // CONTRACT (Welle 3), Echo-Tabelle (Konzept 4.11, Daten fuer Stufe 4): die
 // letzten 4 eigenen POS/HEY-Rahmen mit msg_id. nbrNoteFrame() erkennt deren
 // Echo ("<ich>,X[,Y]") und fuehrt Masken erster (X) und zweiter Hand (Y) sowie
-// die Zaehler f/s im Direkt-Slot; Log [NBR]|ECHO|<up>|<msg_id>|<first>|<second>
+// die Zaehler f/s im Direkt-Slot; Log nbr.rec kind=ECHO
 // beim Verdraengen eines Eintrags. Aufruf beim Senden eines eigenen '!'/'@'.
 void nbrNoteOwnTx(NbrMatrix &m, uint32_t msg_id, char type, uint16_t now_min);
 
@@ -665,7 +661,7 @@ int nbrBuildReport(const NbrMatrix &m, uint16_t now_min, int heard_count, char *
 // NBR_CALL_LEN, k <= NBR_REPORT_MAX_ENTRIES, kein Rest nach dem letzten
 // Eintrag. Jede Abweichung (fehlendes Feld, ueberzaehliger/fehlender
 // Eintrag, nicht-numerisches Feld, ueberlanges Rufzeichen, k > Limit) ist
-// GANZ ungueltig: Rueckgabe -1, Log [NBR]|DROP|<up>|RPT|<sender>, NICHTS wird
+// GANZ ungueltig: Rueckgabe -1, Log nbr.rec kind=DROP why=RPT, NICHTS wird
 // angewendet.
 //
 // Ist der Parse gueltig, aber der Absender hat keine Zeile (nbrFind() < 0),
@@ -679,9 +675,8 @@ int nbrBuildReport(const NbrMatrix &m, uint16_t now_min, int heard_count, char *
 //     gehoert") als HEY-Typ-Treffer (nbrHitCell() mit '@'), .snr = der
 //     geparste (bereits geklemmte) SNR, Status "ok".
 //   - m_call hat keine Zeile: KEINE neue Zeile, Status "norow".
-// Je Eintrag eine Log-Zeile [NBR]|RPT|<up>|<x>|<m>|<snr>|<status> (<x> =
-// sender, <m> = m_call), danach genau eine Zusammenfassung
-// [NBR]|RPTSUM|<up>|<x>|<heard>|<k>|<full 1/0>|<applied>.
+// Je Eintrag eine Log-Zeile nbr.rec kind=RPT (src = sender, stn = m_call),
+// danach genau eine Zusammenfassung nbr.rec kind=RPTSUM.
 //
 // Traegt auf der Absender-Zeile NBR_FLAG_RPT (gesetzt bei einem
 // VOLLSTAENDIGEN Bericht, geloescht bei einem abgeschnittenen '+') und
@@ -788,7 +783,7 @@ NbrMask nbrHearersMask(const NbrMatrix &m, int row, uint16_t now_min);
 //           Allein-Ergebnis NUR durch die Symmetrie-Annahme (sym, --nbrsym)
 //           zustande kam, nicht durch eine tatsaechliche Beobachtung. Bleibt
 //           0, wenn sym == false. Jede Annahme, die hasf oder alt aendert,
-//           erzeugt genau eine SYM-Zeile (nbrLog, Rollen HASF/ALT). Eine durch
+//           erzeugt genau eine SYM-Zeile (kind=SYM, Rollen HASF/ALT). Eine durch
 //           einen gueltigen, vollstaendigen HN-Bericht des Kandidaten X
 //           VERHINDERTE Annahme (NBR_REPORT_VALID_MIN, nbrHearsSym() in
 //           nbr_matrix.cpp) aendert weder hasf/alone noch inferred, erzeugt
@@ -907,7 +902,7 @@ int nbrFormatRow(const NbrMatrix &m, int row, uint16_t now_min, char *out, size_
 // Periodischer Schnappschuss fuer den 24-h-Dauertest (docs/nbr-logformat.md):
 // emittiert SNAP, dann je belegter Zeile (Zeile 0 immer, sonst nur mit
 // NBR_FLAG_USED) genau eine ROW-Zeile, dann ENDSNAP. Tut nichts, wenn
-// nbrLog == NULL. Entscheidet NICHT selbst ueber das 15-Minuten-Intervall --
+// nbrLogOn == false. Entscheidet NICHT selbst ueber das 15-Minuten-Intervall --
 // das setzt der Aufrufer im Firmware-Rahmen; diese Funktion emittiert bei
 // jedem Aufruf.
 //
@@ -948,8 +943,8 @@ struct NbrCheck
 };
 void nbrCheck(const NbrMatrix &m, NbrCheck *out);
 
-// Fuehrt nbrCheck() aus und loggt [NBR]|CHECK|<up>|<rows>|<edges>|<extra>|
-// <missing>|<bad>|<dup> (nur mit nbrLog). Aus dem Loop-Task, einmal je Minute
+// Fuehrt nbrCheck() aus und loggt nbr.rec kind=CHECK (nur mit nbrLogOn).
+// Aus dem Loop-Task, einmal je Minute
 // bei --nbrdebug. --nbrcheck ruft nbrCheck() direkt und gibt Klartext aus.
 void nbrLogCheck(const NbrMatrix &m, uint16_t now_min);
 
@@ -958,7 +953,7 @@ void nbrLogCheck(const NbrMatrix &m, uint16_t now_min);
 // --nbrreset (Loop-Task), gelesen von Web-Seite und --neighbours. CONTRACT
 // (Welle 2): jede oeffentliche Funktion nimmt die Scheduler-Klammer selbst
 // (nRF52: vTaskSuspendAll/xTaskResumeAll, verschachtelbar; ESP32 und Host:
-// leer) und ruft nbrLog erst NACH dem Loslassen auf. Der Host-Test legt eigene lokale NbrMatrix-Werte an und
+// leer) und ruft mlog() erst NACH dem Loslassen auf. Der Host-Test legt eigene lokale NbrMatrix-Werte an und
 // braucht diese globale Instanz nicht.
 #ifndef NATIVE_BUILD
 extern NbrMatrix nbrMatrix;

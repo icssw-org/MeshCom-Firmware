@@ -14,6 +14,7 @@
 #include "lvgl.h"
 
 #include "peripheral.h"
+#include "../ui_common/bq_battery.h"
 #include "ui_deckpro.h"
 #include "utilities.h"
 
@@ -72,17 +73,14 @@ const char *ui_setting_get_hd_ver(void);
 void ui_setting_get_sd_capacity(uint64_t *total, uint64_t *used);
 
 // [ screen 3 ] --- GPS
-void ui_gps_task_suspend(void);
-void ui_gps_task_resume(void);
 void ui_gps_get_coord(double *lat, double *lng, double *alt);
-void ui_gps_get_data(uint16_t *year, uint8_t *month, uint8_t *day);
-void ui_gps_get_time(uint8_t *hour, uint8_t *minute, uint8_t *second);
 void ui_gps_get_satellites(uint32_t *vsat, int *hdop);
-void ui_gps_get_speed(double *speed);
 void ui_gps_get_fix(uint8_t *fix);
 
 // [ screen 4 ] --- Wifi Scan
-void ui_wifi_get_scan_info(ui_wifi_scan_info_t *list, int list_len);
+// Never blocks. Starts a scan if none has a result; true once `list` is filled, false while one is running.
+bool ui_wifi_get_scan_info(ui_wifi_scan_info_t *list, int list_len);
+void ui_wifi_scan_delete(void);
 
 // [ screen 5 ] --- State
 bool ui_test_get(int peri_id);
@@ -104,20 +102,6 @@ const char * ui_batt_25896_get_chg_st(void);
 const char * ui_batt_25896_get_vbus_st(void);
 const char * ui_batt_25896_get_ntc_st(void);
 
-/* 27220 */
-bool ui_battery_27220_is_vaild(void);
-bool ui_battery_27220_get_input(void);
-bool ui_battery_27220_get_charge_finish(void);
-uint16_t ui_battery_27220_get_status(void);
-uint16_t ui_battery_27220_get_voltage(void);
-int16_t ui_battery_27220_get_current(void);
-uint16_t ui_battery_27220_get_temperature(void);
-uint16_t ui_battery_27220_get_full_capacity(void);
-uint16_t ui_battery_27220_get_design_capacity(void);
-uint16_t ui_battery_27220_get_remain_capacity(void);
-uint16_t ui_battery_27220_get_percent(void);
-uint16_t ui_battery_27220_get_health(void);
-const char * ui_battert_27220_get_percent_level(void);
 
 // [ screen 7 ] --- Input
 int ui_input_get_touch_coord(int *x, int *y);

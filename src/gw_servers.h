@@ -92,6 +92,13 @@ bool gwResolve(const char *code, GwNet net, const char *ownNtp, bool hasResolver
 // Codes of all enabled rows in table order. Returns the count (<= max).
 int gwCodes(char out[][3], int max);
 
+// Web dropdown "Country server": is this row offered? Every country is. The test server TT only in a build with the
+// dev channel (MC_AU_DEV_CHANNEL), or when it is the stored one, so the page always shows the real state.
+bool gwOffered(const char *code, const char *stored, bool devBuild);
+
+// true: the row has no server address on the Internet side (the node must be on the HAMNET to reach it).
+bool gwHamnetOnly(const GwServer *row);
+
 // Effective node_hamnet_only: the nRF52 STATIC-IP legacy rule in ONE place. staticLegacy (nRF52 with
 // a static configuration) maps the stored 0 (unset/legacy) to 1 (Hamnet) for a 44.x own address and
 // leaves it 0 (Internet) otherwise; every other stored value, and every non-static caller, is

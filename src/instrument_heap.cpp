@@ -8,7 +8,9 @@
 
 #include "instrument.h"
 #include "instrument_heap.h"
+#include "fnv1a.h"
 #include "instrument_heaptrace.h"
+#include <mesh_log.h>
 
 #if INSTRUMENT_ENABLED && defined(ESP32)
 
@@ -37,7 +39,7 @@ static void hw_wdt_feed(void)
     if (e != ESP_OK && e != ESP_ERR_NOT_FOUND && !warned)
     {
         warned = true;
-        printfdeb("[INSTR-HW];wdt_reset;err;%d\n", (int)e);
+        mlog('W', "instr.wdt_fail rc=%d", (int)e);
     }
 }
 
@@ -349,9 +351,9 @@ static uint16_t hw_site_get_locked(const uint32_t *pc, const char *task) { (void
 #else
 static inline uint32_t hw_site_hash(const uint32_t *pc)
 {
-    uint32_t h = 2166136261u;
+    uint32_t h = FNV1A_INIT;
     for (int i = 0; i < HW_PCS; i++)
-        h = (h ^ pc[i]) * 16777619u;
+        h = fnv1aAdd(h, pc[i]);
     return (h ^ (h >> 15)) & (HW_SITE_HASH - 1);
 }
 
@@ -1054,7 +1056,7 @@ void instrument_heap_tick(void)
         else
             snprintf(sid, sizeof(sid), "%u", (unsigned)e.site);
         s_step_mute_task = xTaskGetCurrentTaskHandle();   /* allocations made by this task's printing make no events */
-        printfdeb("[INSTR-STEP];t_ms;%lu;dir;%s;ifree;%lu;iblk;%lu;task;%s;site;%s;size;%lu;op;%s;own;%s\n",
+        mlog('I', "instr.heap_step at_ms=%lu step=%s ifree=%lu iblk=%lu task=%s site=%s size=%lu op=%s own=%s",
                   (unsigned long)e.ms, e.dir ? "up" : "down", (unsigned long)e.ifree, (unsigned long)e.iblk, tk, sid,
                   (unsigned long)e.size, e.op == 0 ? "alloc" : (e.op == 1 ? "free" : "blk"),
                   e.own < INSTR_OWN_COUNT ? kOwnName[e.own] : "-");
@@ -1303,7 +1305,9 @@ extern "C" uint32_t instrument_heap_lowmark_get(void)
 #define GAP_MIN_BLOCK  4096
 #define GAP_MAX_GAP    2048
 #define GAP_RESERVE    24576   /* stop grabbing while total internal free would drop below this (WiFi/BLE/TLS need it) */
+#ifndef GAP_COPY
 #define GAP_COPY       64   /* per gap; 16 x 64 B of .bss in every INSTRUMENT ESP32 build */
+#endif
 
 typedef struct { uint32_t addr; uint32_t size; } gap_blk_t;
 static gap_blk_t s_gap_blk[GAP_MAX_BLOCKS];

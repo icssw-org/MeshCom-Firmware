@@ -405,7 +405,7 @@ static int rdMaxhop(const RmCmd &, char *res, size_t n)
     return done(res, n, body, rmFmtMaxhop(body, sizeof(body), meshcom_settings.max_hop_text, meshcom_settings.max_hop_pos));
 }
 
-// net: same address/mode rule as the --setnet status (command_functions.cpp gwStatusMode): nRF52 static
+// net: same address/mode rule as the --setnet status (commands/cmd_shared.cpp gwStatusMode): nRF52 static
 // node = configured node_ownip + legacy rule, everything else = node_ip, mode as stored.
 static uint8_t rdNetMode(uint8_t ip[4])
 {

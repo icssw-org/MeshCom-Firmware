@@ -56,11 +56,15 @@ void blockListNoteDrop();
 uint32_t blockListDrops();
 
 // ---- persistence (host: no-ops) ----------------------------------------
+// BLOCKLIST_HOST_STORE (host tests) compiles the real store of the platform defined by the build.
 void blockListLoad();
 bool blockListSave();
+// --cleanflash: empties the RAM list and removes the stored one (legacy key included). A missing
+// store is not an error.
+void blockListClear();
 // false after a save that did not reach flash (full NVS); the RAM list is set anyway
 bool blockListLastSaveOk();
-#if defined(NATIVE_BUILD)
+#if defined(NATIVE_BUILD) && !defined(BLOCKLIST_HOST_STORE)
 void blockListTestFailSave(bool fail);   // host tests only
 #endif
 

@@ -37,6 +37,9 @@ void initAnalogPin();
 
 void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr);
 void flushDeferredSettingsSave(void);
+// Writes the message counter if a frame marked it dirty, without a time window.
+// Loop task only; call right before a planned restart and before deep sleep.
+void flushDeferredCounters(void);
 void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr);
 
 String getDateString();
@@ -44,11 +47,15 @@ String getTimeString();
 
 void printBuffer(uint8_t *buffer, int len);
 void printAsciiBuffer(uint8_t *buffer, int len);
-// SL-01: `tail` wird VOR dem `\n` angehaengt (Pegel-/Dedup-Anhang der
-// RX-Zeile, siehe setlogFormatRxTail()); leer heisst Zeile wie bisher.
-void printBuffer_aprs(char *msg_source, struct aprsMessage &aprsMessage, const char *tail = "");
+// Packet lines (rx.pkt / tx.pkt). PKT_TX: the node sends or has just made the frame.
+enum PktDir : uint8_t { PKT_RX, PKT_TX };
+// Reception values of the log line (via=log); dup: msg id already seen, own: own call in the path.
+struct PktRx { int16_t rssi; int8_t snr; bool dup; bool own; };
+// via: the word of the line ("log", "mh", "rf", "rf2", "udp", "new_pos", ..). With rx the line is rx.pkt.
+void printBuffer_aprs(PktDir dir, const char *via, struct aprsMessage &aprsMessage, const PktRx *rx = nullptr);
 void charBuffer_aprs(struct aprsMessage &aprsMessage);
-void printBuffer_ack(char *msgSource, uint8_t payload[UDP_TX_BUF_SIZE+10], int16_t size, const char *tail = "");
+// ACK frames: with rx the received frame (via=log), without it the sent one (via=rf).
+void printBuffer_ack(uint8_t payload[UDP_TX_BUF_SIZE+10], int16_t size, const PktRx *rx = nullptr);
 
 void addBLEOutBuffer(uint8_t *buffer, uint16_t len);
 void addBLEComToOutBuffer(uint8_t *buffer, uint16_t len);
@@ -169,6 +176,13 @@ void sendPosition(unsigned long intervall, double lat, char lat_c, double lon, c
 // for automatic beacons in the main loops (POSINFO_AUTO_MIN_MS, beacon_rate.h / posinfo_timer.h).
 bool haveOwnPosTx(void);
 unsigned long lastOwnPosTxMs(void);
+// First argument of sendPosition() for the two manual commands. Above every interval a beacon can have
+// (--postime allows up to 86400 s), so an automatic beacon is never taken for a command.
+#define POS_SEND_TELE  0xFFFFEEEEUL   // --sendtele
+#define POS_SEND_TRACK 0xFFFFFFFFUL   // --sendtrack
+// Did the last sendPosition() queue or upload a frame? false when spacing, TRACK off
+// (--sendtrack), a missing position or a full TX ring held it. Loop task only.
+bool posSendDone(void);
 void sendAPPPosition(double lat, char lat_c, double lon, char lon_c, float temp2);
 // Send a MeshCom message ACK to dest_call. src_override (when set) puts the ACK
 // on air under a foreign source callsign — used by the KISS interface to relay a

@@ -38,8 +38,9 @@
  *   "node_lpwd"  is node_pwd
  *
  * SECRETS TRAVEL IN THE FILE (operator decision, 2026-08-30): "node_lpwd" is
- * the WLAN password in clear, "node_webpwd" the web GUI password, "bt_code"
- * the BLE pairing code. That is what makes a restore complete. The download
+ * the WLAN password in clear, "node_webpwd" the web GUI password, "node_passwd"
+ * the console / remote management password, "node_pwd" the MeshCom server
+ * password, "bt_code" the BLE pairing code. That is what makes a restore complete. The download
  * page says so; treat the file like a password store.
  *
  * ---------------------------------------------------------------------------
@@ -130,8 +131,10 @@
  *       stored layout is incompatible and wipe the flash.
  *   node_cflash                                     one-shot "wipe at next boot"
  *       trigger, not a setting -- importing a 1 would erase the restore.
- *   the T-Deck-only block (node_map ... node_wifion) per-device display,
+ *   the T-Deck-only block (node_map ... node_blfnight) per-device display,
  *       keyboard and audio preferences, not portable configuration.
+ *   node_wifion                                     WiFi radio switch (--wifi);
+ *       importing an "off" would cut the node off from its web page.
  *   node_date_* / node_age / node_device_eui / valid_mark_*  clock and flash
  *       markers, no NVS key on the ESP32.
  *   everything below the "nicht im Flash" line of the settings struct.

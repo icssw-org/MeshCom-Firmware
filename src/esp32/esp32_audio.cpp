@@ -8,6 +8,7 @@
  * @date        2025-12-03
  */
 
+#include "mesh_log.h"
 #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
 
 #include "esp32_audio.h"
@@ -73,7 +74,6 @@ static void play_cw_start_now();
  */
 void audio_info(const char *info)
 {
-    printfdeb("[AUDIO];info;%s\n", info);
 }
 
 /**
@@ -81,7 +81,7 @@ void audio_info(const char *info)
  */
 void audio_eof_mp3(const char *info)
 {
-    printfdeb("[AUDIO];eof;%s\n", info);
+    mlog('D', "audio.done file=%s", info);
 }
 
 /**
@@ -89,7 +89,6 @@ void audio_eof_mp3(const char *info)
  */
 void init_audio()
 {
-    printlndeb("[AUDIO]..initializing");
     instrument_heapmark("audio:init-begin");
 
     // Remove manual I2S driver installation as the Audio library handles this internally.
@@ -100,14 +99,13 @@ void init_audio()
 
     // AU-33: the driver (~37 KB internal DMA RAM) stays out for everybody; the audio task
     // installs it for the first sound and drops it again after AUDIO_I2S_IDLE_MS.
-    if (bDEBUG) printlndeb("[AUDIO]..I2S driver released until the first sound");
     i2s_driver_uninstall(i2s_num);
     instrument_heapmark("audio:i2s-uninst-mute");
 
     audioQueue = xQueueCreate(AUDIO_QUEUE_DEPTH, sizeof(struct audio_request));
     if (audioQueue == NULL)
     {
-        printlndeb("[AUDIO];err;queue");
+        mlog('E', "audio.fail what=queue why=init");
         return;
     }
 
@@ -115,7 +113,7 @@ void init_audio()
                                 AUDIO_TASK_PRIO, &xHandle, 1) != pdPASS)
     {
         xHandle = NULL;
-        printlndeb("[AUDIO];err;task");
+        mlog('E', "audio.fail what=task why=init");
     }
     instrument_heapmark_task("audio", AUDIO_TASK_STACK, xHandle != NULL);
     instrument_heapmark("audio:init-end");
@@ -133,7 +131,7 @@ static bool audio_enqueue(const struct audio_request &req)
         return false;
     if (xQueueSend(audioQueue, &req, pdMS_TO_TICKS(20)) != pdTRUE)
     {
-        printfdeb("[AUDIO];err;queue_full;%u\n", (unsigned)req.kind);
+        mlog('W', "audio.fail what=queue why=full req=%u", (unsigned)req.kind);
         return false;
     }
     return true;
@@ -148,8 +146,6 @@ bool audio_play_file_or_cw(const char *filename, int volume, char cw_fallback)
 {
     if (meshcom_settings.node_mute)
     {
-        if (bDEBUG)
-            printlndeb("[AUDIO]..muted");
         return true;
     }
 
@@ -204,8 +200,8 @@ void playTone(int duration_ms, int volume_percent) {
         // Use a timeout instead of portMAX_DELAY to prevent freezing if I2S is not consuming data
         esp_err_t err = i2s_write(i2s_num, buffer, sizeof(buffer), &bytes_written, 100 / portTICK_PERIOD_MS);
         if (err != ESP_OK) {
-            if (bDEBUG) 
-                printfdeb("[AUDIO]..i2s_write failed: %d\n", err);
+            if (bDEBUG)
+                mlog('W', "audio.fail what=i2s why=write err=%d", (int)err);
             break; // Exit loop on error to prevent freeze
         }
         total_ms--;
@@ -401,8 +397,6 @@ void play_cw(const char character, int volume)
 {
     if (meshcom_settings.node_mute)
     {
-        if (bDEBUG)
-            printlndeb("[AUDIO]..muted");
         return;
     }
     struct audio_request req = {};
@@ -422,8 +416,6 @@ void play_cw(const char character)
  */
 static void play_cw_start_now()
 {
-    if (bDEBUG)
-        printlndeb("[AUDIO]..playing CW start");
 
     const char *morseCode = "-.-.-";
 
@@ -448,8 +440,6 @@ void play_cw_start()
 {
     if (meshcom_settings.node_mute)
     {
-        if (bDEBUG)
-            printlndeb("[AUDIO]..muted");
         return;
     }
     struct audio_request req = {};
@@ -485,7 +475,7 @@ static bool audio_i2s_install()
     instrument_heapmark(err == ESP_OK ? "audio:i2s-install" : "audio:i2s-install-fail");
     if (err != ESP_OK)
     {
-        printfdeb("[AUDIO];i2s;install;fail;%d\n", (int)err);   // e.g. no internal DMA RAM during an update
+        mlog('E', "audio.fail what=i2s why=init err=%d", (int)err);   // e.g. no internal DMA RAM during an update
         return false;
     }
 
@@ -523,14 +513,14 @@ static bool audio_task_play_file(const char *filename, int volume)
     // Auftrag kann den Task also theoretisch vor dem Mutex erreichen.
     if (xSemaphore == NULL)
     {
-        printlndeb("[AUDIO];err;no_bus_mutex");
+        mlog('W', "audio.fail what=bus why=no_mutex");
         return false;
     }
 
     bool started = false;
     if (xSemaphoreTake(xSemaphore, pdMS_TO_TICKS(AUDIO_BUS_WAIT_MS)) != pdTRUE)
     {
-        printlndeb("[AUDIO];err;bus_busy");
+        mlog('W', "audio.fail what=bus why=busy");
         return false;
     }
     if (SD.exists(strAudioWithType.c_str()))
@@ -540,19 +530,18 @@ static bool audio_task_play_file(const char *filename, int volume)
         started = audio.connecttoFS(SD, strAudioWithType.c_str());
         instrument_heapmark("audio:play-start");
         if (!started)
-            printfdeb("[AUDIO];err;connect;%s\n", strAudioWithType.c_str());
+            mlog('W', "audio.fail why=connect file=%s", strAudioWithType.c_str());
     }
     else
     {
-        printfdeb("[AUDIO]..file %s not found on SD\n", filename);
-        printfdeb("[AUDIO];err;missing;%s\n", filename);
+        mlog('W', "audio.fail why=not_found file=%s", filename);
     }
     xSemaphoreGive(xSemaphore);
 
     if (!started)
         return false;
 
-    printfdeb("[AUDIO];play;file;%s;vol;%d\n", strAudioWithType.c_str(), volume);
+    mlog('I', "audio.play kind=file file=%s vol=%d", strAudioWithType.c_str(), volume);
 
     while (audio.isRunning())
     {
@@ -577,11 +566,6 @@ static bool audio_task_play_file(const char *filename, int volume)
  */
 static void play_function(void *parameter)
 {
-    if (bDEBUG)
-    {
-        printdeb("[AUDIO]..play_function running on core ");
-        printlndeb(xPortGetCoreID());
-    }
 
     struct audio_request req;
     bool s_i2sInstalled = false;            // the audio task owns the driver
@@ -634,24 +618,23 @@ static void play_function(void *parameter)
             case AUDIO_REQ_FILE:
                 if (!audio_task_play_file(req.path, req.volume) && req.cw != 0)
                 {
-                    if (audio_dbg_mode == 2)
-                        printlndeb("[AUDIO];dbg;tone skipped");   // EXPERIMENT: no tone
-                    else if (req.cw == AUDIO_CW_START)
+                    if (audio_dbg_mode != 2)   // EXPERIMENT 2: no tone
                     {
-                        printlndeb("[AUDIO];play;cw;start");
-                        play_cw_start_now();
-                    }
-                    else
-                    {
-                        printfdeb("[AUDIO];play;cw;%c\n", req.cw);
-                        play_cw_now(req.cw, 20);
+                        if (req.cw == AUDIO_CW_START)
+                        {
+                            mlog('I', "audio.play kind=cw_start");
+                            play_cw_start_now();
+                        }
+                        else
+                        {
+                            mlog('I', "audio.play kind=cw char=%c", req.cw);
+                            play_cw_now(req.cw, 20);
+                        }
                     }
                 }
                 break;
             case AUDIO_REQ_CW:
-                if (audio_dbg_mode == 2)
-                    printlndeb("[AUDIO];dbg;tone skipped");
-                else
+                if (audio_dbg_mode != 2)   // EXPERIMENT 2: no tone
                     play_cw_now(req.cw, req.volume);
                 break;
             case AUDIO_REQ_CW_START:
@@ -678,9 +661,6 @@ static void play_function(void *parameter)
 void audio_set_mute(bool mute) {
     meshcom_settings.node_mute = mute;
 
-    if (bDEBUG)
-        printlndeb(mute ? "[AUDIO]..muting and disabling hardware"
-                        : "[AUDIO]..unmuting and enabling hardware");
 
     struct audio_request req = {};
     req.kind = AUDIO_REQ_MUTE;
@@ -701,12 +681,12 @@ bool audio_play_tone(const char *what)
     req.volume = 20;
     if (strcmp(what, "start") == 0)
     {
-        printlndeb("[AUDIO];play;start");
+        mlog('I', "audio.play kind=start");
         req.kind = AUDIO_REQ_CW_START;
     }
     else if (strcmp(what, "msg") == 0)
     {
-        printlndeb("[AUDIO];play;msg");
+        mlog('I', "audio.play kind=msg");
         req.kind = AUDIO_REQ_CW;
         req.cw = 'r';
     }

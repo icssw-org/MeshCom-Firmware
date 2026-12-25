@@ -1,6 +1,8 @@
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include <Arduino.h>
 #include <configuration.h>
 #include "printfdeb_functions.h"
+#include "mesh_log.h"
 #include "batt_functions.h"
 #include "batt_pipeline.h"
 #include "instrument.h"   // TEMPORARY -- INSTRUMENT_ENABLED, see src/instrument.h
@@ -189,37 +191,8 @@ void check_efuse(void)
 {
 	// NOT TESTED
 #if defined(CONFIG_IDF_TARGET_ESP32)
-    //Check if TP is burned into eFuse
-    if (esp_adc_cal_check_efuse(ESP_ADC_CAL_VAL_EFUSE_TP) == ESP_OK) {
-        printfdeb("[EFUS]...Two Point: Supported\n");
-    } else {
-        printfdeb("[EFUS]...Two Point: NOT supported\n");
-    }
-    //Check Vref is burned into eFuse
-    if (esp_adc_cal_check_efuse(ESP_ADC_CAL_VAL_EFUSE_VREF) == ESP_OK) {
-        printfdeb("[EFUS]...Vref: Supported\n");
-    } else {
-        printfdeb("[EFUS]...Vref: NOT supported\n");
-    }
 #elif defined(CONFIG_IDF_TARGET_ESP32S2)
-    if (esp_adc_cal_check_efuse(ESP_ADC_CAL_VAL_EFUSE_TP) == ESP_OK) {
-        printfdeb("[EFUS]...Two Point: Supported\n");
-    } else {
-        printfdeb("[EFUS]...Cannot retrieve eFuse Two Point calibration values. Default calibration values will be used.\n");
-    }
 #elif defined(CONFIG_IDF_TARGET_ESP32S3)
-	//Check if TP is burned into eFuse
-	if (esp_adc_cal_check_efuse(ESP_ADC_CAL_VAL_EFUSE_TP) == ESP_OK) {
-		printfdeb("[EFUS]...Two Point: Supported\n");
-	} else {
-		printfdeb("[EFUS]...Two Point: NOT supported\n");
-	}
-	//Check Vref is burned into eFuse
-	if (esp_adc_cal_check_efuse(ESP_ADC_CAL_VAL_EFUSE_VREF) == ESP_OK) {
-		printfdeb("[EFUS]...Vref: Supported\n");
-	} else {
-		printfdeb("[EFUS]...Vref: NOT supported\n");
-	}
 #else
 #error "[EFUS]...This example is configured for ESP32/ESP32S2/ESP32S3."
 #endif
@@ -228,13 +201,7 @@ void check_efuse(void)
 //static
 void print_char_val_type(esp_adc_cal_value_t val_type)
 {
-    if (val_type == ESP_ADC_CAL_VAL_EFUSE_TP) {
-        printfdeb("[ADC ]...Characterized using Two Point Value\n");
-    } else if (val_type == ESP_ADC_CAL_VAL_EFUSE_VREF) {
-        printfdeb("[ADC ]...Characterized using eFuse Vref\n");
-    } else {
-        printfdeb("[ADC ]...Characterized using Default Vref\n");
-    }
+    (void)val_type;
 }
 
 
@@ -308,10 +275,10 @@ static void battProbeADCPolarity(uint32_t ctrlPin, uint32_t vbatPin)
 		battProbeState = BATT_PROBE_NONE;   // kein Teiler bestueckt -> keine Batteriehardware
 	}
 
-	printfdeb("[INIT]...ADC_CTRL_PIN probe: high=%d;low=%d;-> %s\n", countsHigh, countsLow,
-		(battProbeState == BATT_PROBE_ACTIVE_HIGH && probeDelta < BATT_PROBE_MIN_COUNTS && countsLow >= BATT_PROBE_MIN_COUNTS) ? "fester Teiler (active HIGH)" :
-		(battProbeState == BATT_PROBE_ACTIVE_HIGH) ? "active HIGH" :
-		(battProbeState == BATT_PROBE_ACTIVE_LOW)  ? "active LOW"  : "keine Batteriehardware (kein Teiler)");
+	mlog('I', "batt.probe high=%d low=%d res=%s", countsHigh, countsLow,
+		(battProbeState == BATT_PROBE_ACTIVE_HIGH && probeDelta < BATT_PROBE_MIN_COUNTS && countsLow >= BATT_PROBE_MIN_COUNTS) ? "fixed_high" :
+		(battProbeState == BATT_PROBE_ACTIVE_HIGH) ? "HIGH" :
+		(battProbeState == BATT_PROBE_ACTIVE_LOW)  ? "LOW"  : "none");
 }
 #endif
 
@@ -321,7 +288,6 @@ static void battProbeADCPolarity(uint32_t ctrlPin, uint32_t vbatPin)
  */
 void init_batt(void)
 {
-    printlndeb("[INIT]...init_batt");
 
 // geht für HELTEC V3/V4 und für V3.2  wichtig für Display
 #if defined(BATT_FAMILY_HELTEC_SWITCHED)
@@ -478,17 +444,6 @@ static float battRawHeltecSwitched(void)
 	float floatVoltage = factor * analogValue;
 	uint16_t voltage = (int)(floatVoltage);
 
-	if(bDEBUG && bDisplayCont)
-	{
-		printdeb("[readBatteryVoltage] ADC : ");
-		printlndeb(analogValue);
-		printdeb("[readBatteryVoltage] Float : ");
-		printfdeb("%.3f\n", floatVoltage);
-		printdeb("[readBatteryVoltage] milliVolts : ");
-		printlndeb(voltage);
-		printdeb("[readBatteryVoltage] window spread mV : ");
-		printfdeb("%.0f\n", windowSpreadMv);
-	}
 
 	return floatVoltage;
 }
@@ -584,8 +539,6 @@ static float battRawE290(void)
 {
 	uint16_t battery_levl = analogRead(vbat_pin);
 
-	if(bDisplayCont)
-	 printfdeb("ADC analog value = <%i>\n", battery_levl);
 
 	return (float)((float)battery_levl * 4.13173653);
 }

@@ -57,7 +57,7 @@ static inline bool mcAppendChar(char *dst, size_t dstsz, char c)
  * Endet die Zeichenkette vor @p to, wird nur gelesen, was da ist -- genau wie
  * bei `substring()`, das stillschweigend kuerzt. 0 bei leerem Ausschnitt.
  */
-static inline long mcSliceToLong(const char *s, size_t from, size_t to)
+inline long mcSliceToLong(const char *s, size_t from, size_t to)
 {
     if (s == 0 || to <= from)
         return 0;
@@ -138,7 +138,7 @@ static inline void mcTruncate(char *s, size_t ssz, size_t n)
  * ob vollstaendig kopiert wurde, damit eine Aufrufstelle die Kuerzung merken
  * KANN, wenn sie sie nicht hinnehmen darf.
  */
-static inline bool mcSet(char *dst, size_t dstsz, const char *src)
+inline bool mcSet(char *dst, size_t dstsz, const char *src)
 {
     if (dst == 0 || dstsz == 0)
         return false;

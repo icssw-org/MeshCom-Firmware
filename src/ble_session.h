@@ -53,6 +53,16 @@ inline void bleSessionReset(const BleSessionFlags &f, bool keepPhone = false)
     if(f.discRequested) *f.discRequested = false;
 }
 
+// the node has one BLE slot and does not advertise while it is taken. A central that links but never logs in
+// (no accepted hello) would hold it until it leaves by itself. authed: BLE owns the phone session; a logged-in phone
+// may stay silent for as long as it likes. Wrap-safe.
+#define BLE_HELLO_TIMEOUT_MS 60000u
+
+inline bool bleHelloOverdue(bool linked, bool authed, uint32_t nowMs, uint32_t connectedMs)
+{
+    return linked && !authed && (uint32_t)(nowMs - connectedMs) >= BLE_HELLO_TIMEOUT_MS;
+}
+
 // Counters since boot. dis counts every disconnect; to/rem/loc/fail/other
 // classify it (to+rem+loc+fail+other == dis). adv counts advertising restarts
 // done by the self-check (not the library's own restart).

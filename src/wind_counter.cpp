@@ -1,6 +1,7 @@
 // WX-01 (upstream #999): GPIO interrupt pulse counter for the anemometer with software debounce.
 #ifdef ENABLE_WIND
 
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include <Arduino.h>
 #include <driver/gpio.h>
 #include <esp_timer.h>
@@ -11,6 +12,7 @@
 #include "wx_avg.h"
 #include "configuration.h"
 #include "loop_functions_extern.h"
+#include "mesh_log.h"
 
 // A reed contact bounces for 0.1 - 2 ms on close and again on release; the ESP32 PCNT glitch
 // filter tops out at 12.8 us and cannot hide that. Every level change therefore goes through
@@ -77,11 +79,11 @@ uint32_t windTakePulses(void)
 
 void windDebugLog(uint32_t pulses, float seconds, float cal_kmh_per_hz)
 {
-    if (!bWXDEBUG)
+    if (!DBG_WX)
         return;
     float hz = seconds > 0.0f ? (float)pulses / seconds : 0.0f;
-    Serial.printf("[WIND] pulses=%u/%.1f s hz=%.2f kmh=%.2f\n", (unsigned)pulses, (double)seconds,
-                  (double)hz, (double)windKmh(pulses, seconds, cal_kmh_per_hz));
+    mlog('D', "wx.read chip=wind pulses=%u span_s=%.1f hz=%.2f kmh=%.2f", (unsigned)pulses, (double)seconds,
+             (double)hz, (double)windKmh(pulses, seconds, cal_kmh_per_hz));
 }
 
 #endif // ENABLE_WIND

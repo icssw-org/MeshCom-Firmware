@@ -14,6 +14,7 @@
 #include <cstring>   // memcmp, for the skip-if-unchanged compare below
 
 #include <debugconf.h>
+#include <mesh_log.h>
 
 #include <Adafruit_LittleFS.h>
 #include <InternalFileSystem.h>
@@ -119,7 +120,7 @@ bool settingsStoreSave()
 	if (buf == nullptr)
 	{
 		DEBUG_MSG("SETST", "save: malloc(%u) failed", (unsigned)kSettingsBufferCap);
-		Serial.printf("[SETST];save;fail;malloc_failed;cap=%u\n", (unsigned)kSettingsBufferCap);
+		mlog('E', "flash.fail what=settings why=no_memory cap=%u", (unsigned)kSettingsBufferCap);
 		return false;
 	}
 
@@ -136,11 +137,10 @@ bool settingsStoreSave()
 		// failure mode of Fable verdict Finding 1 -- settingsStoreSave() is about to return false and
 		// none of save_settings()'s 234 call sites check it, so this line is the only trace this
 		// overflow leaves anywhere.
-		Serial.printf("[SETST];save;fail;overflow;cap=%u\n", (unsigned)kSettingsBufferCap);
+		mlog('E', "flash.fail what=settings why=full cap=%u", (unsigned)kSettingsBufferCap);
 		free(buf);
 		return false;
 	}
-	Serial.printf("[SETST];save;encoded;bytes=%ld\n", written);
 
 	// ---------------------------------------------------------------------
 	// Skip the write entirely when the encoded content is byte-identical to
@@ -165,7 +165,6 @@ bool settingsStoreSave()
 	// ---------------------------------------------------------------------
 	if (fileHasExactContent(kSettingsPath, buf, (size_t)written))
 	{
-		Serial.printf("[SETST];save;skipped_unchanged;bytes=%ld\n", written);
 		free(buf);
 		return true;
 	}
@@ -223,7 +222,7 @@ bool writeFileAtomic(const char *path, const char *tmp_path, const void *data, s
 
 	if (!write_ok)
 	{
-		Serial.printf("[SETST];save;fail;write_failed;bytes=%u\n", (unsigned)len);
+		mlog('E', "flash.fail what=settings why=write bytes=%u", (unsigned)len);
 		InternalFS.remove(tmp_path);
 		return false;
 	}
@@ -231,7 +230,7 @@ bool writeFileAtomic(const char *path, const char *tmp_path, const void *data, s
 	if (!InternalFS.rename(tmp_path, path))
 	{
 		DEBUG_MSG("SETST", "save: rename of temp file onto live path failed");
-		Serial.printf("[SETST];save;rename_failed;bytes=%u\n", (unsigned)len);   // first attempt: the retry may still save; fail line only below
+		mlog('W', "flash.save why=rename bytes=%u", (unsigned)len);   // first attempt: the retry may still save; fail line only below
 
 		// Inventory BEFORE the temp file is removed: on the space hypothesis
 		// the temp file is exactly what pushed the filesystem over, so a
@@ -267,7 +266,7 @@ bool writeFileAtomic(const char *path, const char *tmp_path, const void *data, s
 		// ---------------------------------------------------------------
 		if (fileHasExactContent(path, data, len))
 		{
-			Serial.printf("[SETST];save;rename_false_negative;bytes=%u\n", (unsigned)len);
+			mlog('W', "flash.save why=rename_false bytes=%u", (unsigned)len);
 			// No-op when the rename consumed the temp file, which is the
 			// case this branch exists for; harmless if some other path left
 			// one behind.
@@ -285,16 +284,15 @@ bool writeFileAtomic(const char *path, const char *tmp_path, const void *data, s
 		// holds its old content either way.
 		if (InternalFS.rename(tmp_path, path))
 		{
-			Serial.printf("[SETST];save;rename_retry_ok;bytes=%u\n", (unsigned)len);
+			mlog('W', "flash.save why=rename_retry bytes=%u", (unsigned)len);
 			return true;
 		}
 
-		Serial.printf("[SETST];save;fail;rename_failed_twice;bytes=%u\n", (unsigned)len);
+		mlog('E', "flash.fail what=settings why=rename_twice bytes=%u", (unsigned)len);
 		InternalFS.remove(tmp_path);
 		return false;
 	}
 
-	Serial.printf("[SETST];save;ok;bytes=%u\n", (unsigned)len);
 	return true;
 }
 
@@ -324,7 +322,7 @@ SettingsLoadResult settingsStoreLoad()
 	if (buf == nullptr)
 	{
 		DEBUG_MSG("SETST", "load: malloc(%u) failed", (unsigned)kSettingsBufferCap);
-		Serial.printf("[SETST];load;malloc_failed;cap=%u\n", (unsigned)kSettingsBufferCap);
+		mlog('E', "flash.fail what=settings why=load_memory cap=%u", (unsigned)kSettingsBufferCap);
 		settings_store_file.close();
 		return result; // file_found=true, read_ok=false, stats default
 	}
@@ -341,7 +339,7 @@ SettingsLoadResult settingsStoreLoad()
 	if (got < 0)
 	{
 		DEBUG_MSG("SETST", "load: read() failed");
-		Serial.printf("[SETST];load;read_failed\n");
+		mlog('E', "flash.fail what=settings why=read");
 		free(buf);
 		return result; // file_found=true, read_ok=false, stats default
 	}
@@ -392,7 +390,7 @@ bool settingsStoreRemove()
 	{
 		if (!InternalFS.remove(kSettingsPath))
 		{
-			Serial.printf("[SETST];reset;remove_failed;file=store\n");
+			mlog('E', "flash.fail what=store why=remove");
 			ok = false;
 		}
 	}
@@ -401,7 +399,7 @@ bool settingsStoreRemove()
 	{
 		if (!InternalFS.remove(kSettingsTmpPath))
 		{
-			Serial.printf("[SETST];reset;remove_failed;file=store_tmp\n");
+			mlog('E', "flash.fail what=store_tmp why=remove");
 			ok = false;
 		}
 	}
@@ -552,7 +550,7 @@ void walk_directory(File &dir, const char *prefix, int depth_left, FsInventory &
 		else
 		{
 			const uint32_t size = entry.size();
-			Serial.printf("[SETST];fs;%s;file;%s;%lu\n", inv.reason, path, (unsigned long)size);
+			mlog('W', "flash.fs op=%s file=%s size=%lu", inv.reason, path, (unsigned long)size);
 			inv.total_bytes += size;
 			inv.total_blocks += (size + inv.block_bytes - 1) / inv.block_bytes;
 			inv.file_count++;
@@ -585,7 +583,7 @@ void settingsStoreReportFilesystem(const char *reason)
 	File dir = InternalFS.open("/");
 	if (!dir || !dir.isDirectory())
 	{
-		Serial.printf("[SETST];fs;%s;root_unreadable\n", reason);
+		mlog('W', "flash.fs why=root_read op=%s", reason);
 		return;
 	}
 	walk_directory(dir, "", 3, inv);
@@ -598,7 +596,7 @@ void settingsStoreReportFilesystem(const char *reason)
 	// content_blocks is file data only: littlefs also spends blocks on
 	// directory metadata pairs and keeps free blocks for its copy-on-write
 	// updates, so this is a floor on usage, never the free-space figure.
-	Serial.printf("[SETST];fs;%s;total;files;%lu;dirs;%lu;bytes;%lu;content_blocks;%lu;of;%lu;not_entered;%lu\n",
+	mlog('W', "flash.fs op=%s files=%lu dirs=%lu bytes=%lu blocks=%lu max=%lu skipped=%lu",
 				  reason, (unsigned long)file_count, (unsigned long)inv.dir_count, (unsigned long)total_bytes,
 				  (unsigned long)total_blocks, (unsigned long)(kFsTotalBytes / kFsBlockBytes),
 				  (unsigned long)inv.depth_truncated);

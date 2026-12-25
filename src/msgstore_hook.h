@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "ack_text.h"   // ackTextParse(), mboxIsServiceCall()
 #include "mc_text.h"
 
 enum MboxAction : uint8_t
@@ -34,20 +35,6 @@ struct MboxDecision
 };
 
 /**
- * @brief True for the Winlink / SOTA APRS gateway calls, exact and case-sensitive
- *        ("WLNK-1", "APRS2SOTA"). NULL or empty: false.
- *
- * Mirrors the special calls in src/regex_functions.cpp (checkRegexCall), which
- * takes an Arduino String; this header must stay String-free.
- */
-static inline bool mboxIsServiceCall(const char *call)
-{
-    if (call == 0 || call[0] == 0)
-        return false;
-    return strcmp(call, "WLNK-1") == 0 || strcmp(call, "APRS2SOTA") == 0;
-}
-
-/**
  * @brief Classifies a text frame for the store node.
  *
  * @param src          source call of the frame (aprsmsg.msg_source_call)
@@ -59,12 +46,12 @@ static inline bool mboxIsServiceCall(const char *call)
  * @param pnRepeat     frame is a repeat XOR copy of a PN already seen
  * @param eligible     msgstoreEligible(dst) (caller computes; only consulted for STORE)
  *
- * ACK: ":ack" at index > 0. Deliberately no eligibility / group test -- an ack
+ * ACK: a text ack as ackTextParse() (ack_text.h) reads it. Deliberately no eligibility / group test -- an ack
  * heard for any DM may purge a matching held entry. Additionally, for dst
  * "WLNK-1" only, the whole payload "ack<digits>" (>= 1 digit, nothing else):
  * SendAckMessage acks the Winlink gateway in that bare form.
  * STORE: never for a service call (mboxIsServiceCall) as src or dst, not "*",
- * not a group, no ":rej" (index > 0), no "{" prefix (control
+ * not a group, not a text reject (ackTextParse()), no "{" prefix (control
  * frames {ping}/{pong}/{MCP}/{SET}/{CET}), no "RM1 " prefix (remote-management
  * command DM, concept section 6), not a peer delivery, not a PN repeat,
  * eligible, and a "{NNN" at index >= 1.
@@ -79,11 +66,11 @@ static inline MboxDecision mboxClassify(const char *src, const char *dst, const 
 
     size_t plen = strlen(payload);
 
-    int ackPos = mcIndexOfStr(payload, ":ack");
-    if (ackPos > 0)
+    const AckText ack = ackTextParse(payload);
+    if (ack.kind == ACK_TEXT_ACK)
     {
         d.action = MBOX_ACK;
-        d.nnn = (uint16_t)mcSliceToLong(payload, (size_t)(ackPos + 4), plen);
+        d.nnn = (uint16_t)ack.number;
         return d;
     }
 
@@ -104,7 +91,7 @@ static inline MboxDecision mboxClassify(const char *src, const char *dst, const 
         mboxIsServiceCall(dst) ||
         strcmp(dst, "*") == 0 ||
         isGroup ||
-        mcIndexOfStr(payload, ":rej") > 0 ||
+        ack.kind == ACK_TEXT_REJ ||
         mcStartsWith(payload, "{") ||
         mcStartsWith(payload, "RM1 ") ||
         peerDelivery ||

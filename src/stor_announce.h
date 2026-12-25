@@ -38,6 +38,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "fnv1a.h"
+
 #define STOR_MAX_CALLS 64
 #define STOR_CALL_LEN 10                    // 9 chars + NUL, like the KEEP call field
 #define STOR_DATAGRAM_MAX 255               // UDP_TX_BUF_SIZE incl. the trailing NUL
@@ -227,16 +229,11 @@ struct StorTimer
 
 inline uint32_t storSetHash(const StorSet &s)
 {
-    uint32_t h = 2166136261UL; // FNV-1a
+    uint32_t h = FNV1A_INIT;
     for (int i = 0; i < s.n; i++)
     {
-        for (const char *p = s.call[i]; *p; p++)
-        {
-            h ^= (uint8_t)*p;
-            h *= 16777619UL;
-        }
-        h ^= 0x3B; // ';' separator
-        h *= 16777619UL;
+        h = fnv1aStr(h, s.call[i]);
+        h = fnv1aAdd(h, 0x3B); // ';' separator
     }
     return h;
 }

@@ -12,8 +12,9 @@
 #include "loop_functions_extern.h"
 #include "t114_wx_page.h"
 #include "t114_theme.h"
-#include "sensor_refresh.h"   // SENS-07
 #include "pos_temp_slots.h"   // TEMP-DISP-01: tempReadingText
+#include "fnv1a.h"
+#include "sensor_refresh.h"   // SENS-07
 
 #define PAL (t114Palette(bDisplayDark))
 
@@ -72,10 +73,9 @@ static int buildRows(char rows[WX_ROWS_MAX][WX_ROW_LEN])
 
 static uint32_t hashRows(char rows[WX_ROWS_MAX][WX_ROW_LEN], int n)
 {
-    uint32_t h = 2166136261u;   // FNV-1a
+    uint32_t h = FNV1A_INIT;
     for(int i = 0; i < n; i++)
-        for(const char *p = rows[i]; *p; p++)
-            h = (h ^ (uint8_t)*p) * 16777619u;
+        h = fnv1aStr(h, rows[i]);
     return h ^ (uint32_t)n;
 }
 

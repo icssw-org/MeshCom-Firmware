@@ -3,6 +3,7 @@
 This file contains all web-based remotely callable functions
 */
 #include "web_nodefunctioncalls.h"
+#include "mesh_log.h"
 #include "num_parse.h"   // mcTrimSpan / mcParseInt: strict slot number of mboxpurge / mboxdeliver (B5)
 #include <command_functions.h>
 #if defined(ESP32)
@@ -87,7 +88,7 @@ void webFunctionCall(funCallStruct* functionData) {
             commandAction((char*)"--sendpos", bPhoneReady);
             //Serial.println("SendPos");
         }
-        functionData->returnCode = WF_RETURNCODE_OKAY;
+        functionData->returnCode = posSendDone() ? WF_RETURNCODE_OKAY : WF_RETURNCODE_FAIL;   // nothing went out: no position, 30 s spacing
         return;
     } else
     if(functionData->functionName.compareTo("reboot")==0) {
@@ -145,7 +146,7 @@ void webFunctionCall(funCallStruct* functionData) {
                 s_lastBleMs = bleNowMs;
                 s_bleDone = true;
             }
-            Serial.printf("[AU];web;ble;%s;chain;%d\n", ok ? "ok" : "refused", chain ? 1 : 0);
+            mlog('I', "au.web ble=%s chain=%d", ok ? "ok" : "refused", chain ? 1 : 0);
             functionData->returnCode = ok ? WF_RETURNCODE_OKAY : WF_RETURNCODE_FAIL;
             return;
         }
@@ -182,7 +183,7 @@ void webFunctionCall(funCallStruct* functionData) {
         fwNetGetStatus(au);
         FwStageRecord rec;
         if(!fwBattOk(battHardwarePresent(), global_batt)) {   // QA-AU-09
-            Serial.println("[AU];apply;refuse;battery");
+            mlog('W', "au.apply res=refuse why=low_batt");
             functionData->returnCode = WF_RETURNCODE_FAIL;
             return;
         }
@@ -198,7 +199,7 @@ void webFunctionCall(funCallStruct* functionData) {
                 functionData->returnCode = WF_RETURNCODE_FAIL;
                 return;
             }
-            Serial.printf("[AU];apply;verify_boot;%s\n", rec.tag);
+            mlog('I', "au.apply res=verify ver=%s", rec.tag);
             auRequestVerifyReboot();
             functionData->returnCode = WF_RETURNCODE_OKAY;
             return;
@@ -207,7 +208,7 @@ void webFunctionCall(funCallStruct* functionData) {
             functionData->returnCode = WF_RETURNCODE_FAIL;
             return;
         }
-        Serial.printf("[AU];handover;%s\n", rec.tag);
+        mlog('I', "au.apply res=handover ver=%s", rec.tag);
         auRequestApplyReboot();
         functionData->returnCode = WF_RETURNCODE_OKAY;
         return;

@@ -26,6 +26,7 @@
 #include "esp32/esp32_flash.h"
 #include "esp32/esp32_main.h"
 #include "watchdog_feed.h"
+#include <mesh_log.h>
 
 #if defined(ESP32)
 #include "esp_task_wdt.h"
@@ -124,7 +125,7 @@ int sx126x_spectral_finish_scan()
     }
   }
   if (rc != RADIOLIB_ERR_NONE)
-    Serial.printf("[LoRa] spectrum re-init failed rc=%d step=%s\n", rc, step);
+    mlog('E', "radio.config_fail what=spectrum rc=%d step=%s", rc, step);
   return rc;
 }
 

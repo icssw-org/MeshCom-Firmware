@@ -14,7 +14,7 @@ definitions for HELTEC_V2_1
 //#define ENABLE_SOFTSER
 
 #define TX_POWER_MAX 15
-#define TX_POWER_MIN -4
+#define TX_POWER_MIN 1
 
 #define WAIT_TX 5         // ticks waiting after Lora TX in doTX()
 

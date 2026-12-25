@@ -32,6 +32,7 @@ int brightnessMode();                                  // BlMode from node_bl_au
 void brightnessSetActiveLevel(uint8_t level);          // 1..16, no callback
 void brightnessSetChangeCallback(void (*cb)(uint8_t)); // fired by cycleBrightness (SYM+B) only
 void setKeyboardBacklight(uint8_t value);
+extern int keyboard_backlight_sent;   // last value written to the keyboard, -1 = none yet
 
 void log_json_to_sd(const char* filename, const String& json_object_str);
 

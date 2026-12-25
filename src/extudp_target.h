@@ -27,7 +27,7 @@ enum ExtudpTargetVerdict
 
 // Strict dotted quad: four decimal octets 0..255, nothing else. Hostnames
 // return false and are left to DNS (ESP32) or to IPAddress::fromString().
-static inline bool extudp_parse_ipv4(const char *s, uint32_t &out)
+inline bool extudp_parse_ipv4(const char *s, uint32_t &out)
 {
     if (s == nullptr)
         return false;
@@ -111,6 +111,68 @@ static inline const char *extudp_target_reason(ExtudpTargetVerdict v)
         case EXTUDP_TARGET_OWN_IP:             return "the node's own address";
         default:                               return "ok";
     }
+}
+
+// #1252: false for an empty field and for "none" (the factory value). "off" was never a target either.
+static inline bool extudp_target_set(const char *s)
+{
+    if (s == nullptr || *s == '\0')
+        return false;
+    const char *const unset[] = {"none", "off"};
+    for (const char *w : unset)
+    {
+        size_t i = 0;
+        while (w[i] != '\0' && (s[i] | 0x20) == w[i])
+            i++;
+        if (w[i] == '\0' && s[i] == '\0')
+            return false;
+    }
+    return true;
+}
+
+// A DNS name: letters, digits, '-' and '_' in labels of 1 to 63 characters. The last label needs a letter, so a
+// mistyped address ("192.168.1.500", "192.168.1") is no name.
+static inline bool extudp_is_name(const char *s)
+{
+    size_t label = 0;
+    bool letter = false;
+    if (s == nullptr)
+        return false;
+    for (; *s != '\0'; s++)
+    {
+        const char c = *s;
+        const bool alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        if (c == '.')
+        {
+            if (label == 0)
+                return false;
+            if (s[1] == '\0')   // one trailing dot (fully qualified) is legal
+                break;
+            label = 0;
+            letter = false;
+            continue;
+        }
+        if (!alpha && !(c >= '0' && c <= '9') && c != '-' && c != '_')
+            return false;
+        letter = letter || alpha;
+        if (++label > 63)
+            return false;
+    }
+    return label > 0 && letter;
+}
+
+// Reason why the --extudpip argument cannot be stored, nullptr if it can. cap: size of the settings field.
+// names: the board has a resolver (ESP32). Broadcast and own address: extudp_target_check().
+static inline const char *extudp_target_unusable(const char *s, size_t cap, bool names)
+{
+    if (strlen(s) >= cap)
+        return "longer than 39 characters";
+    uint32_t v;
+    if (extudp_parse_ipv4(s, v))
+        return nullptr;
+    if (!extudp_is_name(s))
+        return names ? "neither an IP address nor a name" : "not an IP address";
+    return names ? nullptr : "this board needs an IP address, it cannot look up names";
 }
 
 #endif // EXTUDP_TARGET_H

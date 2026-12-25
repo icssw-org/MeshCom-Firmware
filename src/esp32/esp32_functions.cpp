@@ -4,6 +4,7 @@
 // 20230326: Version 4.00: START
 
 #include <Arduino.h>
+#include "mesh_log.h"
 #include <Wire.h>
 #include <configuration.h>
 
@@ -130,9 +131,7 @@ static bool detectEinkPanelIsE0213()
     delay(100);
 
     int busy = digitalRead(PIN_DISPLAY_BUSY);
-    printfdeb("[INIT]...2.13\" E-Ink BUSY-Probe: idle-Pegel=%s -> %s\n",
-              busy == HIGH ? "HIGH" : "LOW",
-              busy == LOW  ? "E0213A367" : "LCMEN2R13EFC1");
+    mlog('I', "disp.init busy=%d panel=%s", busy, busy == LOW ? "E0213A367" : "LCMEN2R13EFC1");
     return (busy == LOW);   // IDLE LOW = SSD1680/E0213A367 ; IDLE HIGH = LCMEN2R13EFC1
 }
 #endif
@@ -183,12 +182,11 @@ void initDisplay()
         g_epaper_display = new EInkDisplay_WirelessPaperV1_1();   // LCMEN2R13EFC1 (V1.1)
         g_wp_panel_name  = "LCMEN2R13EFC1";
     }
-    printfdeb("[INIT]...2.13\" E-Ink Panel -> %s\n", g_wp_panel_name);
+    mlog('I', "disp.init panel=%s", g_wp_panel_name);
 #endif
 
 #if MC_HAS_U8G2   // GRD-01: war dieselbe Aussage ohne die nRF52-Boards
 
-    printlndeb("[INIT]...Auto detecting display:");
         
     int idtype = esp32_isSSD1306(0x3C);
 
@@ -231,7 +229,7 @@ void initDisplay()
         // Boot-Diagnose: antwortet das Panel auf Wire1? (0 = ACK)
         Wire1.beginTransmission(0x3C);
         int ack = Wire1.endTransmission();
-        printfdeb("[INIT]...OLED on Wire1 SDA %d SCL %d: ack=%d clock=%lu\n", SDA_PIN, SCL_PIN, ack, (unsigned long)Wire1.getClock());
+        mlog('I', "disp.init sda=%d scl=%d acked=%d clock=%lu", SDA_PIN, SCL_PIN, ack, (unsigned long)Wire1.getClock());
     }
     #endif
 
@@ -359,7 +357,7 @@ void startDisplay(char line1[20], char line2[20], char line3[20])
             u8g2->drawStr(36, 52, cvers);
             u8g2->drawStr(36, 62, "icssw.org");
         #else
-            u8g2->setFont(u8g2_font_10x20_mf);
+            u8g2->setFont(u8g2_font_10x20_mr);
             u8g2->drawStr(5, 16, MESHCOM_TITLE);
             u8g2->setFont(u8g2_font_6x10_mf);
             snprintf(cvers, sizeof(cvers), "FW %s/%s <%s>", SOURCE_VERSION, SOURCE_VERSION_SUB, getCountry(meshcom_settings.node_country).c_str());

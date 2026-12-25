@@ -19,5 +19,6 @@ void beepSleep();                      // --beep on: the power-on tones reversed
 void beepPos();                        // --beep on: one short tone for a received position
 void beepOnText(struct aprsMessage &aprsmsg, int group_no);   // the one trigger of sendDisplayText(); group_no = CheckGroup(destination)
 bool beepAlarmClear();                 // true when an alarm was active (the click is consumed); silences the output
+bool beepBusy();                       // a sequence (pauses included) or an alarm runs
 void beepAlarmTest();                  // --beep test: DM cycle with the own call, then one emergency cycle, whatever --beep says
 void beepOutputApply();                // (re)initialise the output after boot, a pin or a polarity change

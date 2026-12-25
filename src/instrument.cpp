@@ -2,13 +2,12 @@
  * TEMPORARY MEASUREMENT SCAFFOLDING -- see src/instrument.h for rationale and
  * removal instructions.
  *
- * Output uses ';' as field separator, matching the existing [HEAP]/[PSRM]
- * lines: printfdebRewriteFormat() renders ';' as a space in normal mode and as
- * a real separator under `--debug csv`, so a scripted run gets parseable CSV
- * from the same build a human reads comfortably.
+ * Measurement lines are instr.* log lines (mlog(), name=value). The command answers
+ * still use printfdeb() with ';' as field separator.
  */
 
 #include "instrument.h"
+#include <mesh_log.h>
 #if defined(ESP32)
 #include "instrument_probe.h"
 #endif
@@ -85,7 +84,7 @@ static uint32_t     s_gap_reports     = 0;
  * away (cable pulled) cannot be read live, and opening the port again resets
  * the chip. RTC slow memory survives that reset (not a power cycle), so the
  * loop-gap evidence is mirrored there and reported once at the next boot
- * ([INSTR-PREV]). Written on every tick: three word stores, negligible. */
+ * (instr.prev_boot). Written on every tick: three word stores, negligible. */
 #include <esp_attr.h>
 struct InstrRtcCarry
 {
@@ -137,7 +136,7 @@ void instrument_note_flush(uint32_t us)
         s_flush_max = us;
 }
 
-/* ---- T-Deck Plus heap/WiFi investigation: [INSTR-HEAP], alloc-fail capture, --wifips ---- */
+/* ---- T-Deck Plus heap/WiFi investigation: instr.heap, alloc-fail capture, --wifips ---- */
 static volatile uint32_t s_af_n = 0, s_af_size = 0, s_af_caps = 0;
 static const char *volatile s_af_fn = NULL;
 static uint32_t s_heaplog_s = 30;
@@ -167,26 +166,35 @@ void instrument_report_heapwifi(void)
     int psv = (esp_wifi_get_ps(&ps) == ESP_OK) ? (int)ps : -1;
     const char *fn = s_af_fn;
     #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
-    printfdeb("[INSTR-HEAP];up_s;%lu;ifree;%u;imin;%u;iblk;%u;dfree;%u;dblk;%u;pfree;%u;pblk;%u;afail;%u;afsz;%u;afcaps;%x;affn;%s;pmsgs;%u;tabs;%u;tabmsgs;%u;wifi;%i;rssi;%i;ps;%i\n",
+    mlog('I', "instr.heap up_s=%lu ifree=%u imin=%u iblk=%u dfree=%u dblk=%u pfree=%u pblk=%u afail=%u afsz=%u afcaps=%x affn=%s pmsgs=%u tabs=%u tabmsgs=%u wifi=%i rssi=%i ps=%i",
+         (unsigned long)(millis() / 1000UL),
+         (unsigned)heap_caps_get_free_size(ci),
+         (unsigned)heap_caps_get_minimum_free_size(ci),
+         (unsigned)heap_caps_get_largest_free_block(ci),
+         (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
+         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
+         (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
+         (unsigned)s_af_n, (unsigned)s_af_size, (unsigned)s_af_caps,
+         fn != NULL ? fn : "-",
+         (unsigned)instrument_persisted_msg_count(),
+         (unsigned)instrument_tab_count(),
+         (unsigned)instrument_tab_msg_total(),
+         (int)WiFi.status(), (int)WiFi.RSSI(), psv);
     #else
-    printfdeb("[INSTR-HEAP];up_s;%lu;ifree;%u;imin;%u;iblk;%u;dfree;%u;dblk;%u;pfree;%u;pblk;%u;afail;%u;afsz;%u;afcaps;%x;affn;%s;wifi;%i;rssi;%i;ps;%i\n",
+    mlog('I', "instr.heap up_s=%lu ifree=%u imin=%u iblk=%u dfree=%u dblk=%u pfree=%u pblk=%u afail=%u afsz=%u afcaps=%x affn=%s wifi=%i rssi=%i ps=%i",
+         (unsigned long)(millis() / 1000UL),
+         (unsigned)heap_caps_get_free_size(ci),
+         (unsigned)heap_caps_get_minimum_free_size(ci),
+         (unsigned)heap_caps_get_largest_free_block(ci),
+         (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
+         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
+         (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
+         (unsigned)s_af_n, (unsigned)s_af_size, (unsigned)s_af_caps,
+         fn != NULL ? fn : "-",
+         (int)WiFi.status(), (int)WiFi.RSSI(), psv);
     #endif
-              (unsigned long)(millis() / 1000UL),
-              (unsigned)heap_caps_get_free_size(ci),
-              (unsigned)heap_caps_get_minimum_free_size(ci),
-              (unsigned)heap_caps_get_largest_free_block(ci),
-              (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
-              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
-              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
-              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
-              (unsigned)s_af_n, (unsigned)s_af_size, (unsigned)s_af_caps,
-              fn != NULL ? fn : "-"
-    #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
-              , (unsigned)instrument_persisted_msg_count(),
-              (unsigned)instrument_tab_count(),
-              (unsigned)instrument_tab_msg_total()
-    #endif
-              , (int)WiFi.status(), (int)WiFi.RSSI(), psv);
 #else
     printfdeb("[INSTR-HEAP];not_available_on_this_board\n");
 #endif
@@ -213,7 +221,7 @@ void instrument_relaynoise_note(uint32_t pen_ms)
     if ((uint32_t)(now - s_rn_last_ms) < INSTR_RN_PERIOD_MS)
         return;
     s_rn_last_ms = now;
-    printfdeb("[INS] RELAYNOISE pen_ms 0:%lu 1-1500:%lu 1501-3000:%lu 3001-4499:%lu 4500+:%lu per 5min\n",
+    mlog('I', "instr.relay_noise n0=%lu n1=%lu n2=%lu n3=%lu n4=%lu",
               (unsigned long)s_rn_bucket[0], (unsigned long)s_rn_bucket[1], (unsigned long)s_rn_bucket[2],
               (unsigned long)s_rn_bucket[3], (unsigned long)s_rn_bucket[4]);
     for (int i = 0; i < 5; i++) s_rn_bucket[i] = 0;
@@ -266,7 +274,7 @@ void instrument_note_loop_tick(void)
 {
     instrument_heaplog_tick();
 #if defined(ESP32)
-    instrument_heap_tick();     /* drain [INSTR-STEP] ring, sample largest block (instrument_heap.cpp) */
+    instrument_heap_tick();     /* drain the instr.heap_step ring, sample largest block (instrument_heap.cpp) */
     instrument_probe_tick();    /* drive async --heapprobe runs (instrument_probe.cpp) */
 #endif
 
@@ -310,7 +318,7 @@ void instrument_note_loop_tick(void)
             s_gap_reports++;
             /* sections_ms << gap ms means the blocker sits in code no
              * INSTR_SECTION covers yet -- add one there. */
-            printfdeb("[INSTR-LOOP];gap;ms;%lu;in;%s;section_ms;%lu;sections_ms;%lu\n",
+            mlog('I', "instr.loop_gap gap_ms=%lu in=%s section_ms=%lu sections_ms=%lu",
                       (unsigned long)(d / 1000),
                       s_iter_worst_name != NULL ? s_iter_worst_name : "unattributed",
                       (unsigned long)(s_iter_worst_us / 1000),
@@ -330,17 +338,16 @@ void instrument_report_prev_boot(void)
     /* boot-time alloc-fail capture; fw_update_net's per-job arming replaces the
      * slot later and forwards to instrument_note_alloc_fail() */
     heap_caps_register_failed_alloc_callback(instr_alloc_fail_cb);
-    /* Raw Serial.printf, not printfdeb: this is a bench marker that must
-     * survive --debug off (see the FL-01 note in tdeck_main.cpp). */
+    /* bench marker: not behind --debug */
     if (s_rtc.magic == INSTR_RTC_MAGIC)
-        Serial.printf("[INSTR-PREV];valid;1;gaps;%lu;loop_max_us;%lu;loop_n;%lu;up_ms;%lu;threshold_ms;%lu;worst_ms;%lu;in;%s\n",
+        mlog('I', "instr.prev_boot valid=1 gaps=%lu loop_max_us=%lu loop_n=%lu up_ms=%lu threshold_ms=%lu worst_ms=%lu in=%s",
                       (unsigned long)s_rtc.gaps, (unsigned long)s_rtc.loop_max_us,
                       (unsigned long)s_rtc.loop_n, (unsigned long)s_rtc.up_ms,
                       (unsigned long)(INSTR_GAP_REPORT_US / 1000),
                       (unsigned long)s_rtc.worst_gap_ms,
                       s_rtc.worst_gap_in[0] ? s_rtc.worst_gap_in : "-");
     else
-        Serial.printf("[INSTR-PREV];valid;0\n");
+        mlog('I', "instr.prev_boot valid=0");
     s_rtc.magic = INSTR_RTC_MAGIC;
     s_rtc.gaps = 0; s_rtc.loop_max_us = 0; s_rtc.loop_n = 0; s_rtc.up_ms = 0;
     s_rtc.worst_gap_ms = 0; s_rtc.worst_gap_in[0] = '\0';
@@ -487,7 +494,9 @@ void instrument_report_gui(void)
 
 #if defined(ESP32)
 /* ---- R1-F: OnRxDone print/total split and IRQ->read latency ---------------- */
+#ifndef ONRX_RING
 #define ONRX_RING   16
+#endif
 #define ONRX_PHASES 12
 
 struct OnrxRec
@@ -615,18 +624,17 @@ void instrument_onrx_drain(void)
         for (uint8_t i = 0; i < r.nph && n < sizeof(ph) - 16; i++)
             n += snprintf(ph + n, sizeof(ph) - n, "%s%s:%lu", i ? "," : "", r.ph_name[i], (unsigned long)r.ph_us[i]);
 
-        printfdeb("[INS] ONRX seq=%lu total_us=%lu print_us=%lu bytes=%lu len=%lu irq_to_read_us=%ld ph=%s uart_us=%lu tcp_us=%lu lost=%lu txbuf=%lu/%d\n",
-                  (unsigned long)r.seq, (unsigned long)r.total_us, (unsigned long)r.print_us,
-                  (unsigned long)r.bytes, (unsigned long)r.len, (long)r.irq_to_read_us,
-                  ph, (unsigned long)r.uart_us, (unsigned long)r.tcp_us, (unsigned long)lost,
-                  (unsigned long)console_txbuf_bytes, console_txbuf_ok);
+        mlog('I', "instr.onrx seq=%lu total_us=%lu print_us=%lu bytes=%lu len=%lu irq_us=%ld uart_us=%lu tcp_us=%lu lost=%lu txbuf=%lu ok=%d text=\"%s\"",
+             (unsigned long)r.seq, (unsigned long)r.total_us, (unsigned long)r.print_us,
+             (unsigned long)r.bytes, (unsigned long)r.len, (long)r.irq_to_read_us,
+             (unsigned long)r.uart_us, (unsigned long)r.tcp_us, (unsigned long)lost,
+             (unsigned long)console_txbuf_bytes, console_txbuf_ok, ph);
     }
 }
 
 void instrument_onrx_boot(void)
 {
-    Serial.printf("[INS] UARTTXBUF bytes=%lu ok=%d\n", (unsigned long)console_txbuf_bytes, console_txbuf_ok);
-    Serial.printf("[INS] ONRX_READY\n");
+    mlog('I', "instr.onrx_ready txbuf=%lu ok=%d", (unsigned long)console_txbuf_bytes, console_txbuf_ok);
 }
 
 #endif  /* ESP32 */

@@ -1,28 +1,32 @@
 #pragma once
 
-// Carve for the U2 twin (test plan section 4.4, `test_udp_send_twin`): the
-// UDP-out ring drain, one file per platform.
+// UDP-out ring drain: sends one frame of udpOutRing to the server per call.
 //
-// C2 made the socket write replaceable (udpBeginRaw_*/udpWriteRaw_*/
-// udpEndRaw_*), which is what the plan's C2 row asked for. It was not enough
-// to test the drain: sendMeshComUDP() lived in udp_functions.cpp, which pulls
-// in esp_task_wdt.h, web_functions.h and ArduinoJson, and sendUDP() lived in
-// nrf52_main.cpp, which pulls in SPI and the WisBlock API. Neither compiles on
-// a host, so neither could be linked into a native binary no matter how
-// replaceable the sink was.
-//
-// So the drain moves here, unchanged, the same way checkSerialCommand() moved
-// in C3. The two copies are deliberately NOT merged: which of them is right is
-// a drift-matrix decision, and the differences are the point --
-//
-//   - ESP32 takes the snapshot under taskENTER_CRITICAL only on NRF52_SERIES
-//     builds, so on ESP32 itself the snapshot is unguarded; nRF52's own copy
-//     takes no lock around the memcpy at all (marked /*BISECT*/).
-//   - ESP32 checks the write result and can reset the socket on it; nRF52
-//     ignores it and reports only endPacket() (the RF-01 family).
-//   - ESP32 runs the RX-01 unconfigured-source check on the decoded frame
-//     before printing; nRF52 has no such check.
-//   - the guard against a writer force-advancing udpRead mid-send is present
-//     on both, but ESP32 wraps it in taskENTER_CRITICAL and nRF52 does not.
+// The logic is in udp_drain.cpp, once. The platform files (esp32/
+// udp_drain_esp32.cpp, nrf52/udp_drain_nrf52.cpp) keep their entry points,
+// preconditions, socket calls and error reactions, and hand the last three in
+// as a UdpDrainPort. Both compile on a host and are tested together by
+// test_udp_send_twin.
+
+#include <stdint.h>
+#include "configuration_global.h"   // UDP_TX_BUF_SIZE
+
+#define UDP_DATA_HDR_LEN 36   // "DATA" + id + call + version + rssi + snr + "03", see addNodeData()
+#define UDP_UPLOAD_MAX (UDP_DATA_HDR_LEN + UDP_TX_BUF_SIZE)
+
+struct UdpDrainPort
+{
+    // Called when a frame is waiting, before the busy check. May be nullptr.
+    void (*pending)(void);
+    // Puts the frame on the wire; false = the send failed.
+    bool (*send)(uint8_t *frame, uint16_t len);
+    // MAX_ERR_UDP_TX consecutive failures; the counter is already back at 0.
+    void (*tooManyErrors)(void);
+    // Log of one failed send.
+    void (*sendFailed)(uint16_t len);
+};
+
+void udpDrainOne(const UdpDrainPort &port, bool busy);
+
 void sendMeshComUDP(void);   // ESP32
 void sendUDP(void);          // nRF52

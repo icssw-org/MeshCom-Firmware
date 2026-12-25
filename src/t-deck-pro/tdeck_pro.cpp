@@ -27,6 +27,7 @@
 #include "lora_setchip.h"
 #include <configuration.h>
 #include <clock.h>
+#include "mesh_log.h"
 
 #include "TinyGPSPlus.h"
 
@@ -44,8 +45,6 @@ TouchDrvCSTXXX touch;
 GxEPD2_BW<GxEPD2_310_GDEQ031T10, GxEPD2_310_GDEQ031T10::HEIGHT> display(GxEPD2_310_GDEQ031T10(BOARD_EPD_CS, BOARD_EPD_DC, BOARD_EPD_RST, BOARD_EPD_BUSY)); // GDEQ031T10 240x320, UC8253, (no inking, backside mark KEGMO 3100)
 
 uint8_t *decodebuffer = NULL;
-lv_timer_t *flush_timer = NULL;
-int disp_refr_mode = DISP_REFR_MODE_PART;
 
 const char HelloWorld1[] = "   T-Deck-Pro\n\n   " MESHCOM_TITLE "\n";
 const char HelloWorld2[] = "   @ by icssw.org\n   OE1KBC & OE1KFR";
@@ -94,48 +93,6 @@ static bool ink_screen_init()
     return true;
 }
 
-static void flush_timer_cb(lv_timer_t *t)
-{
-    static int idx = 0;
-    lv_disp_t *disp = lv_disp_get_default();
-    if(disp->rendering_in_progress == false)
-    {
-        lv_coord_t w = LV_HOR_RES;
-        lv_coord_t h = LV_VER_RES;
-
-        if(disp_refr_mode == DISP_REFR_MODE_PART) {
-            display.setPartialWindow(0, 0, w, h);
-        } else if(disp_refr_mode == DISP_REFR_MODE_FULL){
-            display.setFullWindow();
-        }
-
-        display.firstPage();
-        do {
-            display.drawInvertedBitmap(0, 0, decodebuffer, w, h - 3, GxEPD_BLACK);
-        }
-        while (display.nextPage());
-        display.hibernate();
-        
-        if(bTDECKDEBUG)
-            Serial.printf("flush_timer_cb:%d, %s\n", idx++, (disp_refr_mode == 0 ?"full":"part"));
-
-        disp_refr_mode = DISP_REFR_MODE_PART;
-        lv_timer_pause(flush_timer);
-    }
-}
-
-static void disp_render_start_cb(struct _lv_disp_drv_t * disp_drv)
-{
-    if(flush_timer == NULL)
-    {
-        flush_timer = lv_timer_create(flush_timer_cb, 3000, NULL);
-    }
-    else
-    {
-        lv_timer_resume(flush_timer);
-    }
-}
-
 static void disp_flush(lv_disp_drv_t * disp_drv, const lv_area_t * area, lv_color_t * color_p)
 {
     uint32_t w = (area->x2 - area->x1);
@@ -174,11 +131,13 @@ static void touchpad_read(lv_indev_drv_t * indev_drv, lv_indev_data_t * data)
     static lv_coord_t last_y = 0;
 
     uint8_t touched = touch.getPoint(&last_x, &last_y, 1);
+    if(deckproTouchSwallowed(touched != 0))
+        touched = 0;
     if(touched) {
         data->state = LV_INDEV_STATE_PR;
 
         if(bTDECKDEBUG)
-            Serial.printf("x = %d, y = %d\n", last_x, last_y);
+            mlog('D', "ui.touch x=%d y=%d", last_x, last_y);
     }
     else
     {
@@ -197,7 +156,7 @@ static void lvgl_init(void)
     lv_color_t *buf_1 = (lv_color_t *)ps_calloc(sizeof(lv_color_t), DISP_BUF_SIZE);
     if (buf_1 == NULL)
     {
-        Serial.println("[INIT] FATAL: LVGL buffer 1 PSRAM allocation failed!");
+        mlog('E', "disp.fail what=buffer1 why=no_memory");
         // Fallback to internal RAM if PSRAM fails
         buf_1 = (lv_color_t *)malloc(sizeof(lv_color_t) * DISP_BUF_SIZE);
     }
@@ -205,7 +164,7 @@ static void lvgl_init(void)
     lv_color_t *buf_2 = (lv_color_t *)ps_calloc(sizeof(lv_color_t), DISP_BUF_SIZE);
     if (buf_2 == NULL)
     {
-        Serial.println("[INIT] FATAL: LVGL buffer 2 PSRAM allocation failed!");
+        mlog('E', "disp.fail what=buffer2 why=no_memory");
         // Fallback to internal RAM if PSRAM fails
         buf_2 = (lv_color_t *)malloc(sizeof(lv_color_t) * DISP_BUF_SIZE);
     }
@@ -214,7 +173,7 @@ static void lvgl_init(void)
     decodebuffer = (uint8_t *)ps_calloc(sizeof(uint8_t), DISP_BUF_SIZE);
     if (decodebuffer == NULL)
     {
-        Serial.println("[INIT] FATAL: LVGL decodebuffer PSRAM allocation failed!");
+        mlog('E', "disp.fail what=decodebuf why=no_memory");
         // Fallback to internal RAM if PSRAM fails
         decodebuffer = (uint8_t *)malloc(sizeof(uint8_t) * DISP_BUF_SIZE);
     }
@@ -258,7 +217,6 @@ static bool bq25896_init(void)
         // Set input current limit, default is 500mA
         PPM.setInputCurrentLimit(3250);
 
-        Serial.printf("getInputCurrentLimit: %d mA\n",PPM.getInputCurrentLimit());
 
         // Disable current limit pin
         PPM.disableCurrentLimitPin();
@@ -275,7 +233,6 @@ static bool bq25896_init(void)
 
         // Get the set charging current
         PPM.getChargerConstantCurr();
-        Serial.printf("getChargerConstantCurr: %d mA\n",PPM.getChargerConstantCurr());
 
         PPM.enableADCMeasure();
 
@@ -311,18 +268,18 @@ static bool bq27220_init(void)
 static bool sd_care_init(void)
 {
     if(!SD.begin(BOARD_SD_CS)){
-        Serial.println("[SD CARD] Card Mount Failed");
+        mlog('W', "sd.fail what=sd_card why=mount");
         return false;
     }
 
     uint64_t cardSize = SD.cardSize() / (1024 * 1024);
-    Serial.printf("SD Card Size: %lluMB\n", cardSize);
+    mlog('I', "sd.state size=%llu", cardSize);
 
     uint64_t totalSize = SD.totalBytes() / (1024 * 1024);
-    Serial.printf("SD Card Total: %lluMB\n", totalSize);
+    mlog('I', "sd.state what=total size=%llu", totalSize);
 
     uint64_t usedSize = SD.usedBytes() / (1024 * 1024);
-    Serial.printf("SD Card Used: %lluMB\n", usedSize);
+    mlog('I', "sd.state what=used size=%llu", usedSize);
     return true;
 }
 
@@ -389,10 +346,7 @@ static bool A7682E_init(void)
 
 __attribute__((unused)) static bool pcm5102a_init(void)  // only called from a commented-out block
 {
-    bool ret = audio.setPinout(BOARD_I2S_BCLK, BOARD_I2S_LRC, BOARD_I2S_DOUT);
-
-    if (ret == false) 
-        Serial.printf("[%d] Execution error\n", __LINE__);
+    audio.setPinout(BOARD_I2S_BCLK, BOARD_I2S_LRC, BOARD_I2S_DOUT);
 
     audio.setVolume(21); // 0...21
 
@@ -405,31 +359,23 @@ __attribute__((unused)) static bool pcm5102a_init(void)  // only called from a c
 }
 
 static void listDir(fs::FS &fs, const char * dirname, uint8_t levels){
-    Serial.printf("Listing spiffs directory: %s\n", dirname);
 
     File root = fs.open(dirname);
     if(!root){
-        Serial.println("- failed to open directory");
+        mlog('E', "store.fail what=directory why=open");
         return;
     }
     if(!root.isDirectory()){
-        Serial.println(" - not a directory");
+        mlog('E', "store.fail what=directory why=not_dir");
         return;
     }
 
     File file = root.openNextFile();
     while(file){
         if(file.isDirectory()){
-            Serial.print("  DIR : ");
-            Serial.println(file.name());
             if(levels){
                 listDir(fs, file.path(), levels -1);
             }
-        } else {
-            Serial.print("  FILE: ");
-            Serial.print(file.name());
-            Serial.print("\tSIZE: ");
-            Serial.println(file.size());
         }
         file = root.openNextFile();
     }
@@ -468,7 +414,6 @@ void initTDeck_pro()
     byte error, address;
     int nDevices = 0;
     Wire.begin(BOARD_I2C_SDA, BOARD_I2C_SCL);
-    Serial.printf("------------- I2C ------------- \n");
     for(address = 0x01; address < 0x7F; address++){
         Wire.beginTransmission(address);
         error = Wire.endTransmission();
@@ -476,31 +421,29 @@ void initTDeck_pro()
             nDevices++;
             if(address == BOARD_I2C_ADDR_TOUCH){
                 // flag_Touch_init = true;
-                Serial.printf("[0x%x] TOUCH find!\n", address);
+                mlog('I', "sys.boot what=touch i2c=%x", address);
             } else if (address == BOARD_I2C_ADDR_LTR_553ALS) {
-                Serial.printf("[0x%x] LTR_553ALS find!\n", address);
+                mlog('I', "sys.boot what=ltr553 i2c=%x", address);
             } else if (address == BOARD_I2C_ADDR_GYROSCOPDE) {
-                Serial.printf("[0x%x] GYROSCOPDE find!\n", address);
+                mlog('I', "sys.boot what=gyro i2c=%x", address);
             } else if (address == BOARD_I2C_ADDR_KEYBOARD) {
-                Serial.printf("[0x%x] KEYBOARD find!\n", address);
+                mlog('I', "sys.boot what=keyboard i2c=%x", address);
             } else if (address == BOARD_I2C_ADDR_BQ27220) {
-                Serial.printf("[0x%x] BQ27220 find!\n", address);
+                mlog('I', "sys.boot what=bq27220 i2c=%x", address);
             } else if (address == BOARD_I2C_ADDR_BQ25896) {
-                Serial.printf("[0x%x] BQ25896 find!\n", address);
+                mlog('I', "sys.boot what=bq25896 i2c=%x", address);
             }
         }
     }
 
-    Serial.printf("------------- SPIFFS ------------- \n");
 
     if(!SPIFFS.begin(true)){
-        Serial.println("SPIFFS Mount Failed");
+        mlog('E', "store.fail what=spiffs why=mount");
         return;
     }
 
     listDir(SPIFFS, "/", 0);
 
-    Serial.println("------------- PERI ------------- ");
 
     // SPI
     SPI.begin(BOARD_SPI_SCK, BOARD_SPI_MISO, BOARD_SPI_MOSI);
@@ -514,7 +457,7 @@ void initTDeck_pro()
     peri_init_st[E_PERI_BQ25896]    = bq25896_init();
     peri_init_st[E_PERI_BQ27220]    = bq27220_init();
     peri_init_st[E_PERI_SD]         = sd_care_init();
-    peri_init_st[E_PERI_GPS]        = gps_init();
+    peri_init_st[E_PERI_GPS]        = gps_init(gps_board_deckpro);
     peri_init_st[E_PERI_BHI260AP]   = BHI260AP_init();
     peri_init_st[E_PERI_LTR_553ALS] = LTR553_init();
     peri_init_st[E_PERI_A7682E]     = A7682E_init();
@@ -553,11 +496,6 @@ void loopTDeck_pro()
 /*********************************************************************************
  *                              GLOBAL PROTOTYPES
  * *******************************************************************************/
-void disp_full_refr(void)
-{
-    disp_refr_mode = DISP_REFR_MODE_FULL;
-}
-
 void TDeck_pro_lora_disp(String strHead, String strText)
 {
     //Serial.printf("TDeck_pro_lora_disp <%s><%s>\n", strHead.c_str(), strText.c_str());
@@ -652,7 +590,7 @@ unsigned int tdeck_get_gps()
         posinfo_age = 0;
 
         if(iGPSDEBUG > 0)
-            Serial.println(F("INVALID"));
+            mlog('D', "gps.state what=invalid");
 
         return POSINFO_INTERVAL;
     }
@@ -702,7 +640,7 @@ unsigned int tdeck_get_gps()
         posinfo_age = 0;
     
         if(iGPSDEBUG > 0)
-            Serial.println(F("VALID"));
+            mlog('D', "gps.state what=valid");
 
         return setSMartBeaconing(dlat, dlon);
     }

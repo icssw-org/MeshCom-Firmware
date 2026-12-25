@@ -10,7 +10,10 @@
  */
 #ifdef NRF52_SERIES
 
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "WisBlock-API.h"
+#include "ble_adv_ident.h"
+#include "ble_policy.h"
 #include "ble_settings_v1.h"
 #include "ble_settings_stage.h"
 #include <loop_functions.h>
@@ -24,6 +27,25 @@
 #include <maxhop.h>        // maxHopTextSanitize()
 #include <settings_sanitize.h>   // sanitize_ping_target()
 #include <instrument.h>     // INSTRUMENT_ENABLED
+#include <mesh_log.h>
+
+#if !defined(BOARD_FAKETEC_V4)
+#include <nrf_soc.h>
+
+// Supply the processor from its DC-DC converter instead of the linear regulator: less current for the same work.
+// Needs the coil at the DCC pin. RAK4631, T114 and T-Echo have it (MeshCore runs all three this way); boards built
+// around other nRF52840 modules may not. Goes through the SoftDevice, so it must run after Bluefruit.begin().
+static void enableDcdc()
+{
+	const uint32_t rc = sd_power_dcdc_mode_set(NRF_POWER_DCDC_ENABLE);
+	if(rc == NRF_SUCCESS)
+		mlog('I', "sys.boot what=dcdc");
+	else
+		mlog('E', "sys.fail what=dcdc code=%lu", (unsigned long)rc);
+}
+#else
+static void enableDcdc() {}
+#endif
 
 extern int isPhoneReady;
 extern bool bAckInfo;
@@ -83,7 +105,57 @@ BleStats g_bleStats;
 // the HCI reason here; nrf52BleTick() prints it from the Main Loop task. Two
 // disconnects before one tick: the later reason wins, the counters count both.
 static volatile uint8_t s_discReason = 0;
+static volatile uint32_t s_connMs = 0;	// connect time of the current central
 static volatile bool s_discPending = false;
+
+static BleRun s_bleRun;   // src/ble_policy.h: restart window and forced off
+
+static bool bleAdvWanted(void)
+{
+	return bleWanted(s_bleRun, meshcom_settings.node_bleon, false, millis());
+}
+
+uint32_t bleBootLeftMs()
+{
+	return bleWindowLeftMs(s_bleRun, millis());
+}
+
+bool bleRadioRunning()
+{
+	return Bluefruit.Advertising.isRunning() || Bluefruit.connected() > 0;
+}
+
+// Brings advertising and the link in line with the setting. Loop task only.
+static void nrf52BleApply(void)
+{
+	const bool adv = bleAdvWanted();
+	Bluefruit.Advertising.restartOnDisconnect(adv);
+	if(Bluefruit.connected() > 0)
+	{
+		if(!bleWanted(s_bleRun, meshcom_settings.node_bleon, true, millis()))
+			Bluefruit.disconnect(Bluefruit.connHandle());
+	}
+	else if(!adv && Bluefruit.Advertising.isRunning())
+	{
+		Bluefruit.Advertising.stop();
+		mlog('I', "ble.state to=off why=user");
+	}
+	else if(adv && !g_ble_uart_is_connected && !Bluefruit.Advertising.isRunning())
+	{
+		Bluefruit.Advertising.start(0);
+		bleStatsOnAdvRestart(g_bleStats);
+		if(DBG_BLE)
+			mlog('D', "ble.adv");
+	}
+}
+
+void nrf52BleSetEnabled(bool on)
+{
+	if(bleSwitch(s_bleRun, on, millis()))
+		nrf52BleApply();
+	else
+		mlog('I', "ble.state enabled=0 why=boot");
+}
 
 /**
  * @brief Initialize BLE and start advertising
@@ -95,7 +167,7 @@ void init_ble(void)
 	// enqueue into it as soon as connections are possible (CONC-14).
 	bleQueue = xQueueCreate(5, sizeof(BleQueueItem));
 	if(bleQueue == NULL)
-		Serial.println("[BLE] phone queue not created: phone frames will be dropped");
+		mlog('E', "ble.fail what=queue why=no_memory");
 
 	// Config the peripheral connection with maximum bandwidth
 	// more SRAM required by SoftDevice
@@ -108,6 +180,7 @@ void init_ble(void)
 #endif
 	// Start BLE
 	Bluefruit.begin(1, 0);
+	enableDcdc();
 	// BLE Pin 
 	Bluefruit.Security.setPIN(PAIRING_PIN);
 
@@ -129,8 +202,7 @@ void init_ble(void)
 	/** Device name for RAK4631 */
 	snprintf(helper_string, sizeof(helper_string), "%s-%02x%02x-%s", g_ble_dev_name, dmac[1], dmac[0], meshcom_settings.node_call);	// Anzeige mit callsign
 
-	Serial.print("[INIT]...init helper_string:");
-	Serial.println(helper_string);
+	mlog('I', "ble.state what=name name=%s", helper_string);
 
 #endif
 
@@ -172,15 +244,22 @@ void init_ble(void)
 	g_ble_uart.setRxCallback(bleuart_rx_callback);
 	g_ble_uart.setRxOverflowCallback(bleuart_rx_overflow_callback);   // F10: count truncated writes
 
-	// Secondary Scan Response packet (optional)
-  	// Since there is no room for 'Name' in Advertising packet
-	Bluefruit.ScanResponse.addName();
-
 	// Advertising packet
 	Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE); //
 	// BLE-SET-01: the empty 0xF0A0 GATT service is gone, but its UUID stays in the
 	// advertising packet so scanners that filter on it still find the node.
 	Bluefruit.Advertising.addUuid(BLEUuid(0xF0A0));
+	// BLE-IOS-RAK-01: the scan response names the node a second time as manufacturer data, see ble_adv_ident.h.
+	{
+		char bleName[BLE_ADV_MAX + 1] = {0};
+		uint8_t ident[BLE_ADV_MAX - BLE_ADV_AD_HEAD];
+		Bluefruit.getName(bleName, sizeof(bleName) - 1);
+		const uint8_t identLen = bleAdvIdent(bleName, Bluefruit.Advertising.count(), ident);
+		if(identLen > 0)
+			Bluefruit.ScanResponse.addManufacturerData(ident, identLen);
+		else
+			Bluefruit.ScanResponse.addName();   // too long for the advertising packet: full name here, as before
+	}
 	Bluefruit.Advertising.addName();
 	Bluefruit.Advertising.addTxPower();
 
@@ -262,6 +341,7 @@ void connect_callback(uint16_t conn_handle)
 		conffin_sent = false;
 	}
 	ble_disconnect_requested = false;	// BLC-01: a wrong-PIN request of the previous central
+	s_connMs = millis();	// before the flag below: nrf52BleTick() measures the hello timeout from it
 	g_ble_uart_is_connected = true;
 
 }
@@ -296,12 +376,12 @@ void disconnect_callback(uint16_t conn_handle, uint8_t reason)
  * from nrf52loop() (src/nrf52/nrf52_main.cpp).
  *
  * 1. Prints the disconnect reason that disconnect_callback() recorded.
- * 2. Advertising self-check: every 5 s while no central is connected, if the
- *    stack is not advertising (restartOnDisconnect() missed it, or a failed
- *    connect left it stopped), start it again and count it.
- * 3. With --bledebug on, a [BLE ];stat line every 15 min.
- * Lines are built in a stack buffer and printed with Serial.print: no
- * Print::printf malloc next to the BLE stack.
+ * 2. Every 5 s: stop advertising once Bluetooth is off and the window after the
+ *    restart is over. While it is wanted and the stack is not advertising
+ *    (restartOnDisconnect() missed it, or a failed connect left it stopped),
+ *    start it again and count it.
+ * 3. With --bledebug on, a ble.stat line every 15 min.
+ * Log lines go through mlog(): no Print::printf malloc next to the BLE stack.
  */
 void nrf52BleTick(void)
 {
@@ -317,6 +397,15 @@ void nrf52BleTick(void)
 		lastStat = now;
 	}
 
+	// linked but not logged in; nrf52BleServiceDisconnect() acts on it, the restarted clock repeats the request
+	// The flag first: connect_callback() stores the time before it, so a new link is never paired with an old time.
+	if(g_ble_uart_is_connected && bleHelloOverdue(true, isPhoneReady == 1 && phoneLinkOwnedBy(&g_phoneLink, PL_BLE), millis(), s_connMs))
+	{
+		s_connMs = now;
+		ble_disconnect_requested = true;
+		mlog('W', "app.auth_fail why=timeout");
+	}
+
 	if(s_discPending)
 	{
 		const uint8_t reason = s_discReason;
@@ -325,36 +414,26 @@ void nrf52BleTick(void)
 		// before this tick): its link is up now and its session stays (phone_link.h).
 		if(phoneLinkBleDownEndsSession(&g_phoneLink, g_ble_uart_is_connected))
 			phoneSessionEnded(PL_BLE);   // loop task: release the owner
-		if(bBLEDEBUG)
+		if(DBG_BLE)
 		{
-			char line[64];
-			snprintf(line, sizeof(line), "[BLE ];disconnect;reason;0x%02x;text;%s", (unsigned)reason, bleReasonText((int)reason));
-			Serial.println(line);
+			mlog('I', "ble.state to=disconnected hci=%02x text=\"%s\"", (unsigned)reason, bleReasonText((int)reason));
 		}
 	}
 
 	if((uint32_t)(now - lastAdvCheck) >= 5000UL)
 	{
 		lastAdvCheck = now;
-		if(!g_ble_uart_is_connected && Bluefruit.connected() == 0 && !Bluefruit.Advertising.isRunning())
-		{
-			Bluefruit.Advertising.start(0);
-			bleStatsOnAdvRestart(g_bleStats);
-			if(bBLEDEBUG)
-				Serial.println("[BLE ];adv_restart");
-		}
+		nrf52BleApply();
 	}
 
-	if(bBLEDEBUG && (uint32_t)(now - lastStat) >= 900000UL)
+	if(DBG_BLE && (uint32_t)(now - lastStat) >= 900000UL)
 	{
 		lastStat = now;
 		char buf[128];
 		bleStatsFormat(g_bleStats, buf, sizeof(buf));
-		Serial.print("[BLE ];stat;");
-		Serial.println(buf);
+		mlog('D', "ble.stat what=header text=\"%s\"", buf);
 		bleQueueFormat(g_bleQ, buf, sizeof(buf));
-		Serial.print("[BLE ];stat;");
-		Serial.println(buf);
+		mlog('D', "ble.stat what=header text=\"%s\"", buf);
 	}
 }
 

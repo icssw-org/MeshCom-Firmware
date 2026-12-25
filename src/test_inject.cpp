@@ -32,6 +32,7 @@
 #include "mc_text.h"
 #include "test_inject.h"
 #include "hex_digit.h"
+#include <mesh_log.h>
 
 #if MC_INJECT_HOOKS
 
@@ -200,11 +201,11 @@ void serviceLoraTxBurst()
     if(slot >= 0)
     {
         burstQueued++;
-        Serial.printf("[INJ];loratx;q;%d;id;%08X\n", i, (unsigned)msgId);
+        mlog('I', "instr.loratx q=%d msg=%08X", i, (unsigned)msgId);
     }
 
     if(burstRemaining == 0)
-        Serial.printf("[INJ];loratx;done;%d/%d\n", burstQueued, burstTotal);
+        mlog('I', "instr.loratx done=%d total=%d", burstQueued, burstTotal);
 }
 
 } // namespace
@@ -418,6 +419,183 @@ void test_inject_raw_report(uint16_t len, uint16_t res)
 {
     if(!bInjectRawReporting)
         return;
-    Serial.printf("[INJ];raw;len;%u;res;%u\n", (unsigned)len, (unsigned)res);
+    mlog('I', "instr.raw_tx len=%u rc=%u", (unsigned)len, (unsigned)res);
 }
+
+namespace {
+bool gInjectTempNan = false;
+}
+
+void test_inject_tempnan_set(bool on)
+{
+    gInjectTempNan = on;
+}
+
+float test_inject_temp(float t)
+{
+    return gInjectTempNan ? (float)NAN : t;
+}
+
+namespace {
+constexpr size_t kInjCallBuf = 24; // MAX_CALL_LEN 20 + NUL, with slack
+char gInjRxDrop[kInjCallBuf] = "";
+char gInjFakeGw[kInjCallBuf] = "";
+bool gInjG9Alias = false;
+
+void injCopyCall(char *dst, const char *call)
+{
+    if(call == NULL)
+    {
+        dst[0] = 0;
+        return;
+    }
+    strncpy(dst, call, kInjCallBuf - 1);
+    dst[kInjCallBuf - 1] = 0;
+}
+
+bool injCallEq(const char *set, const char *c)
+{
+    return set[0] != 0 && c != NULL && strncmp(set, c, kInjCallBuf - 1) == 0;
+}
+} // namespace
+
+void test_inject_rxdrop_set(const char *call)
+{
+    injCopyCall(gInjRxDrop, call);
+}
+
+bool test_inject_rxdrop(const char *last_hop)
+{
+    return injCallEq(gInjRxDrop, last_hop);
+}
+
+void test_inject_fakegw_set(const char *call)
+{
+    injCopyCall(gInjFakeGw, call);
+}
+
+bool test_inject_fakegw(const char *src)
+{
+    return injCallEq(gInjFakeGw, src);
+}
+
+void test_inject_g9alias_set(bool on)
+{
+    gInjG9Alias = on;
+}
+
+bool test_inject_g9alias()
+{
+    return gInjG9Alias;
+}
+
+static bool gInjPortRot = false;
+
+void test_inject_portrot_request()
+{
+    gInjPortRot = true;
+}
+
+bool test_inject_portrot_take()
+{
+    const bool r = gInjPortRot;
+    gInjPortRot = false;
+    return r;
+}
+
+#if MC_INJECT_SENS
+namespace {
+TiSensState gTiSens = {0, {0}};
+
+void tiSensEmitSerial(void *, const char *line)
+{
+    Serial.println(line);
+}
+} // namespace
+
+bool test_inject_sens_has(int id)
+{
+    return tiSensHas(&gTiSens, id);
+}
+
+float test_inject_sens_or(int id, float real)
+{
+    return tiSensOr(&gTiSens, id, real);
+}
+
+void test_inject_pos_args(float *press, float *hum, float *temp, float *temp2, float *gas, float *co2, int *qfe, float *qnh)
+{
+    tiSensPosArgs(&gTiSens, press, hum, temp, temp2, gas, co2, qfe, qnh);
+}
+
+#endif // MC_INJECT_SENS
+
+bool test_inject_command(const char *args)
+{
+    if(args == NULL)
+        return false;
+    while(*args == ' ')
+        args++;
+
+#if MC_INJECT_SENS
+    if(strncmp(args, "sens", 4) == 0 && (args[4] == 0 || args[4] == ' ' || args[4] == '\r' || args[4] == '\n'))
+    {
+        tiSensCommand(&gTiSens, args + 4, tiSensEmitSerial, NULL);
+        return true;
+    }
+#endif
+
+    char key[12];
+    size_t k = 0;
+    while(args[k] != 0 && args[k] != ' ' && k < sizeof(key) - 1)
+    {
+        key[k] = args[k];
+        k++;
+    }
+    key[k] = 0;
+    if(args[k] != 0 && args[k] != ' ')
+        return false; // key longer than any known one
+
+    const char *arg = args + k;
+    while(*arg == ' ')
+        arg++;
+
+    char val[kInjCallBuf];
+    size_t v = 0;
+    while(arg[v] != 0 && arg[v] != ' ' && arg[v] != '\r' && arg[v] != '\n' && v < sizeof(val) - 1)
+    {
+        val[v] = arg[v];
+        v++;
+    }
+    val[v] = 0;
+
+    const bool off = (strcmp(val, "off") == 0);
+
+    if(strcmp(key, "rxdrop") == 0 && v > 0)
+    {
+        test_inject_rxdrop_set(off ? "" : val);
+        Serial.printf("[INJ];rxdrop;%s\n", gInjRxDrop[0] ? gInjRxDrop : "off");
+        return true;
+    }
+    if(strcmp(key, "fakegw") == 0 && v > 0)
+    {
+        test_inject_fakegw_set(off ? "" : val);
+        Serial.printf("[INJ];fakegw;%s\n", gInjFakeGw[0] ? gInjFakeGw : "off");
+        return true;
+    }
+    if(strcmp(key, "g9alias") == 0 && (off || strcmp(val, "on") == 0))
+    {
+        test_inject_g9alias_set(!off);
+        Serial.printf("[INJ];g9alias;%s\n", gInjG9Alias ? "on" : "off");
+        return true;
+    }
+    if(strcmp(key, "portrot") == 0)
+    {
+        test_inject_portrot_request();
+        Serial.println("[INJ];portrot;requested");
+        return true;
+    }
+    return false;
+}
+
 #endif // MC_INJECT_HOOKS

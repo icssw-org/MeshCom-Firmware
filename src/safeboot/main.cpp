@@ -7,7 +7,10 @@
 #include "ota_state.h"
 #include "fw_apply.h"
 #include "app_check.h"
+#include "portal.h"
+#include "wifi_join_gate.h"
 #include <WiFi.h>
+#include <DNSServer.h>
 #include <esp_wifi.h>
 
 #include <ESPAsyncWebServer.h>
@@ -94,7 +97,9 @@ struct SafebootWifiState {
   volatile int last_disconnect_reason = 0;
   uint32_t join_attempts = 0;
   bool wifi_retried_12s = false;
-  unsigned long last_reconnect_attempt_ms = 0;
+  volatile bool attempt_ended = false; // set by the WiFi event, drained in loop()
+  volatile bool page_requested = false; // set on the AsyncTCP task, drained in loop()
+  volatile bool upload_on_ap = false; // way of the last /ota/start, set on the AsyncTCP task
   unsigned long boot_ms = 0;
 };
 SafebootWifiState g_safeboot_wifi;
@@ -121,15 +126,42 @@ struct ScanCache {
 };
 ScanCache g_safeboot_scan;
 
+// When to search for the home network while the AP is up (wifi_join_gate.h).
+// Ticked by loop(), asked by /ota/scan on the AsyncTCP task: both under
+// g_ota_mux, so a scan and a join never start side by side. A scan is only
+// asked for (g_scan_request); loop() starts it.
+static safeboot::WifiJoinGate g_join_gate;
+static safeboot::ScanRequest g_scan_request;
+
+// Portal of the AP (portal.h): every name resolves to the node.
+static DNSServer g_dns;
+static bool g_dns_started = false;
+static safeboot::portal::ClientMemory g_portal_clients; // under g_ota_mux
+
+// Whether the request came in over our own AP, and what portal.h needs of it.
+// sta_ip must outlive the returned struct.
+static safeboot::portal::Request portalRequest(AsyncWebServerRequest *request, String &sta_ip) {
+  if (g_safeboot_wifi.got_ip) sta_ip = WiFi.localIP().toString();
+  bool on_ap = g_safeboot_wifi.ap_up && request->client()->localIP() == WiFi.softAPIP();
+  return {request->method() == HTTP_GET || request->method() == HTTP_HEAD,
+          on_ap,
+          (uint32_t)request->client()->remoteIP(),
+          request->host().c_str(),
+          request->url().c_str(),
+          sta_ip.c_str(),
+          hostname.c_str(),
+          request->header("User-Agent").c_str()};
+}
+
 // -----------------------------------------------------------------------
 // Small helpers: JSON building (snprintf only, no ArduinoJson, no String
 // concatenation loops -- item 3/5 of the brief) and the WiFi auth-mode name
 // mapping used by both /ota/info's sta.auth and its scan.aps[].auth.
 // -----------------------------------------------------------------------
-static char g_json_buf[3072]; // shared by /ota/info and /ota/state: both run
-                               // to completion on the single AsyncTCP task,
-                               // never concurrently, so one static buffer is
-                               // safe and saves RAM over one each.
+// Shared by /ota/info, /ota/state and the portal page: all run to completion on
+// the single AsyncTCP task, never concurrently, so one static buffer is safe and
+// saves RAM over one each.
+static char g_json_buf[3072];
 
 static int appendf(char *buf, size_t bufsize, int offset, const char *fmt, ...) {
   if (offset < 0 || (size_t)offset >= bufsize) {
@@ -185,12 +217,23 @@ static const char *mapAuthName(wifi_auth_mode_t mode) {
   }
 }
 
-static void startScanAsync() {
-  if (g_safeboot_scan.in_progress) {
-    return;
+// An upload or apply is under way: no scan, no search.
+static bool otaBusy(safeboot::OtaSession::State st) {
+  return st == safeboot::OtaSession::State::Receiving || st == safeboot::OtaSession::State::Verifying ||
+         st == safeboot::OtaSession::State::Applying;
+}
+
+// loop() only: the claim and the driver scan happen in one pass, before the
+// scanComplete() poll can read "failed" for a scan that has not started.
+static void startPendingScan() {
+  portENTER_CRITICAL(&g_ota_mux);
+  bool start = g_scan_request.take(g_safeboot_scan.in_progress, g_join_gate.attemptRunning(),
+                                   otaBusy(g_ota.state().state));
+  if (start) g_safeboot_scan.in_progress = true;
+  portEXIT_CRITICAL(&g_ota_mux);
+  if (start) {
+    WiFi.scanNetworks(true /*async*/, false /*show hidden*/, false /*passive*/, 300 /*ms per channel*/);
   }
-  g_safeboot_scan.in_progress = true;
-  WiFi.scanNetworks(true /*async*/, false /*show hidden*/, false /*passive*/, 300 /*ms per channel*/);
 }
 
 // WiFi.onEvent() callback -- mirrors src/udp_functions.cpp wifiEventLog():
@@ -200,6 +243,7 @@ static void safebootWifiEventLog(WiFiEvent_t event, WiFiEventInfo_t info) {
     case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
       g_safeboot_wifi.last_disconnect_reason = (int)info.wifi_sta_disconnected.reason;
       g_safeboot_wifi.got_ip = false;
+      g_safeboot_wifi.attempt_ended = true;
       Serial.printf("[SAFEBOOT];wifi;event;disconnected;reason;%d\n", g_safeboot_wifi.last_disconnect_reason);
       break;
     case ARDUINO_EVENT_WIFI_STA_CONNECTED:
@@ -208,6 +252,7 @@ static void safebootWifiEventLog(WiFiEvent_t event, WiFiEventInfo_t info) {
     case ARDUINO_EVENT_WIFI_STA_GOT_IP:
       g_safeboot_wifi.got_ip = true;
       g_safeboot_wifi.got_ip_pending = true;
+      g_safeboot_wifi.attempt_ended = true;
       netif_mtu::applyConfiguredMtu(meshcom_settings.node_ethmtu); // NMTU-01
       Serial.println("[SAFEBOOT];wifi;event;got_ip;reason;0");
       break;
@@ -215,6 +260,15 @@ static void safebootWifiEventLog(WiFiEvent_t event, WiFiEventInfo_t info) {
       // NMTU-01: AP netif is certainly up once a client associated (AP_START is too early)
       netif_mtu::applyConfiguredMtu(meshcom_settings.node_ethmtu);
       break;
+    case ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED: {
+      // Portal: the next holder of this address has not seen the page yet.
+      uint32_t ip = info.wifi_ap_staipassigned.ip.addr;
+      uint32_t now = millis();
+      portENTER_CRITICAL(&g_ota_mux);
+      g_portal_clients.forget(ip, now);
+      portEXIT_CRITICAL(&g_ota_mux);
+      break;
+    }
     default:
       break;
   }
@@ -341,7 +395,7 @@ void wifiConnect() {
    Serial.println("Connecting to WiFi (non-blocking)");
    // No blocking wait here: the web server and mDNS start right after this
    // returns (setup(), below); loop() drives the 12 s retry, the 25 s
-   // ap_sta fallback, the periodic reconnect while that AP is up, and
+   // ap_sta fallback, the timed search while that AP is up, and
    // starts mDNS once GOT_IP arrives (see the contract's WLAN decision).
  }
 
@@ -811,7 +865,43 @@ static void serialCommands() {
    // Start web server
    webServer.rewrite("/", "/update");
    webServer.onNotFound([](AsyncWebServerRequest* request) {
-     request->redirect("/");
+     String sta_ip;
+     request->redirect(safeboot::portal::notFoundTarget(portalRequest(request, sta_ip)));
+   });
+
+   // Portal: answer connectivity checks and GET /portal, note page requests (they pause the
+   // search for the home network).
+   webServer.addMiddleware([](AsyncWebServerRequest *request, ArMiddlewareNext next) {
+     String sta_ip;
+     safeboot::portal::Request r = portalRequest(request, sta_ip);
+     // Runs before the /ota/start handler: the gate knows the way of an upload
+     // before the session counts as busy.
+     if (request->method() == HTTP_GET && safeboot::portal::startsUpload(r.path)) {
+       g_safeboot_wifi.upload_on_ap = r.on_ap;
+     }
+     uint32_t now = millis();
+     portENTER_CRITICAL(&g_ota_mux);
+     safeboot::portal::Decision d = safeboot::portal::decide(r, g_portal_clients, now);
+     portEXIT_CRITICAL(&g_ota_mux);
+     if (d.page_request) g_safeboot_wifi.page_requested = true;
+     if (d.answer == safeboot::portal::Answer::Pass) {
+       next();
+       return;
+     }
+     AsyncWebServerResponse *response;
+     if (d.answer == safeboot::portal::Answer::Redirect) {
+       response = request->beginResponse(302);
+       response->addHeader("Location", safeboot::portal::PORTAL_URL);
+     } else if (d.answer == safeboot::portal::Answer::Portal) {
+       safeboot::portal::renderPage(g_json_buf, sizeof(g_json_buf), r.hostname,
+                                    safeboot::portal::isApple(r));
+       response = request->beginResponse(200, "text/html", g_json_buf);
+     } else {
+       safeboot::portal::Reply reply = safeboot::portal::successReply(d.check);
+       response = request->beginResponse(reply.status, reply.type, reply.body);
+     }
+     response->addHeader("Cache-Control", "no-store");
+     request->send(response);
    });
 
    //endpoint for canceling the update. Only works if the update has not started yet
@@ -892,10 +982,14 @@ static void serialCommands() {
        "\"ap\":{\"active\":%s,\"ssid\":\"%s\",\"ip\":\"%s\"},",
        g_safeboot_wifi.ap_up ? "true" : "false", call_esc, ap_ip.c_str());
 
+     portENTER_CRITICAL(&g_ota_mux);
+     bool scanning = g_safeboot_scan.in_progress || g_scan_request.pending(); // asked counts as running
+     portEXIT_CRITICAL(&g_ota_mux);
+
      uint32_t age_ms = g_safeboot_scan.has_result ? (uint32_t)(millis() - g_safeboot_scan.finished_ms) : 0;
      off = appendf(g_json_buf, sizeof(g_json_buf), off,
        "\"scan\":{\"age_ms\":%lu,\"in_progress\":%s,\"aps\":[",
-       (unsigned long)age_ms, g_safeboot_scan.in_progress ? "true" : "false");
+       (unsigned long)age_ms, scanning ? "true" : "false");
 
      for (int i = 0; i < g_safeboot_scan.count; ++i) {
        char ap_ssid_esc[64];
@@ -938,22 +1032,21 @@ static void serialCommands() {
 
    // GET /ota/scan -- contract: docs/safeboot-ota-contract.md
    webServer.on("/ota/scan", HTTP_GET, [](AsyncWebServerRequest *request) {
-     bool busy;
+     bool sta = g_safeboot_wifi.sta_configured;
      portENTER_CRITICAL(&g_ota_mux);
-     safeboot::OtaSession::State st = g_ota.state().state;
+     bool busy = otaBusy(g_ota.state().state) || g_safeboot_scan.in_progress || g_scan_request.pending() ||
+                 g_join_gate.attemptRunning();
+     if (!busy && sta) g_scan_request.ask();
      portEXIT_CRITICAL(&g_ota_mux);
-     busy = (st == safeboot::OtaSession::State::Receiving || st == safeboot::OtaSession::State::Verifying ||
-             st == safeboot::OtaSession::State::Applying);
 
-     if (busy || g_safeboot_scan.in_progress) {
+     if (busy) {
        request->send(409, "text/plain", "busy");
        return;
      }
-     if (!g_safeboot_wifi.sta_configured) {
+     if (!sta) {
        request->send(409, "text/plain", "no_sta");
        return;
      }
-     startScanAsync();
      request->send(200, "text/plain", "OK");
    });
 
@@ -980,8 +1073,8 @@ static void serialCommands() {
    serialCommands();
 
    // -- Non-blocking STA join follow-up: 12 s retry, 25 s ap_sta fallback,
-   // periodic reconnect while that AP is up, mDNS + a scan once GOT_IP
-   // arrives (contract WLAN decision). The "ap"-only path (no SSID /
+   // timed search while that AP is up (wifi_join_gate.h), mDNS + a scan once
+   // GOT_IP arrives (contract WLAN decision). The "ap"-only path (no SSID /
    // --wifiap on) never reaches here (sta_configured stays false). --
    if (g_safeboot_wifi.sta_configured) {
      long since_boot = (long)(now - g_safeboot_wifi.boot_ms);
@@ -998,27 +1091,53 @@ static void serialCommands() {
        WiFi.mode(WIFI_AP_STA);
        WiFi.softAP(hostname);
        g_safeboot_wifi.ap_up = true;
-       g_safeboot_wifi.last_reconnect_attempt_ms = now;
        Serial.printf("AP IP: %s\n", WiFi.softAPIP().toString().c_str());
      }
 
-     // Keep the STA retrying every 20 s once the ap_sta fallback is open --
-     // auto-reconnect plus the one-shot 12 s kick above are enough before
-     // that.
-     if (g_safeboot_wifi.ap_up && !g_safeboot_wifi.got_ip && (long)(now - g_safeboot_wifi.last_reconnect_attempt_ms) >= 20000) {
-       g_safeboot_wifi.last_reconnect_attempt_ms = now;
+     // Read before the tick: the gate must have seen the address (and ended
+     // its attempt) before the scan below starts.
+     bool gained = g_safeboot_wifi.got_ip_pending;
+     if (gained) g_safeboot_wifi.got_ip_pending = false;
+
+     bool ended = g_safeboot_wifi.attempt_ended;
+     if (ended) g_safeboot_wifi.attempt_ended = false;
+     bool page = g_safeboot_wifi.page_requested;
+     if (page) g_safeboot_wifi.page_requested = false;
+
+     portENTER_CRITICAL(&g_ota_mux);
+     safeboot::OtaSession::State ota = g_ota.state().state;
+     if (ended) g_join_gate.onAttemptEnded();
+     if (page) g_join_gate.onPageRequest(now);
+     safeboot::WifiJoinGate::Actions join = g_join_gate.tick(
+         {(uint32_t)now, true, g_safeboot_wifi.ap_up, g_safeboot_wifi.got_ip, g_safeboot_scan.in_progress, otaBusy(ota),
+          g_safeboot_wifi.upload_on_ap});
+     portEXIT_CRITICAL(&g_ota_mux);
+
+     if (join.auto_reconnect != safeboot::WifiJoinGate::AutoReconnect::Keep) {
+       WiFi.setAutoReconnect(join.auto_reconnect == safeboot::WifiJoinGate::AutoReconnect::On);
+     }
+     switch (join.log) {
+       case safeboot::WifiJoinGate::Log::PausedUpload: Serial.println("[SAFEBOOT];wifi;search;paused;why;upload"); break;
+       case safeboot::WifiJoinGate::Log::PausedPage: Serial.println("[SAFEBOOT];wifi;search;paused;why;page"); break;
+       case safeboot::WifiJoinGate::Log::Resumed: Serial.println("[SAFEBOOT];wifi;search;resumed"); break;
+       case safeboot::WifiJoinGate::Log::None: break;
+     }
+     if (join.start_attempt) {
        esp_wifi_connect();
        g_safeboot_wifi.join_attempts++;
      }
 
-     if (g_safeboot_wifi.got_ip_pending) {
-       g_safeboot_wifi.got_ip_pending = false;
+     if (gained) {
        Serial.print("IP Address: ");
        Serial.println(WiFi.localIP());
        startMDNS();
-       startScanAsync();
+       portENTER_CRITICAL(&g_ota_mux);
+       g_scan_request.ask(); // waits while an upload or apply runs
+       portEXIT_CRITICAL(&g_ota_mux);
      }
    }
+
+   startPendingScan();
 
    // -- Async WiFi scan poll (GET /ota/scan + /ota/info.scan) --
    if (g_safeboot_scan.in_progress) {
@@ -1076,6 +1195,13 @@ static void serialCommands() {
        WiFi.scanDelete();
      }
      // WIFI_SCAN_RUNNING (-1): still scanning, nothing to do yet.
+   }
+
+   // DNS for the portal, once the AP is up. Served by AsyncUDP, never blocks.
+   if (g_safeboot_wifi.ap_up && !g_dns_started) {
+     g_dns_started = true;
+     bool ok = g_dns.start(53, "*", WiFi.softAPIP());
+     Serial.printf("[SAFEBOOT];portal;dns;%s\n", ok ? "ok" : "failed");
    }
 
    ElegantOTA.loop();

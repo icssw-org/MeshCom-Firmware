@@ -19,7 +19,7 @@
 // Tiny backtracking matcher over {class, min, max} items.
 struct PingTargetItem { char cls; unsigned char mn, mx; };   // 'a' = 0-9A-Z, 'L' = A-Z, 'D' = 0-9, '-' = dash
 
-static inline bool pingTargetClass(char cls, char c)
+inline bool pingTargetClass(char cls, char c)
 {
     switch (cls)
     {
@@ -30,7 +30,7 @@ static inline bool pingTargetClass(char cls, char c)
     }
 }
 
-static inline bool pingTargetShape(const char *s, const PingTargetItem *it, int n)
+inline bool pingTargetShape(const char *s, const PingTargetItem *it, int n)
 {
     if (n == 0)
         return *s == 0;
@@ -45,7 +45,7 @@ static inline bool pingTargetShape(const char *s, const PingTargetItem *it, int 
     return false;
 }
 
-static inline bool pingTargetIsCallShape(const char *s)
+inline bool pingTargetIsCallShape(const char *s)
 {
     static const PingTargetItem items[] = {
         { 'a', 0, 1 }, { 'L', 0, 1 }, { 'D', 1, 20 }, { 'L', 1, 1 }, { 'L', 0, 1 },
@@ -74,7 +74,7 @@ static inline const char *pingTargetReasonText(PingTargetReason r)
     }
 }
 
-static inline PingTargetReason pingTargetCheck(const char *call, const char *own_call)
+inline PingTargetReason pingTargetCheck(const char *call, const char *own_call)
 {
     if (call == NULL || call[0] == 0)
         return PING_TARGET_NOT_CALL;

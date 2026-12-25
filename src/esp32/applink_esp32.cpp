@@ -2,6 +2,7 @@
 // on top of the shared connection engine applink_conn.h. Modelled on kiss_functions.cpp.
 // Contract: docs/applink-api-contract.md sections 5-8.
 #include "applink.h"
+#include "mesh_log.h"
 
 #if defined(HAS_APPLINK) && defined(ESP32)
 
@@ -71,7 +72,7 @@ static void alLog(const char *msg)
     if (s_logAt != 0 && (int32_t)(now - s_logAt) < 0)
         return;
     s_logAt = now + 2000;
-    Serial.printf("[APPLINK] %s\n", msg);
+    mlog('W', "app.fail text=\"%s\"", msg);
 }
 
 static int ioWrite(void *ctx, const uint8_t *buf, size_t len)
@@ -96,7 +97,7 @@ static void ioClose(void *ctx)
     s_fd[i] = -1;
     if (s_rxLeft && s_rxSlot == i)
     {
-        Serial.printf("[APPLINK];rx_held_dropped;bytes=%u\n", (unsigned)s_rxLeft);
+        mlog('W', "app.drop why=rx_held len=%u", (unsigned)s_rxLeft);
         s_rxLeft = 0;
     }   // closing the slot drops its held remainder
 }
@@ -119,7 +120,7 @@ static bool ioRxHold(void *ctx)
     return hasMsgFromPhone;
 }
 
-// --applinkdebug: Serial.printf directly (alLog is throttled to one line per 2 s and would drop events)
+// --applinkdebug: not through alLog (throttled to one line per 2 s, it would drop events)
 static AlRefuseLog s_refuse;
 
 static void ioOnAuthEvent(void *ctx, AlAuthEvent ev, uint32_t arg)
@@ -127,18 +128,14 @@ static void ioOnAuthEvent(void *ctx, AlAuthEvent ev, uint32_t arg)
     int i = (int)(intptr_t)ctx;
     if (!bAPPLINKDEBUG || i < 0 || i >= AL_SLOTS)
         return;
-    char l[120];
-    size_t n = 0;
     switch (ev)
     {
-    case AL_EV_LOGIN_OK:         n = alLogLoginOk(l, sizeof(l), s_ip[i]); break;
-    case AL_EV_LOGIN_FAIL:       n = alLogLoginFail(l, sizeof(l), s_ip[i]); break;
-    case AL_EV_LOCKED_NOW:       n = alLogLockout(l, sizeof(l), s_ip[i], arg != 0); break;
-    case AL_EV_REFUSED_LOCKED:   n = alLogRefusedLocked(l, sizeof(l), &s_refuse, s_ip[i], arg, millis()); break;
-    case AL_EV_REFUSED_DISABLED: n = alLogRefusedDisabled(l, sizeof(l), s_ip[i]); break;
+    case AL_EV_LOGIN_OK:         alLogLoginOk(s_ip[i]); break;
+    case AL_EV_LOGIN_FAIL:       alLogLoginFail(s_ip[i]); break;
+    case AL_EV_LOCKED_NOW:       alLogLockout(s_ip[i], arg != 0); break;
+    case AL_EV_REFUSED_LOCKED:   alLogRefusedLocked(&s_refuse, s_ip[i], arg, millis()); break;
+    case AL_EV_REFUSED_DISABLED: alLogRefusedDisabled(s_ip[i]); break;
     }
-    if (n)
-        Serial.printf("%s\n", l);
 }
 
 static void ioOnAuthed(void *ctx)
@@ -153,11 +150,7 @@ static void ioOnAuthed(void *ctx)
     if (old >= 0 && old != i && s_fd[old] >= 0)
     {
         if (bAPPLINKDEBUG)
-        {
-            char l[120];
-            alLogTakeover(l, sizeof(l), s_ip[old], s_ip[i]);
-            Serial.printf("%s\n", l);
-        }
+            alLogTakeover(s_ip[old], s_ip[i]);
         alConnCloseEx(&s_mem->conn[old], 4409, "takeover", 0, "lan", s_ip[i]);
     }
     s_sessionIdx = i;
@@ -170,11 +163,7 @@ static void ioOnClosed(void *ctx, bool wasAuthed)
     if (i < 0 || i >= AL_SLOTS)
         return;
     if (wasAuthed && bAPPLINKDEBUG && s_mem)
-    {
-        char l[120];
-        alLogClosed(l, sizeof(l), s_ip[i], s_mem->conn[i].st.last_close);
-        Serial.printf("%s\n", l);
-    }
+        alLogClosed(s_ip[i], s_mem->conn[i].st.last_close);
     s_fd[i] = -1;
     if (s_sessionIdx == i)
     {
@@ -326,7 +315,7 @@ static void startListener()
     fcntl(fd, F_SETFL, fl | O_NONBLOCK);
     s_listen_fd = fd;
     s_retryAt = 0;
-    Serial.printf("[APPLINK] listening on :%d\n", APPLINK_PORT);
+    mlog('I', "app.state lan=listen port=%d", APPLINK_PORT);
 }
 
 // ---------------------------------------------------------------------------
@@ -391,7 +380,7 @@ static void acceptClients()
             if (!s_keepaliveLogged)
             {
                 s_keepaliveLogged = true;
-                Serial.printf("[APPLINK] TCP keepalive setsockopt failed errno %d\n", errno);
+                mlog('W', "app.fail why=keepalive err=%d", errno);
             }
         }
 
@@ -415,7 +404,7 @@ static void acceptClients()
         uint8_t nonce[16];
         if (!mcRandomFill(nonce, sizeof(nonce)))
         {
-            Serial.printf("[APPLINK] TRNG failed, connection refused\n");
+            mlog('E', "app.fail why=trng");
             ::close(fd);
             continue;
         }
@@ -562,11 +551,7 @@ void applinkCloseEx(uint16_t code, const char *reason, uint16_t back_s, const ch
     {
         bool authed = alConnAuthed(&s_mem->conn[s_sessionIdx]);
         if (authed && bAPPLINKDEBUG && by && strcmp(by, "ble") == 0)   // the one place a BLE takeover is logged
-        {
-            char l[120];
-            alLogTakeover(l, sizeof(l), s_ip[s_sessionIdx], NULL);
-            Serial.printf("%s\n", l);
-        }
+            alLogTakeover(s_ip[s_sessionIdx], NULL);
         alConnCloseEx(&s_mem->conn[s_sessionIdx], code, reason, back_s, by, by_ip);
         // ioClose is a plain close(): lwIP sends the queued bye and close frame from its own task. Callers
         // restart or deep-sleep right afterwards (rebootAuto, --deepsleep), which would kill them in the TX

@@ -1,5 +1,7 @@
 // Above the board guard on purpose: test_command_setters pins this include outside any guard
 // (boards without ENABLE_MSGSTORE once lost the number parser). Header-only, harmless in the HAS_NRF_ETH=0 TU.
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
+#include "mesh_log.h"
 #include "num_parse.h" // FORMAL-02 7b step 6 (B5): strict whole-input number parse, trim first
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // web GUI is reachable over Ethernet only on nRF52
 /*
@@ -24,8 +26,9 @@ This file contains all web-based setup functions
 #include "web_coord.h" // P-0124 webCoordMatches (setlat/setlon read-back)
 #include "pos_values.h" // POSFRAME-BUILDER: posValsToKw, posValsInUse (read-back of the "posframe" parameter)
 #include "web_pos_frame.h" // POSFRAME-BUILDER: webPosFrameApply (the "posframe" parameter)
+#include "ipv4_check.h"  // CMD-06: the four address fields
 #include "web_int_clamp.h" // POS-CFG-01 w5: webIntMatches (postime/ptime: a value the setter clamped is OK)
-#include "lowpower_profile.h" // PWR-02: MC_LP_SUPPORTED (the "lowpower" row)
+#include "lowpower_profile.h" // MC_LP_SUPPORTED (the "lowpower" row)
 #include "gpio_control.h" // GPIO-01 Part B: gpioCtlCommand (ESP32 only)
 #include <string>
 #if defined(ESP32)
@@ -111,7 +114,12 @@ static constexpr WsParam wsParams[] = {
     WSP_INT_RO("dht", meshcom_settings.node_dht_type), // no 1-Wire on this board: read-only
     #endif
     #if MC_LP_SUPPORTED
-    WSP_ONOFF ("lowpower", "lowpower", meshcom_settings.node_lowpower),   // PWR-02: "--lowpower on|off"; the page confirms first (mc.js setvalue)
+    WSP_ONOFF ("lowpower", "lowpower", meshcom_settings.node_lowpower),   // "--lowpower on|off"
+    #endif
+    WSP_ONOFF ("rxamp", "rxamp", meshcom_settings.node_rxamp),   // "--rxamp on|off"
+    WSP_ONOFF ("ble", "ble", meshcom_settings.node_bleon),   // "--ble on|off"; the page confirms "off" first (mc.js setvalue)
+    #if defined(ESP32)
+    WSP_ONOFF ("wifi", "wifi", meshcom_settings.node_wifion),   // WIFI-OFF-01: "--wifi on|off"; the page confirms "off" first (mc.js setvalue)
     #endif
     WSP_ONOFF ("tempswap", "tempswap", meshcom_settings.node_temp_swap),   // TEMP-SWAP-01: int-backed 0/1 (wsOnOffVar)
     #if defined(LPS33)
@@ -141,6 +149,7 @@ static constexpr WsParam wsParams[] = {
     WSP_ONOFF ("volt", "volt", bDisplayVolt),
     WSP_ONOFF ("via", "via", bVIA),
     WSP_ONOFF ("gateway", "gateway", bGATEWAY),
+    WSP_STR   ("gwsrv", "gateway srv", meshcom_settings.node_gwsrv),   // WEB-GWSRV-01: OE, DL, ...; the console refuses an unknown code
     WSP_INT   ("setalt", "setalt", meshcom_settings.node_alt),
     #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
     WSP_ONOFF ("gps", "gps", bGPSON),
@@ -332,8 +341,12 @@ void webSetup_setParam(setupStruct *setupData){
     bool bPhoneReady = (isPhoneReady == 1);
     char message_text[200];
 
-    if(bDEBUG)
-        Serial.println("Processing Param: "+setupData->paramName+" with value: "+(setupData->paramName.equals("aprsispass") ? String("***") : setupData->paramValue));
+    if(DBG_GEN)
+    {
+        // never a secret in the log: the WiFi password, the APRS-IS passcode and a manual command (--passwd, --setpwd, ...)
+        const bool secret = setupData->paramName.equals("aprsispass") || setupData->paramName.equals("setpwd") || setupData->paramName.equals("manualcommand");
+        mlog('D', "web.param what=param name=%s text=\"%s\"", setupData->paramName.c_str(), secret ? "***" : setupData->paramValue.c_str());
+    }
 
     #if defined(ESP32)
     // WEBUI-EXT-APRSWX B.7: "aprswx on" is refused with the reason (no WX call, passcode, Wi-Fi, no value chosen);
@@ -348,6 +361,31 @@ void webSetup_setParam(setupStruct *setupData){
         }
     }
     #endif
+
+    // CMD-06: the four address fields are checked here too, so the page can say why nothing was saved
+    if(setupData->paramName.equals("setownip") || setupData->paramName.equals("setowngw") ||
+       setupData->paramName.equals("setownms") || setupData->paramName.equals("setowndns")) {
+        const WsParam *addrRow = wsFindParam(setupData->paramName);
+        String addr = setupData->paramValue;
+        addr.trim();
+        if(addr.length() == 0)
+            addr = "none";   // the command needs an argument
+        const bool mask = setupData->paramName.equals("setownms");
+        // a bad value goes to the command too: it refuses it and cancels the restart the other fields have armed
+        snprintf(message_text, sizeof(message_text), "--%s %s", addrRow->cmd, addr.c_str());
+        commandAction(message_text, bPhoneReady);
+        if(!(mask ? ipv4MaskOk(addr.c_str()) : ipv4SettingOk(addr.c_str()))) {
+            setupData->why = mask ? "not a netmask (like 255.255.255.0, or none)" : "not an IPv4 address (a.b.c.d, or none)";
+            setupData->returnCode = WS_RETURNCODE_FAIL;
+            setupData->returnValue = wsReadback(*addrRow);
+            return;
+        }
+        setupData->returnValue = wsReadback(*addrRow);
+        // nRF52 stores 0.0.0.0 as empty
+        const bool stored = setupData->returnValue.equals(addr) || (addr.equals("0.0.0.0") && setupData->returnValue.length() == 0);
+        setupData->returnCode = stored ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
+        return;
+    }
 
     // uniform parameters (table above); a row without setter on this board falls through to UNKNOWN
     const WsParam *wsRow = wsFindParam(setupData->paramName);
@@ -822,10 +860,24 @@ void webSetup_setParam(setupStruct *setupData){
     if(setupData->paramName.equals("setgrc")) {        
         snprintf(message_text, sizeof(message_text), "--setgrc %s", setupData->paramValue.c_str());
         commandAction(message_text, bPhoneReady);
+        // compare the six requested numbers (empty or missing = 0) with the stored ones; the command stores 0 for unusable input
+        const char *p = setupData->paramValue.c_str();
+        int wrong = 0;
         for(int iset=0;iset<6;iset++) {
+            char *end = nullptr;
+            const long want = strtol(p, &end, 10);
+            while(*end == ' ')
+                end++;
+            if(wrong == 0 && ((*end != ';' && *end != '\0') || want != (long)meshcom_settings.node_gcb[iset]))
+                wrong = iset + 1;
+            const char *sep = strchr(end, ';');
+            p = sep ? sep + 1 : "";
             setupData->returnValue +=  String(meshcom_settings.node_gcb[iset])+";";
         }
-        setupData->returnCode = setupData->returnValue.compareTo(setupData->paramValue)?WS_RETURNCODE_OKAY:WS_RETURNCODE_FAIL;
+        if(wrong != 0)
+            setupData->why = String("group ") + String(wrong) + " is not a number from 0 to 99999, it was stored as " +
+                             String(meshcom_settings.node_gcb[wrong - 1]) + "; the other groups were saved";
+        setupData->returnCode = wrong == 0 ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
         return;
     } else
 
@@ -929,8 +981,9 @@ void webSetup_setParam(setupStruct *setupData){
         } else {
             commandAction((char*)"--sendpos", bPhoneReady);
         }
-        setupData->returnCode = WS_RETURNCODE_OKAY;
-        setupData->returnValue = "sent";
+        const bool out = posSendDone();
+        setupData->returnCode = out ? WS_RETURNCODE_OKAY : WS_RETURNCODE_FAIL;
+        setupData->returnValue = out ? "sent" : "nothing sent";
         return;
     } else
 
@@ -945,7 +998,8 @@ void webSetup_setParam(setupStruct *setupData){
         }
 
         snprintf(message_text, sizeof(message_text), "--setio %s %s", port.c_str(), setupData->paramValue.c_str());
-        Serial.println(message_text);
+        if(bDEBUG)   // not DBG_GEN: the line stays in every build, as before
+            mlog('D', "web.param what=setio text=\"%s\"", message_text);
         commandAction(message_text, bPhoneReady);
         
         //MCP Module has 16 IO Ports named A0...7 and B0...7 ... but internally they are 0....15

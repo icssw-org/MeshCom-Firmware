@@ -10,13 +10,14 @@
  */
 
 #include <configuration.h>
+#include "mesh_log.h"
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 #include "node_position.h"   // nodeSignedLat/Lon: own position as signed degrees (#1279)
 #include <debugconf.h>
 #include "event_functions.h"
 #include "tdeck_extern.h"
 #include "tdeck_helpers.h"   // tdeck_sd_bus_take/give (LIVE-FU-03)
-#include "msg_input_budget.h"   // TD-25
+#include "ui_common/ui_form.h"   // fields shared by all T-Decks
 #include "lv_obj_functions.h"
 #include "lv_obj_functions_extern.h"
 #include <loop_functions.h>
@@ -25,7 +26,6 @@
 #include <esp32/esp32_flash.h>
 #include <lora_setchip.h>
 #include <SD.h>
-#include "num_parse.h"   // LIVE-HAZ-01: checked parsing of UI text fields
 #include "nbr_matrix.h"   // nbrReset(), nbrMatrix -- btn_event_handler_clear_mheards()
 
 #include <Arduino.h>
@@ -49,34 +49,6 @@ extern TFT_eSPI tft;
 #endif 
 
 
-// LIVE-HAZ-01 D6: the setup text fields are user input. Parse into a temporary and
-// write the setting only on success; a rejected field leaves the setting unchanged.
-static bool tdeckFieldInt(const char *txt, int32_t lo, int32_t hi, int32_t *out)
-{
-    const char *p = txt;
-    size_t n = strlen(txt);
-    mcTrimSpan(&p, &n);
-    return mcParseInt(p, n, lo, hi, out);
-}
-
-static bool tdeckFieldDec3(const char *txt, int32_t lo_milli, int32_t hi_milli, int32_t *milli)
-{
-    const char *p = txt;
-    size_t n = strlen(txt);
-    mcTrimSpan(&p, &n);
-    return mcParseDec3(p, n, lo_milli, hi_milli, milli);
-}
-
-// Coordinates keep full precision (mcParseDec3 stops at 3 decimals): count-checked sscanf, range-checked.
-static bool tdeckFieldCoord(const char *txt, double lim, double *out)
-{
-    double v = 0.0;
-    if(sscanf(txt, "%lf", &v) != 1 || !(v >= -lim && v <= lim))
-        return false;
-    *out = v;
-    return true;
-}
-
 /**
  * handler for APRS setup
  */
@@ -93,8 +65,6 @@ void btn_event_handler_aprs(lv_event_t * e)
 
             lv_dropdown_get_selected_str(dropdown_aprs, buf, 20);
 
-            if (DO_DEBUG)
-                Serial.printf("DROPDOWN_APRS:%s\n", buf);
 
             meshcom_settings.node_symid = '/';
 
@@ -217,13 +187,9 @@ void btn_event_handler_dropdown_mapselect(lv_event_t * e)
 
         lv_dropdown_get_selected_str(dropdown_mapselect, buf, 20);
 
-        if(DO_DEBUG)
-            Serial.printf("DROPDOWN_MAPSELECT:%s\n", buf);
 
         meshcom_settings.node_map = getMapID(buf);
 
-        if(DO_DEBUG)
-            Serial.printf("node_mapselect:%i\n", meshcom_settings.node_map);
 
         if(meshcom_settings.node_map < 0)
         {
@@ -244,8 +210,6 @@ void btn_event_handler_dropdown_mapselect(lv_event_t * e)
 
         isel = getMapDropboxID(strMap);
 
-        if(DO_DEBUG)
-            Serial.printf("node_map:%i strMap:%s isel:%i\n", meshcom_settings.node_map, strMap.c_str(), isel);
 
         lv_dropdown_set_selected(dropdown_mapselect, isel);
 
@@ -266,13 +230,9 @@ void btn_event_handler_dropdown_country(lv_event_t * e)
 
         lv_dropdown_get_selected_str(dropdown_country, buf, 20);
 
-        if(DO_DEBUG)
-            Serial.printf("DROPDOWN_COUNTRY:%s\n", buf);
 
         meshcom_settings.node_country = getCountryID(buf);
 
-        if(DO_DEBUG)
-            Serial.printf("node_country:%i\n", meshcom_settings.node_country);
 
         if(meshcom_settings.node_country < 0)
         {
@@ -291,8 +251,6 @@ void btn_event_handler_dropdown_country(lv_event_t * e)
 
         isel = getCountryID(node_strCountry);
 
-        if(DO_DEBUG)
-            Serial.printf("node_country:%i strCountry:%s isel:%i\n", meshcom_settings.node_country, node_strCountry.c_str(), isel);
 
         lv_dropdown_set_selected(dropdown_country, isel);
 
@@ -332,8 +290,6 @@ void btn_event_handler_setup_btn(lv_event_t * e)
     // WIFI (overall enable/disable)
     if (lv_event_get_target(e) == btn_wifi)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_wifi pressed");
 
         tdeck_wifi_set(lv_obj_has_state(btn_wifi, LV_STATE_CHECKED));
 
@@ -342,138 +298,27 @@ void btn_event_handler_setup_btn(lv_event_t * e)
         return;
     }
     else if (lv_event_get_target(e) == btn_gps)
-    {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_gps pressed");
-
-        // GPSON
-        if (lv_obj_has_state(btn_gps, LV_STATE_CHECKED))
-        {
-            commandAction((char*)"--gps on", false);
-        }
-        else
-        {
-            commandAction((char*)"--gps off", false);
-        }
-
-        return;
-    }
-    else if (lv_event_get_target(e) == btn_soundon)
-    {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_soundon pressed");
-
-        // MUTE
-        // HL-03: der Schalter rief nur audio_set_mute() und liess
-        // meshcom_settings.node_mute unberuehrt -- gespeichert wurde also der
-        // ALTE Wert, und nach dem naechsten Reset stand der Ton wieder wie
-        // vorher. Ueber commandAction() geht er jetzt denselben Weg wie
-        // "--mute on/off" und wie alle anderen Schalter dieser Seite; Zustand
-        // und Persistenz koennen nicht mehr auseinanderlaufen.
-        // Knopf ist "Sound on": gedrueckt == Ton an == nicht stumm.
-        // commandAction() speichert selbst (wie bei --track/--gps), deshalb
-        // kein zweites save_settings() mehr.
-        if (lv_obj_has_state(btn_soundon, LV_STATE_CHECKED))
-            commandAction((char*)"--mute off", false);
-        else
-            commandAction((char*)"--mute on", false);
-
-        return;
-    }
+        uiFormSwitch(UI_SW_GPS, lv_obj_has_state(btn_gps, LV_STATE_CHECKED));
+    else if (lv_event_get_target(e) == btn_soundon)   // "Sound on": pressed == not muted
+        uiFormSwitch(UI_SW_MUTE, !lv_obj_has_state(btn_soundon, LV_STATE_CHECKED));
     else if (lv_event_get_target(e) == btn_track)
-    {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_track pressed");
-
-        // TRACKON
-        if (lv_obj_has_state(btn_track, LV_STATE_CHECKED))
-        {
-            commandAction((char*)"--gps on", false);
-            commandAction((char*)"--track on", false);
-        }
-        else
-        {
-            commandAction((char*)"--track off", false);
-        }
-
-        return;
-    }
+        uiFormSwitch(UI_SW_TRACK, lv_obj_has_state(btn_track, LV_STATE_CHECKED));
     else if (lv_event_get_target(e) == btn_wifiap)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_wifiap pressed");
-
-        if (!meshcom_settings.node_wifion)
-        {
-            Serial.println("[TDECK]...WIFI disabled - no AP possible!");
-            commandAction((char*)"--wifiap off", false);
-            return;
-        }
-
-        if (lv_obj_has_state(btn_wifiap, LV_STATE_CHECKED))
-        {
-            commandAction((char*)"--wifiap on", false);
-        }
-        else
-        {
-            commandAction((char*)"--wifiap off", false);
-        }
-
-        return;
-
+        if (!uiFormSwitch(UI_SW_WIFIAP, lv_obj_has_state(btn_wifiap, LV_STATE_CHECKED)))
+            lv_obj_clear_state(btn_wifiap, LV_STATE_CHECKED);
     }
     else if (lv_event_get_target(e) == btn_webserver)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_webserver pressed");
-
-        if (lv_obj_has_state(btn_webserver, LV_STATE_CHECKED))
-        {
-            commandAction((char*)"--webserver on", false);
-        }
-        else
-        {
-            commandAction((char*)"--webserver off", false);
-        }
-
-        return;
+        if (!uiFormSwitch(UI_SW_WEBSERVER, lv_obj_has_state(btn_webserver, LV_STATE_CHECKED)))
+            lv_obj_clear_state(btn_webserver, LV_STATE_CHECKED);
     }
     else if (lv_event_get_target(e) == btn_mesh)
-    {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_mesh pressed");
-
-        if (lv_obj_has_state(btn_mesh, LV_STATE_CHECKED))
-        {
-            commandAction((char*)"--mesh on", false);
-        }
-        else
-        {
-            commandAction((char*)"--mesh off", false);
-        }
-
-        return;
-    }
+        uiFormSwitch(UI_SW_MESH, lv_obj_has_state(btn_mesh, LV_STATE_CHECKED));
     else if (lv_event_get_target(e) == btn_noallmsg)
-    {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_noallmsg pressed");
-
-        if (lv_obj_has_state(btn_noallmsg, LV_STATE_CHECKED))
-        {
-            commandAction((char*)"--nomsgall on", false);
-        }
-        else
-        {
-            commandAction((char*)"--nomsgall off", false);
-        }
-
-        return;
-    }
+        uiFormSwitch(UI_SW_NOMSGALL, lv_obj_has_state(btn_noallmsg, LV_STATE_CHECKED));
     else if (lv_event_get_target(e) == btn_persist_to_flash)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_persist_to_flash pressed");
 
         meshcom_settings.node_persist_to_flash = lv_obj_has_state(btn_persist_to_flash, LV_STATE_CHECKED);
         save_settings();
@@ -482,8 +327,6 @@ void btn_event_handler_setup_btn(lv_event_t * e)
     }
     else if (lv_event_get_target(e) == btn_persist_to_SD)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_persist_to_SD pressed");
 
         meshcom_settings.node_persist_to_sd = lv_obj_has_state(btn_persist_to_SD, LV_STATE_CHECKED);
         save_settings();
@@ -494,8 +337,6 @@ void btn_event_handler_setup_btn(lv_event_t * e)
     }
     else if (lv_event_get_target(e) == btn_persist_immediate)
     {
-        if (bDEBUG)
-            Serial.println("[TDECK]...btn_event_handler - btn_persist_immediate pressed");
 
         meshcom_settings.node_immediate_save = lv_obj_has_state(btn_persist_immediate, LV_STATE_CHECKED);
         save_settings();
@@ -503,7 +344,7 @@ void btn_event_handler_setup_btn(lv_event_t * e)
         return;
     }
     else
-        Serial.println("[TDECK]...btn_event_handler - button not found!");
+        mlog('W', "ui.fail what=button why=not_found");
 }
 
 
@@ -563,55 +404,23 @@ void btn_event_handler_setup(lv_event_t * e)
 
     if(code == LV_EVENT_CLICKED)
     {
-        // CALL
-        char cNewCall[10] = {0};
-        strVar = lv_textarea_get_text(setup_callsign);
-        strVar.toUpperCase();
-        snprintf(cNewCall, sizeof(cNewCall), "%s", strVar.c_str());
-        if(memcmp(cNewCall, meshcom_settings.node_call, 10) != 0)
-        {
-            if (bDEBUG)
-                Serial.printf("[TDECK]...changing call from '%s' to '%s'\n", meshcom_settings.node_call, cNewCall);
-            snprintf(cCmd, sizeof(cCmd), "--setcall %s", cNewCall);
-            commandAction(cCmd, false);
-        }
+        const UiNodeForm form = {
+            lv_textarea_get_text(setup_callsign),
+            lv_textarea_get_text(setup_lat), lv_textarea_get_text(setup_lat_c),
+            lv_textarea_get_text(setup_lon), lv_textarea_get_text(setup_lon_c),
+            { lv_textarea_get_text(setup_grc0), lv_textarea_get_text(setup_grc1), lv_textarea_get_text(setup_grc2),
+              lv_textarea_get_text(setup_grc3), lv_textarea_get_text(setup_grc4), lv_textarea_get_text(setup_grc5) }
+        };
+        uiFormStoreNode(form);
 
-        // GPS-11: position before the save, for gpsPosFilterManualSet()
-        double oldLat = meshcom_settings.node_lat, oldLon = meshcom_settings.node_lon;
-        char oldLatC = meshcom_settings.node_lat_c, oldLonC = meshcom_settings.node_lon_c;
-
-        // LAT
-        strVar = lv_textarea_get_text(setup_lat);
         char cNew[15] = {0};
-        snprintf(cNew, sizeof(cNew), "%s", strVar.c_str());
-        {
-            double dNew;
-            if(tdeckFieldCoord(cNew, 90.0, &dNew))
-                meshcom_settings.node_lat = dNew;
-        }
-
-        strVar = lv_textarea_get_text(setup_lat_c);
-        meshcom_settings.node_lat_c = strVar.charAt(0);
-
-        // LON
-        strVar = lv_textarea_get_text(setup_lon);
-        snprintf(cNew, sizeof(cNew), "%s", strVar.c_str());
-        {
-            double dNew;
-            if(tdeckFieldCoord(cNew, 180.0, &dNew))
-                meshcom_settings.node_lon = dNew;
-        }
-
-        strVar = lv_textarea_get_text(setup_lon_c);
-        meshcom_settings.node_lon_c = strVar.charAt(0);
-        gpsPosFilterManualSet(oldLat, oldLatC, oldLon, oldLonC);   // GPS-11: resets only on a change
 
         // ALT
         strVar = lv_textarea_get_text(setup_alt);
         snprintf(cNew, sizeof(cNew), "%s", strVar.c_str());
         {
             int32_t iNew;
-            if(tdeckFieldInt(cNew, -1000, 40000, &iNew) && (int)iNew != meshcom_settings.node_alt)
+            if(uiFieldAlt(cNew, &iNew) && (int)iNew != meshcom_settings.node_alt)
                 nodeSetAlt((int)iNew);   // unchanged on Save: no reseed, no re-anchor   // ALT-QNH wave 6: typed altitude, seeds + relatches
         }
 
@@ -621,7 +430,7 @@ void btn_event_handler_setup(lv_event_t * e)
         {
             float fNewUtc = meshcom_settings.node_utcoff;
             int32_t utcMilli;
-            if(tdeckFieldDec3(cNew, -12000, 14000, &utcMilli))
+            if(uiFieldDec3(cNew, -12000, 14000, &utcMilli))
                 fNewUtc = (float)utcMilli / 1000.0f;
 
             // TZ-01 D1: a manually changed offset wins over a TZ rule. Only a real
@@ -653,8 +462,6 @@ void btn_event_handler_setup(lv_event_t * e)
         snprintf(cNewName, sizeof(cNewName), "%s", strVar.c_str());
         if (memcmp(cNewName, meshcom_settings.node_name, sizeof(cNewName)) != 0)
         {
-            if (bDEBUG)
-                Serial.printf("[TDECK]...changing name from '%s' to '%s'\n", meshcom_settings.node_name, cNewName);
             snprintf(cCmd, sizeof(cCmd), "--setname %s", cNewName);
             commandAction(cCmd, false);
         }
@@ -665,8 +472,6 @@ void btn_event_handler_setup(lv_event_t * e)
         snprintf(cNewComment, sizeof(cNewComment), "%s", strVar.c_str());
         if (memcmp(cNewComment, meshcom_settings.node_atxt, sizeof(cNewComment)) != 0)
         {
-            if (bDEBUG)
-                Serial.printf("[TDECK]...changing comment from '%s' to '%s'\n", meshcom_settings.node_atxt, cNewComment);
             snprintf(cCmd, sizeof(cCmd), "--atxt %s", cNewComment);
             commandAction(cCmd, false);
         }
@@ -677,8 +482,6 @@ void btn_event_handler_setup(lv_event_t * e)
         snprintf(cNewSSID, sizeof(cNewSSID), "%s", strVar.c_str());
         if (memcmp(cNewSSID, meshcom_settings.node_ssid, sizeof(cNewSSID)) != 0)
         {
-            if (bDEBUG)
-                Serial.printf("[TDECK]...changing SSID from '%s' to '%s'\n", meshcom_settings.node_ssid, cNewSSID);
             snprintf(cCmd, sizeof(cCmd), "--setssid %s", cNewSSID);
             commandAction(cCmd, false);
         }
@@ -692,82 +495,18 @@ void btn_event_handler_setup(lv_event_t * e)
             // nicht ändern wenn das Musterpasswort nicht geändert wurde
             if (strcmp(cNewPassword, (char*)"**********") != 0)
             {
-                if (bDEBUG)
-                    Serial.println("[TDECK]...changing Wifi password");
                 snprintf(cCmd, sizeof(cCmd), "--setpwd %s", cNewPassword);
                 commandAction(cCmd, false);
             }
         }
 
 
-        // GRC
-        String strNewGrc = lv_textarea_get_text(setup_grc0);
-
-        snprintf(cNew, sizeof(cNew), "%s", strNewGrc.c_str());
-        {
-            int32_t iNew;
-            if(tdeckFieldInt(cNew, -2147483647, 2147483647, &iNew))
-                meshcom_settings.node_gcb[0] = iNew;   // out of range -> 0 below
-        }
-        if(meshcom_settings.node_gcb[0] < 0 || meshcom_settings.node_gcb[0] > 99999)
-            meshcom_settings.node_gcb[0]=0;
-
-        strNewGrc = lv_textarea_get_text(setup_grc1);
-        snprintf(cNew, sizeof(cNew), "%s", strNewGrc.c_str());
-        {
-            int32_t iNew;
-            if(tdeckFieldInt(cNew, -2147483647, 2147483647, &iNew))
-                meshcom_settings.node_gcb[1] = iNew;   // out of range -> 0 below
-        }
-        if (meshcom_settings.node_gcb[1] < 0 || meshcom_settings.node_gcb[1] > 99999)
-            meshcom_settings.node_gcb[1]=0;
-
-        strNewGrc = lv_textarea_get_text(setup_grc2);
-        snprintf(cNew, sizeof(cNew), "%s", strNewGrc.c_str());
-        {
-            int32_t iNew;
-            if(tdeckFieldInt(cNew, -2147483647, 2147483647, &iNew))
-                meshcom_settings.node_gcb[2] = iNew;   // out of range -> 0 below
-        }
-        if(meshcom_settings.node_gcb[2] < 0 || meshcom_settings.node_gcb[2] > 99999)
-            meshcom_settings.node_gcb[2]=0;
-
-        strNewGrc = lv_textarea_get_text(setup_grc3);
-        snprintf(cNew, sizeof(cNew), "%s", strNewGrc.c_str());
-        {
-            int32_t iNew;
-            if(tdeckFieldInt(cNew, -2147483647, 2147483647, &iNew))
-                meshcom_settings.node_gcb[3] = iNew;   // out of range -> 0 below
-        }
-        if(meshcom_settings.node_gcb[3] < 0 || meshcom_settings.node_gcb[3] > 99999)
-            meshcom_settings.node_gcb[3]=0;
-
-        strNewGrc = lv_textarea_get_text(setup_grc4);
-        snprintf(cNew, sizeof(cNew), "%s", strNewGrc.c_str());
-        {
-            int32_t iNew;
-            if(tdeckFieldInt(cNew, -2147483647, 2147483647, &iNew))
-                meshcom_settings.node_gcb[4] = iNew;   // out of range -> 0 below
-        }
-        if(meshcom_settings.node_gcb[4] < 0 || meshcom_settings.node_gcb[4] > 99999)
-            meshcom_settings.node_gcb[4]=0;
-
-        strNewGrc = lv_textarea_get_text(setup_grc5);
-        snprintf(cNew, sizeof(cNew), "%s", strNewGrc.c_str());
-        {
-            int32_t iNew;
-            if(tdeckFieldInt(cNew, -2147483647, 2147483647, &iNew))
-                meshcom_settings.node_gcb[5] = iNew;   // out of range -> 0 below
-        }
-        if(meshcom_settings.node_gcb[5] < 0 || meshcom_settings.node_gcb[5] > 99999)
-            meshcom_settings.node_gcb[5]=0;
-
         // TX POWER
         strVar = lv_textarea_get_text(setup_txpower);
         snprintf(cNew, sizeof(cNew), "%s", strVar.c_str());
         int32_t iNewPower;
         // same range as the console setter (--txpower); a rejected field leaves node_power unchanged
-        if(tdeckFieldInt(cNew, TX_POWER_MIN, TX_POWER_MAX, &iNewPower) && iNewPower != meshcom_settings.node_power)
+        if(uiFieldInt(cNew, TX_POWER_MIN, TX_POWER_MAX, &iNewPower) && iNewPower != meshcom_settings.node_power)
         {
              meshcom_settings.node_power = iNewPower;
         }
@@ -783,11 +522,6 @@ void btn_event_handler_setup(lv_event_t * e)
         // An immediate jump leaves no window for that.
         lv_tabview_set_act(tv, 0, LV_ANIM_OFF);
     }
-    else
-        if(code == LV_EVENT_VALUE_CHANGED)
-        {
-            Serial.println("Setup Toggled");
-        }
 }
 
 /**
@@ -795,36 +529,18 @@ void btn_event_handler_setup(lv_event_t * e)
  */
 void btn_event_handler_send(lv_event_t * e)
 {
-    char message_text[200] = {0};
-
     lv_event_code_t code = lv_event_get_code(e);
 
     if(code == LV_EVENT_CLICKED)
     {
-        if(bDisplayCont)
-            Serial.println("Clicked");
             
-        Serial.println(lv_textarea_get_text(text_input));
 
-        String strText = lv_textarea_get_text(text_input);
-        String strDMText = lv_textarea_get_text(dm_callsign);
-
-        // TD-25: clamp the text part on a code-point boundary to the byte budget
-        size_t keep = msg_input_clamp(strText.c_str(), strText.length(), msg_input_budget(strDMText.c_str()));
-        strText = strText.substring(0, keep);
-
-        if (strDMText.length() > 0)
-            snprintf(message_text, sizeof(message_text), ":{%s}%s", strDMText.c_str(), strText.c_str());
-        else
-            snprintf(message_text, sizeof(message_text), ":%s", strText.c_str());
-
-        int iml = strlen(message_text);
-
-        // BP-01: origin GUI -- a QRS/QRT/QTA/QRV lands in the on-screen
-        // message list (addMessage()), the same place a received text goes.
-        setMsgOrigin(ORIGIN_GUI);
-        int bp_rc = sendMessage(message_text, iml);
-        setMsgOrigin(ORIGIN_NONE);
+        int bp_rc = uiFormSend(lv_textarea_get_text(dm_callsign), lv_textarea_get_text(text_input));
+        if(bp_rc == UI_SEND_BAD_DEST)
+        {
+            tdeck_msg_bad_dest();
+            return;
+        }
 
         // BP-07/BP-09 interaction: a refusal writes its "QRT/QTA NOT SENT"
         // receipt as a system bubble on the message tab (tdeck_add_system_message()
@@ -849,10 +565,6 @@ void btn_event_handler_send(lv_event_t * e)
         // lv_obj_scroll_by, so tabview_event_cb and the msg_controls
         // hide/show logic behave exactly as before.
         lv_tabview_set_act(tv, 0, LV_ANIM_OFF);
-    }
-    else if(code == LV_EVENT_VALUE_CHANGED)
-    {
-        Serial.println("Toggled");
     }
 }
 
@@ -904,8 +616,6 @@ void btn_event_handler_clear(lv_event_t * e)
 
     if(code == LV_EVENT_CLICKED)
     {
-        if(bDisplayCont)
-            Serial.println("clear Clicked");
 
         lv_textarea_set_text(text_input, (char*)"");
         tdeck_dm_callsign_set_explicit("");
@@ -923,8 +633,6 @@ void btn_event_handler_up(lv_event_t * e)
 
     if(code == LV_EVENT_CLICKED)
     {
-        if(bDisplayCont)
-            Serial.println("up Clicked");
 
         iKeyBoardType++;
         if(iKeyBoardType>4)
@@ -963,8 +671,6 @@ void btn_event_handler_sendpos(lv_event_t * e)
 
     if(code == LV_EVENT_CLICKED)
     {
-        if(bDisplayCont)
-            Serial.println("sendpos Clicked");
 
         if(bDisplayTrack)
             commandAction((char*)"--sendtrack", false);

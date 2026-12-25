@@ -1,4 +1,5 @@
 #include "mc_text.h"
+#include "scan_num.h"
 #include <math.h>
 #include <cmath>   // std::isfinite (LIVE-HAZ-01 W4)
 #include "aprs_path_scan.h"
@@ -8,6 +9,7 @@
 #include <lora_setchip.h>
 #include <regex_functions.h>
 #include <debugconf.h>
+#include <mesh_log.h>
 #include <configuration.h>
 #include <charset_filter.h>
 
@@ -101,9 +103,6 @@ bool CheckOwnGroup(String callsign)
     // no Group-Check
     int checkgroup = CheckGroup(callsign);
 
-    if(bDisplayInfo && checkgroup <= 99999)
-        Serial.printf("\n[INFO]...Check GRC %i for own-node\n", checkgroup);
-
     if(checkgroup == 0)
         return false;
 
@@ -121,18 +120,12 @@ bool CheckOwnGroup(String callsign)
 
         if(meshcom_settings.node_gcb[ig] == checkgroup)
         {
-            if(bDisplayInfo && checkgroup <= 99999)
-                Serial.printf("[INFO]...GRC %i used on own-node\n", checkgroup);
-
             return true;
         }
     }
 
     if(bHasGroup)
     {
-        if(bDisplayInfo && checkgroup <= 99999)
-            Serial.printf("[INFO]...GRC not used for own-node %s\n", callsign.c_str());
-
         return false;
     }
 
@@ -164,6 +157,7 @@ void initAPRS(struct aprsMessage &aprsmsg, char msgType)
     aprsmsg.msg_source_fw_version = shortVERSION();
     aprsmsg.msg_source_fw_sub_version = shortSUBVERSION();
     aprsmsg.msg_source_fw_on_air = false;
+    aprsmsg.msg_drop_logged = false;
     aprsmsg.msg_last_hw = 0x80 | BOARD_HARDWARE;    // mit lastHeard Bit
     aprsmsg.msg_source_last[0] = 0;
     // R2-04: msg_source_call FEHLTE hier. Solange die Felder Arduino-String
@@ -177,7 +171,7 @@ void initAPRS(struct aprsMessage &aprsmsg, char msgType)
     aprsmsg.msg_last_path_cnt = 0;
 }
 
-uint16_t decodeAPRS(uint8_t RcvBuffer[UDP_TX_BUF_SIZE], uint16_t rsize, struct aprsMessage &aprsmsg)
+uint16_t decodeAPRS(uint8_t RcvBuffer[UDP_TX_BUF_SIZE], uint16_t rsize, struct aprsMessage &aprsmsg, bool bLog)
 {
     uint8_t temp[11];
 
@@ -193,9 +187,10 @@ uint16_t decodeAPRS(uint8_t RcvBuffer[UDP_TX_BUF_SIZE], uint16_t rsize, struct a
 
     if(rsize < 16)
     {
-        if(bLORADEBUG)
+        if(bLog && bLORADEBUG)
         {
-            Serial.printf("APRS decode - Packet discarded, wrong APRS-protocol - size <%i> to short!\n", rsize);
+            mlog('D', "rx.drop why=short len=%i", rsize);
+            aprsmsg.msg_drop_logged = true;
 
             if(rsize < 255)
                 printAsciiBuffer(RcvBuffer, rsize);
@@ -247,9 +242,10 @@ uint16_t decodeAPRS(uint8_t RcvBuffer[UDP_TX_BUF_SIZE], uint16_t rsize, struct a
 
         if(!bSourceEndOk)
         {
-                if(bLORADEBUG)
+                if(bLog && bLORADEBUG)
                 {
-                    Serial.printf("APRS decode - Packet discarded, wrong APRS-protocol - bSourceEndOk (>) missing!\n");
+                    mlog('D', "rx.drop what=src_end why=proto");
+                    aprsmsg.msg_drop_logged = true;
             
                     if(rsize < 255)
                         printAsciiBuffer(RcvBuffer, rsize);
@@ -258,40 +254,32 @@ uint16_t decodeAPRS(uint8_t RcvBuffer[UDP_TX_BUF_SIZE], uint16_t rsize, struct a
             return 0x00;
         }
 
-        if(!checkRegexCall(aprsmsg.msg_source_last))
-        {
-            if(bLORADEBUG)
-            {
-                Serial.printf("APRS decode - Source-Last-CallSign Error [%s]\n", aprsmsg.msg_source_last);
-            }
-
-            bCallsignOk=false;
-        }
-
-        if(!checkRegexCall(aprsmsg.msg_source_call))
-        {
-            if(bLORADEBUG)
-            {
-                Serial.printf("APRS decode - Source-CallSign Error [%s]\n", aprsmsg.msg_source_call);
-            }
-
-            bCallsignOk=false;
-        }
-
+        const bool bLastBad = !checkRegexCall(aprsmsg.msg_source_last);
+        const bool bSourceBad = !checkRegexCall(aprsmsg.msg_source_call);
         // QA-RX-07: routing/group marks are destinations only, never a source
         // (a DM from "*" would make the receiver broadcast an :ack).
-        if(isSpecialTargetCall(aprsmsg.msg_source_call))
+        const bool bSourceMark = isSpecialTargetCall(aprsmsg.msg_source_call);
+
+        if(bLastBad || bSourceBad || bSourceMark)
         {
-            if(bLORADEBUG)
+            // One rx.drop per frame (LOG-FORMAT-01), for the most specific finding; the others are rx.debug.
+            if(bLog && bLORADEBUG)
             {
-                Serial.printf("APRS decode - Source-CallSign is a routing mark [%s]\n", aprsmsg.msg_source_call);
+                if(bSourceMark)
+                    mlog('D', "rx.drop what=route_mark why=src_call src=%s", aprsmsg.msg_source_call);
+                else if(bSourceBad)
+                    mlog('D', "rx.drop why=src_call src=%s", aprsmsg.msg_source_call);
+                else
+                    mlog('D', "rx.drop what=last_hop why=src_call src=%s", aprsmsg.msg_source_last);
+
+                if(bSourceMark && bSourceBad)
+                    mlog('D', "rx.debug what=src_call src=%s", aprsmsg.msg_source_call);
+                if(bLastBad && (bSourceMark || bSourceBad))
+                    mlog('D', "rx.debug what=last_hop src=%s", aprsmsg.msg_source_last);
+
+                aprsmsg.msg_drop_logged = true;
             }
 
-            bCallsignOk=false;
-        }
-
-        if(!bCallsignOk)
-        {
             return 0x00;
         }
 
@@ -306,9 +294,10 @@ uint16_t decodeAPRS(uint8_t RcvBuffer[UDP_TX_BUF_SIZE], uint16_t rsize, struct a
 
         if(!bDestinationEndOk)
         {
-            if(bLORADEBUG)
+            if(bLog && bLORADEBUG)
             {
-                Serial.printf("APRS decode - Packet discarded, wrong APRS-protocol - bDestinationEndOk (payload_type) missing!\n");
+                mlog('D', "rx.drop what=dst_end why=proto");
+                aprsmsg.msg_drop_logged = true;
 
                 if(rsize < 255)
                     printAsciiBuffer(RcvBuffer, rsize);
@@ -332,9 +321,10 @@ uint16_t decodeAPRS(uint8_t RcvBuffer[UDP_TX_BUF_SIZE], uint16_t rsize, struct a
             }
             else if(!checkRegexCall(aprsmsg.msg_destination_call))
             {
-                if(bLORADEBUG)
+                if(bLog && bLORADEBUG)
                 {
-                    Serial.printf("APRS decode - Destination-CallSign Error [%s]\n", aprsmsg.msg_destination_call);
+                    mlog('D', "rx.drop why=dst_call dst=%s", aprsmsg.msg_destination_call);
+                    aprsmsg.msg_drop_logged = true;
                 }
                 bCallsignOk=false;
             }
@@ -388,9 +378,10 @@ uint16_t decodeAPRS(uint8_t RcvBuffer[UDP_TX_BUF_SIZE], uint16_t rsize, struct a
 
         if(!bPayloadEndOk)
         {
-            if(bLORADEBUG)
+            if(bLog && bLORADEBUG)
             {
-                Serial.printf("APRS decode - Packet discarded, wrong APRS-protocol - PayloadEnd (0x00) missing!\n");
+                mlog('D', "rx.drop what=payload_end why=proto");
+                aprsmsg.msg_drop_logged = true;
 
                 if(rsize < 255)
                     printAsciiBuffer(RcvBuffer, rsize);
@@ -402,9 +393,10 @@ uint16_t decodeAPRS(uint8_t RcvBuffer[UDP_TX_BUF_SIZE], uint16_t rsize, struct a
         // Trailer (hw + mod + 2-byte FCS = 4 bytes) must fully fit within rsize
         if((inext + 4) > rsize)
         {
-            if(bLORADEBUG)
+            if(bLog && bLORADEBUG)
             {
-                Serial.printf("APRS decode - Packet discarded, wrong APRS-protocol - Trailer (HW/MOD/FCS) truncated!\n");
+                mlog('D', "rx.drop what=trailer why=proto");
+                aprsmsg.msg_drop_logged = true;
 
                 if(rsize < 255)
                     printAsciiBuffer(RcvBuffer, rsize);
@@ -434,9 +426,11 @@ uint16_t decodeAPRS(uint8_t RcvBuffer[UDP_TX_BUF_SIZE], uint16_t rsize, struct a
             if(strcmp(aprsmsg.msg_source_last, meshcom_settings.node_call) != 0)
             {
                 memcpy(temp, RcvBuffer, 10);
-                if(bLORADEBUG)
+                if(bLog && bLORADEBUG)
                 {
-                    Serial.printf("APRS decode - Packet (%i) discarded, wrong FCS <%08X>:<%08X> wrong! <%02X %02X%02X%02X%02X %02X %-60.60s>\n", rsize, aprsmsg.msg_fcs, FCS_SUMME, temp[0], temp[4], temp[3], temp[2], temp[1], temp[5], RcvBuffer+6);
+                    mlog('D', "rx.drop why=fcs len=%i hex=%08X want=%08X head=%02X%02X%02X%02X%02X%02X text=\"%.*s\"", rsize, aprsmsg.msg_fcs, FCS_SUMME,
+                         temp[0], temp[4], temp[3], temp[2], temp[1], temp[5], 60, (const char *)RcvBuffer+6);
+                    aprsmsg.msg_drop_logged = true;
 
                     if(rsize < 255)
                         printAsciiBuffer(RcvBuffer, rsize);
@@ -489,7 +483,11 @@ uint16_t decodeAPRS(uint8_t RcvBuffer[UDP_TX_BUF_SIZE], uint16_t rsize, struct a
 
         if(aprsmsg.msg_source_fw_version > 0 && aprsmsg.msg_source_fw_version < 35)  // 4.35a
         {
-            Serial.printf("APRS decode - Packet discarded, wrong FW-version <%s><%d>!\n", aprsmsg.msg_source_path,  aprsmsg.msg_source_fw_version);
+            if(bLog)
+            {
+                mlog('W', "rx.drop why=fw_version fw=%d path=%s", aprsmsg.msg_source_fw_version, aprsmsg.msg_source_path);
+                aprsmsg.msg_drop_logged = true;
+            }
 
             return 0x00;
         }
@@ -501,11 +499,13 @@ uint16_t decodeAPRS(uint8_t RcvBuffer[UDP_TX_BUF_SIZE], uint16_t rsize, struct a
     {
         memcpy(temp, RcvBuffer, 10);
         
-        if(bLORADEBUG)
+        if(bLog && bLORADEBUG)
         {
             if(temp[0] != 0x80)
             {
-                Serial.printf("APRS decode - Packet discarded, wrong APRS-protocol! <%02X %02X%02X%02X%02X %02X %-60.60s>\n", temp[0], temp[4], temp[3], temp[2], temp[1], temp[5], RcvBuffer+6);
+                mlog('D', "rx.drop what=header why=proto head=%02X%02X%02X%02X%02X%02X text=\"%.*s\"",
+                     temp[0], temp[4], temp[3], temp[2], temp[1], temp[5], 60, (const char *)RcvBuffer+6);
+                aprsmsg.msg_drop_logged = true;
         
                 if(rsize < 256)
                     printAsciiBuffer(RcvBuffer, rsize);
@@ -671,7 +671,7 @@ static void aprsExtractTag(const char *PayloadBuffer, size_t PayloadLen, int pos
                 case APRS_TAG_FLOAT:
                 {
                     float v = 0.0f;
-                    if(sscanf(decode_text, "%f", &v) == 1 && std::isfinite(v))
+                    if(scanNum(decode_text, &v) == 1 && std::isfinite(v))
                         *(float *)target = v;
                     break;
                 }
@@ -726,7 +726,7 @@ uint16_t decodeAPRSPOS(const char *Payload, struct aprsPosition &aprspos)
 
             double raw = 0.0;
             // LIVE-HAZ-01 W8: no number rejects the position, like out of range (was a valid 0.0)
-            if (sscanf(decode_text, "%lf", &raw) != 1 || !aprsPosRawInRange(raw))
+            if (scanNum(decode_text, &raw) != 1 || !aprsPosRawInRange(raw))
                 return 0x00;
             aprspos.lat = raw;
 
@@ -766,7 +766,7 @@ uint16_t decodeAPRSPOS(const char *Payload, struct aprsPosition &aprspos)
 
             double raw = 0.0;
             // LIVE-HAZ-01 W8: no number rejects the position, like out of range (was a valid 0.0)
-            if (sscanf(decode_text, "%lf", &raw) != 1 || !aprsPosRawInRange(raw))
+            if (scanNum(decode_text, &raw) != 1 || !aprsPosRawInRange(raw))
                 return 0x00;
             aprspos.lon = raw;
             aprspos.lon_c = PayloadBuffer[itxt];
@@ -1356,8 +1356,7 @@ uint16_t encodeLoRaAPRScompressed(uint8_t msg_buffer[UDP_TX_BUF_SIZE], char cSou
     (void)alt;
     if(lat == 0.0 or lon == 0.0)
     {
-        if(bDisplayCont)
-            Serial.println("[APRS] Error encodeLoRaAPRScompressed");
+        mlog('W', "pos.invalid what=compressed why=encode lat=%.4f lon=%.4f", lat, lon);
         return 0;
     }
 

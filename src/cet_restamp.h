@@ -55,11 +55,8 @@ static inline bool cetRestampFrame(uint8_t *frame, uint16_t len, uint64_t utc_ms
                                    uint32_t *old_utc = NULL)
 {
     if(frame == NULL || len < 8 || frame[0] != 0x3A) return false;
-    uint16_t colon = 0;
-    for(uint16_t i = 6; i < len; i++)
-        if(frame[i] == ':') { colon = i; break; }
-    if(colon == 0) return false;
-    const uint16_t p = (uint16_t)(colon + 1);
+    const uint16_t p = cetPayloadOffset(frame, len);
+    if(p == 0) return false;
     if((uint32_t)p + CET_RESTAMP_PAYLOAD_LEN > len) return false;
     uint32_t old = 0;
     if(!cetParsePayload((const char *)frame + p, CET_RESTAMP_PAYLOAD_LEN, &old)) return false;

@@ -3,6 +3,8 @@
 #include <Arduino.h>
 #include <string.h>
 #include "reboot_defer.h"
+#include <mesh_log.h>
+#include "loop_functions.h"   // flushDeferredCounters()
 #if defined(ESP32)
 #include <loop_breadcrumb.h> // INS-05: loopCrumbClear() before a deliberate reboot
 #endif
@@ -28,14 +30,16 @@ void rebootDeferService(void)
     if (!rebootDeferDue(s_state.armed, s_state.at_ms, millis()))
         return;
     s_state.armed = false;
-    Serial.printf("[REBOOT];deferred;%s\n", s_why);
+    mlog('I', "sys.reset why=%s", s_why);
 
 #if defined(ESP32)
     loopCrumbClear();   // INS-05: deliberate reboot, no LAST_LOOP_SECTION at the next boot
+    flushDeferredCounters();
     ESP.restart();
 #endif
 
 #if defined(NRF52_SERIES)
+    flushDeferredCounters();
     NVIC_SystemReset();     // resets the device
 #endif
 }

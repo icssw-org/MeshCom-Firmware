@@ -56,6 +56,9 @@ definitions for RAK4631
 #define ADC_CTRL    2   // ADC_CTRL = HIGH
 
 #define RST_GPS     37
+// L76K WAKEUP (P1.02), LOW = standby: Gps_Wakeup_Pin, peripheral power is P0.12
+// https://github.com/Xinyuan-LilyGO/T-Echo/blob/main/examples/GPS/utilities.h
+#define GPS_STANDBY_PIN 34
 #define PIN_VEXT_CTL      34
 #define VEXT_ENABLE       1
 

@@ -224,6 +224,21 @@ int gwCodes(char out[][3], int max)
     return n;
 }
 
+bool gwOffered(const char *code, const char *stored, bool devBuild)
+{
+    if (code == nullptr) return false;
+    if (code[0] != 'T' || code[1] != 'T') return true;
+    return devBuild || (stored != nullptr && stored[0] == 'T' && stored[1] == 'T');
+}
+
+bool gwHamnetOnly(const GwServer *row)
+{
+    if (row == nullptr) return false;
+    const GwSide &s = row->side[GW_NET_INET];
+    return s.mode == GWM_DIRECT && s.srv.host == nullptr &&
+           (s.srv.ip[0] | s.srv.ip[1] | s.srv.ip[2] | s.srv.ip[3]) == 0;
+}
+
 bool gwResolveNode(const char *code, uint8_t mode, const uint8_t ownIp[4], const char *ownNtp,
                    bool hasResolver, GwTarget *out, const char *lab)
 {

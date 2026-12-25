@@ -128,7 +128,7 @@ To set a parameter to the node, use:
 	/setparam/?setownip=XXX.XXX.XXX.XXX sets an IP adress
 	/setparam/?setownms=XXX.XXX.XXX.XXX sets a subnet mask
 	/setparam/?setowngw=XXX.XXX.XXX.XXX sets a gateway
-	/setparam/?extudpip=XXX.XXX.XXX.XXX sets an external UDP adress
+	/setparam/?extudpip=XXX.XXX.XXX.XXX sets the external UDP target: an IP address, on ESP32 boards also a DNS name; at most 39 characters, "none" clears it
 	/setparam/?extudp=on|off 			Enables the usage of an ext. UDP adres
 	/setparam/?applink=on|off 			Enables the AppLink WebSocket phone link (port 8002; ESP32 and RAK4631+RAK13800; on the RAK AppLink and ext. UDP exclude each other, "on" is refused while extudp is on; read-only on boards without AppLink)
 	/setparam/?kiss=on|off 				Enables the KISS/TCP interface (ESP32, port 8001)

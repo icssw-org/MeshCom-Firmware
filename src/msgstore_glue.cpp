@@ -21,6 +21,7 @@
 #include "Arduino.h"
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 #include "configuration.h"   // defines ENABLE_MSGSTORE -- must come BEFORE the guard
+#include <mesh_log.h>
 
 #if defined(ENABLE_MSGSTORE)
 
@@ -152,7 +153,7 @@ static bool glueDeliver(const struct MsgStoreEntry *e)
 static void glueLog(const char *line)
 {
     if(bLORADEBUG)
-        printfdeb("%s\n", line);
+        mlog('D', "msg.store text=\"%s\"", line);
 }
 
 // Stage 4 (docs/dm-stage4-plan-20260914.md §5): builds and enqueues the

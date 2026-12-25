@@ -325,7 +325,7 @@ int McTlsClient::lastError(char *buf, const size_t size)
     if (!_lastError) {
         return 0;
     }
-    mbedtls_strerror(_lastError, buf, size);
+    mcTlsErrorText(_lastError, buf, size);
     return _lastError;
 }
 

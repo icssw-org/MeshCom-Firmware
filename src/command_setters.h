@@ -31,7 +31,7 @@
  *
  * So these helpers REJECT an argument that is not a number rather than coerce
  * it. Coercing to 0 looked tidier and is a trap: `--txpower abc` would then
- * store 0 dBm, because 0 sits inside the -9..22 range that today rejects the
+ * store 0 dBm, because 0 sits inside the -9..22 range (1..22 since TXP-MIN-01) that rejected the
  * junk only by luck. Rejecting is deterministic AND safe, and it matches what
  * the ladder did in practice -- the range check threw the leftover value out
  * almost every time. `iVar` is separately initialised for the rungs not yet
@@ -47,6 +47,7 @@
 
 #include <stdlib.h>
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -129,7 +130,10 @@ inline long cmdArgLong(const char *arg, bool *ok = nullptr)
     return cmdArgLongBase(arg, 10, ok);
 }
 
-/** The argument as a double. `*ok` reports whether it was a number at all. */
+/**
+ * The argument as a double. `*ok` reports whether it was a number at all;
+ * "nan", "inf" and an overflow such as "1e999" count as not a number.
+ */
 inline double cmdArgDouble(const char *arg, bool *ok = nullptr)
 {
     if (ok)
@@ -144,7 +148,7 @@ inline double cmdArgDouble(const char *arg, bool *ok = nullptr)
     char *end = nullptr;
     const double v = strtod(arg, &end);
 
-    if (end == arg)
+    if (end == arg || !isfinite(v))
         return 0.0;
 
     if (ok)
@@ -187,10 +191,22 @@ inline bool cmdArgIntBase(const char *arg, int base, int *out)
     return ok;
 }
 
+/** False for a finite double that float cannot hold (1e39 would be stored as inf). */
+inline bool cmdFitsFloat(double v)
+{
+    return isfinite((float)v);
+}
+
 inline bool cmdArgFloat(const char *arg, float *out)
 {
     bool ok = false;
-    const double v = cmdArgDouble(arg, &ok);
+    double v = cmdArgDouble(arg, &ok);
+
+    if (!cmdFitsFloat(v))
+    {
+        ok = false;
+        v = 0.0;
+    }
 
     if (out)
         *out = (float)v;
@@ -250,7 +266,13 @@ inline CmdSetResult cmdStoreInt(const char *arg, int *dest, double lo, double hi
 inline CmdSetResult cmdStoreFloat(const char *arg, float *dest, double lo, double hi, float *seen)
 {
     bool ok = false;
-    const double v = cmdArgDouble(arg, &ok);
+    double v = cmdArgDouble(arg, &ok);
+
+    if (!cmdFitsFloat(v))
+    {
+        ok = false;
+        v = 0.0;
+    }
 
     if (seen)
         *seen = (float)v;

@@ -22,7 +22,6 @@ extern U8G2 u8g2_2;
 
 void initDisplay()
 {
-    Serial.println(F("[INIT]...Auto detecting display:"));
         
     int idtype = esp32_isSSD1306(0x3C);
 
@@ -61,7 +60,7 @@ void startDisplay(char line1[20], char line2[20], char line3[20])
     u8g2->firstPage();
     do
     {
-        u8g2->setFont(u8g2_font_10x20_mf);
+        u8g2->setFont(u8g2_font_10x20_mr);
         u8g2->drawStr(5, 15, MESHCOM_TITLE);
         u8g2->setFont(u8g2_font_6x10_mf);
         snprintf(cvers, sizeof(cvers), "FW %s/%s <%s>", SOURCE_VERSION, SOURCE_VERSION_SUB, getCountry(meshcom_settings.node_country).c_str());
@@ -184,11 +183,9 @@ void boardInit()
 
 void initDisplay()
 {
-    Serial.println("[DISP]...board init");
 
     boardInit();
 
-    Serial.println("[DISP]...setup Display");
 
     epaper_display.update();
     delay(500);
@@ -212,7 +209,6 @@ void startDisplay(char line1[20], char line2[20], char line3[20])
 
     snprintf(cvers, sizeof(cvers), "%s/%-1.1s %s", SOURCE_VERSION, SOURCE_VERSION_SUB, getCountry(meshcom_settings.node_country).c_str());
 
-    Serial.println("[DISP]...start");
 
     epaper_display.fillScreen(GxEPD_WHITE);
     epaper_display.setCursor(5, 20);

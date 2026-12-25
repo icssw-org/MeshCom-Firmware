@@ -1,6 +1,8 @@
 /**************************************************************************
    Tests the getTemperature and getHumidity functions of the SHT21 library
  **************************************************************************/
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
+#include <mesh_log.h>
 #include "configuration.h"
 #include "loop_functions_extern.h"
 #include "meshcom_settings.h"
@@ -47,13 +49,13 @@ void setupSHT21(bool bInit)
 
     if (!sht.init())
     {
-        Serial.println("[INIT]...Could not find a valid SHT21 sensor, check wiring");
+        mlog('W', "wx.fail chip=sht21 why=not_found");
         return;
     }
 
     // not used with SHT21 sht.setAccuracy(SHTSensor::SHT_ACCURACY_MEDIUM); // only supported by SHT3x
 
-    Serial.printf("[INIT]...SHT21 startet\n");
+    mlog('I', "wx.sensor chip=sht21");
 
     sht21_found = true;
 }
@@ -74,7 +76,7 @@ bool loopSHT21()
 
     if(!sht.readSample())
     {
-        Serial.printf("[INIT]...SHT21 readSample error\n");
+        mlog('W', "wx.fail chip=sht21 why=read");
         return false;   // concept B.8: no fresh value, the caller clears node_temp2_ok
     }
     else
@@ -82,15 +84,9 @@ bool loopSHT21()
         fSHT21Temp = sht.getTemperature() + meshcom_settings.node_tempo_off;
         fSHT21Hum = sht.getHumidity();
 
-        if(bWXDEBUG)
+        if(DBG_WX)
         {	
-            Serial.print("Temperature (SHT21): ");
-            Serial.print(fSHT21Temp);
-            Serial.println(" degrees C");
-            
-            Serial.print("Humidity (SHT21): ");
-            Serial.print(fSHT21Hum);
-            Serial.println("% rH");
+            mlog('D', "wx.read chip=sht21 t_c=%.2f hum=%.2f", fSHT21Temp, fSHT21Hum);
         }
     }
 

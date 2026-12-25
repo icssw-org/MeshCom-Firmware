@@ -7,6 +7,7 @@
 #include "loop_functions.h"
 #include "loop_functions_extern.h"   // bDisplayIsOff
 #include <printfdeb_functions.h>
+#include <mesh_log.h>
 
 #if defined(HAS_TFT)
 #include "TFT_eSPI.h"
@@ -42,9 +43,9 @@
             return true;
 
         sprite.createSprite(160,80);
-        printfdeb("[TFT];sprite;alloc;%u;%s;free;%lu;blk;%lu\n", (unsigned)TFT_SPRITE_BYTES,
-                  sprite.created() ? "ok" : "fail",
-                  (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getMaxAllocHeap());
+        mlog('D', "disp.init what=sprite res=%s free=%lu blk=%lu bytes=%u",
+             sprite.created() ? "ok" : "fail",
+             (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getMaxAllocHeap(), (unsigned)TFT_SPRITE_BYTES);
         return sprite.created();
     }
 
@@ -54,8 +55,6 @@
             return;
 
         sprite.deleteSprite();
-        printfdeb("[TFT];sprite;free;%u;free;%lu;blk;%lu\n", (unsigned)TFT_SPRITE_BYTES,
-                  (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getMaxAllocHeap());
     }
 
     // AU-21: drawn straight through tft, works with the sprite released
@@ -339,7 +338,6 @@
 
     void displayTFT(const String& header)
     {
-        //Serial.println("[DISP]...1 Line");
 
         gfx->fillRect(0, 49, SCREEN_HEIGHT, 32, RED);
         gfx->setTextBound(top_x, top_line, SCREEN_HEIGHT-(top_x*2), SCREEN_WIDTH);
@@ -351,7 +349,6 @@
 
     void displayTFT(const String& header, const String& line)
     {
-        //Serial.println("[DISP]...2 Lines");
 
         gfx->fillScreen(WHITE);
 
@@ -372,7 +369,6 @@
 
     void displayTFT(const String& header, const String& line1, const String& line2, const String& line3, const String& line4, int wait)
     {
-        //Serial.println("[DISP]...5 Lines");
 
         gfx->fillScreen(WHITE);
 
@@ -393,7 +389,6 @@
 
     void displayTFT(const String& header, const String& line1, const String& line2, const String& line3, const String& line4, const String& line5, int wait)
     {
-        //Serial.println("[DISP]...6 Lines");
 
         gfx->fillScreen(WHITE);
 
@@ -424,7 +419,6 @@
 
     void displayTFT(const String& header)
     {
-        //Serial.println("[DISP]...1 Line");
 
         tft1.fillRect(0, 0, TFT_HEIGHT, 30, t114Palette(bDisplayDark).header);
         tft1.setCursor(4, 6);
@@ -435,7 +429,6 @@
 
     void displayTFT(const String& header, const String& line)
     {
-        //Serial.println("[DISP]...2 Lines");
 
         tft1.fillScreen(t114Palette(bDisplayDark).body);
 
@@ -455,7 +448,6 @@
 
     void displayTFT(const String& header, const String& line1, const String& line2, const String& line3, const String& line4, int wait)
     {
-        //Serial.println("[DISP]...5 Lines");
 
         tft1.fillScreen(t114Palette(bDisplayDark).body);
 
@@ -482,7 +474,6 @@
 
     void displayTFT(const String& header, const String& line1, const String& line2, const String& line3, const String& line4, const String& line5, int wait)
     {
-        //Serial.println("[DISP]...6 Lines");
 
         tft1.fillScreen(t114Palette(bDisplayDark).body);
 

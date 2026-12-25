@@ -4,25 +4,7 @@
 #include <Arduino.h>
 #include "configuration.h"
 
-#ifdef SX1262X
-    #include <RadioLib.h>
-    extern SX1262 radio;
-#endif
-
-#ifdef SX126X
-    #include <RadioLib.h>
-    extern SX1268 radio;
-#endif
-
-#ifdef SX1268_V3
-    #include <RadioLib.h>
-    extern SX1268 radio;
-#endif
-
-#if defined(SX1262_V3) || defined(SX1262_E290) || defined(USING_SX1262)
-    #include <RadioLib.h>
-    extern SX1262 radio;
-#endif
+#include "radio_object.h"   // extern radio, one declaration for all files
 
 int sx126x_spectral_init_scan(float freq);                          // initializes the scan
 uint16_t *sx126x_spectral_scan_freq(float freq, uint16_t samples);  // scan a certain frequency range; caller deletes[]; nullptr on timeout

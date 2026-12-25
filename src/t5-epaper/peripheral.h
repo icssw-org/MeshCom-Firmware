@@ -3,7 +3,6 @@
 
 #include <Arduino.h>
 
-#define GPS_PRIORITY     (configMAX_PRIORITIES - 1)
 #define LORA_PRIORITY    (configMAX_PRIORITIES - 2)
 #define WS2812_PRIORITY  (configMAX_PRIORITIES - 3)
 #define BATTERY_PRIORITY (configMAX_PRIORITIES - 4)
@@ -49,21 +48,7 @@ void lora_sleep(void);
 void lora_recv_suspend(void);
 void lora_recv_resume(void);
 
-// gps u-blox m10q
-bool gps_init(void);
-void gps_task_create(void);
-uint32_t gps_get_charsProcessed(void);
-void gps_task_suspend(void);
-void gps_task_resume(void);
-void gps_get_coord(double *lat, double *lng);
-void gps_get_data(uint16_t *year, uint8_t *month, uint8_t *day);
-void gps_get_time(uint8_t *hour, uint8_t *minute, uint8_t *second);
-void gps_get_satellites(uint32_t *vsat);
-// DRY-Kampagne D4-01/02: additiv aus dem gepflegten Zwilling
-// src/t-deck-pro/peripheral.h:72,74 nachgezogen (reine TinyGPS++-
-// Buchfuehrung, kein Hardwarebezug) -- siehe src/t5-epaper/peri_gps.cpp.
-void gps_get_satellites(uint32_t *vsat, int *hdop);
-void gps_get_fix(uint8_t *fix);
-void gps_get_speed(double *speed);
+// gps u-blox m10q: driver shared with the T-Deck Pro
+#include "../ui_common/peri_gps.h"
 
 #endif

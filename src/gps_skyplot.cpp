@@ -1,6 +1,7 @@
 // GPS sky plot core. See gps_skyplot.h.
 
 #include "gps_skyplot.h"
+#include "fnv1a.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -195,6 +196,20 @@ GpsSkySnrLevel gpsSkySnrLevel(int snr)
     if(snr >= 35) return GPS_SKY_SNR_HIGH;
     if(snr >= 20) return GPS_SKY_SNR_MID;
     return GPS_SKY_SNR_LOW;
+}
+
+uint32_t gpsSkyHash(const GpsSkySat *sats, int n)
+{
+    uint32_t h = FNV1A_INIT;
+    for(int i = 0; i < n; i++)
+    {
+        const GpsSkySat &s = sats[i];
+        h = fnv1aAdd(h, s.prn);
+        h = fnv1aAdd(h, (uint8_t)s.elev);
+        h = fnv1aAdd(h, (uint16_t)s.az);
+        h = fnv1aAdd(h, s.snr <= 0 ? 255u : (uint32_t)gpsSkySnrLevel(s.snr));
+    }
+    return fnv1aAdd(h, (uint32_t)n);
 }
 
 void gpsSkyProject(int elev, int az, int cx, int cy, int r, int *x, int *y)

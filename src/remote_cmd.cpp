@@ -5,6 +5,7 @@
 
 #include <string.h>
 
+#include "fnv1a.h"
 #include "hmac_sha256.h"
 #include "rm_commands.h"
 #include "rm_text.h"
@@ -428,15 +429,11 @@ RmRejSrc *rejSlot(RmState &s, const char *src, uint32_t now)
 // is safe.
 uint32_t cmdArgsHash(const RmCmd &c)
 {
-    uint32_t h = 2166136261u;
     const size_t nc = strnlen(c.cmd, sizeof(c.cmd));
     const size_t na = strnlen(c.args, sizeof(c.args));
-    for (size_t i = 0; i < nc; i++)
-        h = (h ^ (uint8_t)c.cmd[i]) * 16777619u;
-    h = (h ^ (uint8_t)' ') * 16777619u;
-    for (size_t i = 0; i < na; i++)
-        h = (h ^ (uint8_t)c.args[i]) * 16777619u;
-    return h;
+    uint32_t h = fnv1aBuf(FNV1A_INIT, c.cmd, nc);
+    h = fnv1aAdd(h, (uint8_t)' ');
+    return fnv1aBuf(h, c.args, na);
 }
 
 // "Same guess = one strike": a counted reject whose frame (ctr + 16 tag chars + hash of "cmd args") equals one of

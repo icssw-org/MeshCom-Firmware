@@ -1,3 +1,4 @@
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "ble_phone_frame.h"
 #include "ble_phone_drain.h"
 #include "phone_frame.h"
@@ -11,6 +12,7 @@
 #include "applink.h"
 #include <regex_functions.h>
 #include <debugconf.h>
+#include <mesh_log.h>
 #include <configuration.h>
 #include <batt_functions.h>
 #include <time.h>
@@ -21,7 +23,7 @@
 #include "mbedtls/sha256.h"
 #include "loop_breadcrumb.h"   // INS-05: loopCrumbClear() before the deliberate reboot
 #else
-#include "Adafruit_nRFCrypto.h"
+#include "pin_hash.h"   // IMAGE-SLIM-01: portable sha256() instead of the CryptoCell
 #endif
 
 //#include <command_functions.h>
@@ -91,23 +93,23 @@ static uint16_t blePhoneMtu()
 // g_blePhoneStats are always on; these lines only tell WHEN.
 static void blePhoneDrainReport(const char *ring, BlePhoneDrain r, const BlePhoneDrainInfo &info)
 {
-	if(!bBLEDEBUG)
+	if(!DBG_BLE)
 		return;
 
 	switch(r)
 	{
 		case BLE_DRAIN_RETRY:
-			Serial.printf("[BLE ];tx_retry;%lu;%s;try%u;len%u\n", (unsigned long)millis(), ring, (unsigned)info.fails, (unsigned)info.sendlen);
+			mlog('D', "ble.fail why=tx_retry what=%s try=%u len=%u", ring, (unsigned)info.fails, (unsigned)info.sendlen);
 			break;
 		case BLE_DRAIN_DROPPED:
-			Serial.printf("[BLE ];tx_drop;%lu;%s;len%u;mtu%u\n", (unsigned long)millis(), ring, (unsigned)info.sendlen, (unsigned)info.mtu);
+			mlog('D', "ble.fail why=tx_drop what=%s len=%u mtu=%u", ring, (unsigned)info.sendlen, (unsigned)info.mtu);
 			break;
 		case BLE_DRAIN_BAD:
-			Serial.printf("[BLE ];tx_bad;%lu;%s\n", (unsigned long)millis(), ring);
+			mlog('D', "ble.fail why=tx_bad what=%s", ring);
 			break;
 		case BLE_DRAIN_SENT:
 			if(info.oversize)
-				Serial.printf("[BLE ];tx_trunc;%lu;len%u;mtu%u\n", (unsigned long)millis(), (unsigned)info.sendlen, (unsigned)info.mtu);
+				mlog('D', "ble.fail why=tx_trunc len=%u mtu=%u", (unsigned)info.sendlen, (unsigned)info.mtu);
 			break;
 		default:
 			break;
@@ -126,6 +128,7 @@ static BlePhoneSend applinkPhoneSeqSink(void *, const uint8_t *buf, uint16_t len
     return applinkSendFrameSeq(buf, len, seq);
 }
 
+
 /**
  * @brief Method to send incoming LoRa messages to BLE connected device
  * 
@@ -134,9 +137,6 @@ void sendToPhone()
 {
     if(ble_busy_flag)
 	{
-		if(bBLEDEBUG)
-			Serial.println("ToPhone Busy Flag ble_busy_flag gesetzt");
-
         return;
 	}
 
@@ -160,6 +160,7 @@ void sendToPhone()
         default:   // PL_NONE: frames wait like on a DOWN sink
             break;
     }
+
 
     if(drainOk)
     {
@@ -186,12 +187,13 @@ void sendToPhone()
 		{
 			bLED_BLUE = true;
 
-			if(bBLEDEBUG)
+			if(DBG_BLE)
 			{
+				// only message frames carry text; the other frames are JSON and can hold passwords
 				if(toPhoneBuff[0] == ':' || toPhoneBuff[0] == '!' || toPhoneBuff[0] == '@')
-					Serial.printf("toPhone unread:%u buff:%s lng:%i\n", (unsigned)bf_unread(&phoneRing), toPhoneBuff+7, (int)info.sendlen);
+					mlog('D', "ble.tx unread=%u len=%i text=\"%s\"", (unsigned)bf_unread(&phoneRing), (int)info.sendlen, toPhoneBuff+7);
 				else
-					Serial.printf("toPhone unread:%u buff:%s lng:%i\n", (unsigned)bf_unread(&phoneRing), toPhoneBuff, (int)info.sendlen);
+					mlog('D', "ble.tx unread=%u len=%i", (unsigned)bf_unread(&phoneRing), (int)info.sendlen);
 			}
 		}
     }
@@ -207,9 +209,6 @@ void sendComToPhone()
 {
     if(ble_busy_flag)
 	{
-		if(bBLEDEBUG)
-			Serial.println("ComToPhone Busy Flag ble_busy_flag gesetzt");
-
         return;
 	}
 
@@ -251,12 +250,13 @@ void sendComToPhone()
 		{
 			bLED_BLUE = true;
 
-			if(bBLEDEBUG)
+			if(DBG_BLE)
 			{
+				// only message frames carry text; the other frames are JSON and can hold passwords
 				if(ComToPhoneBuff[0] == ':' || ComToPhoneBuff[0] == '!' || ComToPhoneBuff[0] == '@')
-					Serial.printf("[BLE] <%lu> %s lng:%i\n", millis(), ComToPhoneBuff+7, (int)info.sendlen);
+					mlog('D', "ble.tx len=%i text=\"%s\"", (int)info.sendlen, ComToPhoneBuff+7);
 				else
-					Serial.printf("[BLE] <%lu> %s lng:%i\n", millis(), ComToPhoneBuff, (int)info.sendlen);
+					mlog('D', "ble.tx len=%i", (int)info.sendlen);
 			}
 		}
     }
@@ -271,9 +271,9 @@ void sendComToPhone()
  */
 static void hash_pin(uint32_t pin_code, uint8_t out_hash[32])
 {
+#if defined(ESP32) || defined(ESP8266)
     char pin_str[8] = {0};
     snprintf(pin_str, sizeof(pin_str), "%06u", (unsigned)pin_code);
-#if defined(ESP32) || defined(ESP8266)
     mbedtls_sha256_context ctx;
     mbedtls_sha256_init(&ctx);
     mbedtls_sha256_starts(&ctx, 0); // 0 = SHA-256 (not SHA-224)
@@ -281,12 +281,7 @@ static void hash_pin(uint32_t pin_code, uint8_t out_hash[32])
     mbedtls_sha256_finish(&ctx, out_hash);
     mbedtls_sha256_free(&ctx);
 #else
-    nRFCrypto.begin();
-    nRFCrypto_Hash hash;
-    hash.begin(CRYS_HASH_SHA256_mode);
-    hash.update((uint8_t*)pin_str, 6);
-    hash.end(out_hash);
-    nRFCrypto.end();
+    pinHashSha256(pin_code, out_hash);   // same bytes as the CryptoCell hash, test/test_pin_hash
 #endif
 }
 
@@ -348,8 +343,8 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 
 	if(fr.status != PF_OK)
 	{
-		Serial.printf("[BLE] Frame dropped: %s len %u msg_len %u\n",
-			fr.status == PF_TOO_SHORT ? "too short" : fr.status == PF_TOO_LONG ? "too long" : fr.status == PF_CLAIMS_MORE ? "header claims more than received" : "field past end",
+		mlog('W', "ble.drop why=%s len=%u msg_len=%u",
+			fr.status == PF_TOO_SHORT ? "too_short" : fr.status == PF_TOO_LONG ? "too_long" : fr.status == PF_CLAIMS_MORE ? "claims_more" : "past_end",
 			(unsigned)len, (unsigned)fr.msg_len);
 		return;
 	}
@@ -363,17 +358,16 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 		if(!s_bleGateLogged)
 		{
 			s_bleGateLogged = true;
-			Serial.println("[BLE] Frame dropped: no authenticated hello yet");
+			mlog('W', "ble.drop why=no_hello");
 		}
 		return;
 	}
 
 	bool save_setting = fr.save_flag;		//flag to save when positions from phone. config or periodic positions
 
-	if(bBLEDEBUG)
+	if(DBG_BLE)
 	{
 		printBuffer((uint8_t *)conf_data, fr.msg_len);
-		Serial.println();
 	}
 
 	//Serial.printf("msg_type:%02x\n", msg_type);
@@ -387,10 +381,10 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 				if(src == PL_NET)
 				{
 					if(bAPPLINKDEBUG)
-						Serial.println("[APPLINK] hello from phone");
+						mlog('I', "app.state to=hello if=lan");
 				}
-				else if(bBLEDEBUG)
-					Serial.println("BLE Hello Msg from phone");
+				else if(DBG_BLE)
+					mlog('I', "app.state to=hello if=ble");
 
 				// App-layer PIN authentication.
 				// If bt_code is set (> 0), the phone must send the SHA-256 hash
@@ -414,26 +408,26 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 						if(memcmp(recv_hash, device_hash, 32) == 0)
 						{
 							auth_ok = true;
-							if(bBLEDEBUG)
-								Serial.println("[BLE] Auth OK");
+							if(DBG_BLE)
+								mlog('I', "app.state to=auth if=ble");
 						}
 						else
 						{
-							Serial.println("[BLE] Auth failed: wrong PIN hash");
+							mlog('W', "app.auth_fail why=bad_pin");
 							ble_disconnect_requested = true;
 						}
 					}
 					else
 					{
-						Serial.println("[BLE] Auth rejected: PIN hash required but not provided");
+						mlog('W', "app.auth_fail why=no_hash");
 						ble_disconnect_requested = true;
 					}
 				}
 				else
 				{
 					// No PIN configured on device — accept as before
-					if(bBLEDEBUG)
-						Serial.println("[BLE] No PIN configured, accepting hello without authentication");
+					if(DBG_BLE)
+						mlog('I', "app.state to=auth why=no_pin if=ble");
 					auth_ok = true;
 				}
 
@@ -463,10 +457,6 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 
 			String strDateTime = convertUNIXtoString(timestamp);
 			
-			if(bBLEDEBUG)
-				Serial.printf("[BLE] Timestamp from phone (sec) <UTC>: %u -> %s\n", timestamp, strDateTime.c_str());
-
-
 			// 2025.02.27 13:18:24
 
 			uint16_t Year = (uint16_t)strDateTime.substring(0, 4).toInt();
@@ -477,6 +467,9 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 			uint16_t Minute = (uint16_t)strDateTime.substring(14, 16).toInt();
 			uint16_t Second = (uint16_t)strDateTime.substring(17).toInt();
 
+			if(DBG_BLE)
+				mlog('D', "clock.set src=phone utc=%lu local=%04u-%02u-%02uT%02u:%02u:%02u", (unsigned long)timestamp, Year, Month, Day, Hour, Minute, Second);
+
 			// set the clock
 		    #if defined(ENABLE_RTC)
 			if(bRTCON)
@@ -485,7 +478,7 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 				McDateTime mcDt;
 				if(!mcClockYearValid(Year, mcBuildYear(__DATE__)) || !mcDtValid(Year, Month, Day, Hour, Minute, Second, &mcDt))
 				{
-					Serial.printf("[BLE] time rejected, RTC unchanged\n");
+					mlog('W', "clock.set src=phone res=reject utc=%lu", (unsigned long)timestamp);
 					break;   // leaves case PFC_TIME
 				}
 				setRTCNow(Year, Month, Day, Hour, Minute, Second);
@@ -521,9 +514,9 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 				
 			syncNodeDateFromClock();
 
-			if (bBLEDEBUG)
+			if (DBG_BLE)
 			{
-				Serial.printf("[BLE] Date <LT>: %02d.%02d.%04d %02d:%02d:%02d\n", meshcom_settings.node_date_day, meshcom_settings.node_date_month, meshcom_settings.node_date_year, meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second);
+				mlog('D', "clock.set src=phone local=%04d-%02d-%02dT%02d:%02d:%02d", meshcom_settings.node_date_year, meshcom_settings.node_date_month, meshcom_settings.node_date_day, meshcom_settings.node_date_hour, meshcom_settings.node_date_minute, meshcom_settings.node_date_second);
 			}
 
 			break;
@@ -546,9 +539,13 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 			// naechste Config-Schreibvorgang des Telefons die kanonische Form
 			// wieder auf. Bewusst ohne checkRegexCall(): dieser Pfad hat noch
 			// nie geprueft, und ihn jetzt scharf zu stellen wuerde Rufzeichen
-			// abweisen, die die App bisher setzen konnte. Passt die kanonische
-			// Form nicht in node_call, bleibt das Rufzeichen wie es kam.
-			normalizeOwnCall(sVar);
+			// abweisen, die die App bisher setzen konnte.
+			// a call that does not fit node_call is refused, never shortened; the old one stays.
+			if(!normalizeOwnCall(sVar))
+			{
+				addBLECommandBack((char*)"Callsign too long, not set (max 9)");
+				break;
+			}
 
 			snprintf(meshcom_settings.node_call, sizeof(meshcom_settings.node_call), "%s", sVar.c_str());
 
@@ -559,12 +556,6 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 			#if defined NRF52_SERIES
 				snprintf(helper_string, sizeof(helper_string),"%s-%02x%02x-%s", g_ble_dev_name, dmac[4], dmac[5], meshcom_settings.node_call); // Anzeige mit callsign
 				
-				if(bBLEDEBUG)
-				{
-					Serial.print("helper_string:");
-					Serial.println(helper_string);
-				}
-
 				Bluefruit.setName(helper_string);
 			#endif
 
@@ -602,8 +593,8 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 		case PFC_ALT:
 		{
 			int altitude = fr.ival;
-			if(bBLEDEBUG)
-				Serial.printf("[BLE]...Altitude from phone: %i\n", altitude);
+			if(DBG_BLE)
+				mlog('D', "app.set key=altitude alt=%i", altitude);
 
 			// typed altitude: stores, seeds the filter, re-anchors the barometer (ALT-QNH wave 6). The phone repeats
 			// its position frames periodically: an out-of-range value is ignored, and an unchanged value must not
@@ -636,8 +627,8 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 			char aprs_pri_sec = fr.sym[0];
 			char aprs_symbol = fr.sym[1];
 
-			if(bBLEDEBUG)
-				Serial.printf("aprs_pri_sec:%c aprs_symbol:%c\n", aprs_pri_sec, aprs_symbol);
+			if(DBG_BLE)
+				mlog('D', "app.set key=symbol value=\"%c%c\"", aprs_pri_sec, aprs_symbol);
 
 			if(aprs_pri_sec == 0x2f || aprs_pri_sec == 0x5c)
 			{
@@ -658,9 +649,6 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 
 			// Spin-wait removed: readPhoneCommand now runs in Main Loop,
 			// no cross-core conflict with sendToPhone() possible
-
-			if (bBLEDEBUG)
-				Serial.printf("Text from phone: %s\n", fr.u.data);
 
 			// kopieren der message in buffer fuer main
 			int iposn=0;
@@ -691,8 +679,8 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 				snprintf(meshcom_settings.node_ssid, sizeof(meshcom_settings.node_ssid),"%s", s_SSID.c_str());
 				snprintf(meshcom_settings.node_pwd, sizeof(meshcom_settings.node_pwd),"%s", s_PWD.c_str());
 
-				if(bBLEDEBUG)
-					Serial.println("Wifi Setting from phone set");
+				if(DBG_BLE)
+					mlog('D', "app.set key=wifi");
 
 				// Node will reset after saving settings. Settings back are coming on ble reconnect.
 
@@ -702,8 +690,8 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 
 		case PFC_SAVE_RESET: {
 			
-			if(bBLEDEBUG)
-				Serial.println("Save Settings");
+			if(DBG_BLE)
+				mlog('D', "app.set key=save");
 			
 			//Save Settings
 
@@ -716,9 +704,11 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 			// reset node
 			delay(2000);
 			#if defined NRF52_SERIES
+				flushDeferredCounters();
 				NVIC_SystemReset();
 			#else
 				loopCrumbClear();   // INS-05: deliberate reboot, no LAST_LOOP_SECTION at the next boot
+				flushDeferredCounters();
 				ESP.restart();
 			#endif
 		}

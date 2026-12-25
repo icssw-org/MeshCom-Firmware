@@ -9,6 +9,7 @@
 // nicht auf; die einzige andere Stelle im Baum schreibt <esp32/esp32_main.h>
 // (src/main.cpp:12). Faellt erst auf, seit diese Umgebung ueberhaupt baut.
 #include "esp32/esp32_main.h"
+#include "mesh_log.h"
 #include "gw_reg_runtime.h"   // gwRegBlocked(): no TX while the registration state is set
 #include "fw_expiry_runtime.h"   // IDEE-08: no TX once the firmware is too old
 
@@ -48,16 +49,10 @@ void lora_task(void *param)
 bool lora_sx1262_init(void)
 {
     // initialize SX1262 with default settings
-    Serial.print(F("[SX1262] Initializing ... "));
     int state = radio.begin();
-    if (state == RADIOLIB_ERR_NONE)
+    if (state != RADIOLIB_ERR_NONE)
     {
-        Serial.println(F("success!"));
-    }
-    else
-    {
-        Serial.print(F("failed, code "));
-        Serial.println(state);
+        mlog('E', "radio.config_fail what=init rc=%d", state);
         return false;
         // while (true)
             ;
@@ -70,7 +65,7 @@ bool lora_sx1262_init(void)
     // SX1262 : Allowed values are in range from 150.0 to 960.0 MHz.
     if (radio.setFrequency(LORA_FREQUENNCY) == RADIOLIB_ERR_INVALID_FREQUENCY)
     {
-        Serial.println(F("Selected frequency is invalid for this module!"));
+        mlog('E', "radio.config_fail what=freq why=invalid");
         // while (true)
             ;
     }
@@ -78,7 +73,7 @@ bool lora_sx1262_init(void)
     // SX1268/SX1262 : Allowed values are 7.8, 10.4, 15.6, 20.8, 31.25, 41.7, 62.5, 125.0, 250.0 and 500.0 kHz.
     if (radio.setBandwidth(LORA_BANDWIDTH) == RADIOLIB_ERR_INVALID_BANDWIDTH)
     {
-        Serial.println(F("Selected bandwidth is invalid for this module!"));
+        mlog('E', "radio.config_fail what=bw why=invalid");
         // while (true)
             ;
     }
@@ -86,7 +81,7 @@ bool lora_sx1262_init(void)
     // set spreading factor to 11
     if (radio.setSpreadingFactor(LORA_SPREAD_FACTOR) == RADIOLIB_ERR_INVALID_SPREADING_FACTOR)
     {
-        Serial.println(F("Selected spreading factor is invalid for this module!"));
+        mlog('E', "radio.config_fail what=sf why=invalid");
         // while (true)
             ;
     }
@@ -94,7 +89,7 @@ bool lora_sx1262_init(void)
     // SX1262:  Allowed values range from 5 to 12.
     if (radio.setCodingRate(LORA_CODING_RATE) == RADIOLIB_ERR_INVALID_CODING_RATE)
     {
-        Serial.println(F("Selected coding rate is invalid for this module!"));
+        mlog('E', "radio.config_fail what=cr why=invalid");
         // while (true)
             ;
     }
@@ -102,7 +97,7 @@ bool lora_sx1262_init(void)
     // set LoRa sync word to 0x2B
     if (radio.setSyncWord(SYNC_WORD_SX127x) != RADIOLIB_ERR_NONE)
     {
-        Serial.println(F("Unable to set sync word!"));
+        mlog('E', "radio.config_fail what=sync why=set_failed");
         // while (true)
             ;
     }
@@ -110,7 +105,7 @@ bool lora_sx1262_init(void)
     // SX1262 : Allowed values are in range from -9 to 22 dBm. This method is virtual to allow override from the SX1261 class.
     if (radio.setOutputPower(LORA_OUTPUT_POWER) == RADIOLIB_ERR_INVALID_OUTPUT_POWER)
     {
-        Serial.println(F("Selected output power is invalid for this module!"));
+        mlog('E', "radio.config_fail what=power why=invalid");
         // while (true)
             ;
     }
@@ -119,7 +114,7 @@ bool lora_sx1262_init(void)
     // NOTE: set value to 0 to disable overcurrent protection
     if (radio.setCurrentLimit(140) == RADIOLIB_ERR_INVALID_CURRENT_LIMIT)
     {
-        Serial.println(F("Selected current limit is invalid for this module!"));
+        mlog('E', "radio.config_fail what=current_limit why=invalid");
         // while (true)
             ;
     }
@@ -127,7 +122,7 @@ bool lora_sx1262_init(void)
     // SX1262/SX1268 : Allowed values range from 1 to 65535.
     if (radio.setPreambleLength(LORA_PREAMBLE_LENGTH) == RADIOLIB_ERR_INVALID_PREAMBLE_LENGTH)
     {
-        Serial.println(F("Selected preamble length is invalid for this module!"));
+        mlog('E', "radio.config_fail what=preamble why=invalid");
         // while (true)
             ;
     }
@@ -135,7 +130,7 @@ bool lora_sx1262_init(void)
     // disable CRC
     if (radio.setCRC(true) == RADIOLIB_ERR_INVALID_CRC_CONFIGURATION)
     {
-        Serial.println(F("Selected CRC is invalid for this module!"));
+        mlog('E', "radio.config_fail what=crc why=invalid");
         // while (true)
             ;
     }
@@ -145,7 +140,7 @@ bool lora_sx1262_init(void)
     // the following method can be used.
     if (radio.setTCXO(2.4) == RADIOLIB_ERR_INVALID_TCXO_VOLTAGE)
     {
-        Serial.println(F("Selected TCXO voltage is invalid for this module!"));
+        mlog('E', "radio.config_fail what=tcxo why=invalid");
         // while (true)
             ;
     }
@@ -156,12 +151,11 @@ bool lora_sx1262_init(void)
     //       it can't be used as interrupt pin!
     if (radio.setDio2AsRfSwitch() != RADIOLIB_ERR_NONE)
     {
-        Serial.println(F("Failed to set DIO2 as RF switch!"));
+        mlog('E', "radio.config_fail what=dio2 why=set_failed");
         // while (true)
             ;
     }
 
-    Serial.println(F("All settings succesfully changed!"));
 
     /* KBC
 
@@ -177,8 +171,8 @@ bool lora_sx1262_init(void)
     vTaskSuspend(lora_handle);
     */
 
-    Serial.print(F("[SX1262] recv task start ... "));
-    xTaskCreate(lora_task, "lora_task", 1024 * 3, NULL, LORA_PRIORITY, &lora_handle);
+    // checkRX() decodes the frame in this task: about 3.4 KB along the deepest path
+    xTaskCreate(lora_task, "lora_task", 1024 * 6, NULL, LORA_PRIORITY, &lora_handle);
 
     lora_set_mode(LORA_MODE_RECV);
 
@@ -188,21 +182,16 @@ bool lora_sx1262_init(void)
 void lora_set_mode(int mode) 
 {
     if(mode == LORA_MODE_SEND){
+        // T5-TEST-TX-01: only get ready, lora_transmit() sends. Opening the test screen used to send "Hello World!".
+        radio.standby();
         radio.setPacketSentAction(set_transmit_flag);
-        if(!gwRegBlocked() && !fwExpiryActive())
-        {
-            Serial.println(F("[LORA] Sending first packet ... "));
-            transmissionState = radio.startTransmit("Hello World!");
-        }
+        transmissionState = RADIOLIB_ERR_NONE;
+        transmittedFlag = true;
     } else if(mode == LORA_MODE_RECV){
         radio.setPacketReceivedAction(set_receive_flag);
-        Serial.println(F("[LORA] Starting to listen ... "));
         receivedState = radio.startReceive();
-        if (receivedState == RADIOLIB_ERR_NONE) {
-            Serial.println(F("success!"));
-        } else {
-            Serial.print(F("failed, code "));
-            Serial.println(receivedState);
+        if (receivedState != RADIOLIB_ERR_NONE) {
+            mlog('E', "radio.config_fail what=init step=rx rc=%d", receivedState);
         }
     }
     lora_mode = mode;
@@ -258,15 +247,11 @@ void lora_transmit(const char *str)
 
     if(transmittedFlag){
         transmittedFlag = false;
-        if(transmissionState == RADIOLIB_ERR_NONE){
-            Serial.println(F("transmission finished!"));
-        } else {
-            Serial.print(F("failed, code "));
-            Serial.println(transmissionState);
+        if(transmissionState != RADIOLIB_ERR_NONE){
+            mlog('E', "tx.fail why=start rc=%d", transmissionState);
         }
 
         radio.finishTransmit();
-        Serial.print(F("[Lora] Sending another packet ... "));
         transmissionState = radio.startTransmit(str);
     }
 }

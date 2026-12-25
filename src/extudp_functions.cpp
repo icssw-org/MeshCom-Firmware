@@ -1,5 +1,6 @@
 #include <extudp_target.h>
 #include <extudp_refresh.h>
+#include <mesh_log.h>
 #include "mc_text.h"
 #include <Arduino.h>
 #include <atomic>
@@ -156,7 +157,6 @@ static void extDnsCb(const char *name, const ip_addr_t *ipaddr, void *arg)
 // returns without latching hasExternIPaddress.
 static bool extDnsResolve(const char *host, IPAddress &ip)
 {
-  static uint32_t last_log = 0;
   static uint32_t fail_ms = 0;
   static bool failed = false;
   uint32_t now = millis();
@@ -175,7 +175,7 @@ static bool extDnsResolve(const char *host, IPAddress &ip)
     }
     failed = true;
     fail_ms = now;
-    Serial.printf("[EXT] DNS lookup of %s failed, will retry\n", host);
+    mlog('W', "ext.fail why=dns host=%s", host);
     return false;
   }
   s_extDns.done = false;
@@ -197,16 +197,11 @@ static bool extDnsResolve(const char *host, IPAddress &ip)
   if(err == ERR_INPROGRESS)
   {
     s_extDns.pending = true;
-    if((uint32_t)(now - last_log) > 30000 || last_log == 0)
-    {
-      Serial.printf("[EXT] resolving %s ...\n", host);
-      last_log = now;
-    }
     return false;
   }
   failed = true;
   fail_ms = now;
-  Serial.printf("[EXT] DNS lookup of %s failed (err %d), will retry\n", host, (int)err);
+  mlog('W', "ext.fail why=dns host=%s err=%d", host, (int)err);
   return false;
 }
 #endif
@@ -219,14 +214,11 @@ void startExternUDP()
 
       if(!ethStarted)
       {
-          Serial.println("[ETH] starting ETHClass2");
-
           ETH.begin();
 
           delay(2000);
 
-          Serial.print("[ETH] IP: ");
-          Serial.println(ETH.localIP());
+          mlog('I', "eth.state what=ethclass2 ip=%s", ETH.localIP().toString().c_str());
 
           ethStarted = true;
       }
@@ -244,8 +236,8 @@ void startExternUDP()
     return;
 
   // EXT-PEER-01: an empty field ("--extudpip none", or a refused target that was blanked) is no peer: no DNS lookup,
-  // no socket, no latch. Same threshold as the send path and resetExternUDP().
-  if((int)strlen(meshcom_settings.node_extern) <= 7)
+  // no socket, no latch. Same test as the send path and resetExternUDP().
+  if(!extudp_target_set(meshcom_settings.node_extern))
     return;
 
   #ifdef BOARD_T_ETH_ELITE
@@ -268,7 +260,7 @@ void startExternUDP()
   // socket, DHCP and the web server.
   //
   // Ignoring it was not a missing nicety, it was a permanent silent outage:
-  // the code went on to print "[EXT]...now listening" -- a claim it had never
+  // the code went on to log a listening socket -- a claim it had never
   // checked -- and set hasExternIPaddress, which is the very flag that makes
   // startExternUDP() return early next time (:127) and getExternUDP() proceed
   // into a dead socket (:379). Nothing retried, because the retry is gated on
@@ -277,7 +269,7 @@ void startExternUDP()
   // either. Fixed: the "--extudp off" row now runs resetExternUDP() as its
   // post-action (command_functions.cpp), which clears this flag and stops
   // UdpExtern without reopening it. Measured on DK5EN-90 2026-09-17: socket bound "ok",
-  // three [EXT] lines printed, and then 0 of 23 corpus objects answered and
+  // three ext lines printed, and then 0 of 23 corpus objects answered and
   // not even the heartbeat below left the node -- through two reboots.
   //
   // Not latching on failure is what makes it recoverable: the caller
@@ -309,8 +301,7 @@ void startExternUDP()
       uint32_t now = millis();
       if(first_fail || (uint32_t)(now - last_fail_log) > 30000)
       {
-          Serial.printf("[EXT] socket busy -- UDP port %d not opened, will retry\n",
-                        EXTERN_PORT);
+          mlog('W', "ext.fail why=busy port=%d", EXTERN_PORT);
           last_fail_log = now;
           first_fail = false;
       }
@@ -327,20 +318,18 @@ void startExternUDP()
     uint32_t now = millis();
     if(first_nowifi || (uint32_t)(now - last_nowifi_log) > 30000)
     {
-      Serial.println("[EXT] no WiFI connection open");
+      mlog('W', "ext.fail why=no_wifi");
       last_nowifi_log = now;
       first_nowifi = false;
     }
     return;
   }
 
-  Serial.println("WiFI is open");
-  
   // Hostname already resolved above (apip); literal IPs take the else path.
   if(extByName)
   {
-    Serial.printf("[EXT] URL:%s to IP:%s\n", meshcom_settings.node_extern, apip.toString().c_str());
-    // str_ip feeds the "now sending to IP" line below; it was only set in
+    mlog('I', "ext.state host=%s ip=%s", meshcom_settings.node_extern, apip.toString().c_str());
+    // str_ip feeds the "what=send" line below; it was only set in
     // the literal-IP branch, so the DNS branch printed an empty address.
     str_ip = apip.toString();
   }
@@ -351,20 +340,20 @@ void startExternUDP()
 
     // EXT-PEER-01: the result used to be ignored. A name that is no dotted quad (RAK has no resolver:
     // "mcapp.local" passes the target check) left apip on the OLD peer and latched, so the node logged
-    // "now sending to IP <name>" and sent to the previous host. Do not latch; said once per target.
+    // the name as the send target and sent to the previous host. Do not latch; said once per target.
     if(!apip.fromString(str_ip))
     {
       static String s_unparsed;
       if(s_unparsed != str_ip)
       {
         s_unparsed = str_ip;
-        Serial.printf("[EXT] target %s is not an IP address and cannot be resolved here -- set --extudpip to a dotted IP\n", str_ip.c_str());
+        mlog('E', "ext.fail why=bad_target what=not_ip target=%s", str_ip.c_str());
       }
       UdpExtern.stop();   // no latch means no RESET later: do not hold a W5100S socket without a reader
       return;   // hasExternIPaddress stays false
     }
 
-    Serial.printf("[EXT] to IP:%s\n", str_ip.c_str());
+    mlog('I', "ext.state ip=%s", str_ip.c_str());
   }
 
 
@@ -377,19 +366,19 @@ void startExternUDP()
     if(s_refused != str_ip)
     {
       s_refused = str_ip;
-      Serial.printf("[EXT] target %s refused: %s -- set --extudpip to a host\n", str_ip.c_str(), extudp_target_reason(tv));
+      mlog('E', "ext.fail why=bad_target what=refused target=%s text=\"%s\"", str_ip.c_str(), extudp_target_reason(tv));
     }
     return;   // hasExternIPaddress stays false
   }
 
-  Serial.printf("[EXT]...now listening at IP %s, UDP port %d\n",  s_extern_node_ip.c_str(), EXTERN_PORT);
-  Serial.printf("[EXT]...now sending   to IP %s, UDP port %d\n",  str_ip.c_str(), EXTERN_PORT);
+  mlog('I', "ext.state to=up ip=%s port=%d", s_extern_node_ip.c_str(), EXTERN_PORT);
+  mlog('I', "ext.state what=send ip=%s port=%d", str_ip.c_str(), EXTERN_PORT);
 
   hasExternIPaddress=true;
   #ifdef EXT_W5100S_SOCKET
   if(s_extLostByReset)          // ETH-06: reopened after a W5100S hardware reset, by whichever path
   {
-    Serial.printf("[EXT];event;reopened_after_chip_reset;ms;%lu\n", (unsigned long)millis());
+    mlog('I', "ext.state to=up why=chip_reset");
     s_extLostByReset = false;
   }
   #endif
@@ -419,7 +408,7 @@ static void handleExternTelemetry(JsonDocument &inputJson)
   // working exactly as before.
   if(bmx_found || bmp3_found || aht20_found || sht21_found)
   {
-    Serial.println("[EXT] tele ignored: real sensor hardware detected on this node");
+    mlog('W', "ext.fail what=tele why=real_sensor");
     return;
   }
 
@@ -465,11 +454,11 @@ static void handleExternTelemetry(JsonDocument &inputJson)
 
   if(!bAny)
   {
-    Serial.println("[EXT] tele missing recognized fields (temp/hum/press/temp2/qnh/gasres/co2)");
+    mlog('W', "ext.fail what=tele why=no_field");
     return;
   }
 
-  Serial.printf("[EXT] tele accepted: temp=%.1f hum=%.1f press=%.1f temp2=%.1f qnh=%.1f gasres=%.1f co2=%.1f\n",
+  mlog('I', "ext.tele temp=%.1f hum=%.1f press=%.1f temp2=%.1f qnh=%.1f gasres=%.1f co2=%.1f",
                 meshcom_settings.node_temp, meshcom_settings.node_hum, meshcom_settings.node_press,
                 meshcom_settings.node_temp2, meshcom_settings.node_press_asl,
                 meshcom_settings.node_gas_res, meshcom_settings.node_co2);
@@ -484,7 +473,7 @@ static void handleExternTelemetry(JsonDocument &inputJson)
   if(!posinfoAutoSpacingOk(millis(), posinfo_timer_min, haveOwnPosTx(), lastOwnPosTxMs(), POSINFO_AUTO_MIN_MS))
   {
     posinfo_shot = true;
-    Serial.println("[EXT] tele: position beacon deferred (60 s spacing)");
+    mlog('I', "ext.tele beacon=deferred");
     return;
   }
   sendPosition(0x9999, meshcom_settings.node_lat, meshcom_settings.node_lat_c,
@@ -527,7 +516,7 @@ void externAckMirror(bool fromRadio, uint32_t msg_id, uint8_t status, const char
     : externAckEnqueue(s_ackRingLoop,  EXTERN_ACK_RING_N, s_ackWrLoop,  s_ackDropsLoop,  msg_id, status, from, via);
 
   if(!ok)
-    Serial.printf("[EXT] %s ack ring full, status %02X for %08X dropped (%u on this ring)\n",
+    mlog('W', "ext.drop why=full what=%s status=%02X msg=%08X total=%u",
                   fromRadio ? "radio" : "loop", (unsigned)status, (unsigned)msg_id,
                   (unsigned)(fromRadio ? s_ackDropsRadio : s_ackDropsLoop));
 }
@@ -625,14 +614,14 @@ void getExtern(unsigned char incoming[], int len)
 
   //Serial.printf("len:%i icomming:%s vgldst:%s vglmsg:%s\n", len, incoming, vgldst, vglmsg);
 
-  Serial.printf("[EXT] Inc: %s\n", incoming);
+  mlog('I', "ext.rx text=\"%s\"", (const char *)incoming);
 
   // decode the incomning message
   JsonDocument inputJson;
   DeserializationError error = deserializeJson(inputJson, incoming, len);
   if (error)
   {
-    Serial.printf("[EXT] deserializeJson() failed: %s\n", error.c_str());
+    mlog('W', "ext.fail why=json text=\"%s\"", error.c_str());
     return;
   }
 
@@ -662,7 +651,7 @@ void getExtern(unsigned char incoming[], int len)
   // here. Presence is decided here and nowhere else; every value that does
   // arrive, the string "none" included, is real payload.
   if(!dst || !msg) {
-    Serial.println("[EXT] missing dst/msg");
+    mlog('W', "ext.fail why=no_field");
     return;
   }
   // PT-01 finding 6: an embedded \u0000 decodes to a real NUL byte inside
@@ -673,11 +662,11 @@ void getExtern(unsigned char incoming[], int len)
   // malformed input instead of truncating it in silence.
   if(inputJson["dst"].as<JsonString>().size() != strlen(dst) ||
      inputJson["msg"].as<JsonString>().size() != strlen(msg)) {
-    Serial.println("[EXT] NUL in payload");
+    mlog('W', "ext.fail why=nul");
     return;
   }
   if(strlen(dst) < 1 || strlen(dst) > 9 || strlen(msg) < 1 || strlen(msg) > 150) {
-    Serial.printf("[EXT] invalid lengths dst:%i msg:%i\n", strlen(dst), strlen(msg));
+    mlog('W', "ext.fail why=bad_len dst_len=%i len=%i", (int)strlen(dst), (int)strlen(msg));
     return;
   }
   mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), dst);
@@ -809,7 +798,7 @@ void getExternUDP()
 
   int len=0;
 
-  if(bEXTUDP && (int)strlen(meshcom_settings.node_extern) > 7)
+  if(bEXTUDP && extudp_target_set(meshcom_settings.node_extern))
   {
     // check if we received a UDP packet
     // ETH-03: prime suspect for the multi-second stall (docs/BACKLOG.md
@@ -837,7 +826,7 @@ void getExternUDP()
       if (packetExtSize > len)
       {
         UdpExtern.flush();
-        Serial.printf("[EXT] oversized datagram drained: %d of %d bytes read\n", len, packetExtSize);
+        mlog('W', "ext.fail why=too_long got=%d len=%d", len, packetExtSize);
       }
     }
   }
@@ -853,12 +842,10 @@ void getExternUDP()
     // stack) -> sendMessage() -> sendExtern() is the DEEPEST EXTUDP path and
     // the only one N-22 never measured; on nRF52 it runs in the 4 KB loop task
     // (LOOP_STACK_SZ, Adafruit core). Printed right after the call returns, so
-    // the watermark still carries the low-water mark of that call. Raw
-    // Serial.printf on purpose: printfdeb() is gated on --debug and DEBUG_MSG
-    // compiles away entirely (memory debug-msg-compiles-away).
+    // the watermark still carries the low-water mark of that call. Ungated on
+    // purpose: DEBUG_MSG compiles away entirely.
     // Unit note: nRF52/FreeRTOS returns WORDS (x4 = bytes), ESP32 returns bytes.
-    Serial.printf("[EXT];rx;len;%d;stack_hwm;%u;ms;%lu\n", len,
-                  (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned long)millis());
+    mlog('I', "ext.rx len=%d stack_hwm=%u", len, (unsigned)uxTaskGetStackHighWaterMark(NULL));
   }
 }
 #else
@@ -895,24 +882,6 @@ static bool extSendDatagram(const uint8_t *buf, size_t len, bool resetOnError)
   return ok;
 }
 
-// Serial log of an outgoing datagram, printed in two halves for long payloads
-static void extLogOut(const char *tag, const char *buf)
-{
-  if(strlen(buf) < 10)
-  {
-    Serial.printf("%s %s Len: %i\n", tag, buf, strlen(buf));
-  }
-  else
-  {
-    int iklng=strlen(buf) / 2;
-
-    String strKurz = buf;
-
-    Serial.printf("%s %s", tag, strKurz.substring(0, iklng).c_str());
-    Serial.printf("%s Len: %i\n", strKurz.substring(iklng, strlen(buf)).c_str(), strlen(buf));
-  }
-}
-
 void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen, int16_t rssi, int8_t snr)
 {
   (void)bUDP;
@@ -930,7 +899,8 @@ void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen,
   struct aprsMessage aprsmsg;
   struct aprsPosition aprspos;
 
-  uint16_t msg_type_b_lora = decodeAPRS(buffer, buflen, aprsmsg);
+  // The "udp" tap hands over a frame udp_frame.cpp has just decoded: that call has written its rx.drop.
+  uint16_t msg_type_b_lora = decodeAPRS(buffer, buflen, aprsmsg, strcmp(src_type, "udp") != 0);
 
   if(msg_type_b_lora == 0x00)
   {
@@ -989,7 +959,7 @@ void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen,
     // LIVE-FU-02: a payload the decoder rejects is no position -- no "pos" JSON with default 0/0 to the peer
     if(decodeAPRSPOS(aprsmsg.msg_payload, aprspos) != 0x01)
     {
-      Serial.printf("[EXT] pos dropped: src;%s;payload is no valid position\n", aprsmsg.msg_source_path);
+      mlog('W', "ext.drop why=bad_pos src=%s", aprsmsg.msg_source_path);
       return;
     }
 
@@ -1120,7 +1090,7 @@ void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen,
                          meshcom_settings.node_call,
                          CheckGroup(aprsmsg.msg_destination_call) > 0))
     {
-      Serial.printf("[EXT] pm dropped (NoPMOther): src;%s;dst;%s\n",
+      mlog('W', "ext.drop why=pm_filter src=%s dst=%s",
                     aprsmsg.msg_source_call, aprsmsg.msg_destination_call);
       return;
     }
@@ -1139,7 +1109,7 @@ void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen,
       // before the send block instead of falling into it with nothing to send.
       //
       // Deliberate log difference: the old fall-through still printed the
-      // trailing [EXT];tx;len;... line (with len 0) on the non-EXTUDP path.
+      // trailing ext.tx len= line (with len 0) on the non-EXTUDP path.
       // That line is dropped here. It reported a send that never happened,
       // so losing it removes a misleading entry rather than a useful one --
       // on the EXTUDP path the old code returned early too, so nothing there
@@ -1173,9 +1143,9 @@ void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen,
   else
     return;
 
-  if(bEXTUDP && hasExternIPaddress && (int)strlen(meshcom_settings.node_extern) > 7)
+  if(bEXTUDP && hasExternIPaddress && extudp_target_set(meshcom_settings.node_extern))
   {
-    extLogOut("[EXT] Out:", c_json);
+    mlog('I', "ext.tx kind=out len=%u text=\"%s\"", (unsigned)strlen(c_json), c_json);
 
     if (!extSendDatagram((uint8_t*)c_json, strlen(c_json), true))
       return;
@@ -1183,23 +1153,18 @@ void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen,
     if((strcmp(src_type, "node") == 0 || strcmp(src_type, "lora") == 0) && strlen(c_tjson) > 0)
     {
       // Telemetrie
-      extLogOut("[EXT] Tele-Out:", c_tjson);
+      mlog('I', "ext.tx kind=tele len=%u text=\"%s\"", (unsigned)strlen(c_tjson), c_tjson);
 
       if (!extSendDatagram((uint8_t*)c_tjson, strlen(c_tjson), true))
         return;
     }
   }
-  else
-  {
-    Serial.printf("%s\n", c_json);
-    Serial.printf("%s\n", c_tjson);
-  }
 
-  // UDP-01 / TM-43, outbound counterpart of the [EXT];rx line above: this is
+  // UDP-01 / TM-43, outbound counterpart of the ext.rx stack_hwm line above: this is
   // the path N-22 measured (watermark 0 at its deepest point before the fix
   // moved c_json/c_tjson into BSS on nRF52). Same line format, same units.
-  Serial.printf("[EXT];tx;len;%u;stack_hwm;%u;ms;%lu\n", (unsigned)strlen(c_json),
-                (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned long)millis());
+  mlog('I', "ext.tx len=%u stack_hwm=%u", (unsigned)strlen(c_json),
+                (unsigned)uxTaskGetStackHighWaterMark(NULL));
 }
 #else
 void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen, int16_t rssi, int8_t snr)
@@ -1213,7 +1178,7 @@ uint32_t externQueueDrops() { return externQueueDropCount; }
 void queueExtern(char *src_type, uint8_t buffer[500], uint16_t buflen, int16_t rssi, int8_t snr)
 {
     if(buflen > sizeof(externQueue[0].buffer)) {
-        Serial.printf("[EXT] queueExtern: buflen %u > %u, dropped\n",
+        mlog('W', "ext.drop why=too_long len=%u max=%u",
                       (unsigned)buflen, (unsigned)sizeof(externQueue[0].buffer));
         return;
     }
@@ -1228,7 +1193,7 @@ void queueExtern(char *src_type, uint8_t buffer[500], uint16_t buflen, int16_t r
             snprintf(entry->src_type, sizeof(entry->src_type), "%s", src_type);
         });
     if(!ok)
-        Serial.printf("[EXT] queueExtern: ring full, frame dropped (total %lu)\n",
+        mlog('W', "ext.drop why=full total=%lu",
                       (unsigned long)externQueueDropCount);
 }
 
@@ -1298,13 +1263,10 @@ static void sendExternJson(const uint8_t *json, uint16_t jlen)
   if(!hasExternIPaddress)
     return;
 
-  if(!(bEXTUDP && hasExternIPaddress && (int)strlen(meshcom_settings.node_extern) > 7))
-  {
-    Serial.printf("%.*s\n", (int)jlen, (const char*)json);
+  if(!(bEXTUDP && hasExternIPaddress && extudp_target_set(meshcom_settings.node_extern)))
     return;
-  }
 
-  Serial.printf("[EXT] Ack-Out: %.*s Len: %u\n", (int)jlen, (const char*)json, (unsigned)jlen);
+  mlog('I', "ext.tx kind=ack len=%u text=\"%.*s\"", (unsigned)jlen, (int)jlen, (const char*)json);
 
   extSendDatagram(json, jlen, true);
 }
@@ -1345,16 +1307,16 @@ static bool regPeerReady()
     if(bWIFIAP)
       return false;
   #endif
-  return bEXTUDP && hasExternIPaddress && (int)strlen(meshcom_settings.node_extern) > 7;
+  return bEXTUDP && hasExternIPaddress && extudp_target_set(meshcom_settings.node_extern);
 }
 
-static void regLog(const char *what)
+static void regLog(const char *why)
 {
   #if INSTRUMENT_ENABLED
-    Serial.printf("[EXT] reg: %s\n", what);
+    mlog('I', "ext.reg res=drop why=%s", why);
   #else
     if(bLORADEBUG)
-      Serial.printf("[EXT] reg: %s\n", what);
+      mlog('D', "ext.reg res=drop why=%s", why);
   #endif
 }
 
@@ -1363,7 +1325,7 @@ static bool regBufAlloc()
   if(!regReply)
     regReply = (char *)malloc(EXT_REG_REPLY_MAX);
   if(!regReply)
-    Serial.println("[EXT] reg: no memory for the reply");   // in every build: the peer misses a register
+    mlog('W', "ext.reg why=no_memory");   // in every build: the peer misses a register
   return regReply != nullptr;
 }
 
@@ -1380,13 +1342,13 @@ void extRegQuery(const char *q)
 
   if(!extRegAllow(regLimiter, (uint32_t)millis()))
   {
-    regLog("dropped, rate limit 1/s");
+    regLog("rate_limit");
     return;
   }
 
   if(extRegRunBusy(regRun_st))
   {
-    regLog("dropped, previous query still running");
+    regLog("busy");
     return;
   }
 
@@ -1412,13 +1374,13 @@ void extRegSinkFrame(const uint8_t *json, uint16_t len)
   size_t n = extRegFilter((const char *)json, len, regReply, EXT_REG_REPLY_MAX, true);
   if(n == 0)
   {
-    regLog("frame not filterable, dropped");
+    regLog("not_filterable");
     return;
   }
 
   regEmitted = true;
   if(bLORADEBUG)
-    Serial.printf("[EXT] Reg-Out: %s Len: %u\n", regReply, (unsigned)n);
+    mlog('D', "ext.tx kind=reg len=%u text=\"%s\"", (unsigned)n, regReply);
   extSendDatagram((const uint8_t *)regReply, n, false);
 }
 
@@ -1447,7 +1409,7 @@ static void regSendShort(const char *json, size_t n)
   if(n > 0)
   {
     if(bLORADEBUG)
-      Serial.printf("[EXT] Reg-Out: %s Len: %u\n", json, (unsigned)n);
+      mlog('D', "ext.tx kind=reg len=%u text=\"%s\"", (unsigned)n, json);
     extSendDatagram((const uint8_t *)json, n, false);
   }
 }
@@ -1621,7 +1583,7 @@ void resetExternUDP()
 
   hasExternIPaddress = false;
   
-  if(bEXTUDP && (int)strlen(meshcom_settings.node_extern) > 7)
+  if(bEXTUDP && extudp_target_set(meshcom_settings.node_extern))
   {
     startExternUDP();
   }
@@ -1640,7 +1602,7 @@ void externUdpChipReset()
   UdpExtern = EthernetUDP();   // sockindex back to MAX_SOCK_NUM: the object no longer names a chip socket
   hasExternIPaddress = false;
   extRegReset();               // a register query in flight has lost its peer, as with resetExternUDP()
-  Serial.printf("[EXT];event;chip_reset;socket;dropped;ms;%lu\n", (unsigned long)millis());
+  mlog('W', "ext.state to=down why=chip_reset");
   #endif
 }
 #else

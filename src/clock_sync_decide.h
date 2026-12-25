@@ -6,7 +6,7 @@
 
 struct McClockSyncIn
 {
-    bool rtcPresent;      // RTC chip found and enabled (bRTCON)
+    bool rtcPresent;      // RTC chip found and holding a valid time (rtcTimeValid())
     bool rtcReadOk;       // RTC read this pass gave a valid year and was applied to MyClock
     bool timeSrcValid;    // GPS fix or valid NTP time this pass
     bool myClockYearOk;   // mcClockYearValid(MyClock.Year(), build year)

@@ -1,4 +1,5 @@
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // Ethernet only; host twins do not define NRF52_SERIES
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include <SPI.h>
 #include <RAK13800_W5100S.h>   // IPAddress for nrf_eth.h, same order as nrf_eth.cpp
 #include <Arduino.h>
@@ -13,6 +14,8 @@
 #include "gw_port_rotate.h"
 #include "gw_link_status.h"   // gwLinkRxCount()
 #include "gw_reg_runtime.h"   // gwRegBlocked()
+#include "test_inject.h"      // --inject portrot
+#include <mesh_log.h>
 
 // C4 carve-out of the gateway service block out of nrf52_main.cpp; see
 // gateway_service.h for why it is carved but not unified. Moved unchanged.
@@ -34,7 +37,8 @@ void gatewayService_nrf52(void)
     static GwPortRotate s_rot = {};
     const bool linkUp = bGATEWAY && neth.hasIPaddress;
     const bool eligible = linkUp && (uint32_t)neth.udp_dest_addr != 0 && !gwRegBlocked();
-    if(gwPortRotateTick(s_rot, eligible, gwLinkRxCount(), millis()))
+    const bool inj = linkUp && test_inject_portrot_take();
+    if(gwPortRotateTick(s_rot, eligible, gwLinkRxCount(), millis()) || inj)
     {
         bSPI_ETH_Active = true;
         neth.reopenUDP(gwPortPick((uint32_t)random(0x7fffffff), neth.local_port));
@@ -88,9 +92,6 @@ if(bGATEWAY)
         else
         {
             bUDPReceived=true;
-
-            if(bDEBUG)
-                Serial.println("LOOP GATEWAY actions UDP received");
         }
         bSPI_ETH_Active = false;  // SPI guard: release bus
         if(bPendingRadioRx) { bPendingRadioRx = false; startRadioReceive(); }
@@ -146,7 +147,7 @@ if(bGATEWAY)
 
             if(hb_age > (uint32_t)(HB_WARN_TIME * 1000) && !hb_warn_logged)
             {
-                printfdeb("[UDP] Server not responding for %lus - ETH %s\n",
+                mlog('W', "udp.fail what=eth why=server_silent age_s=%lu link=%s",
                           (unsigned long)(hb_age / 1000),
                           neth.hasIPaddress ? "UP" : "DOWN");
                 hb_warn_logged = true;
@@ -161,9 +162,6 @@ if(bGATEWAY)
             // gesetzt und die Warnung erschiene nie wieder.
             hb_warn_logged = false;
 
-            if(bDEBUG)
-                Serial.println("LOOP GATEWAY last_upd_timer actions");
-
             neth.last_upd_timer = millis();
             udpHoldNoteSynthetic((uint32_t)neth.last_upd_timer);   // watchdog rewrite, not a server frame
 
@@ -175,18 +173,16 @@ if(bGATEWAY)
 
                 if(ethIsStaticConfigured())
                 {
-                    if(bDEBUG)
+                    if(DBG_GEN)
                     {
-                        Serial.print(getTimeString());
-                        Serial.println(" [MAIN] initethETH fix-IP");
+                        mlog('W', "eth.reset why=init mode=fixip");
                     }
 
                     neth.initethfixIP();
                 }
                 else
                 {
-                    Serial.print(getTimeString());
-                    Serial.println(" [MAIN] resetDHCP (retry)");
+                    mlog('W', "eth.reset why=server_silent mode=dhcp");
 
                     // N-20: initethDHCP() wuerde den W5100S bei jedem
                     // Retry per initETH_HW() hardware-resetten — danach

@@ -255,7 +255,6 @@ extern float fBasePress;
 extern unsigned long onewireTimeWait;
 extern unsigned long lastHeardTime;
 
-extern unsigned long track_to_meshcom_timer;
 
 // common variables
 extern char msg_text[MAX_MSG_LEN_PHONE * 2];
@@ -479,9 +478,6 @@ extern std::atomic<uint32_t> stat_util_rx_5m;  // RX-Luftzeit im Fenster (ms)
 extern std::atomic<uint32_t> stat_util_tx_5m;  // TX-Luftzeit im Fenster (ms)
 extern std::atomic<uint8_t>  stat_ring_max;    // Hochwasser von txRingDepth()
 
-// SL: prints `HH:MM:SS [LOG] <body>` via printfdeb without a String allocation
-// (definition in loop_functions.cpp next to getTimeString()).
-void setlogPrint(const char *body);
 // SL-05: fills the STAT fields from the interval counters (drains them), the
 // neighbour-count/trickle/version globals and uptime; heap is platform-specific and passed in.
 // stat_drop_count[] is read, not cleared -- the platform tick clears it.
@@ -553,7 +549,7 @@ extern unsigned long posinfo_timer_min;
 extern unsigned long heyinfo_timer;      // we check periodically to send HEY
 extern unsigned long nbrsnap_timer;      // --nbrdebug: 15-min-Takt fuer nbrLogSnapshot()
 
-void nbrDebugApply(void);                // nbrLog an bNBRDEBUG angleichen (lora_functions.cpp)
+void nbrDebugApply(void);                // nbrLogOn an bNBRDEBUG angleichen (lora_functions.cpp)
 
 extern unsigned long telemetry_timer;    // we check periodically to send TELEMETRY
 extern unsigned long temphum_timer;      // we check periodically get TEMP/HUM

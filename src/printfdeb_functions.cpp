@@ -46,6 +46,15 @@ static auto& s_hwSerial = Serial;
 // fuer die [CDC]-Telemetrie in nrf52_main.cpp.
 volatile unsigned long g_cdcTxDropped = 0;
 
+// LOG-FORMAT-01: typed text or an answer left a line open; mlog() ends it before its own line (mesh_log.cpp).
+volatile bool g_consoleLineOpen = false;
+
+static void noteText(const char *text, size_t len)
+{
+    if (len > 0)
+        g_consoleLineOpen = text[len - 1] != '\n';
+}
+
 // true = Platz vorhanden, Ausgabe darf raus; false = verworfen (gezaehlt).
 static bool cdcReady(size_t need)
 {
@@ -66,6 +75,7 @@ static bool cdcReady(size_t need)
 }
 #else
 static inline bool cdcReady(size_t) { return true; }
+static inline void noteText(const char *, size_t) {}   // net_console.cpp keeps track
 #endif
 
 unsigned long printfdebDroppedBytes(void)
@@ -151,6 +161,8 @@ int printfdeb(const char *uformat, ...)
     Serial.write((const uint8_t*)temp, (size_t)len);
 #endif
 
+    noteText(temp, (size_t)len);
+
     if(temp != loc_buf){
         free(temp);
     }
@@ -161,6 +173,7 @@ int printlndeb(const char *buff)
 {
     if (!cdcReady(strlen(buff) + 2)) return 0;
     int len = Serial.println(buff);
+    noteText("\n", 1);
     return len;
 }
 
@@ -168,6 +181,7 @@ int printdeb(const char *buff)
 {
     if (!cdcReady(strlen(buff))) return 0;
     int len = Serial.print(buff);
+    noteText(buff, strlen(buff));
     return len;
 }
 
@@ -175,6 +189,7 @@ int printlndeb(int iVar)
 {
     if (!cdcReady(14)) return 0;
     int len = Serial.println(iVar);
+    noteText("\n", 1);
     return len;
 }
 
@@ -182,6 +197,7 @@ int printdeb(int iVar)
 {
     if (!cdcReady(12)) return 0;
     int len = Serial.print(iVar);
+    noteText("0", 1);
     return len;
 }
 
@@ -189,6 +205,7 @@ int printfdeb(unsigned int iVar)
 {
     if (!cdcReady(12)) return 0;
     int len = Serial.print(iVar);
+    noteText("0", 1);
     return len;
 }
 
@@ -196,6 +213,7 @@ int printfdeb(short iVar)
 {
     if (!cdcReady(8)) return 0;
     int len = Serial.print(iVar);
+    noteText("0", 1);
     return len;
 }
 
@@ -203,6 +221,7 @@ int printdeb(float fVar)
 {
     if (!cdcReady(16)) return 0;
     int len = Serial.print(fVar);
+    noteText("0", 1);
     return len;
 }
 
@@ -210,6 +229,7 @@ int printdeb(char c)
 {
     if (!cdcReady(1)) return 0;
     int len = Serial.print(c);
+    noteText(&c, 1);
     return len;
 }
 
@@ -217,6 +237,7 @@ int printdeb(unsigned char c)
 {
     if (!cdcReady(4)) return 0;
     int len = Serial.print(c);
+    noteText("0", 1);
     return len;
 }
 
@@ -224,6 +245,7 @@ int printlndeb(String str)
 {
     if (!cdcReady(str.length() + 2)) return 0;
     int len = Serial.println(str);
+    noteText("\n", 1);
     return len;
 }
 
@@ -231,5 +253,6 @@ int printdeb(String str)
 {
     if (!cdcReady(str.length())) return 0;
     int len = Serial.print(str);
+    noteText(str.c_str(), str.length());
     return len;
 }
