@@ -38,8 +38,9 @@
  *   "node_lpwd"  is node_pwd
  *
  * SECRETS TRAVEL IN THE FILE (operator decision, 2026-08-30): "node_lpwd" is
- * the WLAN password in clear, "node_webpwd" the web GUI password, "bt_code"
- * the BLE pairing code. That is what makes a restore complete. The download
+ * the WLAN password in clear, "node_webpwd" the web GUI password, "node_passwd"
+ * the console / remote management password, "node_pwd" the MeshCom server
+ * password, "bt_code" the BLE pairing code. That is what makes a restore complete. The download
  * page says so; treat the file like a password store.
  *
  * ---------------------------------------------------------------------------

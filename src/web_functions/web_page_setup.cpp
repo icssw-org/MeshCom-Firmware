@@ -1002,7 +1002,7 @@ void sub_page_setup()
     // rendering it. uploadconfig() lives in the scaffold's script block
     // (this page is injected with innerHTML, an inline <script> would not run).
     setupCardOpen("Config backup / restore", "Open this to save the whole node configuration to a file, or to restore it.", false, "grid2");
-    web_client.println("<span><b>The file contains secrets in clear text</b> &ndash; the WiFi password, the web password, and the BT code. Keep it like a password store.</span><i></i>");
+    web_client.println("<span><b>The file contains secrets in clear text</b> &ndash; the WiFi password, the web password, the node password (console and remote management), the MeshCom server password and the BT code. Keep it like a password store.</span><i></i>");
     web_client.println("<span>Download the configuration as JSON</span>");
     web_client.println("<button onclick=\"window.location='/config.json';\">download</button>");
     web_client.println("<span>Restore a configuration file. The node checks the layout version and the checksum, applies all values at once and then reboots.</span><i></i>");
