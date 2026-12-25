@@ -308,7 +308,7 @@ bool loopBMX280(void)
 
 	if (bmx280.isBME280())
 	{
-	  	if(isnan(bmx280.getHumidity()))
+	  	if(!tempOk || isnan(bmx280.getHumidity()))   // computed with the temperature of the same measurement
 			fHum = 0.0;
 		else
 			fHum = bmx280.getHumidity();

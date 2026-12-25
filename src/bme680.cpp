@@ -158,7 +158,8 @@ void getBME680()
   const float temp680 = temp_in_range ? bme.temperature + meshcom_settings.node_tempi_off : NAN;
   const float press680 = press_in_range ? bme.pressure / 100.0f : 0.0f;
   const bool temp_good = isfinite(temp680);
-  const bool hum_good = isfinite(bme.humidity);
+  const float hum680 = temp_in_range && isfinite(bme.humidity) ? bme.humidity : 0.0f;   // computed with this temperature
+  const bool hum_good = temp_in_range && isfinite(bme.humidity);
   const bool press_good = isfinite(press680) && press680 > 0.0f;   // a pressure of 0 is no reading
   if (sensMayWrite(SENSQ_TEMP, temp_good, t_now))
   {
@@ -169,7 +170,7 @@ void getBME680()
   }
   if (sensMayWrite(SENSQ_HUM, hum_good, t_now))
   {
-    meshcom_settings.node_hum = bme.humidity;
+    meshcom_settings.node_hum = hum680;
     if (hum_good)
       sensStamp(SENSQ_HUM, t_now);
   }

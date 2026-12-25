@@ -53,7 +53,7 @@ definitions for LILYGO T-ETH-Elite S3 + SX1262 shield
 // Ethernet W5500 (T-ETH-ELITE)
 #define ETH_CS_PIN    45
 #define ETH_INT_PIN   14
-#define ETH_RST_PIN   16
+#define ETH_RST_PIN   -1   // not wired (LilyGO pin list); GPIO16 is the LoRa BUSY line
 #define ETH_SCLK_PIN  48
 #define ETH_MISO_PIN  47
 #define ETH_MOSI_PIN  21

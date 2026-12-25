@@ -100,6 +100,7 @@
 
 #include "via_functions.h"
 #include "gw_link_status.h"
+#include "gw_rx_role.h"
 #include "clock_valid.h"
 #include "fw_expiry_runtime.h"   // IDEE-08: no RX/TX once the firmware is too old
 
@@ -180,8 +181,10 @@ static void onrxDoneRecord(unsigned long elapsed)
 volatile bool bPendingDisplayText = false;
 volatile bool bPendingDisplayPos = false;
 
-// SPI bus guard — prevent LoRa ISR from accessing SPI while Ethernet (W5100S) is active
-// Both chips share the single SPI bus on RAK4631 (pins 3/29/30).
+// Holds back radio access while an Ethernet (W5100S) transaction runs.
+// The two are NOT on one SPI bus on RAK4631: the radio uses SPIM2 (pins 43-45),
+// Ethernet uses SPI = SPIM3 (pins 3/29/30). Kept because removing it has not been
+// examined for other effects; no further guard is needed for bus sharing.
 volatile bool bSPI_ETH_Active = false;
 volatile bool bPendingRadioRx = false;
 struct aprsMessage pendingDisplayMsg;
@@ -945,7 +948,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
 #endif
     }
 
-    // SPI guard: defer Radio.Rx() if Ethernet (W5100S) owns the shared SPI bus
+    // Ethernet guard: defer Radio.Rx() while an Ethernet (W5100S) transaction runs
     if(bSPI_ETH_Active) {
         bPendingRadioRx = true;
     } else {
@@ -1879,6 +1882,9 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
 
                         bool bMeshDestination = true;
 
+                        // gateway switched on AND the server answers
+                        const bool bGwServer = gwLinkServerAlive(bGATEWAY, meshcom_settings.node_hasIPaddress, millis());
+
                         // SL-02: Grund an den Ausstiegen setzen, eine RLY-Zeile
                         // am Blockende. rly_hop ist der Hop WIE EMPFANGEN
                         // (Relay dekrementiert aprsmsg.max_hop weiter unten).
@@ -2249,7 +2255,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                     }
                                 }
 
-                                if(bGATEWAY)
+                                if(bGwServer)
                                 {
                                     if(bSendAckGateway)
                                     {
@@ -2258,11 +2264,13 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                         print_buff[8]=(aprsmsg.msg_id >> 16) & 0xFF;
                                         print_buff[9]=(aprsmsg.msg_id >> 24) & 0xFF;
 
+                                        const GwRxAck gwAckKind = gwRxAck(bGwServer, checkOwnTx(aprsmsg.msg_id) >= 0, destination_call,
+                                                                          CheckGroup(destination_call) > 0);
+
                                         // nur bei Meldungen an fremde mit ACK
-                                        if(checkOwnTx(aprsmsg.msg_id) >= 0)
+                                        if(gwAckKind == GW_RXACK_PHONE)
                                         {
                                             // und an alle geht Wolke mit Hackerl an BLE senden
-                                            if(strcmp(aprsmsg.msg_destination_call, "*") == 0)
                                             {
                                                 // Gateway hoert seine eigene Meldung zurueck und ist selbst der
                                                 // Quittierende: Status 0x01 mit eigenem Rufzeichen.
@@ -2274,9 +2282,9 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                             }
                                         }
                                         else
+                                        if(gwAckKind == GW_RXACK_AIR)
                                         {
                                             //Check DM Message nicht vom GW ACK nur wenn "*" (an alle), "WLNK-1", "APRS2SOTA" und Group-Message
-                                            if(strcmp(destination_call, "*") == 0 || strcmp(destination_call, "WLNK-1") == 0 || strcmp(destination_call, "APRS2SOTA") == 0 || CheckGroup(destination_call) > 0)
                                             {
                                                 // ACK MSG 0x41 | ack id | 0x80 server + max hop | acked msg id | 0x01 = GW | 0x00
                                                 // GWACK-01: two copies with ONE id, the clock is read once. The second copy is a
@@ -2332,27 +2340,16 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                         }
 
                         // messages to WLNK-1 or APRS2SOTA no need to MESH via a gateWay
-                        if(bGATEWAY)
+                        // only while the server answers; without it nobody else would pass them on
+                        if(bGwServer)
                         {
-                            if(strcmp(destination_call, "WLNK-1") == 0)
-                                bMeshDestination = false;
-                            else
-                            if(strcmp(destination_call, "APRS2SOTA") == 0)
-                                bMeshDestination = false;
-                            else
-                            if(strcmp(destination_call, "100001") == 0)
+                            if(gwServerOnlyDest(destination_call))
                                 bMeshDestination = false;
 
                             if(!bMeshDestination)
                                 rly_reason = "gwfilter";    // SL-02
 
-                            if(aprsmsg.payload_type == ':' && aprsmsg.msg_last_path_cnt >= meshcom_settings.max_hop_text+1)    // TEXT
-                            {
-                                if(bMeshDestination)
-                                    rly_reason = "gwcap";   // SL-02
-                                bMeshDestination = false;
-                            }
-                            if(aprsmsg.payload_type == '!' && aprsmsg.msg_last_path_cnt >= meshcom_settings.max_hop_pos+1)    // POS
+                            if(gwPathCapped(aprsmsg.payload_type, aprsmsg.msg_last_path_cnt, meshcom_settings.max_hop_text, meshcom_settings.max_hop_pos))
                             {
                                 if(bMeshDestination)
                                     rly_reason = "gwcap";   // SL-02
@@ -2441,8 +2438,9 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                         else
                         if(!bMeshDestination)
                         {
-                            // Die uebrigen Ruecksetzer des Flags liegen im Zweig
-                            // "Ziel ist das eigene Rufzeichen", hier nie erreicht.
+                            // Without a gateway this is also reached for {ping}, {pong} and {CET}<
+                            // to another destination: they clear the flag further up and are logged
+                            // as gwfilter too.
                             if(rly_reason == NULL)
                                 rly_reason = "gwfilter";
                         }
@@ -3536,14 +3534,14 @@ void OnTxDone(void)
         // reset MeshCom
         if(bSetLoRaAPRS)
         {
-            // SPI guard: defer if Ethernet owns the shared SPI bus
+            // Ethernet guard: defer while an Ethernet transaction runs
             if(!bSPI_ETH_Active) {
                 lora_setchip_meshcom();
                 bSetLoRaAPRS = false;
             }
         }
 
-        // SPI guard: defer Radio.Rx() if Ethernet (W5100S) owns the shared SPI bus
+        // Ethernet guard: defer Radio.Rx() while an Ethernet (W5100S) transaction runs
         if(bSPI_ETH_Active) {
             bPendingRadioRx = true;
         } else {
