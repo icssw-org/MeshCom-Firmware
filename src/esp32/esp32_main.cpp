@@ -386,7 +386,7 @@ uint8_t iPhoneState=0;
 
 
 // BLE connection diagnostics (bBLEDEBUG): start of the current link, for the link duration on disconnect
-static uint32_t g_ble_conn_start_ms = 0;
+static volatile uint32_t g_ble_conn_start_ms = 0;
 #define BLE_ADDR_STR_LEN 18   // "AA:BB:CC:DD:EE:FF" + NUL
 
 // BLC-01: the whole per-session reset runs inside the NimBLE callbacks, not on
@@ -419,9 +419,9 @@ class MyServerCallbacks: public NimBLEServerCallbacks {
         // app-layer auth via hello of THIS central (BLC-01)
         bleSessionResetAll();
         bleStatsOnConnect(g_bleStats);
-        deviceConnected = true;
+        g_ble_conn_start_ms = millis();   // before deviceConnected: the loop measures the hello timeout from it
         g_ble_conn_handle = connInfo.getConnHandle();
-        g_ble_conn_start_ms = millis();
+        deviceConnected = true;
 
         snprintf(s_bleConnAddr, sizeof(s_bleConnAddr), "%s", connInfo.getAddress().toString().c_str());
         s_bleConnPending = true;   // printed by the loop
@@ -5144,6 +5144,14 @@ void esp32loop()
     if (deviceConnected)
     {
     	g_ble_uart_is_connected = true;
+
+        // linked but not logged in; the restarted clock repeats the request should this one get lost
+        if(bleHelloOverdue(deviceConnected, isPhoneReady == 1 && phoneLinkOwnedBy(&g_phoneLink, PL_BLE), millis(), g_ble_conn_start_ms))
+        {
+            g_ble_conn_start_ms = millis();
+            ble_disconnect_requested = true;
+            mlog('W', "app.auth_fail why=timeout");
+        }
 
         // Disconnect if app-layer auth failed. AU-10: pServer is NULL and the stack stopped while
         // an update job has BLE paused; the request stays pending until the lock is free.

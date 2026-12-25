@@ -86,6 +86,7 @@ BleStats g_bleStats;
 // the HCI reason here; nrf52BleTick() prints it from the Main Loop task. Two
 // disconnects before one tick: the later reason wins, the counters count both.
 static volatile uint8_t s_discReason = 0;
+static volatile uint32_t s_connMs = 0;	// connect time of the current central
 static volatile bool s_discPending = false;
 
 /**
@@ -271,6 +272,7 @@ void connect_callback(uint16_t conn_handle)
 		conffin_sent = false;
 	}
 	ble_disconnect_requested = false;	// BLC-01: a wrong-PIN request of the previous central
+	s_connMs = millis();	// before the flag below: nrf52BleTick() measures the hello timeout from it
 	g_ble_uart_is_connected = true;
 
 }
@@ -323,6 +325,15 @@ void nrf52BleTick(void)
 		started = true;
 		lastAdvCheck = now;
 		lastStat = now;
+	}
+
+	// linked but not logged in; nrf52BleServiceDisconnect() acts on it, the restarted clock repeats the request
+	// The flag first: connect_callback() stores the time before it, so a new link is never paired with an old time.
+	if(g_ble_uart_is_connected && bleHelloOverdue(true, isPhoneReady == 1 && phoneLinkOwnedBy(&g_phoneLink, PL_BLE), millis(), s_connMs))
+	{
+		s_connMs = now;
+		ble_disconnect_requested = true;
+		mlog('W', "app.auth_fail why=timeout");
 	}
 
 	if(s_discPending)
