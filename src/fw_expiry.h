@@ -1,5 +1,21 @@
 // IDEE-08: firmware age. FW_EXPIRY_DAYS after the build date the node stops RX and TX: 365 days, 90 in a build
 // with the dev channel (MC_AU_DEV_CHANNEL: fork CI releases and local fork builds).
+//
+// Why a node may stop itself. All nodes share one frequency, so an outdated one harms everybody, not only its
+// owner, and nobody can switch it off from outside:
+//   - It cannot be reached. Receivers and the server can ignore an old version, the old node still transmits.
+//     Firmware since 2026-05 drops frames older than 4.35a and those nodes are still on the air.
+//   - Old defects stay on the air for ever: firmware before 4.35p transmits without listening first (no CAD),
+//     builds before 2026-08-27 flood the server with HEY frames when millis() wraps after 49.7 days.
+//   - A change of the frame format can only replace the old one when the
+//     nodes that cannot read it are gone.
+// Why 365 days: one update a year is enough to stay on the air, and the node warns for the last FW_WARN_DAYS.
+// Why 90 days with the dev channel: these are test builds. A defect in one must leave the air by itself.
+//
+// What keeps it fair: only LoRa stops, web, BLE and update go on; any newer build, also one compiled from the
+// same source, starts the period again; without a trusted clock (GPS, NTP, an RTC chip set by them) the age does
+// not advance, so a node that has none of them does not expire.
+//
 // Pure logic, header-only, no Arduino includes. Wiring (boot, nightly, TX/RX gate, banner) lives elsewhere.
 // Trusted date sources: GPS, NTP and the RTC chip only. {CET} over LoRa, --setdate (CMD), the phone app
 // (PHONE) and soft-serial (SER) never move the stored date. The stored day (settings key node_fwtday)
@@ -14,9 +30,9 @@
 #include "clock_valid.h" // mcBuildYear, mcBdMonthAt, mcBdDigit
 
 #if defined(MC_AU_DEV_CHANNEL)
-#define FW_EXPIRY_DAYS 90U
+#define FW_EXPIRY_DAYS 90U  // test builds: a defect must not stay on the air
 #else
-#define FW_EXPIRY_DAYS 365U
+#define FW_EXPIRY_DAYS 365U // releases: one update a year
 #endif
 #define FW_EXPIRY_PLAUSIBLE_DAYS 400U
 
