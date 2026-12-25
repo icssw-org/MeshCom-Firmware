@@ -42,6 +42,7 @@
 static auto& s_hwSerial = Serial;
 
 #include "net_console.h"
+#include "mesh_log_out.h"   // LOG-FORMAT-01: a log line starts at a line start
 #include "net_console_gate.h"
 #include "net_console_slot.h"
 #include "instrument.h"
@@ -82,6 +83,11 @@ static uint32_t          s_acceptErrLogMs = 0;   // rate limit for the accept() 
 static bool     s_peek_valid = false;
 static uint8_t  s_peek_byte  = 0;
 
+// LOG-FORMAT-01: per output, the last byte that went out was not '\n' (mesh_log_out.h).
+// A plain flag: several tasks print, a wrong value costs one empty line.
+static bool     s_hwMid  = false;
+static bool     s_conMid = false;
+
 // ── ISR check ─────────────────────────────────────────────────────────────────
 static inline bool isInISR() { return xPortInIsrContext() == pdTRUE; }
 
@@ -115,15 +121,17 @@ static bool ct_equal(const uint8_t* a, const uint8_t* b, size_t n)
 // ── Raw write (non-blocking, best-effort) ─────────────────────────────────────
 // Socket is O_NONBLOCK after authentication. On EAGAIN the TCP send buffer is
 // full — do NOT spin here (main-loop context). Drop remaining bytes (best-effort).
-static void raw_write_all(const uint8_t* buf, size_t size)
+static size_t raw_write_all(const uint8_t* buf, size_t size)
 {
-    if (s_fd < 0) return;
+    if (s_fd < 0) return 0;
     size_t off = 0;
     while (off < size) {
         int r = ::send(s_fd, buf + off, size - off, MSG_DONTWAIT);
         if (r > 0) { off += r; }
         else        { break; }
     }
+    mlogNoteSent(s_conMid, buf, off);
+    return off;
 }
 
 // ── Disconnect cleanup (must be called under mutex) ───────────────────────────
@@ -280,6 +288,7 @@ static void authTask(void* arg)
             if (s_fd >= 0) ::close(s_fd);
             s_fd            = fd;
             s_peek_valid    = false;
+            s_conMid        = false;   // the banner ended its line
             s_authenticated = true;
             installed       = true;
         }
@@ -352,39 +361,20 @@ int  MeshSerialClass::peek()                    { return s_hwSerial.peek(); }
 void MeshSerialClass::flush()                   { s_hwSerial.flush(); }
 MeshSerialClass::operator bool()               { return (bool)s_hwSerial; }
 
-size_t MeshSerialClass::write(uint8_t c)
+// One output of the two: a log line ends a cut line first, anything else goes as it is.
+static void hwWrite(const uint8_t* buf, size_t size, bool line)
 {
-#if INSTR_ONRX
-    uint32_t _t0 = micros();
-#endif
-    s_hwSerial.write(c);
-#if INSTR_ONRX
-    uint32_t _t1 = micros();
-#endif
-    if (!isInISR() && s_authenticated)
-    {
-        if (s_mutex && xSemaphoreTake(s_mutex, 0) == pdTRUE)
-        {
-            raw_write_all(&c, 1);
-            xSemaphoreGive(s_mutex);
-        }
-    }
-#if INSTR_ONRX
-    {
-        uint32_t _t2 = micros();
-        if (!isInISR())     // the += in instrument_onrx_print is non-atomic
-            instrument_onrx_print(_t2 - _t0, _t1 - _t0, _t2 - _t1, 1);
-    }
-#endif
-    return 1;
+    const auto out = [](const uint8_t* p, size_t n) { return (size_t)s_hwSerial.write(p, n); };
+    if (line) mlogWriteLine(s_hwMid, out, buf, size);
+    else      mlogNoteSent(s_hwMid, buf, out(buf, size));
 }
 
-size_t MeshSerialClass::write(const uint8_t* buf, size_t size)
+static void meshWrite(const uint8_t* buf, size_t size, bool line)
 {
 #if INSTR_ONRX
     uint32_t _t0 = micros();
 #endif
-    s_hwSerial.write(buf, size);
+    hwWrite(buf, size, line);
 #if INSTR_ONRX
     uint32_t _t1 = micros();
 #endif
@@ -392,7 +382,8 @@ size_t MeshSerialClass::write(const uint8_t* buf, size_t size)
     {
         if (s_mutex && xSemaphoreTake(s_mutex, 0) == pdTRUE)
         {
-            raw_write_all(buf, size);
+            if (line) mlogWriteLine(s_conMid, raw_write_all, buf, size);
+            else      raw_write_all(buf, size);
             xSemaphoreGive(s_mutex);
         }
     }
@@ -403,7 +394,23 @@ size_t MeshSerialClass::write(const uint8_t* buf, size_t size)
             instrument_onrx_print(_t2 - _t0, _t1 - _t0, _t2 - _t1, (uint32_t)size);
     }
 #endif
+}
+
+size_t MeshSerialClass::write(uint8_t c)
+{
+    meshWrite(&c, 1, false);
+    return 1;
+}
+
+size_t MeshSerialClass::write(const uint8_t* buf, size_t size)
+{
+    meshWrite(buf, size, false);
     return size;
+}
+
+void netConsoleWriteLine(const uint8_t* buf, size_t size)
+{
+    meshWrite(buf, size, true);
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────

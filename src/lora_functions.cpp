@@ -19,6 +19,7 @@
 #include "capture_functions.h"
 #include "dedup_functions.h"
 #include "setlog_lines.h"
+#include "mesh_log.h"
 #include "nbr_matrix.h"
 #include "nbr_views.h"   // nbrNcntAir(): R<n> der HEY-Gruppe (MeshCom 5 Welle 4)
 #include "mh_phone.h"    // mhPhoneLive(): MH-Live-Rahmen an die App
@@ -174,11 +175,22 @@ uint8_t preamble_cnt = 0;     // stores how often a preamble detect is thrown
 
 unsigned long track_to_meshcom_timer = 0;
 
-bool bNewLine = false;
 
 // ONRXDONE_TIME monitoring (always active, not behind bLORADEBUG)
 unsigned long onrxdone_max_ms = 0;
 unsigned int  onrxdone_warn_count = 0;
+
+// relay decision and gateway upload (the former [LOG] RLY and GWU lines)
+static void logRelay(uint32_t msg_id, char type, uint8_t hop, const char *res, int prio, int slot)
+{
+    mlog('I', "relay.queue msg=%08lX type=%c hop=%02X res=%s prio=%d slot=%d",
+         (unsigned long)msg_id, type, (unsigned)hop, res, prio, slot);
+}
+
+static void logGwUpload(uint32_t msg_id, char type, uint8_t hop)
+{
+    mlog('I', "gw.pkt dir=up msg=%08lX type=%c hop=%02X", (unsigned long)msg_id, type, (unsigned)hop);
+}
 
 // Called at every processing exit of OnRxDone (ACK, HN report, main; the INSTRUMENT
 // --airgap drop is not a processed frame and is not recorded). Feeds the STAT histogram (unconditional)
@@ -188,14 +200,14 @@ static void onrxDoneRecord(unsigned long elapsed)
 {
     onrxStatsAdd((uint32_t)elapsed);
     if(bLORADEBUG)
-        printfdeb("[MC-DBG] ONRXDONE_TIME ms=%lu\n", elapsed);
+        mlog('D', "rx.done took_ms=%lu", (unsigned long)elapsed);
     if(elapsed > onrxdone_max_ms)
         onrxdone_max_ms = elapsed;
     if(elapsed > ONRXDONE_WARN_MS)
     {
         onrxdone_warn_count++;
         if(bLORADEBUG)
-            printfdeb("[MC-WARN] ONRXDONE_SLOW ms=%lu threshold=%d\n", elapsed, ONRXDONE_WARN_MS);
+            mlog('W', "rx.done slow=1 took_ms=%lu threshold=%d", (unsigned long)elapsed, (int)ONRXDONE_WARN_MS);
     }
 }
 
@@ -321,8 +333,7 @@ void logRxDropBlocked(const char *path)
     uint32_t now = (uint32_t)millis();
     if(!s_have_marker || (uint32_t)(now - s_last_marker_ms) >= 10000UL)
     {
-        Serial.printf("[RX];drop;blocked;path;%s;ms;%lu;dropped;%lu\n",
-                      path, (unsigned long)now, (unsigned long)s_dropped_since_marker);
+        mlog('W', "rx.drop why=blocked path=%s dropped=%lu", path, (unsigned long)s_dropped_since_marker);
         s_have_marker = true;
         s_last_marker_ms = now;
         s_dropped_since_marker = 0;
@@ -345,8 +356,7 @@ void logRxDropUnconfigured(const char *call)
     // the floor.
     if(!s_have_marker || (uint32_t)(now - s_last_marker_ms) >= 10000UL)
     {
-        Serial.printf("[RX];drop;unconfigured;src;%s;ms;%lu;dropped;%lu\n",
-                      call, (unsigned long)now, (unsigned long)s_dropped_since_marker);
+        mlog('W', "rx.drop why=unconfigured src=%s dropped=%lu", call, (unsigned long)s_dropped_since_marker);
         s_have_marker = true;
         s_last_marker_ms = now;
         s_dropped_since_marker = 0;
@@ -378,8 +388,7 @@ void logTxLeakUnconfigured(const char *call)
     uint32_t now = (uint32_t)millis();
     if(!s_have_marker || (uint32_t)(now - s_last_marker_ms) >= 10000UL)
     {
-        Serial.printf("[TX];leak;unconfigured;src;%s;ms;%lu;leaked;%lu\n",
-                      call, (unsigned long)now, (unsigned long)s_leaked_since_marker);
+        mlog('W', "tx.fail what=leak why=unconfigured src=%s leaked=%lu", call, (unsigned long)s_leaked_since_marker);
         s_have_marker = true;
         s_last_marker_ms = now;
         s_leaked_since_marker = 0;
@@ -450,7 +459,7 @@ static int findAndStopRingSlotImpl(uint32_t msgId, bool skipRm1Cmd)
                 if(extTxqAckInvalidateIfOwned(i))
                 {
                     if(bDisplayRetx)
-                        printfdeb("\n[RETX] ext-pending slot retid:%i ACK-resolved before bridge result\n", i);
+                        mlog('I', "ring.stop why=ack slot=%d", (int)i);
                 }
 #endif
                 ringBuffer[i][1] = RING_STATUS_DONE;
@@ -591,7 +600,7 @@ static bool handleACK(uint8_t *payload, uint16_t size, int rssi, int snr)
     if(v.action == ACK_RX_IMPLAUSIBLE)
     {
         if(bLORADEBUG)
-            printfdeb("[MC-DBG] ACK_REJECT b5=%02X len=%u\n", payload[5], (unsigned)size);
+            mlog('D', "rx.drop why=bad_ack flags=%02X len=%u", payload[5], (unsigned)size);
 
         return false;
     }
@@ -601,7 +610,7 @@ static bool handleACK(uint8_t *payload, uint16_t size, int rssi, int snr)
     const uint8_t n = v.n;
 
     if(n == ACK_WIRE_APPENDIX_LEN && bLORADEBUG)
-        printfdeb("[MC-DBG] ACK_APPENDIX hash=%06X len=%u\n", v.appendixHash, (unsigned)size);
+        mlog('D', "rx.debug what=ack_hash hash=%06lX len=%u", (unsigned long)v.appendixHash, (unsigned)size);
 
     // SL-01: Dedup-Verdikt vor dem Druck, damit die [LOG]-Zeile `DUP:` fuehren
     // kann. Die Suche im Dedup-Ring ist reine Lesesicht (v.isNew), is_new_packet()
@@ -609,9 +618,9 @@ static bool handleACK(uint8_t *payload, uint16_t size, int rssi, int snr)
     if(bLORADEBUG)
     {
         if(v.isNew)
-            printfdeb("[MC-DBG] RX_DEDUP_NEW msg_id=%08X\n", v.rxId);
+            mlog('D', "rx.dedup what=new msg=%08lX", (unsigned long)v.rxId);
         else
-            printfdeb("[MC-DBG] RX_DEDUP_DUP msg_id=%08X slot=%d\n", v.rxId, v.dedupSlot);
+            mlog('D', "rx.dedup what=dup msg=%08lX slot=%d", (unsigned long)v.rxId, (int)v.dedupSlot);
     }
     bool bIsNew = setlogCountDedup(v.isNew);
 
@@ -630,8 +639,6 @@ static bool handleACK(uint8_t *payload, uint16_t size, int rssi, int snr)
     // wurde als fremdes weitergesendet. Ab hier gilt die Original-id (v.ackedId).
     const unsigned msg_id = v.ackedId;
     const int itxcheck = v.ownSlot;
-    if(itxcheck >= 0 && bDisplayInfo)
-        printfdeb("%s checkOwnTx:%08X own_msg_id:%08X <%02X%02X%02X%02X> %02X\n", getTimeString().c_str(), msg_id, msg_id, own_msg_id[itxcheck][3], own_msg_id[itxcheck][2], own_msg_id[itxcheck][1], own_msg_id[itxcheck][0], own_msg_id[itxcheck][4]);
     if(v.lateAck)
         ownMsgStatusSet(msg_id, 0x02);   // late ACK (a held DM is acked hours later): the ring slot is gone, the durable status row is not
 
@@ -656,8 +663,8 @@ static bool handleACK(uint8_t *payload, uint16_t size, int rssi, int snr)
 
                 if(bDisplayInfo)
                 {
-                    printfdeb("\n%s", getTimeString().c_str());
-                    printfdeb(" ACK to Phone  %02X %02X%02X%02X%02X %02X %02X", phone_buff[0], phone_buff[4], phone_buff[3], phone_buff[2], phone_buff[1], phone_buff[5], phone_buff[6]);
+                    mlog('I', "msg.ack by=phone msg=%02X%02X%02X%02X status=%02X",
+                         phone_buff[4], phone_buff[3], phone_buff[2], phone_buff[1], phone_buff[5]);
                 }
             }
 
@@ -667,8 +674,7 @@ static bool handleACK(uint8_t *payload, uint16_t size, int rssi, int snr)
         // stop retransmission in ring buffer for this msg_id
         int ackSlot = findAndStopRingSlotNoRm1(msg_id);
         if(ackSlot >= 0 && bDisplayRetx)
-            printfdeb("\n[RETX] binary ACK for retid:%i stop retransmit msg-id:%08X\n",
-                          ackSlot, msg_id);
+            mlog('I', "ring.stop why=ack what=binary slot=%d msg=%08lX", ackSlot, (unsigned long)msg_id);
     }
     else if(v.fwdCandidate)
     {
@@ -682,15 +688,11 @@ static bool handleACK(uint8_t *payload, uint16_t size, int rssi, int snr)
 
             if(bDisplayInfo)
             {
-                printfdeb(" This packet to mesh");
+                mlog('I', "relay.queue res=tx msg=%08lX", (unsigned long)v.rxId);
             }
         }
     }
 
-    if(bDisplayInfo)
-    {
-        printfdeb("\n");
-    }
 
     return true;
 }
@@ -1007,15 +1009,10 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
     if(_overwrite)
     {
 #ifdef LORA_ISR_DEBUG
-        printfdeb("[MC-DBG] RX_BUF_OVERWRITE buf=%d (still in use)\n", rxBufIndex);
+        mlog('W', "rx.drop why=busy slot=%d", (int)rxBufIndex);
 #endif
     }
-    else if(bLORADEBUG)
-    {
-#ifdef LORA_ISR_DEBUG
-        printfdeb("[MC-DBG] RX_BUF_SWITCH buf=%d\n", rxBufIndex);
-#endif
-    }
+
     // SPI guard: defer Radio.Rx() if Ethernet (W5100S) owns the shared SPI bus
     if(bSPI_ETH_Active) {
         bPendingRadioRx = true;
@@ -1034,13 +1031,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
     if(_cad_was_active && bLORADEBUG)
     {
 #ifdef LORA_ISR_DEBUG
-        printfdeb("[MC-DBG] CAD_ABORT_BY_RX\n");
-#endif
-    }
-    if(bLORADEBUG)
-    {
-#ifdef LORA_ISR_DEBUG
-        printfdeb("[MC-DBG] RX_RESTART_EARLY src=OnRxDone\n");
+        mlog('D', "radio.state what=cad_abort_rx");
 #endif
     }
     // Log RX_LISTEN -> RX_PROCESS here (not in OnHeaderDetect ISR where
@@ -1048,7 +1039,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
     if(bLORADEBUG)
     {
 #ifdef LORA_ISR_DEBUG
-        printfdeb("[MC-SM] RX_LISTEN -> RX_PROCESS rc=0\n");
+        mlog('D', "rx.state from=RX_LISTEN to=RX_PROCESS rc=0");
 #endif
     }
     #endif
@@ -1058,13 +1049,9 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
 
     uint8_t print_buff[30];
 
-    // SL-02: Puffer fuer RLY/GWU (nie beide im selben Durchlauf). Laengste
-    // Zeile: "RLY x12345678 : H03 q=gwfilter prio=5 slot=19".
-    char setlog_buf[96];
 
     //printfdeb("Start OnRxDone:<%c#%-20.20s> %i\n", payload[0], payload+6, size);
 
-    bNewLine=false;
 
     bLED_GREEN = true;
 
@@ -1224,10 +1211,10 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                     if(readyReleased)
                     {
                         if(bDisplayRetx)
-                            printfdeb("\n[RETX] echo on READY slot, released retid:%i\n", i);
+                            mlog('I', "ring.stop why=echo slot=%d msg=%08lX", i, (unsigned long)extractRingMsgId(i));
                     }
                     else if(bLORADEBUG)
-                        printfdeb("[MC-DBG] ACK_SKIP_READY slot=%d msg_id=%08X\n", i, extractRingMsgId(i));
+                        mlog('D', "ring.stop why=echo what=skip slot=%d msg=%08lX", i, (unsigned long)extractRingMsgId(i));
                 }
             }
         }
@@ -1275,8 +1262,8 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                 ringBuffer[rxSlot][1] = RING_STATUS_SENT;
 
                 if(bDisplayRetx)
-                    printfdeb("\n[RETX] PN echo, wait restarted retid:%i status:%02X lng;%i msg-id:%c-%08X\n",
-                                  rxSlot, dbg_status, dbg_lng, dbg_type, dbg_msg_id);
+                    mlog('I', "ring.retx state=wait slot=%d status=%02X len=%d type=%c msg=%08lX",
+                         rxSlot, (unsigned)dbg_status, (int)dbg_lng, (char)dbg_type, (unsigned long)dbg_msg_id);
             }
             else
             {
@@ -1286,11 +1273,10 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                 ringBuffer[rxSlot][0] = 0;
 
                 if(bDisplayRetx)
-                    printfdeb("\n[RETX] got lora rx for retid:%i no need status:%02X lng;%i msg-id:%c-%08X\n",
-                                  rxSlot, dbg_status, dbg_lng, dbg_type, dbg_msg_id);
+                    mlog('I', "ring.stop why=heard slot=%d status=%02X len=%d type=%c msg=%08lX",
+                         rxSlot, (unsigned)dbg_status, (int)dbg_lng, (char)dbg_type, (unsigned long)dbg_msg_id);
                 if(bLORADEBUG)
-                    printfdeb("[MC-DBG] ACK_RECEIVED retid=%d msg_id=%08X\n",
-                                  rxSlot, dbg_msg_id);
+                    mlog('D', "ring.stop why=ack slot=%d msg=%08lX", rxSlot, (unsigned long)dbg_msg_id);
             }
         }
 
@@ -1320,7 +1306,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
            pnDestIsPersonal(aprsmsg.msg_destination_call, strlen(aprsmsg.msg_destination_call));
         bool rx_pn_repeat = rx_is_new && rx_pn_shape && pnRxIsRepeat(aprsmsg, msg_type_b_lora);
         if(rx_pn_repeat && bDisplayInfo)
-            printfdeb("[RX] PNREPEAT msg-id:%08X\n", aprsmsg.msg_id);
+            mlog('I', "rx.drop why=pn_repeat msg=%08lX", (unsigned long)aprsmsg.msg_id);
 
         if(bDisplayLog)
         {
@@ -1596,7 +1582,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
         if(msg_type_b_lora == 0x00)
         {
             if(bDisplayCont)
-                printfdeb("[LORA-ERROR]...%03i RCV:%s\n", size, RcvBuffer+6);
+                mlog('W', "rx.drop why=bad_type len=%d text=\"%s\"", (int)size, (const char *)(RcvBuffer+6));
         }
         else if(isUnconfiguredCall(aprsmsg.msg_source_call))
         {
@@ -1610,9 +1596,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
             // weitergesendet, Grund unconf". Nur fuer neue Frames.
             if(bDisplayLog && !rx_dup)
             {
-                setlogFormatRly(setlog_buf, sizeof(setlog_buf), aprsmsg.msg_id,
-                                aprsmsg.payload_type, aprsmsg.max_hop & 0x0F, "unconf", 0, -1);
-                setlogPrint(setlog_buf);
+                logRelay(aprsmsg.msg_id, aprsmsg.payload_type, aprsmsg.max_hop & 0x0F, "unconf", 0, -1);
             }
         }
         else if(rx_blocked)
@@ -1622,9 +1606,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
 
             if(bDisplayLog && !rx_dup)
             {
-                setlogFormatRly(setlog_buf, sizeof(setlog_buf), aprsmsg.msg_id,
-                                aprsmsg.payload_type, aprsmsg.max_hop & 0x0F, "blocked", 0, -1);
-                setlogPrint(setlog_buf);
+                logRelay(aprsmsg.msg_id, aprsmsg.payload_type, aprsmsg.max_hop & 0x0F, "blocked", 0, -1);
             }
         }
         else
@@ -1776,8 +1758,6 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                 if(bDisplayInfo)
                 {
                     printBuffer_aprs((char*)"MH-LoRa", aprsmsg);
-                    printfdeb("\n");
-                    bNewLine=true;
                 }
 
 #if defined(ENABLE_MSGSTORE)
@@ -1838,12 +1818,6 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                         addBLEOutBuffer(print_buff, plen);
                         externAckMirror(true, heardMsgId, 0x00, aprsmsg.msg_source_last, "lora");   // EXTUDP-STATUS-01 A2
 
-                        if(bDisplayInfo)
-                        {
-                            printfdeb("%s", getTimeString().c_str());
-                            printfdeb(" HEARD from <%s> to Phone  %02X %02X%02X%02X%02X %02X %02X\n", aprsmsg.msg_source_path, print_buff[0], print_buff[4], print_buff[3], print_buff[2], print_buff[1], print_buff[5], print_buff[6]);
-                            bNewLine=true;
-                        }
                     }
 
                     // dmstat_echo: own_msg_id[] carries no destination, so a
@@ -1878,9 +1852,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                 {
                     if(bDisplayLog)
                     {
-                        setlogFormatGwu(setlog_buf, sizeof(setlog_buf), aprsmsg.msg_id,
-                                        aprsmsg.payload_type, aprsmsg.max_hop & 0x0F, (uint32_t)millis());
-                        setlogPrint(setlog_buf);
+                        logGwUpload(aprsmsg.msg_id, aprsmsg.payload_type, aprsmsg.max_hop & 0x0F);
                     }
 
                     addNodeData(RcvBuffer, size, rssi, snr);
@@ -1932,7 +1904,6 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                     if(bDisplayInfo)
                     {
                         printBuffer_aprs((char*)"RX-LoRa2", aprsmsg);
-                        bNewLine=true;
                     }
             
                     // we add now Longname (up to 20), ID - 4, RSSI - 2, SNR - 1 and MODE BYTE - 1
@@ -1982,6 +1953,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                         int rly_prio = 0;
                         int rly_slot = -1;
                         uint8_t rly_hop = aprsmsg.max_hop & 0x0F;
+                        bool rly_debug = false;
 
                         // Nachbarschaftsmatrix Stufe 2 (docs/nbr-wichtigkeit-konzept.md
                         // 5.1): Bedarfs-/Allein-Maske des Relays, mit Initialisierer
@@ -1999,14 +1971,6 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 // check ping
                                 if(mcStartsWith(aprsmsg.msg_payload, "{ping}"))
                                 {
-                                    if(bDisplayInfo)
-                                    {
-                                        printfdeb("\n");
-                                        printfdeb("%s", getTimeString().c_str());
-                                        printfdeb("[PING] from:%s to:%s via:%s\n", aprsmsg.msg_source_call, aprsmsg.msg_destination_call, aprsmsg.msg_source_path);
-                                        bNewLine=true;
-                                    }
-
                                     SendPong(aprsmsg.msg_source_call, aprsmsg.msg_id);
 
                                 }
@@ -2016,14 +1980,6 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 // check pong
                                 if(mcStartsWith(aprsmsg.msg_payload, "{pong}"))
                                 {
-                                    if(bDisplayInfo)
-                                    {
-                                        printfdeb("\n");
-                                        printfdeb("%s", getTimeString().c_str());
-                                        printfdeb("[PONG] from:%s to:%s via:%s\n", aprsmsg.msg_source_call, aprsmsg.msg_destination_call, aprsmsg.msg_source_path);
-                                        bNewLine=true;
-                                    }
-
                                     queueDisplayText(aprsmsg, rssi, snr);
 
                                     // P13: das Pong geht auch an den BLE-Client, wie jede andere
@@ -2056,12 +2012,8 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                         externAckMirror(true, msg_counter, 0x02, aprsmsg.msg_source_call, "lora");   // EXTUDP-STATUS-01 A3
 
                                         if(bDisplayInfo)
-                                        {
-                                            printfdeb("\n");
-                                            printfdeb("%s", getTimeString().c_str());
-                                            printfdeb("[ACK-MSGID] ack_msg_id:%02X%02X%02X%02X\n", print_buff[4], print_buff[3], print_buff[2], print_buff[1]);
-                                            bNewLine=true;
-                                        }
+                                            mlog('I', "msg.ack msg=%02X%02X%02X%02X src=%s",
+                                                 print_buff[4], print_buff[3], print_buff[2], print_buff[1], aprsmsg.msg_source_call);
                                 
                                         int iackcheck = checkOwnTx(msg_counter);
                                         if(iackcheck < 0)
@@ -2087,8 +2039,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                             // matches a still-queued XOR-retry copy of this msg_id.
                                             int dmSlot = findAndStopRingSlotNoRm1(msg_counter);
                                             if(dmSlot >= 0 && bDisplayRetx)
-                                                printfdeb("\n[RETX] DM-ACK for retid:%i stop retransmit msg-id:%08X\n",
-                                                            dmSlot, msg_counter);
+                                                mlog('I', "ring.stop why=dm_ack slot=%d msg=%08lX", dmSlot, (unsigned long)msg_counter);
                                         }
 
                                         addBLEOutBuffer(print_buff, plen);
@@ -2115,12 +2066,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                             externAckMirror(true, msg_counter, ACK_STATUS_HELD, aprsmsg.msg_source_call, "lora");   // EXTUDP-STATUS-01 A4
 
                                             if(bDisplayInfo)
-                                            {
-                                                printfdeb("\n");
-                                                printfdeb("%s", getTimeString().c_str());
-                                                printfdeb("[HELD] by %s nnn:%03u\n", aprsmsg.msg_source_call, (unsigned)stoNnn);
-                                                bNewLine=true;
-                                            }
+                                                mlog('I', "msg.held by=%s num=%u", aprsmsg.msg_source_call, (unsigned)stoNnn);
                                         }
                                         // 0x02 (acked) and 0x03 (failed, 0.3) are final states and are
                                         // never downgraded back to held; stoHolderNote()'s per-hour rate
@@ -2133,12 +2079,6 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                         // next sequence only reply to a DM-Message
                                         //
                                         unsigned int iAckId = (unsigned int)mcSliceToLong(aprsmsg.msg_payload, (size_t)(iEnqPos+1), strlen(aprsmsg.msg_payload));
-
-                                        if(bDisplayInfo && !bNewLine)
-                                        {
-                                            printfdeb("\n");
-                                            bNewLine=true;
-                                        }
 
                                         // 2.1: second dedup layer, keyed on (source call, NNN).
                                         // Stripped payload computed here, before the mutating
@@ -2163,7 +2103,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                                 dmstat_reack_limited.fetch_add(1);
 
                                             if(bDisplayInfo)
-                                                printfdeb("[DMDUP] from %s nnn:%03u\n", aprsmsg.msg_source_call, (unsigned)iAckId);
+                                                mlog('I', "msg.dup src=%s num=%u", aprsmsg.msg_source_call, (unsigned)iAckId);
                                         }
                                         else
                                         {
@@ -2186,9 +2126,6 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
 
                                             queueDisplayText(aprsmsg, rssi, snr);
 
-                                            if(bDisplayVia)
-                                                printfdeb("[MESHx]...SRC-PATH:%s ... DST-PATH:%s TEXT:%s\n", aprsmsg.msg_source_path, aprsmsg.msg_destination_path, aprsmsg.msg_payload);
-
 
                                             addBLEOutBuffer(tempRcvBuffer, tempsize);
                                             }
@@ -2204,9 +2141,6 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                         if(!rmTryQueue(aprsmsg, aprsmsg.msg_payload))
                                         {
                                         queueDisplayText(aprsmsg, rssi, snr);
-
-                                        if(bDisplayVia)
-                                            printfdeb("[MESHx]...SRC-PATH:%s ... DST-PATH:%s TEXT:%s\n", aprsmsg.msg_source_path, aprsmsg.msg_destination_path, aprsmsg.msg_payload);
 
                                         addBLEOutBuffer(RcvBuffer, size);
                                         }
@@ -2301,18 +2235,12 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 {
                                     queueDisplayText(aprsmsg, rssi, snr);
 
-                                    if(bDisplayVia)
-                                        printfdeb("[MESHx]...SRC-PATH:%s ... DST-PATH:%s TEXT:%s\n", aprsmsg.msg_source_path, aprsmsg.msg_destination_path, aprsmsg.msg_payload);
-
                                     bSendAckGateway=false;
                                 }
                                 else
                                 if(memcmp(aprsmsg.msg_payload, "{SET}", 5) == 0)
                                 {
                                     queueDisplayText(aprsmsg, rssi, snr);
-
-                                    if(bDisplayVia)
-                                        printfdeb("[MESHx]...SRC-PATH:%s ... DST-PATH:%s TEXT:%s\n", aprsmsg.msg_source_path, aprsmsg.msg_destination_path, aprsmsg.msg_payload);
 
                                     bSendAckGateway=false;
                                 }
@@ -2329,8 +2257,6 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                     {
                                         queueDisplayText(aprsmsg, rssi, snr);
 
-                                        if(bDisplayVia)
-                                            printfdeb("[MESHx]...SRC-PATH:%s ... DST-PATH:%s TEXT:%s\n", aprsmsg.msg_source_path, aprsmsg.msg_destination_path, aprsmsg.msg_payload);
                                     }
 
                                     bSendAckGateway=false;
@@ -2343,9 +2269,6 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                     if((strcmp(destination_call, "*") == 0 && !bNoMSGtoALL) || CheckOwnGroup(destination_call))
                                     {
                                         queueDisplayText(aprsmsg, rssi, snr);
-
-                                        if(bDisplayVia)
-                                            printfdeb("[MESHx]...SRC-PATH:%s ... DST-PATH:%s TEXT:%s\n", aprsmsg.msg_source_path, aprsmsg.msg_destination_path, aprsmsg.msg_payload);
 
                                         // APP Offline
                                         if(isPhoneReady == 0)
@@ -2386,9 +2309,6 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                             {
                                                 queueDisplayText(aprsmsg, rssi, snr);
 
-                                                if(bDisplayVia)
-                                                    printfdeb("[MESHx]...SRC-PATH:%s ... DST-PATH:%s TEXT:%s\n", aprsmsg.msg_source_path, aprsmsg.msg_destination_path, aprsmsg.msg_payload);
-
                                                 displaySOFTSER(aprsmsg);
                                             }
                                         #endif
@@ -2421,12 +2341,6 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                         }
                                         else
                                         {
-                                            if(bDisplayInfo && !bNewLine)
-                                            {
-                                                printfdeb("\n");
-                                                bNewLine=true;
-                                            }
-                                            
                                             //Check DM Message nicht vom GW ACK nur wenn "*" (an alle), "WLNK-1", "APRS2SOTA" und Group-Message
                                             if(strcmp(destination_call, "*") == 0 || strcmp(destination_call, "WLNK-1") == 0 || strcmp(destination_call, "APRS2SOTA") == 0 || CheckGroup(destination_call) > 0)
                                             {
@@ -2442,11 +2356,8 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                                 addTxRingEntry(gwAck.first, GW_ACK_FRAME_LEN, RING_STATUS_DONE, "rx_dm_ack_gw");
 
                                                 if(bDisplayInfo)
-                                                {
-                                                    printfdeb("%s", getTimeString().c_str());
-                                                    printfdeb(" ACK from LoRa GW %02X %02X%02X%02X%02X %02X %02X\n", gwAck.first[5], gwAck.first[9], gwAck.first[8], gwAck.first[7], gwAck.first[6], gwAck.first[10], gwAck.first[11]);
-                                                    bNewLine=true;
-                                                }
+                                                    mlog('I', "msg.ack by=lora_gw flags=%02X msg=%02X%02X%02X%02X",
+                                                         gwAck.first[5], gwAck.first[9], gwAck.first[8], gwAck.first[7], gwAck.first[6]);
 
                                                 addLoraRxBuffer(gwAck.firstId, (gwAck.first[5] & 0x80) == 0x80);
 
@@ -2558,9 +2469,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                             {
                                 if(bDisplayLog)
                                 {
-                                    setlogFormatGwu(setlog_buf, sizeof(setlog_buf), aprsmsg.msg_id,
-                                                    aprsmsg.payload_type, aprsmsg.max_hop & 0x0F, (uint32_t)millis());
-                                    setlogPrint(setlog_buf);
+                                    logGwUpload(aprsmsg.msg_id, aprsmsg.payload_type, aprsmsg.max_hop & 0x0F);
                                 }
 
                                 addNodeData(RcvBuffer, size, rssi, snr);
@@ -2627,8 +2536,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                     // no String allocation; node_call is never empty (an empty call would not match here)
                                     if(setlogPathHasCall(aprsmsg.msg_source_path, meshcom_settings.node_call))
                                     {
-                                        if(bLORADEBUG)
-                                            printfdeb("[MC-DBG] RELAY_LOOP_BLOCKED own_call_in_path\n");
+                                        rly_debug = bLORADEBUG;
                                         rly_reason = "loop";    // SL-02
                                         goto skip_relay;
                                     }
@@ -2637,14 +2545,14 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 ////////////////////////////////////////////////////////////
                                 //Next hop new via
                                 if(bDisplayVia)
-                                    printfdeb("[MESH<]...DEST-CALL:%s ... DEST-PATH:%s\n", aprsmsg.msg_destination_call, aprsmsg.msg_destination_path);
+                                    mlog('D', "relay.queue dir=in dst=%s path=%s", aprsmsg.msg_destination_call, aprsmsg.msg_destination_path);
 
                                 mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), aprsmsg.msg_destination_call);
 
                                 checkVia(aprsmsg);
 
                                 if(bDisplayVia)
-                                    printfdeb("[MESH>]...SRC-PATH:%s ... DEST-PATH:%s\n", aprsmsg.msg_source_path, aprsmsg.msg_destination_path);
+                                    mlog('D', "relay.queue dir=out path=%s dst=%s", aprsmsg.msg_source_path, aprsmsg.msg_destination_path);
                                 //
                                 ////////////////////////////////////////////////////////////
 
@@ -2687,8 +2595,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                     /*long path*/
                                     if(!appendCallToPath(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call))
                                     {
-                                        if(bLORADEBUG)
-                                            printfdeb("[MC-DBG] RELAY_PATH_FULL\n");
+                                        rly_debug = bLORADEBUG;
                                         rly_reason = "pathfull";    // SL-02
                                         goto skip_relay;
                                     }
@@ -2700,8 +2607,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 // a relay never changes the payload: no room for the longer frame, no relay
                                 if(!aprsFrameFits(aprsmsg))
                                 {
-                                    if(bLORADEBUG)
-                                        printfdeb("[MC-DBG] RELAY_TOO_LONG\n");
+                                    rly_debug = bLORADEBUG;
                                     rly_reason = "toolong";
                                     goto skip_relay;
                                 }
@@ -2720,8 +2626,8 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                     // Werte aus RcvBuffer statt aus dem Ring lesen: der Slot wird
                                     // erst innerhalb von addTxRingEntry() unter Lock gewaehlt/beschrieben.
                                     unsigned int relay_msg_id = (RcvBuffer[4]<<24) | (RcvBuffer[3]<<16) | (RcvBuffer[2]<<8) | RcvBuffer[1];
-                                    printfdeb("[MC-DBG] RELAY_QUEUED msg_id=%08X type=%02X len=%d\n",
-                                        relay_msg_id, RcvBuffer[0], size);
+                                    mlog('D', "relay.queue res=queued msg=%08X type=%c len=%d",
+                                         relay_msg_id, RcvBuffer[0], (int)size);
                                 }
 
                                 // no retransmission for ANY relay message; Slot vorher komplett
@@ -2805,20 +2711,12 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
 
                             skip_relay: ;
                         }
-                        else
-                        {
-                            if(bDisplayInfo && !bNewLine)
-                                printfdeb("\n");
-                        }
 
                         // SL-02: genau eine RLY-Zeile je neuem Frame, hinter
                         // allen Ausstiegen des Relay-Blocks (auch skip_relay).
-                        if(bDisplayLog && rly_reason != NULL)
-                        {
-                            setlogFormatRly(setlog_buf, sizeof(setlog_buf), aprsmsg.msg_id,
-                                            aprsmsg.payload_type, rly_hop, rly_reason, rly_prio, rly_slot);
-                            setlogPrint(setlog_buf);
-                        }
+                        // a reason from the debug list (loop, pathfull, toolong) also shows under --loradebug
+                        if((bDisplayLog || rly_debug) && rly_reason != NULL)
+                            logRelay(aprsmsg.msg_id, aprsmsg.payload_type, rly_hop, rly_reason, rly_prio, rly_slot);
                     }
                 }
                 else
@@ -2861,14 +2759,14 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                             dmstat_reack.fetch_add(1);
 
                             if(bDisplayInfo)
-                                printfdeb("\n[REACK] dup from %s nnn:%03u\n", aprsmsg.msg_source_call, reackNnn);
+                                mlog('I', "msg.dup reack=1 src=%s num=%u", aprsmsg.msg_source_call, (unsigned)reackNnn);
                         }
                         else
                         {
                             dmstat_reack_limited.fetch_add(1);
 
                             if(bDisplayInfo)
-                                printfdeb("\n[REACK-LIMIT] dup from %s nnn:%03u\n", aprsmsg.msg_source_call, reackNnn);
+                                mlog('I', "msg.dup limited=1 src=%s num=%u", aprsmsg.msg_source_call, (unsigned)reackNnn);
                         }
                     }
                 }
@@ -2884,7 +2782,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
     onrxDoneRecord(millis() - _onrxdone_start);
 
     if(bLORADEBUG)
-        printfdeb("OnRxDone\n");
+        mlog('D', "rx.done");
 
     iReceiveTimeOutTime = millis();
     csma_timeout = csma_compute_timeout(cad_attempt);
@@ -2893,12 +2791,10 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
     taskENTER_CRITICAL();
     rxBufInUse[rxBufIndex] = false;
     taskEXIT_CRITICAL();
-    if(bLORADEBUG)
-        printfdeb("[MC-DBG] RX_BUF_RELEASE buf=%d\n", rxBufIndex);
 #endif
 
     if(bLORADEBUG)
-        printfdeb("[MC-SM] RX_PROCESS -> RX_LISTEN rc=0\n");
+        mlog('D', "rx.state from=RX_PROCESS to=RX_LISTEN rc=0");
     is_receiving = false;
 
 #if INSTRUMENT_ENABLED
@@ -2926,7 +2822,7 @@ void OnRxTimeout(void)
     #endif
 
     if(bLORADEBUG)
-        printfdeb("OnRxTimeout\n");
+        mlog('D', "radio.state what=irq why=timeout");
 
     {
         unsigned long _rx_s = ch_util_rx_start.exchange(0);
@@ -2956,17 +2852,16 @@ void OnRxError(void)
 
     if(bLORADEBUG)
     {
-        printfdeb("OnRxError\n");
+        mlog('D', "rx.debug what=rx_error");
         #if defined BOARD_RAK4630
         {
             // RadioPktStatus is populated by SX126xGetPacketStatus() in
             // RadioBgIrqProcess before calling this callback (for CRC errors).
             // For header errors the values may be stale — still useful context.
             extern PacketStatus_t RadioPktStatus;
-            printfdeb("[MC-DBG] RX_ERROR rssi=%d snr=%d ts=%lu\n",
-                RadioPktStatus.Params.LoRa.RssiPkt,
-                RadioPktStatus.Params.LoRa.SnrPkt,
-                millis());
+            mlog('D', "rx.debug what=crc rssi=%d snr=%d",
+                 (int)RadioPktStatus.Params.LoRa.RssiPkt,
+                 (int)RadioPktStatus.Params.LoRa.SnrPkt);
         }
         #endif
     }
@@ -2990,11 +2885,8 @@ void OnRxError(void)
         }
         #endif
 
-        // Laenge und Frequenzfehler liefert dieser Pfad nicht (die ESP32-Seite
-        // in esp32_main.cpp tut es).
-        char err_buf[64];
-        setlogFormatErr(err_buf, sizeof(err_buf), err_rssi, err_snr, 0, 0, (uint32_t)millis());
-        setlogPrint(err_buf);
+        // no length and frequency error on this path (ESP32 has them, esp32_main.cpp)
+        mlog('W', "rx.drop why=crc rssi=%d snr=%d len=0 ferr=0", (int)err_rssi, (int)err_snr);
     }
 
     {
@@ -3016,6 +2908,21 @@ void OnRxError(void)
 // reine Verschiebung, Logik unveraendert. Siehe txring_functions.h/.cpp und
 // test/test_txring/test_txring.cpp.
 
+// what tx.start says, taken before the send
+struct TxStartLog
+{
+    bool set;
+    uint32_t msg_id;
+    char type;
+    uint8_t hop;
+    int prio;
+    char src;
+    uint32_t wait_ms;
+    int queued;
+    int cad;
+    uint16_t len;
+};
+
 // SL-03 -- eine Zeile je gestarteter Sendung (Erfolgsausgaenge von doTX()).
 // stat_txn zaehlt auch bei --setlog off.
 #if INSTRUMENT_ENABLED
@@ -3028,22 +2935,26 @@ volatile uint32_t g_csma04_free_t = 0;
 static volatile uint32_t g_csma04_tx_t = 0;
 #endif
 
-static void setlogPrintTx(const char *line)
+static void setlogPrintTx(const TxStartLog &tx)
 {
     stat_txn.fetch_add(1);
 
-    if(bDisplayLog && line[0] != 0x00)
+    if(bDisplayLog && tx.set)
     {
 #if INSTRUMENT_ENABLED
-        // CSMA-04 fork-only: append after the TX started (outside the measured window).
-        char buf[176];
+        // CSMA-04 fork-only: the values of the TX that just started (outside the measured window).
         uint32_t t0 = g_csma04_cad_t0, tf = g_csma04_free_t, tt = g_csma04_tx_t;
-        snprintf(buf, sizeof(buf), "%s cad=%lu free=+%lu tx=+%lu", line,
-                 (unsigned long)t0, (unsigned long)(uint32_t)(tf - t0), (unsigned long)(uint32_t)(tt - tf));
-        setlogPrint(buf);
-#else
-        setlogPrint(line);
 #endif
+        mlog('I', "tx.start msg=%08lX type=%c hop=%02X prio=%d src=%c wait=%lu q=%d cad=%d len=%u"
+#if INSTRUMENT_ENABLED
+             " cad_at_us=%lu free_us=%lu tx_us=%lu"
+#endif
+             , (unsigned long)tx.msg_id, tx.type, (unsigned)tx.hop, tx.prio, tx.src, (unsigned long)tx.wait_ms,
+             tx.queued, tx.cad, (unsigned)tx.len
+#if INSTRUMENT_ENABLED
+             , (unsigned long)t0, (unsigned long)(uint32_t)(tf - t0), (unsigned long)(uint32_t)(tt - tf)
+#endif
+             );
     }
 }
 
@@ -3067,7 +2978,7 @@ static void setlogPrintTx(const char *line)
 static inline void logRadioTx(int len, const char *kind)
 {
     if(bLORADEBUG)
-        printfdeb("[MC-DBG] RADIO_TX len=%d kind=%s\n", len, kind);
+        mlog('D', "tx.debug what=radio_tx len=%d kind=%s", len, kind);
 #if INSTRUMENT_ENABLED
     g_csma04_tx_t = micros();   // CSMA-04 fork-only: immediately before the send call
 #endif
@@ -3179,8 +3090,8 @@ bool doTX()
                 {
                     char cetAge[16];
                     int cetTr = cetAgeText(cetAge, sizeof(cetAge), cetOk, cetUtc);
-                    Serial.printf("[CET];tx;age_s;%s;trusted;%d;wait_ms;%lu;prio;%d;ms;%lu\n",
-                                  cetAge, cetTr, (unsigned long)latency, (int)prio, (unsigned long)millis());
+                    mlog('I', "clock.cet what=tx age_s=%s trusted=%d wait_ms=%lu prio=%d",
+                         cetAge, cetTr, (unsigned long)latency, (int)prio);
                 }
             }
         }
@@ -3202,14 +3113,14 @@ bool doTX()
                     const uint32_t cetAir = (uint32_t)lora_time_on_air_ms((int)sendlng);
                     uint32_t cetOld = 0;
                     if(cetRestampFrame(lora_tx_buffer, (uint16_t)sendlng, cetNowMs, cetAir, &cetOld))
-                        Serial.printf("[CET];restamp;old_age_s;%ld;airtime_ms;%lu;ms;%lu\n",
-                                      (long)cetAgeS(cetNowS, cetOld), (unsigned long)cetAir, (unsigned long)millis());
+                        mlog('I', "clock.cet res=restamp old_age_s=%ld airtime_ms=%lu",
+                             (long)cetAgeS(cetNowS, cetOld), (unsigned long)cetAir);
                 }
                 else
                 {
                     uint32_t cetSkipUtc = 0;   // only a real {CET} beacon is worth the line
                     if(cetFindInFrame(lora_tx_buffer, (uint16_t)sendlng, &cetSkipUtc))
-                        Serial.printf("[CET];restamp;skip;nosrc;rank;%d;ms;%lu\n", cetRk, (unsigned long)millis());
+                        mlog('W', "clock.cet what=restamp res=skip why=no_src rank=%d", cetRk);
                 }
             }
         }
@@ -3228,29 +3139,30 @@ bool doTX()
             // hole-counting number right next to an honest RING_STATUS.
             int queued = txRingDepth();
             if(bLORADEBUG)
-                printfdeb("[MC-DBG] RING_TX_READ slot=%d prio=%d type=%02X status=%02X "
-                          "len=%d msg_id=%08X retry=%d queued=%d/%d lat=%lums\n",
-                          txSlot, prio, ringBuffer[txSlot][2], prev_status,
-                          sendlng, tx_mid, retryCount[txSlot], queued, MAX_RING, (unsigned long)latency);
+                mlog('D', "tx.debug what=ring_read slot=%d prio=%d type=%c status=%02X len=%d msg=%08lX retry=%d queued=%d size=%d lat_ms=%lu",
+                     txSlot, (int)prio, (char)ringBuffer[txSlot][2], (unsigned)prev_status,
+                     (int)sendlng, (unsigned long)tx_mid, (int)retryCount[txSlot], queued, (int)MAX_RING, (unsigned long)latency);
         }
 
-        // SL-03: hier nur formatieren, gedruckt wird erst nach erfolgreichem
-        // Sendestart (setlogPrintTx()), damit ein Rollback keine Zeile hinterlaesst.
-        char setlog_tx_buf[128];
-        setlog_tx_buf[0] = 0x00;
+        // SL-03: take the values here, write only after a successful TX start (setlogPrintTx()),
+        // so that a rollback leaves no line.
+        TxStartLog tx_log = {};
 
         if(bDisplayLog)
         {
-            uint32_t sl_tx_mid = ((uint32_t)ringBuffer[txSlot][6] << 24) |
-                                 ((uint32_t)ringBuffer[txSlot][5] << 16) |
-                                 ((uint32_t)ringBuffer[txSlot][4] << 8)  |
-                                  (uint32_t)ringBuffer[txSlot][3];
-
-            setlogFormatTx(setlog_tx_buf, sizeof(setlog_tx_buf), sl_tx_mid,
-                           (char)ringBuffer[txSlot][2],
-                           (uint8_t)(ringBuffer[txSlot][7] & 0x0F),
-                           prio, (char)ringSource[txSlot], latency, txRingDepth(),
-                           tx_cad_attempt, (uint16_t)sendlng, (uint32_t)millis());
+            tx_log.set = true;
+            tx_log.msg_id = ((uint32_t)ringBuffer[txSlot][6] << 24) |
+                            ((uint32_t)ringBuffer[txSlot][5] << 16) |
+                            ((uint32_t)ringBuffer[txSlot][4] << 8)  |
+                             (uint32_t)ringBuffer[txSlot][3];
+            tx_log.type = (char)ringBuffer[txSlot][2];
+            tx_log.hop = (uint8_t)(ringBuffer[txSlot][7] & 0x0F);
+            tx_log.prio = prio;
+            tx_log.src = (char)ringSource[txSlot];
+            tx_log.wait_ms = latency;
+            tx_log.queued = txRingDepth();
+            tx_log.cad = tx_cad_attempt;
+            tx_log.len = (uint16_t)sendlng;
         }
 
         // Testfang-Hook TX (siehe capture_functions.h): die Bytes, die dieser
@@ -3321,7 +3233,7 @@ bool doTX()
                         transmissionState = radio.startTransmit(lora_tx_buffer, sendlng);
                         if(transmissionState != RADIOLIB_ERR_NONE)
                         {
-                            printfdeb("[LoRa] startTransmit(track) failed: %d\n", transmissionState);
+                            mlog('E', "tx.fail why=start kind=track rc=%d", (int)transmissionState);
                             tx_is_active = false;
                             txRingFinishTx(save_read, prev_status, TXRING_FIN_ROLLBACK);
                             return false;
@@ -3363,7 +3275,7 @@ bool doTX()
                     transmissionState = radio.startTransmit(lora_tx_buffer, sendlng);
                     if(transmissionState != RADIOLIB_ERR_NONE)
                     {
-                        printfdeb("[LoRa] startTransmit(aprs) failed: %d\n", transmissionState);
+                        mlog('E', "tx.fail why=start kind=aprs rc=%d", (int)transmissionState);
                         tx_is_active = false;
                         txRingFinishTx(save_read, prev_status, TXRING_FIN_ROLLBACK);
                         return false;
@@ -3374,13 +3286,12 @@ bool doTX()
 
                 if(bDisplayInfo)
                 {
-                    printdeb(getTimeString());
-                    printfdeb(" TX-APRS:%s\n", lora_tx_buffer+3);
+                    mlog('D', "tx.debug what=aprs_text text=\"%s\"", (const char *)(lora_tx_buffer+3));
                 }
 
                 bSetLoRaAPRS = true;
 
-                setlogPrintTx(setlog_tx_buf);   // SL-03
+                setlogPrintTx(tx_log);   // SL-03
 
                 // Own text (was READY): park as SENT with its length for the retry
                 // ladder (updateRetransmissionStatus()); one-shot (DONE) and
@@ -3430,7 +3341,7 @@ bool doTX()
                         transmissionState = radio.startTransmit(lora_tx_buffer, sendlng);
                         if(transmissionState != RADIOLIB_ERR_NONE)
                         {
-                            printfdeb("[LoRa] startTransmit failed: %d\n", transmissionState);
+                            mlog('E', "tx.fail why=start rc=%d", (int)transmissionState);
                             tx_is_active = false;
                             txRingFinishTx(save_read, prev_status, TXRING_FIN_ROLLBACK);
                             return false;
@@ -3439,7 +3350,7 @@ bool doTX()
                         bLED_RED = true;
                     #endif
 
-                    setlogPrintTx(setlog_tx_buf);   // SL-03
+                    setlogPrintTx(tx_log);   // SL-03
 
                     // 0.4/F4: one transmission of an OWN DM ring slot, first send or
                     // retry alike (dmstat_attempts counts both, per its
@@ -3477,7 +3388,7 @@ bool doTX()
             if(bAirgap)
             {
                 if(bLORADEBUG)
-                    printfdeb("[AIRGAP];tx-dropped\n");
+                    mlog('D', "tx.fail why=airgap");
             }
             else
             {
@@ -3579,8 +3490,7 @@ bool updateRetransmissionStatus()
                         retryCount[ircheck] = 0;
 
                         if(bDisplayRetx)
-                            printfdeb("\n[RETX] PN already acked, stop retid:%i msg-id:%08X\n",
-                                          ircheck, pnSlotOrigId);
+                            mlog('I', "ring.stop why=pn_ack slot=%d msg=%08lX", ircheck, (unsigned long)pnSlotOrigId);
 
                         continue;
                     }
@@ -3611,8 +3521,7 @@ bool updateRetransmissionStatus()
                     if(rm1WasStopped)
                     {
                         if(bDisplayRetx)
-                            printfdeb("\n[RETX] RM1 stopped, release retid:%i msg-id:%08X\n",
-                                          ircheck, rm1SlotOrigId);
+                            mlog('I', "ring.stop why=rm slot=%d msg=%08lX", ircheck, (unsigned long)rm1SlotOrigId);
 
                         continue;
                     }
@@ -3631,8 +3540,7 @@ bool updateRetransmissionStatus()
                         retxDeferLogged &= ~(1UL << (ircheck & 31));
 
                         if(bDisplayRetx)
-                            printfdeb("\n[RETX] already heard, stop retid:%i msg-id:%08X\n",
-                                          ircheck, (unsigned int)extractRingMsgId(ircheck));
+                            mlog('I', "ring.stop why=heard slot=%d msg=%08lX", ircheck, (unsigned long)extractRingMsgId(ircheck));
 
                         continue;
                     }
@@ -3720,8 +3628,8 @@ bool updateRetransmissionStatus()
                                 }
 
                                 if(bLORADEBUG)
-                                    printfdeb("[MC-DBG] RETRANSMIT_GIVEUP_DM msg_id=%08X dest=%s\n",
-                                              ring_msg_id, giveupMsg.msg_destination_call);
+                                    mlog('W', "ring.stop what=dm why=giveup msg=%08lX dst=%s",
+                                         (unsigned long)ring_msg_id, giveupMsg.msg_destination_call);
                             }
                         }
                     }
@@ -3730,8 +3638,8 @@ bool updateRetransmissionStatus()
                     {
                         unsigned int ring_msg_id = (ringBuffer[ircheck][6]<<24) | (ringBuffer[ircheck][5]<<16) | (ringBuffer[ircheck][4]<<8) | ringBuffer[ircheck][3];
                         if(bLORADEBUG)
-                            printfdeb("[MC-DBG] RETRANSMIT_GIVEUP retries=%d msg_id=%08X\n",
-                            retryCount[ircheck], ring_msg_id);
+                            mlog('W', "ring.stop why=giveup retries=%d msg=%08lX",
+                                 (int)retryCount[ircheck], (unsigned long)ring_msg_id);
                     }
 
                     continue;
@@ -3746,7 +3654,7 @@ bool updateRetransmissionStatus()
                     if(!(retxDeferLogged & (1UL << (ircheck & 31))))
                     {
                         retxDeferLogged |= (1UL << (ircheck & 31));
-                        printfdeb("\n[RETX] QRT, retry deferred retid:%i\n", ircheck);
+                        mlog('I', "ring.retx state=deferred why=qrt slot=%d", ircheck);
                     }
                     continue;
                 }
@@ -3756,24 +3664,16 @@ bool updateRetransmissionStatus()
                 {
                     unsigned int ring_msg_id = (ringBuffer[ircheck][6]<<24) | (ringBuffer[ircheck][5]<<16) | (ringBuffer[ircheck][4]<<8) | ringBuffer[ircheck][3];
                     if(bLORADEBUG)
-                        printfdeb("[MC-DBG] RETRANSMIT retry=%d after_sec=%d msg_id=%08X\n",
-                        retryCount[ircheck] + 1, (ringBuffer[ircheck][1] - 1) * 2, ring_msg_id);
+                        mlog('I', "ring.retx slot=%d retry=%d after_sec=%d msg=%08lX",
+                             ircheck, retryCount[ircheck] + 1, (ringBuffer[ircheck][1] - 1) * 2, (unsigned long)ring_msg_id);
                 }
 
-                int ring_msg_lng = ringBuffer[ircheck][0];
 
                 if(bDisplayRetx)
                 {
                     unsigned int ring_msg_id = (ringBuffer[ircheck][6]<<24) | (ringBuffer[ircheck][5]<<16) | (ringBuffer[ircheck][4]<<8) | ringBuffer[ircheck][3];
-                    printfdeb("\n[RETX] Retransmit retid:%i status:%02X lng;%02X msg-id: %c-%08X retry:%d\n",
-                        ircheck, ringBuffer[ircheck][1], ringBuffer[ircheck][0], ringBuffer[ircheck][2], ring_msg_id, retryCount[ircheck] + 1);
-
-                    for(int iq=0;iq<ring_msg_lng+2;iq++)
-                    {
-                        if(ringBuffer[ircheck][iq] >= 0x20 && ringBuffer[ircheck][iq] <= 0x7F)
-                            printfdeb("%c", ringBuffer[ircheck][iq]);
-                    }
-                    printfdeb("\n");
+                    mlog('I', "ring.retx slot=%d status=%02X len=%d type=%c msg=%08lX retry=%d",
+                         ircheck, (unsigned)ringBuffer[ircheck][1], (int)ringBuffer[ircheck][0], (char)ringBuffer[ircheck][2], (unsigned long)ring_msg_id, retryCount[ircheck] + 1);
                 }
 
                 // PN-Wiederholung (XOR, pn_retry.h): eigene PN-Kopie bekommt
@@ -3847,10 +3747,10 @@ bool updateRetransmissionStatus()
                         addLoraRxBuffer(pnNewId, false);
 
                     if(bDisplayRetx)
-                        printfdeb("\n[RETX] %s k=%u msg-id:%08X\n",
-                                      pnFrameIsOwnRm1Cmd(pnLocalFrame, (uint16_t)size, _GW_ID, meshcom_settings.node_call)
-                                          ? "RM1RETRY" : "PNRETRY",
-                                      (unsigned)retryCount[ircheck], pnNewId);
+                        mlog('I', "ring.retx kind=%s k=%u msg=%08lX",
+                             pnFrameIsOwnRm1Cmd(pnLocalFrame, (uint16_t)size, _GW_ID, meshcom_settings.node_call)
+                                 ? "RM1RETRY" : "PNRETRY",
+                             (unsigned)retryCount[ircheck], (unsigned long)pnNewId);
                 }
 
                 return true;
@@ -3894,8 +3794,8 @@ uint32_t externalTxMarkPending(int slot)
     ringBuffer[slot][1] = RING_STATUS_EXT_PENDING;
 
     if(bDisplayRetx)
-        printfdeb("\n[RETX] ext-TX pending retid:%i msg-id:%08X token:%lu\n",
-                  slot, extractRingMsgId(slot), (unsigned long)token);
+        mlog('I', "tx.ext state=pending slot=%d msg=%08lX token=%lu",
+             slot, (unsigned long)extractRingMsgId(slot), (unsigned long)token);
     return token;
 }
 
@@ -3919,8 +3819,7 @@ bool externalTxResolveSuccess(uint32_t token)
         // un-notified ring clear): release accounting, never touch the ring.
         extradio::extBusyResetSlot(g_extBusy, MAX_RING, slot);
         if(bDisplayRetx)
-            printfdeb("\n[RETX] ext-TX success retid:%i token:%lu: slot reused, dropped\n",
-                      slot, (unsigned long)token);
+            mlog('I', "tx.ext state=reused slot=%d token=%lu", slot, (unsigned long)token);
         return false;
     }
 
@@ -3934,8 +3833,7 @@ bool externalTxResolveSuccess(uint32_t token)
         ringBuffer[slot][1] = RING_STATUS_SENT;
         extradio::extBusyResetSlot(g_extBusy, MAX_RING, slot);  // RF success: clear this slot's busy episode
         if(bDisplayRetx)
-            printfdeb("\n[RETX] ext-TX RF-sent retid:%i token:%lu -> awaiting ACK/retransmit\n",
-                      slot, (unsigned long)token);
+            mlog('I', "tx.ext state=sent slot=%d token=%lu", slot, (unsigned long)token);
     }
     else
     {
@@ -3945,8 +3843,7 @@ bool externalTxResolveSuccess(uint32_t token)
         retryCount[slot] = 0;
         extradio::extBusyResetSlot(g_extBusy, MAX_RING, slot);  // RF success: clear this slot's busy episode
         if(bDisplayRetx)
-            printfdeb("\n[RETX] ext-TX RF-sent retid:%i token:%lu (one-shot, complete)\n",
-                      slot, (unsigned long)token);
+            mlog('I', "tx.ext state=done slot=%d token=%lu", slot, (unsigned long)token);
     }
     return true;
 }
@@ -3985,9 +3882,9 @@ bool externalTxResolveChannelBusy(uint32_t token)
         // counter advances independently of any other interleaved message.
         ringBuffer[slot][1] = RING_STATUS_READY;
         if(bDisplayRetx)
-            printfdeb("\n[RETX] ext-TX busy retid:%i channel-access attempt:%d/%d (retryCount kept)\n",
-                      slot, (slot >= 0 && slot < MAX_RING) ? g_extBusy[slot].attempts : 0,
-                      EXT_BUSY_MAX_ATTEMPTS);
+            mlog('I', "tx.ext state=busy slot=%d tries=%d max=%d",
+                 slot, (slot >= 0 && slot < MAX_RING) ? (int)g_extBusy[slot].attempts : 0,
+                 (int)EXT_BUSY_MAX_ATTEMPTS);
         return true;
     }
 
@@ -3997,8 +3894,7 @@ bool externalTxResolveChannelBusy(uint32_t token)
     ringBuffer[slot][0] = 0;
     retryCount[slot] = 0;
     if(bDisplayRetx)
-        printfdeb("\n[RETX] ext-TX busy retid:%i channel-access budget (%d) exhausted, dropped\n",
-                  slot, EXT_BUSY_MAX_ATTEMPTS);
+        mlog('W', "tx.fail what=ext why=busy slot=%d tries=%d", slot, (int)EXT_BUSY_MAX_ATTEMPTS);
     return true;
 }
 
@@ -4027,8 +3923,7 @@ bool externalTxResolveUncertain(uint32_t token)
     extradio::extBusyResetSlot(g_extBusy, MAX_RING, slot);  // terminal: clear this slot's busy episode
 
     if(bDisplayRetx)
-        printfdeb("\n[RETX] ext-TX uncertain retid:%i token:%lu released (no resend)\n",
-                  slot, (unsigned long)token);
+        mlog('I', "tx.ext state=uncertain slot=%d token=%lu", slot, (unsigned long)token);
     return true;
 }
 
@@ -4090,7 +3985,7 @@ void OnTxDone(void)
     }
 
     if(bLORADEBUG)
-        printfdeb("OnTXDone\n");
+        mlog('D', "tx.done");
 
 
     #if defined BOARD_RAK4630
@@ -4116,8 +4011,7 @@ void OnTxDone(void)
 
         if(bLORADEBUG)
         {
-            printfdeb("[MC-SM] TX_ACTIVE -> TX_DONE rc=0\n");
-            printfdeb("[MC-SM] TX_DONE -> RX_LISTEN rc=0\n");
+            mlog('D', "radio.state from=TX_ACTIVE to=TX_DONE rc=0");
         }
 
     #endif
@@ -4136,7 +4030,7 @@ void OnTxTimeout(void)
     }
 
     if(bLORADEBUG)
-        printfdeb("OnTXTimeout\n");
+        mlog('W', "tx.fail why=timeout");
 
 
     #if defined BOARD_RAK4630
@@ -4158,8 +4052,7 @@ void OnTxTimeout(void)
         // ESP32, der bei Fehler TX_DONE mit einem transmissionState != 0 meldet.
         if(bLORADEBUG)
         {
-            printfdeb("[MC-SM] TX_ACTIVE -> TX_DONE rc=-1\n");
-            printfdeb("[MC-SM] TX_DONE -> RX_LISTEN rc=0\n");
+            mlog('D', "radio.state from=TX_ACTIVE to=TX_DONE rc=-1 why=timeout");
         }
 
     #endif
@@ -4172,7 +4065,6 @@ void OnTxTimeout(void)
  */
 void OnPreambleDetect(void)
 {
-    printfdeb("OnPreambleDetect\n");
 }
 
 /**@brief fires when a header is detected 
@@ -4186,8 +4078,7 @@ void OnHeaderDetect(void)
     // Debug L: HDR_DETECT with state context
     if(bLORADEBUG)
     {
-        printfdeb("[MC-SM] RX_LISTEN -> RX_PROCESS rc=0\n");
-        printfdeb("[MC-DBG] HDR_DETECT cad_attempt=%d\n", cad_attempt);
+        mlog('D', "rx.state from=RX_LISTEN to=RX_PROCESS rc=0 cad=%d", (int)cad_attempt);
     }
 }
 
@@ -4229,7 +4120,7 @@ static unsigned long csma_compute_timeout_slot_nofloor(int attempt, int slot) {
     {
         int16_t est = 0;
         relayNoiseInfo(&est, nullptr, nullptr);
-        printfdeb("[MC-DBG] RELAY_NOISE slot=%d est=%d pen=%lu hold=%lu\n", slot, (int)est, (unsigned long)pen, res);
+        mlog('D', "radio.csma what=noise slot=%d est=%d pen=%lu hold=%lu", slot, (int)est, (unsigned long)pen, res);
     }
     return res;
 }
@@ -4290,7 +4181,7 @@ unsigned long csma_compute_timeout_slot(int attempt, int slot) {
     long jit = random(0, CSMA_AGE_SLOTS + 1);
     unsigned long res = csmaApplyAgeFloorEx(today, age, prio, lora_time_on_air_ms(ringBuffer[slot][0]), jit, is_ack);
     if(bLORADEBUG && prio >= 1 && prio <= MSG_PRIO_NORMAL)
-        printfdeb("[MC-DBG] CSMA_AGED slot=%d age=%lu stage=%d hold=%lu ack=%d\n", slot, (unsigned long)age, csmaAgeStageFor(age, is_ack), res, is_ack ? 1 : 0);
+        mlog('D', "radio.csma what=aged slot=%d age=%lu stage=%d hold=%lu is_ack=%d", slot, (unsigned long)age, (int)csmaAgeStageFor(age, is_ack), res, is_ack ? 1 : 0);
     return res;
 }
 

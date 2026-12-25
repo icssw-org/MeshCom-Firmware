@@ -10,6 +10,7 @@
 // greifen, so wie es <configuration.h>/<debugconf.h>/<nrf52/WisBlock-API.h>
 // in loop_functions.h bereits vormachen.
 #include <printfdeb_functions.h>
+#include <mesh_log.h>
 
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
@@ -88,7 +89,7 @@ __attribute__((weak)) uint32_t relayNoiseCurrentPenaltyMs(void) { return 0; }
 // callsign yet, transmit refused" marker. Shared by both choke points --
 // addTxRingEntry() below (so an unconfigured node's ring never even fills)
 // and doTX() in lora_functions.cpp (the hard backstop at the only caller of
-// Radio.Send()/startTransmit()). Raw Serial.printf, not printfdeb/DEBUG_MSG
+// Radio.Send()/startTransmit()). No bDEBUG gate
 // (stripped/compiled away with --debug off, see the FL-01 marker note) --
 // at most one line per 10 s, folding any elided refusals into the
 // "refused" count on the next line that does print (TM-21's lesson).
@@ -111,8 +112,7 @@ void logTxRefuseUnconfigured(void)
     // second refusal still at ms=0 bypass the floor.
     if(!s_have_marker || (uint32_t)(now - s_last_marker_ms) >= 10000UL)
     {
-        Serial.printf("[TX];refuse;unconfigured;ms;%lu;refused;%lu\n",
-                      (unsigned long)now, (unsigned long)s_refused_since_marker);
+        mlog('W', "tx.fail what=refuse why=unconfigured refused=%lu", (unsigned long)s_refused_since_marker);
         s_have_marker = true;
         s_last_marker_ms = now;
         s_refused_since_marker = 0;
@@ -689,9 +689,8 @@ static void txRingSweep(uint32_t now_ms, const CetClock &clk, bool cet_only)
     if(bLORADEBUG)
     {
         for(int k = 0; k < dropCount; k++)
-            printfdeb("[MC-DBG] RING_DROP_STALE slot=%d prio=%d age_s=%lu msg_id=%08X reason=%s\n",
-                      dropSlot[k], (int)dropPrio[k], (unsigned long)dropAgeS[k], dropMsgId[k],
-                      dropCet[k] ? "cet" : "ttl");
+            mlog('W', "ring.drop why=%s slot=%d prio=%d age_s=%lu msg=%08lX",
+                 dropCet[k] ? "cet" : "ttl", dropSlot[k], (int)dropPrio[k], (unsigned long)dropAgeS[k], (unsigned long)dropMsgId[k]);
     }
 }
 
@@ -917,8 +916,7 @@ static int addTxRingEntryCore(const uint8_t* frame, uint16_t len,
         // wir stehen hier VOR dem Lock, printfdeb ist erlaubt. Faellt diese
         // Zeile je im Feld, hat ein neuer Aufrufer die Invariante verletzt.
         if(bLORADEBUG)
-            printfdeb("[MC-DBG] RING_REJECT len=%u src=%s (0 oder > %d)\n",
-                      (unsigned)len, source, UDP_TX_BUF_SIZE);
+            mlog('W', "ring.drop why=bad_len len=%u src=%s max=%d", (unsigned)len, source, (int)UDP_TX_BUF_SIZE);
         return -1;
     }
 
@@ -1164,8 +1162,8 @@ static int addTxRingEntryCore(const uint8_t* frame, uint16_t len,
     if(supKeepNew)
     {
         if(bLORADEBUG)
-            printfdeb("[MC-DBG] RING_SUPERSEDE_KEEP prio=%d old_id=%08X new_id=%08X\n",
-                      prio, supOldId, mid);
+            mlog('W', "ring.drop why=supersede_keep prio=%d old_msg=%08lX new_msg=%08lX",
+                 (int)prio, (unsigned long)supOldId, (unsigned long)mid);
         return -1;
     }
 
@@ -1193,23 +1191,19 @@ static int addTxRingEntryCore(const uint8_t* frame, uint16_t len,
     // ---- nur noch Debug-Ausgabe ----
     if(bLORADEBUG)
     {
-        printfdeb("[MC-DBG] RING_WRITE slot=%d type=%02X status=%02X "
-                  "len=%d msg_id=%08X queued=%d/%d src=%s\n",
-                  w, msgType, store_status, (int)len, mid, queued, MAX_RING, source);
-        printfdeb("[MC-DBG] RING_PRIO slot=%d prio=%d\n", w, prio);
+        mlog('D', "ring.add slot=%d type=%c status=%02X len=%d msg=%08lX queued=%d size=%d prio=%d src=%s",
+             w, msgType, store_status, (int)len, (unsigned long)mid, queued, (int)MAX_RING, (int)prio, source);
 
         if(supSlot >= 0)
-            printfdeb("[MC-DBG] RING_SUPERSEDE slot=%d prio=%d old_id=%08X new_id=%08X\n",
-                      supSlot, prio, supOldId, mid);
+            mlog('W', "ring.drop why=supersede slot=%d prio=%d old_msg=%08lX new_msg=%08lX",
+                 supSlot, (int)prio, (unsigned long)supOldId, (unsigned long)mid);
 
         if(droppedOld)
-            printfdeb("[MC-DBG] RING_DROP_PRIO slot=%d prio=%d type=%02X "
-                      "msg_id=%08X replaced_by_prio=%d src=%s\n",
-                      dropSlot, dropPrio, dropType, dropId, prio, source);
+            mlog('W', "ring.drop why=prio slot=%d prio=%d type=%c msg=%08lX by_prio=%d src=%s",
+                 dropSlot, (int)dropPrio, dropType, (unsigned long)dropId, (int)prio, source);
         if(droppedNew)
-            printfdeb("[MC-DBG] RING_DROP_NEW slot=%d prio=%d type=%02X "
-                      "msg_id=%08X (queue full, no lower prio to evict)\n",
-                      w, prio, msgType, newLostId);
+            mlog('W', "ring.drop why=full slot=%d prio=%d type=%c msg=%08lX",
+                 w, (int)prio, msgType, (unsigned long)newLostId);
     }
 
     return resultSlot;
@@ -1301,7 +1295,7 @@ bool txRingRearmRetry(int slot, const uint8_t *frame, uint16_t len, uint8_t expe
     {
         ringstat_enqueue.fetch_add(1);
         if(bLORADEBUG)
-            printfdeb("[MC-DBG] RING_REARM slot=%d msg_id=%08X retry=%d\n", slot, mid, retry);
+            mlog('D', "ring.add slot=%d msg=%08lX retry=%d", slot, (unsigned long)mid, (int)retry);
     }
     return ok;
 }

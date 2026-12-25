@@ -5107,6 +5107,8 @@ void esp32loop()
         #endif
     }
 
+    clockLogPoll();   // LOG-FORMAT-01: sys.clock at boot, after a clock change, hourly
+
     #if defined(ENABLE_GPS)
 
     #if defined(GPS_SWITCH)

@@ -1973,6 +1973,8 @@ void nrf52loop()
         }
     }
 
+    clockLogPoll();   // LOG-FORMAT-01: sys.clock at boot, after a clock change, hourly
+
     // D1-10 loop scheduler: retransmit_timer, mcp_refresh_timer,
     // BattTimeWait, heapMonTimer, BMP3TimeWait, MCU811TimeWait and
     // INA226TimeWait now fire from here (table in loop_scheduler.cpp,
