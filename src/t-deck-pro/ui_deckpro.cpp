@@ -16,6 +16,7 @@
 #include <command_functions.h>
 #include "regex_functions.h"
 #include "ui_common/ui_form.h"   // fields shared by all T-Decks
+#include "ui_common/ui_view.h"   // texts shared by all T-Decks
 #include "clock_valid.h"
 #include <esp32/esp32_main.h>   // TD-32: esp32SetBleEnabled
 #include "tdeck_pro_gps_sky.h"   // GPS-SKY W4
@@ -1279,35 +1280,6 @@ static scr_lifecycle_t screen4_2 = {
 static lv_obj_t *mh_ta;
 static bool bMhShown = false;
 
-static bool tdeckProClockValid()
-{
-    return mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__));
-}
-
-// HH:MM Ortszeit aus einem Alter in Minuten, oder "<age>m" ohne gueltige Uhr
-// -- wie tdeckFormatTimeOrAge() in src/t-deck/lv_obj_functions.cpp, hier
-// dupliziert statt geteilt: eigene Uebersetzungseinheit, kein gemeinsamer
-// Header dafuer bisher.
-static void tdeckProFormatTimeOrAge(uint16_t age_min, char *out, size_t outlen)
-{
-    if (!tdeckProClockValid())
-    {
-        snprintf(out, outlen, "%um", (unsigned)age_min);
-        return;
-    }
-
-    // getUnixClock() liefert die rohe UTC-Epoche (Advisor R7, docs/meshcom5-campaign.md
-    // Welle 4); die Anzeige braucht wie eh und je Ortszeit.
-    // L2 (Advisor): float->uint32_t bei negativem utcoff ist UB, darum der
-    // Umweg ueber int32_t.
-    uint32_t local_now = getUnixClock() + (uint32_t)(int32_t)(meshcom_settings.node_utcoff * 3600.0);
-    uint32_t age_s = (uint32_t)age_min * 60u;
-    uint32_t local_epoch = (local_now > age_s) ? (local_now - age_s) : 0;
-
-    String s = convertUNIXtoString(local_epoch);
-    snprintf(out, outlen, "%s", s.substring(11, 16).c_str());
-}
-
 /**
  * displays MHeard on T-Deck Pro (MeshCom-5-Topologie Welle 4: Quelle ist
  * nbr_views statt des entfallenen mheard_functions.cpp)
@@ -1316,8 +1288,6 @@ void ui_mheard_disp()
 {
     if(mh_ta == NULL || !bMhShown)
         return;
-
-    char buf[24];
 
     uint16_t row=0;
 
@@ -1345,24 +1315,14 @@ void ui_mheard_disp()
 
     for(int k = 0; k < n; k++)
     {
-        NbrMhView v;
-        if (!nbrMhGet(nbrMatrix, idx[k], now_min, &v))
+        UiMhRow r;
+        if (!uiMhRow(idx[k], now_min, &r))
             continue;
 
-        snprintf(buf, sizeof(buf), "%s", v.call);
-        lv_table_set_cell_value(mh_ta, row, 0, buf);
-
-        tdeckProFormatTimeOrAge(v.age_min, buf, sizeof(buf));
-        lv_table_set_cell_value(mh_ta, row, 1, buf);
-
-        snprintf(buf, sizeof(buf), "%s", nbrPayloadTypeName(v.plt));
-        lv_table_set_cell_value(mh_ta, row, 2, buf);
-
-        if (v.rssi == NBR_MH_RSSI_UNKNOWN)
-            snprintf(buf, sizeof(buf), "   -");
-        else
-            snprintf(buf, sizeof(buf), "%4d", (int)v.rssi);
-        lv_table_set_cell_value(mh_ta, row, 3, buf);
+        lv_table_set_cell_value(mh_ta, row, 0, r.call);
+        lv_table_set_cell_value(mh_ta, row, 1, r.time);
+        lv_table_set_cell_value(mh_ta, row, 2, r.type);
+        lv_table_set_cell_value(mh_ta, row, 3, r.rssi);
 
         row++;
     }
@@ -2114,97 +2074,8 @@ void ui_track_disp(bool bSend)
         return;
     }
 
-
-    int pos_seconds = posinfoNextSeconds(millis(), (uint32_t)posinfo_timer, (uint32_t)posinfo_interval);
-
-    char cDatum[20];
-    sprintf(cDatum, "%04i-%02i-%02i",
-        meshcom_settings.node_date_year,
-        meshcom_settings.node_date_month,
-        meshcom_settings.node_date_day);
-    char cZeit[20];
-    sprintf(cZeit, "%02i:%02i:%02i",
-        meshcom_settings.node_date_hour,
-        meshcom_settings.node_date_minute,
-        meshcom_settings.node_date_second);
-
-    if(bGPSON)
-    {
-        if(posinfo_fix)
-        {
-            if(bDisplayTrack)
-            {
-                snprintf(ctrack, sizeof(ctrack), "TRACK:on %s %i\nDATE :%s\nTIME :%s\nLAT  :%08.4lf %c\nLON  :%08.4lf %c\nDIST :%.0lf m\nDIR  :old %.0lf\nDIR  :new %.0lf\nRATE :%4lisec\nNEXT :%isec",
-                (posinfo_fix ? "fix" : "nofix"), 
-                (int)fposinfo_hdop, 
-                cDatum, 
-                cZeit, 
-                meshcom_settings.node_lat, 
-                meshcom_settings.node_lat_c, 
-                meshcom_settings.node_lon, 
-                meshcom_settings.node_lon_c, 
-                posinfo_distance, 
-                posinfo_last_direction, 
-                posinfo_direction, 
-                posinfo_interval,
-                pos_seconds);
-            }
-            else
-            {
-                snprintf(ctrack, sizeof(ctrack), "GPS  :on %s %i\nDATE :%s\nTIME :%s\nLAT  :%08.4lf %c\nLON  :%08.4lf %c\nALT  :%i\nSAT  :%u\nDIR  :%.0lf\nRATE :%4lisec\nNEXT :%isec",
-                (posinfo_fix ? "fix" : "nofix"), 
-                (int)fposinfo_hdop, 
-                cDatum, 
-                cZeit, 
-                meshcom_settings.node_lat, 
-                meshcom_settings.node_lat_c, 
-                meshcom_settings.node_lon, 
-                meshcom_settings.node_lon_c, 
-                meshcom_settings.node_alt,
-                posinfo_satcount,
-                posinfo_direction, 
-                posinfo_interval,
-                pos_seconds);
-            }
-
-            lv_textarea_set_text(track_ta, ctrack);
-        }
-    
-    }
-
-    if(!bGPSON || (bGPSON && !posinfo_fix))
-    {
-        // normal TRACK screen
-        char ctypegps[10];
-        char ctypetrack[10];
-
-        if(bGPSON)
-            snprintf(ctypegps, sizeof(ctypegps), "GPS  :on");
-        else
-            snprintf(ctypegps, sizeof(ctypegps), "GPS  :off");
-        
-        if(bDisplayTrack)
-            snprintf(ctypetrack, sizeof(ctypetrack), "TRACK:on");
-        else
-            snprintf(ctypetrack, sizeof(ctypetrack), "TRACK:off");
-
-        snprintf(ctrack, sizeof(ctrack), "%s %s %i\n%s\nDATE :%s\nTIME :%s\nLAT  :%08.4lf %c\nLON  :%08.4lf %c\nALT  :%i m\nAGE  :%u\nSAT  :%u",
-            ctypegps,
-            (posinfo_fix ? "fix" : "nofix"),
-            (int)fposinfo_hdop,
-            ctypetrack,
-            cDatum,
-            cZeit,
-            meshcom_settings.node_lat,
-            meshcom_settings.node_lat_c,
-            meshcom_settings.node_lon,
-            meshcom_settings.node_lon_c,
-            meshcom_settings.node_alt,
-            posinfo_age,
-            posinfo_satcount);
-
-        lv_textarea_set_text(track_ta, ctrack);
-    }
+    uiTrackText(ctrack, sizeof(ctrack), true);
+    lv_textarea_set_text(track_ta, ctrack);
 
     //ui_disp_full_refr();
 }
@@ -2474,9 +2345,7 @@ static void create9(lv_obj_t *parent)
     lv_textarea_set_text_selection(call_ta, true);
     lv_textarea_set_cursor_pos(call_ta, 0);
     lv_textarea_set_text(call_ta, meshcom_settings.node_call);
-    lv_textarea_set_max_length(call_ta, 9);
-
-    lv_textarea_set_accepted_chars(call_ta, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-");
+    uiFormFieldRules(call_ta, UI_F_CALL);
 
     lv_obj_add_event_cb(call_ta, check_active_cap, LV_EVENT_ALL, call_ta);
 
@@ -2506,9 +2375,7 @@ static void create9(lv_obj_t *parent)
     String strg = "";
     strg.concat(meshcom_settings.node_gcb[0]);
     lv_textarea_set_text(group_1, strg.c_str());
-    lv_textarea_set_max_length(group_1, 5);
-
-    lv_textarea_set_accepted_chars(group_1, "0123456789");
+    uiFormFieldRules(group_1, UI_F_GROUP);
 
     lv_obj_add_event_cb(group_1, check_active_sym, LV_EVENT_ALL, group_1);
 
@@ -2525,9 +2392,7 @@ static void create9(lv_obj_t *parent)
     strg = "";
     strg.concat(meshcom_settings.node_gcb[1]);
     lv_textarea_set_text(group_2, strg.c_str());
-    lv_textarea_set_max_length(group_2, 5);
-
-    lv_textarea_set_accepted_chars(group_2, "0123456789");
+    uiFormFieldRules(group_2, UI_F_GROUP);
 
     lv_obj_add_event_cb(group_2, check_active_sym, LV_EVENT_ALL, group_2);
 
@@ -2544,9 +2409,7 @@ static void create9(lv_obj_t *parent)
     strg = "";
     strg.concat(meshcom_settings.node_gcb[2]);
     lv_textarea_set_text(group_3, strg.c_str());
-    lv_textarea_set_max_length(group_3, 5);
-
-    lv_textarea_set_accepted_chars(group_3, "0123456789");
+    uiFormFieldRules(group_3, UI_F_GROUP);
 
     lv_obj_add_event_cb(group_3, check_active_sym, LV_EVENT_ALL, group_3);
 
@@ -2566,9 +2429,7 @@ static void create9(lv_obj_t *parent)
     strg = "";
     strg.concat(meshcom_settings.node_gcb[3]);
     lv_textarea_set_text(group_4, strg.c_str());
-    lv_textarea_set_max_length(group_4, 5);
-
-    lv_textarea_set_accepted_chars(group_4, "0123456789");
+    uiFormFieldRules(group_4, UI_F_GROUP);
 
     lv_obj_add_event_cb(group_4, check_active_sym, LV_EVENT_ALL, group_4);
 
@@ -2585,9 +2446,7 @@ static void create9(lv_obj_t *parent)
     strg = "";
     strg.concat(meshcom_settings.node_gcb[4]);
     lv_textarea_set_text(group_5, strg.c_str());
-    lv_textarea_set_max_length(group_5, 5);
-
-    lv_textarea_set_accepted_chars(group_5, "0123456789");
+    uiFormFieldRules(group_5, UI_F_GROUP);
 
     lv_obj_add_event_cb(group_5, check_active_sym, LV_EVENT_ALL, group_5);
 
@@ -2604,9 +2463,7 @@ static void create9(lv_obj_t *parent)
     strg = "";
     strg.concat(meshcom_settings.node_gcb[5]);
     lv_textarea_set_text(group_6, strg.c_str());
-    lv_textarea_set_max_length(group_6, 5);
-
-    lv_textarea_set_accepted_chars(group_6, "0123456789");
+    uiFormFieldRules(group_6, UI_F_GROUP);
 
     lv_obj_add_event_cb(group_6, check_active_sym, LV_EVENT_ALL, group_6);
 
@@ -2632,9 +2489,7 @@ static void create9(lv_obj_t *parent)
     char ctemp[10];
     snprintf(ctemp, sizeof(ctemp), "%.4lf", meshcom_settings.node_lat);
     lv_textarea_set_text(lat_ta, ctemp);
-    lv_textarea_set_max_length(lat_ta, 7);
-
-    lv_textarea_set_accepted_chars(lat_ta, "0123456789.");
+    uiFormFieldRules(lat_ta, UI_F_LAT);
 
     lv_obj_add_event_cb(lat_ta, check_active_sym, LV_EVENT_ALL, lat_ta);
 
@@ -2649,9 +2504,7 @@ static void create9(lv_obj_t *parent)
     lv_textarea_set_cursor_pos(lat_c_ta, 0);
     strg = meshcom_settings.node_lat_c;
     lv_textarea_set_text(lat_c_ta, strg.c_str());
-    lv_textarea_set_max_length(lat_c_ta, 1);
-
-    lv_textarea_set_accepted_chars(lat_c_ta, "NS");
+    uiFormFieldRules(lat_c_ta, UI_F_LAT_C);
 
     lv_obj_add_event_cb(lat_c_ta, check_active_cap, LV_EVENT_ALL, lat_c_ta);
 
@@ -2676,9 +2529,7 @@ static void create9(lv_obj_t *parent)
     lv_textarea_set_cursor_pos(lon_ta, 0);
     snprintf(ctemp, sizeof(ctemp), "%.4lf", meshcom_settings.node_lon);
     lv_textarea_set_text(lon_ta, ctemp);
-    lv_textarea_set_max_length(lon_ta, 8);
-
-    lv_textarea_set_accepted_chars(lon_ta, "0123456789.");
+    uiFormFieldRules(lon_ta, UI_F_LON);
 
     lv_obj_add_event_cb(lon_ta, check_active_sym, LV_EVENT_ALL, lat_ta);
 
@@ -2693,9 +2544,7 @@ static void create9(lv_obj_t *parent)
     lv_textarea_set_cursor_pos(lon_c_ta, 0);
     strg = meshcom_settings.node_lon_c;
     lv_textarea_set_text(lon_c_ta, strg.c_str());
-    lv_textarea_set_max_length(lon_c_ta, 1);
-
-    lv_textarea_set_accepted_chars(lon_c_ta, "WE");
+    uiFormFieldRules(lon_c_ta, UI_F_LON_C);
 
     lv_obj_add_event_cb(lon_c_ta, check_active_cap, LV_EVENT_ALL, lon_c_ta);
 
@@ -2733,7 +2582,7 @@ static void create9(lv_obj_t *parent)
     mesh_sw = lv_checkbox_create(parent);
     lv_checkbox_set_text(mesh_sw, "MESH");
     lv_obj_align(mesh_sw, LV_ALIGN_TOP_LEFT, ihor1, ivert);
-    if(bMESH)
+    if(uiSwitchState(UI_SW_MESH))
         lv_obj_add_state(mesh_sw, LV_STATE_CHECKED);
     else
         lv_obj_clear_state(mesh_sw, LV_STATE_CHECKED);
@@ -2746,7 +2595,7 @@ static void create9(lv_obj_t *parent)
     gpson_sw = lv_checkbox_create(parent);
     lv_checkbox_set_text(gpson_sw, "GPS");
     lv_obj_align(gpson_sw, LV_ALIGN_TOP_LEFT, ihor2, ivert);
-    if(bGPSON)
+    if(uiSwitchState(UI_SW_GPS))
         lv_obj_add_state(gpson_sw, LV_STATE_CHECKED);
     else
         lv_obj_clear_state(gpson_sw, LV_STATE_CHECKED);
@@ -2758,7 +2607,7 @@ static void create9(lv_obj_t *parent)
     track_sw = lv_checkbox_create(parent);
     lv_checkbox_set_text(track_sw, "TRACK");
     lv_obj_align(track_sw, LV_ALIGN_TOP_LEFT, ihor3, ivert);
-    if(bDisplayTrack)
+    if(uiSwitchState(UI_SW_TRACK))
         lv_obj_add_state(track_sw, LV_STATE_CHECKED);
     else
         lv_obj_clear_state(track_sw, LV_STATE_CHECKED);
@@ -2772,7 +2621,7 @@ static void create9(lv_obj_t *parent)
     web_sw = lv_checkbox_create(parent);
     lv_checkbox_set_text(web_sw, "WEBSERVER");
     lv_obj_align(web_sw, LV_ALIGN_TOP_LEFT, ihor1, ivert);
-    if(bWEBSERVER)
+    if(uiSwitchState(UI_SW_WEBSERVER))
         lv_obj_add_state(web_sw, LV_STATE_CHECKED);
     else
         lv_obj_clear_state(web_sw, LV_STATE_CHECKED);
@@ -2785,7 +2634,7 @@ static void create9(lv_obj_t *parent)
     wifiap_sw = lv_checkbox_create(parent);
     lv_checkbox_set_text(wifiap_sw, "WIFIAP");
     lv_obj_align(wifiap_sw, LV_ALIGN_TOP_LEFT, ihor3, ivert);
-    if(bWIFIAP)
+    if(uiSwitchState(UI_SW_WIFIAP))
         lv_obj_add_state(wifiap_sw, LV_STATE_CHECKED);
     else
         lv_obj_clear_state(wifiap_sw, LV_STATE_CHECKED);
@@ -2800,7 +2649,7 @@ static void create9(lv_obj_t *parent)
     mute_sw = lv_checkbox_create(parent);
     lv_checkbox_set_text(mute_sw, "MUTE TONE");
     lv_obj_align(mute_sw, LV_ALIGN_TOP_LEFT, ihor1, ivert);
-    if(meshcom_settings.node_mute)
+    if(uiSwitchState(UI_SW_MUTE))
         lv_obj_add_state(mute_sw, LV_STATE_CHECKED);
     else
         lv_obj_clear_state(mute_sw, LV_STATE_CHECKED);
@@ -2813,7 +2662,7 @@ static void create9(lv_obj_t *parent)
     noallmsg_sw = lv_checkbox_create(parent);
     lv_checkbox_set_text(noallmsg_sw, "NO*MSG");
     lv_obj_align(noallmsg_sw, LV_ALIGN_TOP_LEFT, ihor3, ivert);
-    if(bNoMSGtoALL)
+    if(uiSwitchState(UI_SW_NOMSGALL))
         lv_obj_add_state(noallmsg_sw, LV_STATE_CHECKED);
     else
         lv_obj_clear_state(noallmsg_sw, LV_STATE_CHECKED);

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "lvgl.h"
+#include "../ui_common/bq_battery.h"
+#include "../ui_common/peri_gps.h"
 
 #define UI_REFRESH_MODE_FAST   0
 #define UI_REFRESH_MODE_NORMAL 1
@@ -87,30 +89,11 @@ float battery_25896_get_VBAT(void);
 float battery_25896_get_targ_VOLT(void);
 float battery_25896_get_CHG_CURR(void);
 float battery_25896_get_PREC_CURR(void);
-/* 27220 */
-bool ui_battery_27220_is_vaild(void);
-bool ui_battery_27220_get_input(void);
-bool ui_battery_27220_get_charge_finish(void);
-uint16_t ui_battery_27220_get_status(void);
-uint16_t ui_battery_27220_get_voltage(void);
-int16_t ui_battery_27220_get_current(void);
-uint16_t ui_battery_27220_get_temperature(void);
-uint16_t ui_battery_27220_get_full_capacity(void);
-uint16_t ui_battery_27220_get_design_capacity(void);
-uint16_t ui_battery_27220_get_remain_capacity(void);
-uint16_t ui_battery_27220_get_percent(void);    // percent = remain_capacity / full_capacity
-uint16_t ui_battery_27220_get_health(void);     // health = full_capacity / design_capacity
-const char * ui_battert_27220_get_percent_level(void);
 
 // gsp
 uint32_t ui_gps_get_charsProcessed(void);
-void ui_gps_task_suspend(void);
-void ui_gps_task_resume(void);
 void ui_gps_get_coord(double *lat, double *lng);
-void ui_gps_get_data(uint16_t *year, uint8_t *month, uint8_t *day);
-void ui_gps_get_time(uint8_t *hour, uint8_t *minute, uint8_t *second);
 void ui_gps_get_satellites(uint32_t *vsat);
-void ui_gps_get_speed(double *speed);
 // shutdown
 void ui_shutdown_vcom(int v);
 void ui_shutdown(void);

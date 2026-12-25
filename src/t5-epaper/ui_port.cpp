@@ -431,36 +431,7 @@ float battery_25896_get_PREC_CURR(void)
     return (PPM.getPrechargeCurr());
 }
 
-/* 27220 */
-bool ui_battery_27220_is_vaild(void) {return peri_buf[E_PERI_BQ27220]; }
-bool ui_battery_27220_get_input(void) { return bq27220.getIsCharging();}
-bool ui_battery_27220_get_charge_finish(void) { return bq27220.getCharingFinish();}
-uint16_t ui_battery_27220_get_status(void) 
-{
-    BQ27220BatteryStatus batt;
-    if(!bq27220.getBatteryStatus(&batt))
-        return 0;   // LIVE-FU-02: failed bus read -- no status bits instead of an uninitialised union
-    return batt.full;
-}
-uint16_t ui_battery_27220_get_voltage(void) { return bq27220.getVoltage(); }
-int16_t ui_battery_27220_get_current(void) { return bq27220.getCurrent(); }
-uint16_t ui_battery_27220_get_temperature(void) { return bq27220.getTemperature(); }
-uint16_t ui_battery_27220_get_full_capacity(void) { return bq27220.getFullChargeCapacity(); }
-uint16_t ui_battery_27220_get_design_capacity(void) { return bq27220.getDesignCapacity(); }
-uint16_t ui_battery_27220_get_remain_capacity(void) { return bq27220.getRemainingCapacity(); }
-uint16_t ui_battery_27220_get_percent(void) { return bq27220.getStateOfCharge(); }
-uint16_t ui_battery_27220_get_health(void) { return bq27220.getStateOfHealth(); }
-const char * ui_battert_27220_get_percent_level(void)
-{
-    int percent = bq27220.getStateOfCharge();
-    const char * str = NULL;
-    if(percent < 20)      str =  LV_SYMBOL_BATTERY_EMPTY;
-    else if(percent < 40) str =  LV_SYMBOL_BATTERY_1;
-    else if(percent < 65) str =  LV_SYMBOL_BATTERY_2;
-    else if(percent < 90) str =  LV_SYMBOL_BATTERY_3;
-    else                  str =  LV_SYMBOL_BATTERY_FULL;
-    return str;
-}
+bool bqBatteryFound(void) { return peri_buf[E_PERI_BQ27220]; }
 #endif
 //************************************[ screen 8 ]****************************************** gps
 uint32_t ui_gps_get_charsProcessed(void)
@@ -468,34 +439,16 @@ uint32_t ui_gps_get_charsProcessed(void)
     return gps_get_charsProcessed();
 }
 
-void ui_gps_task_suspend(void)
-{
-    gps_task_suspend();
-}
-void ui_gps_task_resume(void)
-{
-    gps_task_resume();
-}
 void ui_gps_get_coord(double *lat, double *lng)
 {
-    gps_get_coord(lat, lng);
-}
-void ui_gps_get_data(uint16_t *year, uint8_t *month, uint8_t *day)
-{
-    gps_get_data(year, month, day);
-}
-void ui_gps_get_time(uint8_t *hour, uint8_t *minute, uint8_t *second)
-{
-    gps_get_time(hour, minute, second);
+    double alt;   // the T5 screen shows no altitude
+    gps_get_coord(lat, lng, &alt);
 }
 
 void ui_gps_get_satellites(uint32_t *vsat)
 {
-    gps_get_satellites(vsat);
-}
-void ui_gps_get_speed(double *speed)
-{
-    gps_get_speed(speed);
+    int hdop;   // nor HDOP
+    gps_get_satellites(vsat, &hdop);
 }
 
 //************************************[ screen 8 ]****************************************** shutdown

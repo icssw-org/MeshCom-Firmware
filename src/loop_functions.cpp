@@ -20,6 +20,7 @@
 #include "display_clock_gate.h"   // CLK-01: sendDisplayTime() redraw decision (test_display_clock)
 #include "page_ring.h"           // DISP-PAGE-01/03: ring count, WP browse window (test_page_ring)
 #include "clock_instrument.h"    // CLK-01 W0: instr.disp_clock lines (INSTRUMENT builds only)
+#include "msg_body.h"      // msg_body_visible_len(): DM ACK marker, not shown
 #include "gfx_charmap.h"   // national characters on the GFXfont displays (E290, WP, E213)
 #include "text_fold.h"     // CHARS-01: fold what the display font lacks
 #include "ack_attribution.h"
@@ -147,6 +148,17 @@ static inline String foldForDisplay(const char *utf8, TextFoldTarget t)
 #endif
     text_fold(utf8, strnlen(utf8, MC_PAYLOAD_LEN), buf, sizeof(buf), t);
     return String(buf);
+}
+
+// Text of a message as a reader sees it: without the "{NNN" ACK marker (msg_body.h). Display only,
+// the frame, the phone/web copy and the ACK handling keep msg_payload. Loop task only.
+static const char *displayPayload(const struct aprsMessage &aprsmsg)
+{
+    static char text[MC_PAYLOAD_LEN];
+    const size_t n = msg_body_visible_len(aprsmsg.msg_payload, strnlen(aprsmsg.msg_payload, sizeof(text) - 1));
+    memcpy(text, aprsmsg.msg_payload, n);
+    text[n] = '\0';
+    return text;
 }
 
 #if defined(HAS_TFT_CONNECT)
@@ -3360,6 +3372,10 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     
     iDisplayType = 0;
 
+    // one strip for every board branch below (the T-Deck strips in tdeck_add_MSG)
+    const char *dispText = displayPayload(aprsmsg);
+    (void)dispText;
+
     #ifdef BOARD_T5_EPAPER
 
         int cursor_x;
@@ -3390,7 +3406,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
 
         cursor_x = 20;
         cursor_y = t5_cursor_y;
-        strMsgT5=foldForDisplay(aprsmsg.msg_payload, TF_UTF8_LATIN1);   // FiraSans: Latin-1 + punctuation, rest folded
+        strMsgT5=foldForDisplay(dispText, TF_UTF8_LATIN1);   // FiraSans: Latin-1 + punctuation, rest folded
         disp_next_status(strMsgT5, &cursor_x, &cursor_y, false);
         
         bSetDisplay = false;
@@ -3412,7 +3428,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
                 strPath = String("DM <") + aprsmsg.msg_source_call + ">";
             }
 
-        String strAscii = foldForDisplay(aprsmsg.msg_payload, TF_ASCII);   // Font_Mono_Bold_14: 0x20-0x7F
+        String strAscii = foldForDisplay(dispText, TF_ASCII);   // Font_Mono_Bold_14: 0x20-0x7F
 
         TDeck_pro_lora_disp(strPath, strAscii);
 
@@ -3476,11 +3492,11 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
         // National characters: WP_FONT9 (FreeSans9pt7b / FreeSansBold9pt7b) has the glyphs at 0x80..0x9A,
         // gfx_utf8_to_font() maps UTF-8 to those codes (see gfx_charmap.h). Not listed -> folded via text_fold(TF_ASCII).
         char gfxText[sizeof(aprsmsg.msg_payload) + 1];
-        gfx_utf8_to_font(aprsmsg.msg_payload, strnlen(aprsmsg.msg_payload, sizeof(aprsmsg.msg_payload)), gfxText, sizeof(gfxText));
+        gfx_utf8_to_font(dispText, strlen(dispText), gfxText, sizeof(gfxText));
         strAscii = String(gfxText);
     }
     #else
-    strAscii = foldForDisplay(aprsmsg.msg_payload, TF_ASCII);   // T-Echo: FreeMonoBold, ASCII only
+    strAscii = foldForDisplay(dispText, TF_ASCII);   // T-Echo: FreeMonoBold, ASCII only
     #endif
 
     #if defined(WP_DISP)
@@ -3557,7 +3573,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     String strAscii = "";//aprsmsg.msg_payload;
 
     // TF_ASCII for now (no setCp437, no bench board); upgrade path for T114: TF_CP437 + setCp437(true)
-    strAscii = foldForDisplay(aprsmsg.msg_payload, TF_ASCII);
+    strAscii = foldForDisplay(dispText, TF_ASCII);
 
     strncpy(pageLastTextLong1[pagePointer], strPath.c_str(), sizeof(pageLastTextLong1[pagePointer]) - 1);
     pageLastTextLong1[pagePointer][sizeof(pageLastTextLong1[pagePointer]) - 1] = '\0';
@@ -3617,7 +3633,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
 #else
     char oledText[MC_PAYLOAD_LEN];
 #endif
-    size_t oledLen = text_fold(aprsmsg.msg_payload, strnlen(aprsmsg.msg_payload, MC_PAYLOAD_LEN), oledText, sizeof(oledText), TF_LATIN1);
+    size_t oledLen = text_fold(dispText, strlen(dispText), oledText, sizeof(oledText), TF_LATIN1);
 
     for(itxt=0; itxt<oledLen; itxt++)
     {
@@ -5534,7 +5550,7 @@ int sendMessage(char *msg_text, int len, const char *src_override, unsigned int 
 
     #if defined(BOARD_T_DECK_PRO)
     String strCall=String("<")+aprsmsg.msg_source_call+"> "+aprsmsg.msg_destination_call;
-    TDeck_pro_lora_disp(strCall, foldForDisplay(aprsmsg.msg_payload, TF_ASCII));
+    TDeck_pro_lora_disp(strCall, foldForDisplay(displayPayload(aprsmsg), TF_ASCII));
     #endif
 
     // store last message to compare later on

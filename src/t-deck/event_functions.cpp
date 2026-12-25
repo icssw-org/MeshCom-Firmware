@@ -420,7 +420,7 @@ void btn_event_handler_setup(lv_event_t * e)
         snprintf(cNew, sizeof(cNew), "%s", strVar.c_str());
         {
             int32_t iNew;
-            if(uiFieldInt(cNew, -1000, 40000, &iNew) && (int)iNew != meshcom_settings.node_alt)
+            if(uiFieldAlt(cNew, &iNew) && (int)iNew != meshcom_settings.node_alt)
                 nodeSetAlt((int)iNew);   // unchanged on Save: no reseed, no re-anchor   // ALT-QNH wave 6: typed altitude, seeds + relatches
         }
 

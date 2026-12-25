@@ -11,6 +11,7 @@
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
 #include "text_fold.h"
+#include "msg_body.h"   // without the "{NNN" ACK marker
 #include "t114_dm_list.h"
 #include "t114_theme.h"
 
@@ -63,7 +64,7 @@ void t114DmStore(struct aprsMessage &aprsmsg)
     e.used = true;
     e.unread = true;
     snprintf(e.from, sizeof(e.from), "%s", aprsmsg.msg_source_call);
-    text_fold(aprsmsg.msg_payload, strnlen(aprsmsg.msg_payload, MC_PAYLOAD_LEN), e.text, sizeof(e.text), TF_ASCII);
+    text_fold(aprsmsg.msg_payload, msg_body_visible_len(aprsmsg.msg_payload, strnlen(aprsmsg.msg_payload, MC_PAYLOAD_LEN)), e.text, sizeof(e.text), TF_ASCII);
     e.heardMs = millis();
 }
 

@@ -9,6 +9,22 @@
 #include "msg_input_budget.h"
 #include "node_position.h"
 
+void uiFormFieldRules(lv_obj_t *ta, UiField field)
+{
+    // In the order of UiField. LVGL keeps the pointer to the accepted characters.
+    static const struct { uint8_t len; const char *chars; } rules[] = {
+        {9, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"},
+        {7, "0123456789."},     // 90.0000, the sign is the hemisphere
+        {1, "NS"},
+        {8, "0123456789."},     // 179.9999
+        {1, "EW"},
+        {5, "-0123456789"},     // -1000..40000
+        {5, "0123456789"},
+    };
+    lv_textarea_set_max_length(ta, rules[field].len);
+    lv_textarea_set_accepted_chars(ta, rules[field].chars);
+}
+
 static void storeCall(const char *text)
 {
     String call = text;
@@ -28,15 +44,27 @@ static char hemisphere(const char *text, char positive, char negative, char curr
     return (text[0] == positive || text[0] == negative) ? text[0] : current;
 }
 
+// The fields show four decimals: an untouched one must not round the stored position (and restart its filter).
+static bool coordChanged(double now, double stored)
+{
+    return fabs(now - stored) > 0.00006;
+}
+
 void uiFormStoreNode(const UiNodeForm &form)
 {
     double lat = meshcom_settings.node_lat;
     uiFieldCoord(form.lat, 90.0, &lat);
-    nodeSetLat(nodeSignedLat(lat, hemisphere(form.lat_c, 'N', 'S', meshcom_settings.node_lat_c)));
+    const char lat_c = hemisphere(form.lat_c, 'N', 'S', meshcom_settings.node_lat_c);
+    lat = nodeSignedLat(lat, lat_c);
+    if(lat_c != meshcom_settings.node_lat_c || coordChanged(lat, nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c)))
+        nodeSetLat(lat);
 
     double lon = meshcom_settings.node_lon;
     uiFieldCoord(form.lon, 180.0, &lon);
-    nodeSetLon(nodeSignedLon(lon, hemisphere(form.lon_c, 'E', 'W', meshcom_settings.node_lon_c)));
+    const char lon_c = hemisphere(form.lon_c, 'E', 'W', meshcom_settings.node_lon_c);
+    lon = nodeSignedLon(lon, lon_c);
+    if(lon_c != meshcom_settings.node_lon_c || coordChanged(lon, nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c)))
+        nodeSetLon(lon);
 
     for(int i = 0; i < UI_FORM_GROUPS; i++)
     {
@@ -87,6 +115,12 @@ bool uiFormSwitch(UiSwitch sw, bool on)
         on = false;
     }
 
+    if(sw == UI_SW_WEBSERVER && on && !meshcom_settings.node_wifion)
+    {
+        mlog('W', "ui.reject what=web why=no_wifi");
+        return false;           // uiSwitchState() shows it off as well
+    }
+
     if(sw == UI_SW_TRACK && on)
         uiFormSwitch(UI_SW_GPS, true);      // TRACK needs the position
 
@@ -94,6 +128,25 @@ bool uiFormSwitch(UiSwitch sw, bool on)
     snprintf(cmd, sizeof(cmd), "--%s %s", names[sw], on ? "on" : "off");
     commandAction(cmd, false);
     return sw == UI_SW_WEBSERVER ? bWEBSERVER : on;     // refused without a WiFi name
+}
+
+bool uiSwitchState(UiSwitch sw)
+{
+    switch(sw)
+    {
+        case UI_SW_GPS:       return bGPSON;
+        case UI_SW_TRACK:     return bDisplayTrack;
+        case UI_SW_WEBSERVER: return meshcom_settings.node_wifion && bWEBSERVER;
+        case UI_SW_WIFIAP:    return meshcom_settings.node_wifion && bWIFIAP;
+        case UI_SW_MESH:      return bMESH;
+        case UI_SW_NOMSGALL:  return bNoMSGtoALL;
+#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
+        case UI_SW_MUTE:      return meshcom_settings.node_mute;
+#else
+        case UI_SW_MUTE:      break;    // the T5 build compiles this file too and has no tone
+#endif
+    }
+    return false;
 }
 
 void uiFormBudget(lv_obj_t *text_ta, lv_obj_t *dest_ta, lv_obj_t *label)

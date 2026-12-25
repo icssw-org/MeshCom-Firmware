@@ -16,8 +16,6 @@
 #include "fw_expiry.h"   // IDEE-08: fwSourceTrusted() for the RTC write-back trust flag
 #include "ip_change_notify.h"   // SW JSON resend on IP change
 #include "beep.h"          // NOTIFY-01: unified beeper
-#include "posinfo_timer.h"   // POSINFO-LAG-01: beacon due / spacing decision
-#include "beacon_rate.h"      // POSINFO_AUTO_MIN_MS
 #include "gps_interval.h"     // #1327: --postime while GPS gives no position
 #include <atomic>
 #include <configuration.h>
@@ -294,7 +292,6 @@ OneButton btn;
 unsigned long lFreeHeap = 0;
 unsigned long lFreePsram = 0;
 
-bool bPosFirst = true;
 bool bHeyFirst = true;
 bool bTeleFirst = true;
 
@@ -1355,8 +1352,6 @@ unsigned long led_timer = 0;
 // flag to update NTP Time
 unsigned long updateTimeClient = 0;
 
-// resend Ping
-unsigned long resendPing = 0;
 
 #if defined(ESP8266) || defined(ESP32)
   ICACHE_RAM_ATTR
@@ -1577,7 +1572,8 @@ bool is_new_packet(uint8_t compBuffer[4]);     // switch if we have a packet rec
 #include "wind_counter.h"
 #endif
 #include "csma_timing.h"   // CSMA-05: csmaIdleCeilingMs() (idle re-anchor), independent of ENABLE_WIND
-#include "ping_budget.h"   // PING-NRF-01: pingBudgetOpen(), pingCountAfterSend()
+#include "settings_flags.h"
+#include "loop_beacons.h"   // position beacon, HEY and ping of the loop
 #include "reboot_defer.h"   // rebootDeferService(): deferred reboot of the config import (B9)
 
 bool g_meshcom_initialized;
@@ -1982,8 +1978,7 @@ void esp32setup()
 
     save_settings();
 
-    bDisplayVolt = meshcom_settings.node_sset & 0x0001;
-    bDisplayOff = meshcom_settings.node_sset & 0x0002;
+    settingsToFlags();   // settings_flags.cpp: the switches both platforms load the same way; the rest is below
     #if defined(BOARD_WIRELESS_PAPER) || defined(BOARD_E213)
     // WP / E213: Display-Aus-Zustand NICHT ueber Reboots persistieren. Der User-Button-Long-Press
     // ("--display off") wuerde das Panel sonst dauerhaft aus lassen - und weil E-Ink sein
@@ -1992,40 +1987,14 @@ void esp32setup()
     // garantiert zurueck. Long-Press schaltet weiterhin zur Laufzeit aus/ein.
     bDisplayOff = false;
     #endif
-    bPosDisplay = meshcom_settings.node_sset & 0x0004;
-    bDEBUG = meshcom_settings.node_sset & 0x0008;
-    bButtonCheck = meshcom_settings.node_sset & 0x0010;
-    bDisplayTrack = meshcom_settings.node_sset & 0x0020;
-    bGPSON =  meshcom_settings.node_sset & 0x0040;
-    bBMPON =  meshcom_settings.node_sset & 0x0080;
-    bBMEON =  meshcom_settings.node_sset & 0x0100;
-    bLORADEBUG = meshcom_settings.node_sset & 0x0200;
-    bSHORTPATH = meshcom_settings.node_sset & 0x0400;
     bBLElong = meshcom_settings.node_sset & 0x0800;
-    bGATEWAY =  meshcom_settings.node_sset & 0x1000;
-    bEXTUDP =  meshcom_settings.node_sset & 0x2000;
-    bDisplayCont = meshcom_settings.node_sset & 0x4000;
-    bMsgWake = (meshcom_settings.node_sset & 0x8000) == 0;   // T114-DARK-01: --msgwake, stored inverted (set = off)
 
     // TRK-01: Warnhinweis einmal beim Boot, wenn Track aus den Settings aktiv geladen wurde
     if(bDisplayTrack)
         mlog('W', "pos.track_on");
 
-    bONEWIRE =  meshcom_settings.node_sset2 & 0x0001;
-    bLPS33 =  meshcom_settings.node_sset2 & 0x0002;
-    bBME680ON =  meshcom_settings.node_sset2 & 0x0004;
-    bMCU811ON =  meshcom_settings.node_sset2 & 0x0008;
-    //bGPSDEBUG = meshcom_settings.node_sset2 & 0x0010; // new variale
-    iGPSDEBUG = meshcom_settings.node_gpsdebug;
-
-    bMESH = !(meshcom_settings.node_sset2 & 0x0020);
-    bWEBSERVER = meshcom_settings.node_sset2 & 0x0040;
-    bWIFIAP = meshcom_settings.node_sset2 & 0x0080;
-    bGATEWAY_NOPOS =  meshcom_settings.node_sset2 & 0x0100;
     bSMALLDISPLAY =  false;
     bSOFTSERREAD = meshcom_settings.node_sset2 & 0x0200;
-    bSOFTSERON =  meshcom_settings.node_sset2 & 0x0400;
-    bBOOSTEDGAIN =  meshcom_settings.node_sset2 & 0x0800;
     bNETCONSOLE = meshcom_settings.node_sset2 & 0x1000;
     #ifndef DISABLE_NET_CONSOLE
     netConsoleSetPassword(meshcom_settings.node_passwd);
@@ -2038,20 +2007,12 @@ void esp32setup()
     // the effective freq/bw/sf/cr/preamble, so the bridge config snapshot is built
     // from the same effective radio settings the local radio path would use.
     // node_sset2 0x2000 = T114 --theme dark (read in nrf52_main.cpp only; no ESP32 board uses it)
-    bVIA = meshcom_settings.node_sset2 & 0x4000;
 
-    // nicht mehr notwendig bMHONLY =  bMHONLY =  meshcom_settings.node_sset3 & 0x0001;
     bCHARGE_LED = chargeLedAutoFromSettings(meshcom_settings.node_sset2, meshcom_settings.node_sset3);   // CHG-01/02: sset3 0x0001 counts only with the sset2 0x8000 marker
-    bNoMSGtoALL =  meshcom_settings.node_sset3 & 0x0002;
-    bBLEDEBUG = meshcom_settings.node_sset3 & 0x0004;
-    bAnalogCheck = meshcom_settings.node_sset3 & 0x0008;
-    bBMP3ON = meshcom_settings.node_sset3 & 0x0010;
-    bAHT20ON = meshcom_settings.node_sset3 & 0x0020;
     bAPRSWX = meshcom_settings.node_aprswx != 0;         // MCFW-WX1
     bUVON = meshcom_settings.node_wx_flags & 0x0001;     // WX-01: UV / wind switches
     bWINDON = meshcom_settings.node_wx_flags & 0x0002;
     bAnalogFilter = meshcom_settings.node_sset3 & 0x0040;
-    bUSER_BOARD_LED = meshcom_settings.node_sset3 & 0x0080;
 
     #ifdef BOARD_LED
         // Safe Hardware Initalization. LED-04: skipped while OneWire/DHT owns the pad (T-Beam: GPIO4)
@@ -2067,24 +2028,9 @@ void esp32setup()
     #endif
 
     bSOFTSERDEBUG = meshcom_settings.node_sset3 & 0x0100;
-    bWXDEBUG = meshcom_settings.node_sset3 & 0x0200;
     bSHT21ON = meshcom_settings.node_sset3 & 0x0400;
     bINA226ON = meshcom_settings.node_sset3 & 0x0800;
-    bGPSAutosymbol = meshcom_settings.node_sset3 & 0x1000;
-    bGPSUBLOX = meshcom_settings.node_sset3 & 0x2000;
-    bGPSL76K = meshcom_settings.node_sset3 & 0x4000;
 
-    bDEBUGCSV = meshcom_settings.node_sset4 & 0x0001;
-    bDEBUGEN = meshcom_settings.node_sset4 & 0x0002;
-    bDisplayLog = meshcom_settings.node_sset4 & 0x0004;
-    bTXCAPTURE = meshcom_settings.node_sset4 & 0x0008;
-    bNBRDEBUG = meshcom_settings.node_sset4 & 0x0400;
-    nbrDebugApply();
-    // --nbrrelay off|count|on (Stufe 2): 0x0800 rechnen/zaehlen, 0x1000 anwenden.
-    bNBRRELAY  = (meshcom_settings.node_sset4 & 0x1800) != 0;
-    bNBRCANCEL = (meshcom_settings.node_sset4 & 0x1000) != 0;
-    // --nbrsym on|off (Stufe 2): 0x2000 invertiert gespeichert, siehe command_functions.cpp.
-    bNBRSYM = (meshcom_settings.node_sset4 & 0x2000) == 0;
     #ifndef DISABLE_KISS_TCP
     bKISS = meshcom_settings.node_sset4 & 0x0010;
     bKISSTX = meshcom_settings.node_sset4 & 0x0020;
@@ -5561,171 +5507,8 @@ void esp32loop()
         gps_refresh_timer = millis();
     }
 
-    // POSINFO-LAG-01: no position beacon on a neighbour count change. The beacon follows the configured
-    // interval; neighbour count and signal go out in the HEY frames. (The old 60 s NCNT trigger never fired:
-    // posinfo_timer_min was refreshed on every idle pass.)
-
-    // PWR-02: the low-power profile keeps POS at most hourly; the GPS block above, --postime and the GPS commands
-    // all write posinfo_interval, so the minimum is applied right before the test (no-op without the profile).
-    posinfo_interval = lpEffectivePosIntervalS(lowpowerActive(), posinfo_interval);
-
-    // posinfo_interval in Seconds
-    if (posinfoDue(millis(), posinfo_timer, posinfo_interval, (millis() > 100000 && millis() < 130000 && bPosFirst), posinfo_shot))
-    {
-        // automatic beacons: at least POSINFO_AUTO_MIN_MS after the last position TX of any kind (D6, aprs.fi)
-        if(posinfoAutoSpacingOk(millis(), posinfo_timer_min, haveOwnPosTx(), lastOwnPosTxMs(), POSINFO_AUTO_MIN_MS))
-        {
-            if(bDisplayInfo)
-            {
-                mlog('D', "pos.send initial=%i shot=%i", bPosFirst, posinfo_shot);
-            }
-
-            bPosFirst = false;
-
-            // posinfo_prev is SmartBeaconing's TRACK point; with TRACK off (or none yet) send the node position
-            if(posinfo_shot && bDisplayTrack && (posinfo_prev_lat != 0.0 || posinfo_prev_lon != 0.0))
-            {
-                double slat = 0.0;
-                double slon = 0.0;
-                
-                double slatr=60.0;
-                double slonr=60.0;
-                
-                slat = (int)posinfo_prev_lat;
-                slatr = (posinfo_prev_lat - slat) * slatr;
-                slat = (slat * 100.) + slatr;
-                
-                slon = (int)posinfo_prev_lon;
-                slonr = (posinfo_prev_lon - slon) * slonr;
-                slon = (slon * 100.) + slonr;
-            
-                double node_lat = cround4(posinfo_prev_lat);
-                double node_lon = cround4(posinfo_prev_lon);
-
-                char node_lat_c = 'N';
-                char node_lon_c = 'E';
-
-                if(posinfo_prev_lat < 0.0)
-                    node_lat_c='S';
-                    
-                if(posinfo_prev_lon < 0.0)
-                    node_lon_c='W';
-
-                sendPosition(posinfo_interval, node_lat, node_lat_c, node_lon, node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
-            }
-            else
-            {
-                sendPosition(posinfo_interval, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
-            }
-
-            posinfo_shot=false;
-
-            posinfo_prev_lat = 0.0; // done
-            posinfo_prev_lon = 0.0; // done
-
-            posinfo_last_lat=posinfo_lat;
-            posinfo_last_lon=posinfo_lon;
-
-            posinfo_last_direction=posinfo_direction;
-            posinfo_distance = 0.0;
-
-            posinfo_timer = millis();
-
-            if(pos_shot)
-            {
-                commandAction((char*)"--pos", isPhoneReady, false);
-                pos_shot = false;
-            }
-
-            posinfo_timer_min = millis();
-        }
-    }
-    // POSINFO-LAG-01: posinfo_timer_min = time of the last send; not refreshed on idle passes
-
-
-    // Trickle-HEY: adaptive interval (RFC 6206)
-    unsigned long extra_hey_time = 0;
-    #if defined(ENABLE_SOFTSER)
-        extra_hey_time = 10 * 60 * 1000; // 10 minutes extra
-    #endif
-    if (((uint32_t)(millis() - heyinfo_timer) >= (trickle_interval_ms + extra_hey_time)) || (bHeyFirst && bAllStarted))
-    {
-        bHeyFirst = false;
-
-        // Check for topology change (neighbor count changed) -- lokaler
-        // Vergleich (Konzept 4.8: die Trickle-Ruecksetzung ist kein Sender).
-        int current_neighbors = nbrNcnt(nbrMatrix, uptimeMin16());
-        if(trickle_last_neighbor_count >= 0 && current_neighbors != trickle_last_neighbor_count)
-        {
-            // Topology changed — reset to fastest interval
-            trickle_interval_ms = TRICKLE_IMIN_S * 1000UL;
-            trickle_consistent_count = 0;
-            if(bLORADEBUG)
-                mlog('D', "hey.trickle action=reset old_neighbors=%d neighbors=%d interval_ms=%lu",
-                    trickle_last_neighbor_count, current_neighbors, trickle_interval_ms);
-        }
-        trickle_last_neighbor_count = current_neighbors;
-
-        // Trickle suppression: skip HEY if enough consistent HEYs heard
-        // F6: a gateway keeps sending at least one HG per Imax (hey_policy.h).
-        if(heyTrickleSuppress(trickle_consistent_count, trickle_interval_ms, extra_hey_time))
-        {
-            if(bLORADEBUG)
-                mlog('D', "hey.trickle action=suppress consistent=%d k=%d interval_ms=%lu neighbors=%d",
-                    trickle_consistent_count, TRICKLE_K, trickle_interval_ms, current_neighbors);
-        }
-        else
-        {
-            sendHey();
-            if(bLORADEBUG)
-                mlog('D', "hey.trickle action=send consistent=%d k=%d interval_ms=%lu neighbors=%d",
-                    trickle_consistent_count, TRICKLE_K, trickle_interval_ms, current_neighbors);
-        }
-
-        // Double interval (Trickle step), cap at Imax
-        trickle_interval_ms = min(trickle_interval_ms * 2, (unsigned long)(TRICKLE_IMAX_S * 1000UL));
-        trickle_consistent_count = 0;
-
-        heyinfo_timer = millis();
-    }
-
-    // HN-Bericht (Nachbarschaftsmatrix Stufe 3; Option --nbrreport entfernt, BL-01): eigener Takt,
-    // unabhaengig vom Trickle-Intervall oben und nie unterdrueckt -- siehe
-    // nbrReportTick() in loop_functions.cpp fuer Zeitplan und die feste Auto-Regel.
-    nbrReportTick();
-    gwAnnounceTick();   // GWUP-01: HG only while the server answers
-
-    // --nbrdebug (24-h-Dauertest der Nachbarschaftsmatrix): 15-Minuten-Takt fuer
-    // nbrLogSnapshot(). Nur im Loop, NICHT im Timer-Task -- laesst sich hier nicht
-    // verletzen, esp32loop() ist der Loop-Task. Laeuft nur, wenn das Flag gesetzt
-    // ist; nbrDebugApply() setzt nbrsnap_timer beim Einschalten zurueck, damit der
-    // erste Schnappschuss nicht erst 15 Minuten nach dem Einschalten kommt.
-    if(bNBRDEBUG && (uint32_t)(millis() - nbrsnap_timer) >= 900000UL)
-    {
-        nbrsnap_timer = millis();
-        nbrLogSnapshot(nbrMatrix, uptimeMin16());
-    }
-
-    // Nachbarschaftsmatrix (Welle 2, edge pool): Minuten-Sweep (nbrSweep(),
-    // CONTRACT in nbr_matrix.h) -- IMMER, unabhaengig von --nbrdebug (das
-    // steuert nur den 15-Minuten-Schnappschuss oben). Loop-Task, nicht
-    // Timer-Task, wie nbrLogSnapshot() oben. nbrSweep() selbst ist ein No-Op
-    // bei einem zweiten Aufruf in derselben Minute; die Minuten-Waechter hier
-    // spart trotzdem den Funktionsaufruf bei jedem Loop-Durchlauf.
-    {
-        static uint16_t s_nbr_sweep_min = 0xFFFF;
-        uint16_t now_min_sweep = uptimeMin16();
-        if(now_min_sweep != s_nbr_sweep_min)
-        {
-            s_nbr_sweep_min = now_min_sweep;
-            nbrSweep(nbrMatrix, now_min_sweep);
-            // Konsistenzpruefung Masken <-> Kantenpool (nbrLogCheck(), [NBR]|CHECK),
-            // einmal je Minute, nur bei --nbrdebug: auf nRF52 das Instrument fuer
-            // Task-Wechsel mitten in einer Aenderung (Konzept 5).
-            if(bNBRDEBUG)
-                nbrLogCheck(nbrMatrix, now_min_sweep);
-        }
-    }
+    loopPositionBeacon();               // loop_beacons.cpp
+    loopHeyBeacon(bAllStarted);         // HEY, HN report, HG, neighbour sweep
 
     // TELEMETRY_INTERVAL in Minutes == 15 minutes default
     unsigned long akt_timer = meshcom_settings.node_parm_time;
@@ -6114,65 +5897,7 @@ void esp32loop()
     tftSpriteReconcile();
     #endif
 
-    if (resendPing == 0)
-        resendPing = millis();
-
-    // LAST-PONG-01: armed after the last send; one more check tick gives it its fail verdict.
-    static bool pingFinalArmed = false;
-    const bool pingBudgetIsOpen = pingBudgetOpen(meshcom_settings.node_pingtime, meshcom_settings.node_pingcall, meshcom_settings.node_pingcount);
-
-    if(pingFailCheckDue(pingFinalArmed, pingBudgetIsOpen, (int32_t)(millis() - (resendPing + meshcom_settings.node_pingtime * 1000)) > 0))
-    {
-        pingFinalArmed = false;
-        // A target cleared since the last send (--pingcall none) gets no verdict.
-        if(bPingSend && meshcom_settings.node_pingcall[0] != 0x00)
-        {
-            mlog('W', "msg.ping res=no_pong call=%s", meshcom_settings.node_pingcall);
-            PongFail(meshcom_settings.node_pingcall);
-        }
-        bPingSend = false;
-    }
-
-    if(pingBudgetIsOpen)
-    {
-        if((int32_t)(millis() - (resendPing + meshcom_settings.node_pingtime * 1000)) > 0)
-        {
-            if(bPingSend)
-            {
-                mlog('W', "msg.ping res=no_pong call=%s", meshcom_settings.node_pingcall);
-                PongFail(meshcom_settings.node_pingcall);
-            }
-
-            resendPing = millis();
-
-            PingResult pingResult = sendPing(meshcom_settings.node_pingcall);
-
-            // PING-FAIL-REPEAT-01: no new ping queued (refused ring, TRACK, invalid target): drop the
-            // stale flag so the unanswered ping is not reported again on the next tick. Cleared after
-            // sendPing(), not before: sendPing() draws "SENT" only while !bPingSend, and the
-            // "PONG FAILED" frame drawn just above must stay on the OLED.
-            if(pingResult != PING_QUEUED)
-                bPingSend = false;
-
-            // PING_INVALID_TARGET logs its own once-per-episode notice in sendPing().
-            if(pingResult != PING_INVALID_TARGET)
-            {
-                if(pingResult == PING_QUEUED)
-                    mlog('I', "msg.ping res=send call=%s n=%i", meshcom_settings.node_pingcall, meshcom_settings.node_pingcount);
-                else
-                    mlog('W', "msg.ping res=fail call=%s n=%i", meshcom_settings.node_pingcall, meshcom_settings.node_pingcount);
-            }
-
-            // TRACK ist ein statischer Zustand: würde man das Budget trotzdem verbrauchen,
-            // liefe es in N x pingtime Sekunden auf null, ohne dass je etwas gesendet wurde,
-            // und der Knoten verstummt dauerhaft -- wirkt dann wie ein Einstellungsfehler.
-            // Ein abgelehnter Ring ist dagegen ein echter Sendeversuch und zählt mit.
-            // PING_INVALID_TARGET (LRF 2.1) is no send attempt either.
-            const int pingCountBefore = meshcom_settings.node_pingcount;
-            meshcom_settings.node_pingcount = pingCountAfterSend(meshcom_settings.node_pingcount, pingResult == PING_SUPPRESSED_TRACK, pingResult == PING_INVALID_TARGET);
-            pingFinalArmed = pingFinalArmAfterSend(pingCountBefore, meshcom_settings.node_pingcount, pingResult == PING_QUEUED);
-        }
-    }
+    loopPingTick();                     // loop_beacons.cpp
 
     #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
 

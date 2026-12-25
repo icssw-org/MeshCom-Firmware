@@ -29,6 +29,7 @@
 #include <math.h>
 #include <cstring>
 #include "ui_common/ui_form.h"   // fields shared by all T-Decks
+#include "ui_common/ui_view.h"   // texts shared by all T-Decks
 #include <cctype>
 #include <vector>
 #include <SD.h>
@@ -1089,10 +1090,9 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_set_style_pad_top(setup_callsign, 8, LV_PART_MAIN);
     lv_obj_set_scrollbar_mode(setup_callsign, LV_SCROLLBAR_MODE_OFF);
     lv_textarea_set_text(setup_callsign, "");
-    lv_textarea_set_max_length(setup_callsign, 9);
+    uiFormFieldRules(setup_callsign, UI_F_CALL);
     lv_obj_add_style(setup_callsign, &ta_style, LV_PART_MAIN);
     lv_obj_add_style(setup_callsign, &ta_input_cursor, LV_PART_CURSOR | LV_STATE_FOCUSED);
-    lv_textarea_set_accepted_chars(setup_callsign, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-");
     
     // USER BUTTONS - WIFI, GPS, MUTE 
 
@@ -1214,10 +1214,9 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_set_style_pad_top(setup_lat, 8, LV_PART_MAIN);
     lv_obj_set_scrollbar_mode(setup_lat, LV_SCROLLBAR_MODE_OFF);
     lv_textarea_set_text(setup_lat, "");
-    lv_textarea_set_max_length(setup_lat, 9);
+    uiFormFieldRules(setup_lat, UI_F_LAT);
     lv_obj_add_style(setup_lat, &ta_style, LV_PART_MAIN);
     lv_obj_add_style(setup_lat, &ta_input_cursor, LV_PART_CURSOR | LV_STATE_FOCUSED);
-    lv_textarea_set_accepted_chars(setup_lat, "0123456789.");
 
     setup_lat_c = lv_textarea_create(setup_line_location);
     lv_textarea_set_one_line(setup_lat_c, true);
@@ -1227,10 +1226,9 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_set_style_pad_all(setup_lat_c, 2, LV_PART_MAIN);
     lv_obj_set_style_pad_top(setup_lat_c, 8, LV_PART_MAIN);
     lv_textarea_set_text(setup_lat_c, "");
-    lv_textarea_set_max_length(setup_lat_c, 1);
+    uiFormFieldRules(setup_lat_c, UI_F_LAT_C);
     lv_obj_add_style(setup_lat_c, &ta_style, LV_PART_MAIN);
     lv_obj_add_style(setup_lat_c, &ta_input_cursor, LV_PART_CURSOR | LV_STATE_FOCUSED);
-    lv_textarea_set_accepted_chars(setup_lat_c, "NS");
 
     // ALT
     lv_obj_t * setup_alt_label = lv_label_create(setup_line_location);
@@ -1245,10 +1243,9 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_align_to(setup_alt, setup_alt_label, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
     lv_obj_set_size(setup_alt, 60, 35);
     lv_textarea_set_text(setup_alt, "");
-    lv_textarea_set_max_length(setup_alt, 4);
+    uiFormFieldRules(setup_alt, UI_F_ALT);
     lv_obj_add_style(setup_alt, &ta_style, LV_PART_MAIN);
     lv_obj_add_style(setup_alt, &ta_input_cursor, LV_PART_CURSOR | LV_STATE_FOCUSED);
-    lv_textarea_set_accepted_chars(setup_alt, "01234567890");
 
 
     // Line Location2
@@ -1270,10 +1267,9 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_set_style_pad_top(setup_lon, 8, LV_PART_MAIN);
     lv_obj_set_scrollbar_mode(setup_lon, LV_SCROLLBAR_MODE_OFF);
     lv_textarea_set_text(setup_lon, "");
-    lv_textarea_set_max_length(setup_lon, 9);
+    uiFormFieldRules(setup_lon, UI_F_LON);
     lv_obj_add_style(setup_lon, &ta_style, LV_PART_MAIN);
     lv_obj_add_style(setup_lon, &ta_input_cursor, LV_PART_CURSOR | LV_STATE_FOCUSED);
-    lv_textarea_set_accepted_chars(setup_lon, "0123456789.");
 
     setup_lon_c = lv_textarea_create(setup_line_location2);
     lv_textarea_set_one_line(setup_lon_c, true);
@@ -1283,10 +1279,9 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_set_style_pad_all(setup_lon_c, 2, LV_PART_MAIN);
     lv_obj_set_style_pad_top(setup_lon_c, 8, LV_PART_MAIN);
     lv_textarea_set_text(setup_lon_c, "");
-    lv_textarea_set_max_length(setup_lon_c, 1);
+    uiFormFieldRules(setup_lon_c, UI_F_LON_C);
     lv_obj_add_style(setup_lon_c, &ta_style, LV_PART_MAIN);
     lv_obj_add_style(setup_lon_c, &ta_input_cursor, LV_PART_CURSOR | LV_STATE_FOCUSED);
-    lv_textarea_set_accepted_chars(setup_lon_c, "EW");
 
     // TRACK
     btn_track = lv_btn_create(setup_line_location2);
@@ -1406,10 +1401,9 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_set_style_pad_top(setup_grc0, 8, LV_PART_MAIN);
     lv_obj_set_scrollbar_mode(setup_grc0, LV_SCROLLBAR_MODE_OFF);
     lv_textarea_set_text(setup_grc0, "");
-    lv_textarea_set_max_length(setup_grc0, 5);
+    uiFormFieldRules(setup_grc0, UI_F_GROUP);
     lv_obj_add_style(setup_grc0, &ta_style, LV_PART_MAIN);
     lv_obj_add_style(setup_grc0, &ta_input_cursor, LV_PART_CURSOR | LV_STATE_FOCUSED);
-    lv_textarea_set_accepted_chars(setup_grc0, "0123456789");
 
     setup_grc1 = lv_textarea_create(setup_line_groups);
     lv_textarea_set_one_line(setup_grc1, true);
@@ -1420,10 +1414,9 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_set_style_pad_top(setup_grc1, 8, LV_PART_MAIN);
     lv_obj_set_scrollbar_mode(setup_grc1, LV_SCROLLBAR_MODE_OFF);
     lv_textarea_set_text(setup_grc1, "");
-    lv_textarea_set_max_length(setup_grc1, 5);
+    uiFormFieldRules(setup_grc1, UI_F_GROUP);
     lv_obj_add_style(setup_grc1, &ta_style, LV_PART_MAIN);
     lv_obj_add_style(setup_grc1, &ta_input_cursor, LV_PART_CURSOR | LV_STATE_FOCUSED);
-    lv_textarea_set_accepted_chars(setup_grc1, "0123456789");
 
     setup_grc2 = lv_textarea_create(setup_line_groups);
     lv_textarea_set_one_line(setup_grc2, true);
@@ -1434,10 +1427,9 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_set_style_pad_top(setup_grc2, 8, LV_PART_MAIN);
     lv_obj_set_scrollbar_mode(setup_grc2, LV_SCROLLBAR_MODE_OFF);
     lv_textarea_set_text(setup_grc2, "");
-    lv_textarea_set_max_length(setup_grc2, 5);
+    uiFormFieldRules(setup_grc2, UI_F_GROUP);
     lv_obj_add_style(setup_grc2, &ta_style, LV_PART_MAIN);
     lv_obj_add_style(setup_grc2, &ta_input_cursor, LV_PART_CURSOR | LV_STATE_FOCUSED);
-    lv_textarea_set_accepted_chars(setup_grc2, "0123456789");
 
     // Line Groups2
     lv_obj_t * setup_line_groups2 = SET_new_line(t1, setup_line_groups, 0);
@@ -1451,10 +1443,9 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_set_style_pad_top(setup_grc3, 8, LV_PART_MAIN);
     lv_obj_set_scrollbar_mode(setup_grc3, LV_SCROLLBAR_MODE_OFF);
     lv_textarea_set_text(setup_grc3, "");
-    lv_textarea_set_max_length(setup_grc3, 5);
+    uiFormFieldRules(setup_grc3, UI_F_GROUP);
     lv_obj_add_style(setup_grc3, &ta_style, LV_PART_MAIN);
     lv_obj_add_style(setup_grc3, &ta_input_cursor, LV_PART_CURSOR | LV_STATE_FOCUSED);
-    lv_textarea_set_accepted_chars(setup_grc3, "0123456789");
 
     setup_grc4 = lv_textarea_create(setup_line_groups2);
     lv_textarea_set_one_line(setup_grc4, true);
@@ -1465,10 +1456,9 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_set_style_pad_top(setup_grc4, 8, LV_PART_MAIN);
     lv_obj_set_scrollbar_mode(setup_grc4, LV_SCROLLBAR_MODE_OFF);
     lv_textarea_set_text(setup_grc4, "");
-    lv_textarea_set_max_length(setup_grc4, 5);
+    uiFormFieldRules(setup_grc4, UI_F_GROUP);
     lv_obj_add_style(setup_grc4, &ta_style, LV_PART_MAIN);
     lv_obj_add_style(setup_grc4, &ta_input_cursor, LV_PART_CURSOR | LV_STATE_FOCUSED);
-    lv_textarea_set_accepted_chars(setup_grc4, "0123456789");
     
     setup_grc5 = lv_textarea_create(setup_line_groups2);
     lv_textarea_set_one_line(setup_grc5, true);
@@ -1480,10 +1470,9 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_obj_set_style_pad_top(setup_grc5, 8, LV_PART_MAIN);
     lv_obj_set_scrollbar_mode(setup_grc5, LV_SCROLLBAR_MODE_OFF);
     lv_textarea_set_text(setup_grc5, "");
-    lv_textarea_set_max_length(setup_grc5, 5);
+    uiFormFieldRules(setup_grc5, UI_F_GROUP);
     lv_obj_add_style(setup_grc5, &ta_style, LV_PART_MAIN);
     lv_obj_add_style(setup_grc5, &ta_input_cursor, LV_PART_CURSOR | LV_STATE_FOCUSED);
-    lv_textarea_set_accepted_chars(setup_grc5, "0123456789");
 
 
     // line time and lora settings
@@ -4733,7 +4722,7 @@ void tdeck_refresh_SET_view()
     snprintf(vChar, sizeof(vChar), "%c", meshcom_settings.node_lon_c);
     lv_textarea_set_text(setup_lon_c, vChar);
 
-    snprintf(vChar, sizeof(vChar), "%i", meshcom_settings.node_alt);
+    uiFormAltText(vChar, sizeof(vChar), meshcom_settings.node_alt);
     lv_textarea_set_text(setup_alt, vChar);
 
     snprintf(vChar, sizeof(vChar), "%i", meshcom_settings.node_power);
@@ -4777,36 +4766,36 @@ void tdeck_refresh_SET_view()
     }
 
     // WEB
-    if (meshcom_settings.node_wifion && bWEBSERVER)
+    if (uiSwitchState(UI_SW_WEBSERVER))
         lv_obj_add_state(btn_webserver, LV_STATE_CHECKED);
     else
         lv_obj_clear_state(btn_webserver, LV_STATE_CHECKED);
     // MESH
-    if (bMESH)
+    if (uiSwitchState(UI_SW_MESH))
         lv_obj_add_state(btn_mesh, LV_STATE_CHECKED);
     else
         lv_obj_clear_state(btn_mesh, LV_STATE_CHECKED);
     // NOALL
-    if (bNoMSGtoALL)
+    if (uiSwitchState(UI_SW_NOMSGALL))
         lv_obj_add_state(btn_noallmsg, LV_STATE_CHECKED);
     else
         lv_obj_clear_state(btn_noallmsg, LV_STATE_CHECKED);
     // GPS
-    if (bGPSON)
+    if (uiSwitchState(UI_SW_GPS))
         lv_obj_add_state(btn_gps, LV_STATE_CHECKED);
     else
         lv_obj_clear_state(btn_gps, LV_STATE_CHECKED);
 
         // UTC offset        
-    snprintf(vChar, sizeof(vChar), "%.1f", meshcom_settings.node_utcoff);
+    snprintf(vChar, sizeof(vChar), "%.2f", meshcom_settings.node_utcoff);   // 5.75: one decimal would change it on Save
     lv_textarea_set_text(setup_utc, vChar);
     // TRACK
-    if (bDisplayTrack)
+    if (uiSwitchState(UI_SW_TRACK))
         lv_obj_add_state(btn_track, LV_STATE_CHECKED);
     else
         lv_obj_clear_state(btn_track, LV_STATE_CHECKED);
     // MUTE
-    if (meshcom_settings.node_mute)
+    if (uiSwitchState(UI_SW_MUTE))
         lv_obj_clear_state(btn_soundon, LV_STATE_CHECKED);
     else
         lv_obj_add_state(btn_soundon, LV_STATE_CHECKED);
@@ -4835,7 +4824,7 @@ void tdeck_refresh_SET_view()
         lv_obj_clear_state(btn_wifi, LV_STATE_CHECKED);
     }
     // WIFIAP
-    if (meshcom_settings.node_wifion && bWIFIAP)  // bWIFIAP
+    if (uiSwitchState(UI_SW_WIFIAP))
     {
         lv_obj_add_state(btn_wifiap, LV_STATE_CHECKED);
         lv_obj_add_state(btn_wifi, LV_STATE_CHECKED);
@@ -4960,96 +4949,8 @@ void tdeck_refresh_track_view()
 
     tdeckGpsSkyRefresh();   // GPS-SKY: no-op while the text view is shown
 
-    int pos_seconds = posinfoNextSeconds(millis(), (uint32_t)posinfo_timer, (uint32_t)posinfo_interval);
-
-    char cDatum[20];
-    snprintf(cDatum, sizeof(cDatum), "%04i-%02i-%02i",
-        meshcom_settings.node_date_year,
-        meshcom_settings.node_date_month,
-        meshcom_settings.node_date_day);
-    char cZeit[20];
-    snprintf(cZeit, sizeof(cZeit), "%02i:%02i:%02i",
-        meshcom_settings.node_date_hour,
-        meshcom_settings.node_date_minute,
-        meshcom_settings.node_date_second);
-
-    if(bGPSON)
-    {
-        if(posinfo_fix)
-        {
-            if(bDisplayTrack)
-            {
-                snprintf(ctrack, sizeof(ctrack), "TRACK:on %s %i\nDATE :%s\nTIME :%s\nLAT  :%08.4lf %c\nLON  :%08.4lf %c\nDIST :%.0lf m\nRATE :%4li %4isec\nDIR  :old %.0lf\nDIR  :new %.0lf",
-                (posinfo_fix ? "fix" : "nofix"), 
-                (int)fposinfo_hdop, 
-                cDatum, 
-                cZeit, 
-                meshcom_settings.node_lat, 
-                meshcom_settings.node_lat_c, 
-                meshcom_settings.node_lon, 
-                meshcom_settings.node_lon_c, 
-                posinfo_distance, 
-                posinfo_interval,
-                pos_seconds,
-                posinfo_last_direction, 
-                posinfo_direction);
-            }
-            else
-            {
-                snprintf(ctrack, sizeof(ctrack), "GPS  :on %s %i\nDATE :%s\nTIME :%s\nLAT  :%08.4lf %c\nLON  :%08.4lf %c\nALT  :%i\nRATE :%4li %isec\nSAT  :%u\nDIR  :%.0lf",
-                (posinfo_fix ? "fix" : "nofix"), 
-                (int)fposinfo_hdop, 
-                cDatum, 
-                cZeit, 
-                meshcom_settings.node_lat, 
-                meshcom_settings.node_lat_c, 
-                meshcom_settings.node_lon, 
-                meshcom_settings.node_lon_c, 
-                meshcom_settings.node_alt,
-                posinfo_interval,
-                pos_seconds,
-                posinfo_satcount,
-                posinfo_direction);
-            }
-
-            lv_textarea_set_text(track_ta, ctrack);
-        }
-    
-    }
-
-    if(!bGPSON || (bGPSON && !posinfo_fix))
-    {
-        // normal TRACK screen
-        char ctypegps[10];
-        char ctypetrack[10];
-
-        if(bGPSON)
-            snprintf(ctypegps, sizeof(ctypegps), "GPS  :on");
-        else
-            snprintf(ctypegps, sizeof(ctypegps), "GPS  :off");
-        
-        if(bDisplayTrack)
-            snprintf(ctypetrack, sizeof(ctypetrack), "TRACK:on");
-        else
-            snprintf(ctypetrack, sizeof(ctypetrack), "TRACK:off");
-
-        snprintf(ctrack, sizeof(ctrack), "%s %s %i\n%s\nDATE :%s\nTIME :%s\nLAT  :%08.4lf %c\nLON  :%08.4lf %c\nALT  :%i m\nAGE  :%u\nSAT  :%u",
-            ctypegps,
-            (posinfo_fix ? "fix" : "nofix"),
-            (int)fposinfo_hdop,
-            ctypetrack,
-            cDatum,
-            cZeit,
-            meshcom_settings.node_lat,
-            meshcom_settings.node_lat_c,
-            meshcom_settings.node_lon,
-            meshcom_settings.node_lon_c,
-            meshcom_settings.node_alt,
-            posinfo_age,
-            posinfo_satcount);
-
-        lv_textarea_set_text(track_ta, ctrack);
-    }
+    uiTrackText(ctrack, sizeof(ctrack), false);
+    lv_textarea_set_text(track_ta, ctrack);
 }
 
 /**
@@ -5324,33 +5225,6 @@ unsigned long getLatestMessageTimestamp()
 #define TDECK_TAB_MHEARD 5
 #define TDECK_TAB_PATH   6
 
-static bool tdeckClockValid()
-{
-    return mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__));
-}
-
-// HH:MM Ortszeit aus einem Alter in Minuten, oder "<age>m" ohne gueltige Uhr.
-static void tdeckFormatTimeOrAge(uint16_t age_min, char *out, size_t outlen)
-{
-    if (!tdeckClockValid())
-    {
-        snprintf(out, outlen, "%um", (unsigned)age_min);
-        return;
-    }
-
-    // getUnixClock() liefert die rohe UTC-Epoche (Advisor R7, docs/meshcom5-campaign.md
-    // Welle 4); die Anzeige braucht Ortszeit wie eh und je -- showPathTDECK()
-    // rechnete denselben utcoff vor convertUNIXtoString() dazu.
-    // L2 (Advisor): float->uint32_t bei negativem utcoff ist UB, darum der
-    // Umweg ueber int32_t.
-    uint32_t local_now = getUnixClock() + (uint32_t)(int32_t)(meshcom_settings.node_utcoff * 3600.0);
-    uint32_t age_s = (uint32_t)age_min * 60u;
-    uint32_t local_epoch = (local_now > age_s) ? (local_now - age_s) : 0;
-
-    String s = convertUNIXtoString(local_epoch);
-    snprintf(out, outlen, "%s", s.substring(11, 16).c_str());
-}
-
 // Haengt mit "/" getrennt die Rufzeichen der Eintrittszeilen einer
 // NbrRouteView an (frueher mheardPathBuffer1[], eine vorformatierte
 // Via-Kette).
@@ -5389,7 +5263,6 @@ void tdeck_refresh_mh_view()
     if (n > NBR_MAX_ROWS)
         n = NBR_MAX_ROWS;
 
-    char buf[24];
     uint16_t row = 0;
 
     tdeck_tbl_set(mh_ta, row, 0, (char*)"Call");
@@ -5403,36 +5276,17 @@ void tdeck_refresh_mh_view()
 
     for (int k = 0; k < n; k++)
     {
-        NbrMhView v;
-        if (!nbrMhGet(nbrMatrix, idx[k], now_min, &v))
+        UiMhRow r;
+        if (!uiMhRow(idx[k], now_min, &r))
             continue;
 
-        snprintf(buf, sizeof(buf), "%s", v.call);
-        tdeck_tbl_set(mh_ta, row, 0, buf);
-
-        tdeckFormatTimeOrAge(v.age_min, buf, sizeof(buf));
-        tdeck_tbl_set(mh_ta, row, 1, buf);
-
-        snprintf(buf, sizeof(buf), "%s", nbrPayloadTypeName(v.plt));
-        tdeck_tbl_set(mh_ta, row, 2, buf);
-
-        snprintf(buf, sizeof(buf), "%s", nbrHardwareName(v.hw));
-        tdeck_tbl_set(mh_ta, row, 3, buf);
-
-        if (v.rssi == NBR_MH_RSSI_UNKNOWN)
-            snprintf(buf, sizeof(buf), "   -");
-        else
-            snprintf(buf, sizeof(buf), "%4d", (int)v.rssi);
-        tdeck_tbl_set(mh_ta, row, 4, buf);
-
-        if (v.snr == NBR_SNR_UNKNOWN)
-            snprintf(buf, sizeof(buf), "   -");
-        else
-            snprintf(buf, sizeof(buf), "%4d", (int)v.snr);
-        tdeck_tbl_set(mh_ta, row, 5, buf);
-
-        snprintf(buf, sizeof(buf), "%4u", (unsigned)v.ncnt);
-        tdeck_tbl_set(mh_ta, row, 6, buf);
+        tdeck_tbl_set(mh_ta, row, 0, r.call);
+        tdeck_tbl_set(mh_ta, row, 1, r.time);
+        tdeck_tbl_set(mh_ta, row, 2, r.type);
+        tdeck_tbl_set(mh_ta, row, 3, r.hw);
+        tdeck_tbl_set(mh_ta, row, 4, r.rssi);
+        tdeck_tbl_set(mh_ta, row, 5, r.snr);
+        tdeck_tbl_set(mh_ta, row, 6, r.count);
 
         row++;
     }
@@ -5471,7 +5325,7 @@ void tdeck_refresh_path_view()
         snprintf(buf, sizeof(buf), "%s", v.call);
         tdeck_tbl_set(path_ta, row, 0, buf);
 
-        tdeckFormatTimeOrAge(v.age_min, buf, sizeof(buf));
+        uiTimeOrAge(v.age_min, buf, sizeof(buf));
         tdeck_tbl_set(path_ta, row, 1, buf);
 
         tdeckAppendVia(v.entry, via, sizeof(via));

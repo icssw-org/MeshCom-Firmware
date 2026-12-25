@@ -22,6 +22,7 @@
 #include "ui.h"
 #include "ui_port.h"
 #include "peripheral.h"
+#include "../ui_common/gps_protocol.h"
 
 // Arduino
 #include <Arduino.h>
@@ -651,7 +652,8 @@ void idf_setup()
     cursor_y = epd_rotated_display_height() / 2 - 100 + 250;
     disp_init_status("SD Card Init ...", &cursor_x, &cursor_y, peri_buf[E_PERI_SD_CARD]);
 
-    peri_buf[E_PERI_GPS]        = gps_init();
+    peri_buf[E_PERI_GPS]        = gps_init({&SerialGPS, BOARD_GPS_RXD, BOARD_GPS_TXD, 38400,
+                                            gps_protocol_setupGPS, nullptr, nullptr});   // L76K first, then u-blox
     cursor_x = 100;
     cursor_y = epd_rotated_display_height() / 2 - 100 +300;
     disp_init_status("GPS Init ...", &cursor_x, &cursor_y, peri_buf[E_PERI_GPS]);
