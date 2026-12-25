@@ -46,7 +46,7 @@ struct CmdRow
 // One list per family file, ended by a row without a name.
 extern const CmdRow CMD_ROWS_RADIO[], CMD_ROWS_MESH[], CMD_ROWS_POSITION[], CMD_ROWS_APRS[], CMD_ROWS_DISPLAY[],
     CMD_ROWS_SENSORS[], CMD_ROWS_IO[], CMD_ROWS_NETWORK[], CMD_ROWS_SERVICES[], CMD_ROWS_MANAGE[], CMD_ROWS_SYSTEM[],
-    CMD_ROWS_BENCH[], CMD_ROWS_HELP[];
+    CMD_ROWS_GETSET[], CMD_ROWS_BENCH[], CMD_ROWS_HELP[];
 
 void cmdReply(CmdCtx &ctx);   // cmd_replies.cpp
 

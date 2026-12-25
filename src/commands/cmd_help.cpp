@@ -63,7 +63,7 @@ static CmdEnd cmdHelp(CmdCtx &ctx)
         printhelp("--autoupdate notify      firmware update mode (ESP32)\n--autoupdate status      mode and planned install\n--autoupdate delay 0-7   planned install: days after the release (default 3)\n--autoupdate day off|mon..sun  planned install on a weekday (replaces the delay)\n--autoupdate time HH:MM  planned install time (default 03:00); shown only, nothing installs by itself\n--updchan " AU_UPDCHAN_HELP "\n");
         printhelp("--update check/install/status/apply  firmware update now (ESP32)\n");
         #endif
-        printhelp("--conffin\tsend config-finished to app\n");
+        printhelp("--conffin\tsend config-finished to app\n--getset <topic>\tsettings as JSON: sys tel store upd beep posframe aprswx block ionames disp\n");
         delay(100);
 
         printhelp("\n== LoRa / mesh ==\n--txpower 99\tTX power dBm\n--txfreq 999.999\tTX frequency MHz\n--txbw 999\tbandwidth kHz\n--txsf 6-12\tspreading factor\n--txcr 5-8\tcoding rate 4/x\n");
