@@ -4,8 +4,7 @@
 #if defined(NRF52_SERIES) && MC_LP_SUPPORTED
 
 #include <Arduino.h>
-#include <nrf_soc.h>
-#include <Wire.h>   // sd_power_mode_set()
+#include <Wire.h>
 
 #include "configuration.h"          // TRICKLE_IMAX_S, POSINFO_INTERVAL
 #include "loop_functions_extern.h"  // bGPSON, bDisplayOff, bDisplayIsOff, bGATEWAY, bWEBSERVER, bEXTUDP, bAPPLINK
@@ -26,9 +25,9 @@ void lowpowerNrf52Apply(void)
 
     // The mode is printed at boot (and by --info): a node switched to low power by mistake has no web page
     // until it is switched back over BLE or serial.
-    Serial.printf("[LPR];profile;on;board;rak4631;gps;off;display;off;eth;off;ble;on;postime;%lu;heymax;%u;power_mode;%s;rail_3v3s;%s\n",
+    Serial.printf("[LPR];profile;on;board;rak4631;gps;off;display;off;eth;off;ble;on;postime;%lu;heymax;%u;rail_3v3s;%s\n",
                   (unsigned long)postime, (unsigned)TRICKLE_IMAX_S,
-                  LP_NRF_LOWPWR_MODE ? "lowpwr" : "constlat", LP_NRF_CUT_3V3S ? "off" : "on");
+                  LP_NRF_CUT_3V3S ? "off" : "on");
 }
 
 void lowpowerNrf52LoopTail(void)
@@ -84,14 +83,8 @@ void lowpowerNrf52LoopTail(void)
         }
         #endif
 
-        // The boot code set NRF_POWER_MODE_CONSTLAT (late in nrf52setup()); this is the SoftDevice call, the mode
-        // only changes how the CPU idles in sd_app_evt_wait().
-        #if LP_NRF_LOWPWR_MODE
-        (void)sd_power_mode_set(NRF_POWER_MODE_LOWPWR);
-        #endif
-
-        Serial.printf("[LPR];hw;display;blank;gps_uart;closed;rail_3v3s;%s;power_mode;%s\n",
-                      railCut ? "off" : "on", LP_NRF_LOWPWR_MODE ? "lowpwr" : "constlat");
+        Serial.printf("[LPR];hw;display;blank;gps_uart;closed;rail_3v3s;%s\n",
+                      railCut ? "off" : "on");
     }
 
     // The Ethernet hardware is not initialised in the profile (and its rail is off): a runtime --gateway/--webserver/
