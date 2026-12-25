@@ -276,6 +276,13 @@ static CmdEnd cmdTxpower(CmdCtx &ctx)
     {
         cmdRefuse("txpower %i dBm not between %i and max %i dBm\n", iVar, TX_POWER_MIN, TX_POWER_MAX);
     }
+    #if TX_POWER_MAX == TX_POWER_SX127X_MAX
+    else
+    if(!txPowerAllowed(iVar, TX_POWER_MIN, TX_POWER_MAX))
+    {
+        cmdRefuse("txpower %i dBm not possible, use %i to %i or %i dBm\n", iVar, TX_POWER_MIN, TX_POWER_SX127X_NORMAL_MAX, TX_POWER_MAX);
+    }
+    #endif
     else
     {
         meshcom_settings.node_power=iVar;

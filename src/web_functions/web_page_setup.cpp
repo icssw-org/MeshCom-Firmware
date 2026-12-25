@@ -1,4 +1,5 @@
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // web GUI is reachable over Ethernet only on nRF52
+#include "settings_sanitize.h"   // txPowerAllowed(), txPowerClamp()
 #include "web_page_common.h"
 #include "gps_functions.h"   // nodeAltNow()
 #include "alt_qnh.h"   // ALT_UNSET, altKnown()
@@ -530,7 +531,7 @@ void sub_page_setup()
 
     { // TX power: dropdown TX_POWER_MIN..TX_POWER_MAX in 1 dB steps; a stored value outside the range stays visible, selected
         const int pw = meshcom_settings.node_power;
-        const bool inRange = (pw >= (int)TX_POWER_MIN && pw <= (int)TX_POWER_MAX);
+        const bool inRange = (txPowerAllowed(pw, TX_POWER_MIN, TX_POWER_MAX));
         web_client.println("<label for=\"txpower\">LoRa TX power:</label>");
         web_client.println("<select id=\"txpower\" name=\"txpower\">");
         if (!inRange)
@@ -541,6 +542,8 @@ void sub_page_setup()
         }
         for (int p = (int)TX_POWER_MIN; p <= (int)TX_POWER_MAX; p++)
         {
+            if (!txPowerAllowed(p, TX_POWER_MIN, TX_POWER_MAX))
+                continue;
             char lbl[16];
             snprintf(lbl, sizeof(lbl), "%i dBm", p);
             setupOption(String(p).c_str(), lbl, p == pw);

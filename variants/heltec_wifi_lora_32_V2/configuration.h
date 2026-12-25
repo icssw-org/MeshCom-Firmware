@@ -14,7 +14,7 @@ definitions for HELTEC_V2_1
 //#define ENABLE_SOFTSER
 
 #define TX_POWER_MAX 15
-#define TX_POWER_MIN 1
+#define TX_POWER_MIN 2   // below 2 dBm RadioLib uses an output of the chip that has no antenna here
 
 #define WAIT_TX 5         // ticks waiting after Lora TX in doTX()
 

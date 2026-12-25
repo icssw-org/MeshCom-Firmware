@@ -26,6 +26,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "settings_sanitize.h"   // txPowerAllowed()
 
 // ---- constants (RM_POLICY_COOLDOWN_MS must equal RM_RATE_MS of remote_cmd.h; rm_runtime.cpp asserts it)
 #define RM_POLICY_COOLDOWN_MS 10000u   // minimum spacing of two sends to one target
@@ -821,7 +822,7 @@ inline int rmTxPowerSendAllowed(bool learned, int mn, int mx, int value)
         mn = 1;
         mx = RM_TXPOWER_UNKNOWN_MAX;
     }
-    return (value >= mn && value <= mx) ? RM_TXSEND_OK : RM_TXSEND_RANGE;
+    return txPowerAllowed(value, mn, mx) ? RM_TXSEND_OK : RM_TXSEND_RANGE;
 }
 
 // --- sent book: slot choice (pure; rm_runtime.cpp keeps the storage) -------------------------------

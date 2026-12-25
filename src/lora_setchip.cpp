@@ -6,6 +6,7 @@
 #include "lora_setchip.h"
 #include <mesh_log.h>
 #include "lora_syncword.h"   // one-byte -> SX126x two-byte sync word (nRF52)
+#include "settings_sanitize.h"   // txPowerClamp()
 #include "radio_units.h"   // RF-01..RF-03 unit conversions
 #include "rf_pa.h"   // TBEAM1W-PWR-01: same PA setup as the boot path
 #include "tbeam1w_pa_cap.h"   // TBEAM1W-PWR-02: supply voltage cap (T-Beam 1W only)
@@ -142,15 +143,7 @@ void tbeam1wReapplyPower(void)
 
 int8_t getPower()
 {
-    int power = meshcom_settings.node_power;
-
-    if(power > TX_POWER_MAX)
-        power= TX_POWER_MAX;
-
-    if(power < TX_POWER_MIN)
-        power = TX_POWER_MIN;
-
-    return power;
+    return txPowerClamp(meshcom_settings.node_power, TX_POWER_MIN, TX_POWER_MAX);
 }
 
 int getMOD()
@@ -547,7 +540,7 @@ bool lora_setchip_new(float rf_freq, float rf_bw, int rf_sf, int rf_cr, int rf_s
         return false;
     }
 
-    // set output power to 10 dBm (accepted range is -3 - 17 dBm)
+    // set output power (txPowerAllowed(): SX127x 2 - 17 and 20 dBm)
     // NOTE: 20 dBm value allows high power operation, but transmission
     //       duty cycle MUST NOT exceed 1%
     

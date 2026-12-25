@@ -35,8 +35,8 @@ definitions for esp32_loraprs Board with RA-01
 
 #define WAIT_TX 5         // ticks waiting after Lora TX in doTX()
 #define TX_OUTPUT_POWER 10
-#define TX_POWER_MAX 17  // TXP-SX127-01: the SX127x takes -4..17 and 20, a refused stored value restarts the node forever
-#define TX_POWER_MIN 1
+#define TX_POWER_MAX 20  // TXP-SX127-02: 2..17 and 20 (high power mode, at most 1 % duty cycle); 18 and 19 are refused, see txPowerAllowed()
+#define TX_POWER_MIN 2   // below 2 dBm RadioLib uses an output of the chip that has no antenna here
 #define CURRENT_LIMIT 140 // in mA +20dBm are about 120mA -> check if enough headroom 
 
 

@@ -10,6 +10,7 @@
  *  @date        2025-12-03
  */
 #include <Arduino.h>
+#include "settings_sanitize.h"   // txPowerAllowed(), txPowerClamp()
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 #include "clock_valid.h"   // LIVE-HAZ-01: build-year clock validity
 #include "fw_expiry_runtime.h"   // IDEE-08: firmware-age check at boot
@@ -2699,7 +2700,7 @@ void esp32setup()
             mlog('E', "radio.config_fail what=sync why=set_failed");
         }
 
-        // set output power to 10 dBm (accepted range is -3 - 17 dBm)
+        // set output power (txPowerAllowed(): SX127x 2 - 17 and 20 dBm)
         // NOTE: 20 dBm value allows high power operation, but transmission
         //       duty cycle MUST NOT exceed 1%
         
@@ -2710,11 +2711,7 @@ void esp32setup()
         else
             tx_power=meshcom_settings.node_power;   //set by command
 
-        if(tx_power > TX_POWER_MAX)
-            tx_power= TX_POWER_MAX;
-
-        if(tx_power < TX_POWER_MIN)
-            tx_power= TX_POWER_MIN;
+        tx_power = txPowerClamp(tx_power, TX_POWER_MIN, TX_POWER_MAX);   // never a value the radio refuses: that restarts the node
 
         meshcom_settings.node_power = tx_power;  // [OE3WAS] für den Ring der Sicherheit ;-) ??
         save_settings();

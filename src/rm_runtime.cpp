@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "settings_sanitize.h"   // txPowerAllowed(), txPowerClamp()
 #include "configuration.h"
 #include "backpressure.h"
 #include "command_functions.h"
@@ -257,6 +258,11 @@ bool execute(const RmCmd &c, char *res, size_t n, bool *reboot)
     if (strcmp(cmd, "txpower") == 0)
     {
         const int v = atoi(a); // rmCheck() allowlisted: 1..3 digits, max(0, TX_POWER_MIN) <= v <= TX_POWER_MAX
+        if (!txPowerAllowed(v, TX_POWER_MIN, TX_POWER_MAX)) // 18 and 19 dBm on an SX127x board
+        {
+            snprintf(res, n, "err range %d..%d", TX_POWER_MIN > 0 ? (int)TX_POWER_MIN : 0, (int)TX_POWER_MAX);
+            return false;
+        }
         char line[24];
         snprintf(line, sizeof(line), "--txpower %d", v);
         runConsole(line);
