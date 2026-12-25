@@ -303,6 +303,9 @@ public:
         return haveAlive_ && !outage_ && (uint32_t)(now - lastAlive_) <= OUTAGE_MS;
     }
 
+    // A frame marked sent never left the node (its queue was emptied): replay at the next sign of life.
+    void markUnsent() { if (count_) unsent_ = true; }
+
     uint8_t takeEvents() { uint8_t e = events_; events_ = 0; return e; }
 
     bool outage() const { return outage_; }
@@ -490,6 +493,17 @@ inline void udpHoldNoteSynthetic(uint32_t timerVal)
 {
     UdpHoldRt &r = udpHoldRt();
     if (udpHoldEnabled(r)) r.seenTimer = timerVal;
+}
+
+// Frames were thrown away between the enqueue and the server link (gateway over the phone, src/phone_gw.cpp).
+inline void udpHoldMarkUnsent()
+{
+    UdpHoldRt &r = udpHoldRt();
+    if (!udpHoldEnabled(r))
+        return;
+    if (r.lockfn) r.lockfn();
+    r.hold.markUnsent();
+    if (r.unlockfn) r.unlockfn();
 }
 
 inline void udpHoldStatusLine(char *out, size_t n)

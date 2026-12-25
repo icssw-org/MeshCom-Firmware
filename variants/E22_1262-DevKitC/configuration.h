@@ -10,6 +10,7 @@ definitions for E22 Board
 
 // E22 specifig config
 #define MODUL_HARDWARE EBYTE_E22
+#define LORA_MODULE_PA_HINT   // the module may have its own amplifier: hint at the TX power on the setup page
 
 #define BOARD_COUNTRY 5   // E22-900 -> 868
 

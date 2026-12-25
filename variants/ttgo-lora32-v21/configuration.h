@@ -33,14 +33,14 @@ definitions for TLORA_V2_1_1p6
   #define BAT_WIDTH               12
 #endif
 
-#define TX_POWER_MAX 17  // TXP-SX127-01: the SX127x takes -4..17 and 20, a stored 18 or 19 restarted the node forever
-#define TX_POWER_MIN 1
+#define TX_POWER_MAX 20  // TXP-SX127-02: 2..17 and 20 (high power mode, at most 1 % duty cycle); 18 and 19 are refused, see txPowerAllowed()
+#define TX_POWER_MIN 2   // below 2 dBm RadioLib uses an output of the chip that has no antenna here
 
 #define BOARD_LED 25    // LED_BUILTIN
 
 #define WAIT_TX 5         // ticks waiting after Lora TX in doTX()
 
-#define TX_OUTPUT_POWER 17
+#define TX_OUTPUT_POWER 20
 
 #define CURRENT_LIMIT 140 // in mA +20dBm are about 120mA -> check if enough headroom 
 

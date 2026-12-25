@@ -3027,8 +3027,8 @@ bool doTX()
         {
             uint32_t cetNowS = 0;
             const bool cetSet = cetNowUtc(&cetNowS);   // old_age_s of the log line, and "clock was set"
-            const int cetRk = bNTPDateTimeValid ? (int)TR_NTP : (posinfo_fix ? (int)TR_GPS : (int)TR_NONE);
-            if(cetRestampAllowed(cetRk, posinfo_fix, cetSet))
+            const int cetRk = bNTPDateTimeValid ? (int)TR_NTP : (gpsFixHasTime() ? (int)TR_GPS : (int)TR_NONE);
+            if(cetRestampAllowed(cetRk, gpsFixHasTime(), cetSet))
             {
                 uint64_t cetNowMs = 0;
                 if(liveUtcMs(cetRk, &cetNowMs))

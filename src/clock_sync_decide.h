@@ -8,9 +8,9 @@ struct McClockSyncIn
 {
     bool rtcPresent;      // RTC chip found and holding a valid time (rtcTimeValid())
     bool rtcReadOk;       // RTC read this pass gave a valid year and was applied to MyClock
-    bool timeSrcValid;    // GPS fix or valid NTP time this pass
+    bool timeSrcValid;    // GPS fix with a usable date or valid NTP time this pass
     bool myClockYearOk;   // mcClockYearValid(MyClock.Year(), build year)
-    bool gpsFix;          // GPS fix this pass (posinfo_fix)
+    bool gpsFix;          // GPS fix with a usable date this pass (gpsFixHasTime())
 };
 
 struct McClockSyncOut

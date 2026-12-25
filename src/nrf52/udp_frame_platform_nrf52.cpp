@@ -32,4 +32,19 @@ void udpPlatformKissTap(uint8_t *, uint16_t, int16_t, int8_t)
 {
     // no KISS server on nRF52
 }
+#elif HAS_PHONE_GW
+// No Ethernet (T114, T-Echo, FakeTec): server frames come over the phone only. The state nrf_eth.cpp holds on the
+// other nRF52 boards lives here, and the hooks of the own way have nothing to do.
+#include "udp_frame_platform.h"
+#include <configuration.h>
+#include <loop_functions_extern.h>
+
+String strSource_call;
+bool bUDPLOG = false;
+
+void udpPlatformNoteServerRx(unsigned long, bool) {}
+IPAddress udpPlatformServerAddr(void) { return IPAddress(0, 0, 0, 0); }
+void udpPlatformNoteRelayedFrame(void) {}
+void udpPlatformScheduleConfReboot(unsigned long) {}   // CONF is ignored over the phone
+void udpPlatformKissTap(uint8_t *, uint16_t, int16_t, int8_t) {}
 #endif

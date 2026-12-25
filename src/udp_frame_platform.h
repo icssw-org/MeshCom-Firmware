@@ -11,11 +11,14 @@
 
 // The one platform include selector: nRF52 needs the Ethernet headers before
 // IPAddress exists, the other cores get it through Arduino.h.
-#if defined(NRF52_SERIES)
+#if defined(NRF52_SERIES) && HAS_NRF_ETH
 #include <SPI.h>
 #include <RAK13800_W5100S.h>
 #endif
 #include <Arduino.h>
+#if defined(NRF52_SERIES)
+#include <IPAddress.h>   // the nRF52 core's Arduino.h does not bring it
+#endif
 #include <stdint.h>
 
 // H1: a datagram from the server arrived. Stamps the platform's server-rx
@@ -45,4 +48,7 @@ void udpPlatformKissTap(uint8_t *buf, uint16_t len, int16_t rssi, int8_t snr);
 // owns the busy flag and the wipe of buf; buf holds at least UDP_TX_BUF_SIZE
 // bytes and packetSize <= UDP_TX_BUF_SIZE. On an nRF52 board without Ethernet
 // the file compiles empty and nothing calls this.
-int handleUdpFrame(unsigned char *buf, int packetSize, IPAddress src_ip);
+//
+// viaPhone: the datagram came over the gateway relay of the phone: registration
+// replies, CONF and {SET}/{CET} texts are ignored, and the stamps of the own way are not touched (the relay has its own).
+int handleUdpFrame(unsigned char *buf, int packetSize, IPAddress src_ip, bool viaPhone = false);

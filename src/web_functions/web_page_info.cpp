@@ -1,5 +1,6 @@
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // web GUI is reachable over Ethernet only on nRF52
 #include "web_page_common.h"
+#include "../phone_gw_core.h"   // HAS_PHONE_GW
 #include "ble_policy.h"
 #include "gps_functions.h"   // nodeAltNow()
 #include "alt_qnh.h"   // ALT_UNSET, altKnown()
@@ -170,6 +171,9 @@ void sub_page_info()
         char gwl[96];
         gwLinkFormat(gwl, sizeof(gwl), bGATEWAY, meshcom_settings.node_hasIPaddress, millis());
         infoOnOff("Gateway", bGATEWAY, bGATEWAY ? gwl : NULL);
+        #if HAS_PHONE_GW
+        infoOnOff("Gateway over the phone", meshcom_settings.node_gwphone);
+        #endif
     }
     // Neighbourhood: console-only --nbr* flags, no setup switch, but the relay-decision state
     web_client.printf("NBR: debug %s, relay %s, sym %s<br>", (bNBRDEBUG ? "on" : "off"), (bNBRCANCEL ? "on" : (bNBRRELAY ? "count" : "off")), (bNBRSYM ? "on" : "off"));
@@ -517,6 +521,9 @@ void sub_page_info()
     infoOnOff("Beeper alarm", meshcom_settings.node_beep_alarm != 0);
     web_client.printf("Alarm time: %i s, emergency group %i<br>", meshcom_settings.node_beep_time, meshcom_settings.node_beep_emgrp);
     infoOnOff("Beeper active low", meshcom_settings.node_beep_pol != 0);
+    infoOnOff("Beeper for DM", meshcom_settings.node_beep_dm_off != 1);
+    infoOnOff("Beeper for groups", meshcom_settings.node_beep_grp_off != 1);
+    web_client.printf("Melody DM %i, group %i, alarm %i<br>", meshcom_settings.node_beep_mel_dm, meshcom_settings.node_beep_mel_grp, meshcom_settings.node_beep_mel_alm);
     web_client.print("</td></tr>\n");
     #endif
 

@@ -1,4 +1,4 @@
-#if !defined(NRF52_SERIES) || HAS_NRF_ETH   // Ethernet only on nRF52; host twins do not define NRF52_SERIES
+#if !defined(NRF52_SERIES) || HAS_NRF_ETH || HAS_PHONE_GW   // nRF52: Ethernet or the gateway over the phone; host twins do not define NRF52_SERIES
 #include <Arduino.h>
 #include <mesh_log.h>
 #include <loop_functions.h>

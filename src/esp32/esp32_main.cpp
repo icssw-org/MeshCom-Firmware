@@ -10,6 +10,7 @@
  *  @date        2025-12-03
  */
 #include <Arduino.h>
+#include "settings_sanitize.h"   // txPowerAllowed(), txPowerClamp()
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 #include "clock_valid.h"   // LIVE-HAZ-01: build-year clock validity
 #include "fw_expiry_runtime.h"   // IDEE-08: firmware-age check at boot
@@ -175,6 +176,7 @@ Arduino_GFX *gfx = new Arduino_ST7796(
 #include <command_functions.h>
 #include "nbr_matrix.h"    // --nbrdebug: nbrLogSnapshot()/nbrMatrix fuer den 15-Minuten-Takt
 #include <phone_commands.h>
+#include "phone_gw.h"      // gateway over the phone
 #include "phone_link.h"
 #include "applink.h"
 #include "ble_phone_drain.h"   // BLE-N1/N2: BlePhoneSend, g_blePhoneStats
@@ -1591,6 +1593,7 @@ bool is_new_packet(uint8_t compBuffer[4]);     // switch if we have a packet rec
 #include "settings_flags.h"
 #include "loop_beacons.h"   // position beacon, HEY and ping of the loop
 #include "reboot_defer.h"   // rebootDeferService(): deferred reboot of the config import (B9)
+#include "tx_status_page.h"
 
 bool g_meshcom_initialized;
 bool init_flash_done=false;
@@ -2699,7 +2702,7 @@ void esp32setup()
             mlog('E', "radio.config_fail what=sync why=set_failed");
         }
 
-        // set output power to 10 dBm (accepted range is -3 - 17 dBm)
+        // set output power (txPowerAllowed(): SX127x 2 - 17 and 20 dBm)
         // NOTE: 20 dBm value allows high power operation, but transmission
         //       duty cycle MUST NOT exceed 1%
         
@@ -2710,11 +2713,7 @@ void esp32setup()
         else
             tx_power=meshcom_settings.node_power;   //set by command
 
-        if(tx_power > TX_POWER_MAX)
-            tx_power= TX_POWER_MAX;
-
-        if(tx_power < TX_POWER_MIN)
-            tx_power= TX_POWER_MIN;
+        tx_power = txPowerClamp(tx_power, TX_POWER_MIN, TX_POWER_MAX);   // never a value the radio refuses: that restarts the node
 
         meshcom_settings.node_power = tx_power;  // [OE3WAS] für den Ring der Sicherheit ;-) ??
         save_settings();
@@ -4816,14 +4815,14 @@ void esp32loop()
     #endif
     (void)bClkGated;   // boards without RTC / normal builds do not read it
 
-    // !posinfo_fix && !bNTPDateTimeValid
+    // !gpsFixHasTime() && !bNTPDateTimeValid
     // Time NTP
     // NTP-01 Nachtrag (Bench-Regression): mit GPS-Fix lief dieser Block nie,
     // ein manuelles --ntpsync setzte also nur _nextDueMs und nichts sendete.
     // isPending() haelt den Pump offen, bis der manuelle Request ok/timeout
     // gemeldet hat; danach schliesst das GPS-Gate wieder wie gehabt.
     extern NtpAsync timeClient;
-    if(meshcom_settings.node_hasIPaddress && (!posinfo_fix || timeClient.isPending()))
+    if(meshcom_settings.node_hasIPaddress && (!gpsFixHasTime() || timeClient.isPending()))
     {
         strTime = "none";
 
@@ -4882,7 +4881,7 @@ void esp32loop()
         // chip without a valid time (empty battery): the node clock runs on its own
         bMyClock = !rtcTimeValid();
 
-        if(posinfo_fix) // GPS hat Vorang zur RTC und setzt RTC
+        if(gpsFixHasTime()) // GPS hat Vorang zur RTC und setzt RTC
         {
             if(!bClkGated && mcClockYearValid(meshcom_settings.node_date_year, mcBuildYear(__DATE__)) && rtcRefreshDue(millis(), rtc_refresh_timer))
             {
@@ -5366,10 +5365,10 @@ void esp32loop()
                     // Kommando-Ring leer: naechste Portion der MHeard-Liste nachlegen
                     mhPhoneListStep();
                 }
-                else if (!bf_empty(&phoneRing))
+                else if (!bf_empty(&phoneRing) || phoneGwOutPending())
                 {
                     // wait for each message to send to phone
-                    if ((uint32_t)(millis() - ble_wait) >= 400)
+                    if ((uint32_t)(millis() - ble_wait) >= phoneGwPaceMs(400))
                     {
                         sendToPhone();
 
@@ -5560,6 +5559,7 @@ void esp32loop()
 
     // CLK-PING-01: clock tick always; the clock line skips itself while a held frame is shown.
     { INSTR_SECTION("display_tick"); LOOP_SECTION(LSEC_DISPLAY); mainStartTimeLoop(); }
+    txStatusPageLoop();   // no-op without HAS_TX_STATUS_PAGE
 
     displayOffTick();
 
@@ -5764,6 +5764,8 @@ void esp32loop()
     }
     #endif
     
+    phoneGwLoop();
+
     // C4 carve-out: the gateway service block lives in gateway_service_esp32.cpp
     { LOOP_SECTION(LSEC_GATEWAY); gatewayService_esp32(); }
 

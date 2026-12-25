@@ -34,6 +34,7 @@
 #include "wifi_start_gate.h"
 #include "gw_link_status.h"
 #include "gw_port_rotate.h"
+#include "phone_gw.h"      // gateway over the phone
 #include <settings_sanitize.h>   // wifi_power_idf_arg()
 
 #if defined(ENABLE_MSGSTORE)
@@ -668,6 +669,13 @@ void wifiDnsRefreshServer()
   s_dnsSrv.result = IPAddress(0,0,0,0);
   s_dnsKeepOld = true;
   wifiDnsStart(&s_dnsSrv, s_dnsSrv.name);
+}
+
+void wifiDnsRetryNtp()
+{
+  if(s_dnsNtp.pending || s_dnsNtp.name[0] == 0 || (uint32_t)s_dnsNtp.result != 0)
+    return;
+  wifiDnsStart(&s_dnsNtp, s_dnsNtp.name);
 }
 
 // Aus der Hauptschleife: aufgeloeste Adressen anwenden.
@@ -1428,7 +1436,7 @@ void sendMeshComHeartbeat()
       return;
     }
 
-    if(bGATEWAY)
+    if(bGATEWAY && phoneGwOwnWay())
     {
       sendKEEP();
       storTick();
@@ -1623,7 +1631,7 @@ void addNodeData(uint8_t msg_buffer[UDP_TX_BUF_SIZE], uint16_t size, int16_t rss
 
   // Without an IP the frame is not enqueued, but a gateway still holds a
   // TEXT copy for the outage replay (UDP_HOLD_BYTES == 0: no hold, as before).
-  if(!hasIPaddress && !(UDP_HOLD_BYTES > 0 && bGATEWAY))
+  if(!hasIPaddress && !phoneGwOpen() && !(UDP_HOLD_BYTES > 0 && bGATEWAY))
     return;
 
   #endif
@@ -1650,22 +1658,27 @@ void addNodeData(uint8_t msg_buffer[UDP_TX_BUF_SIZE], uint16_t size, int16_t rss
   if(bGATEWAY)
     held_class = udpHoldCapture(dt_buffer, (uint16_t)(dt_buffer_size+size), millis(),
       #ifdef ESP32
-      hasIPaddress);
+      hasIPaddress || phoneGwOpen());
       #else
-      meshcom_settings.node_hasIPaddress);
+      gwHasWay());
       #endif
   #endif
 
   #ifdef ESP32
   (void)held_class;
-  if(!hasIPaddress)
+  if(!hasIPaddress && !phoneGwOpen())
     return;
   #else
   // nRF52: no early return above, so the callers that always checked the IP
   // keep their behaviour; holdable text passed without an IP stays out of the
   // UDP ring. It is marked unsent in the hold and replayed when the link is back.
-  if(held_class && !meshcom_settings.node_hasIPaddress)
+  if(held_class && !gwHasWay())
     return;
+  #if !PGW_HAS_OWN_WAY
+  // Only the phone empties the queue here. Without it a position would wait for hours and then go out as a new one.
+  if(!gwHasWay())
+    return;
+  #endif
   #endif
 
   addUdpOutBuffer(dt_buffer, dt_buffer_size+size);

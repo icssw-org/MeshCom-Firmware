@@ -72,9 +72,14 @@ bool gpsTimePlausible(int hour, int minute, int second);
 
 /*
  * Plausibility of a decoded fix. Rejects null island (lat or lon exactly 0.0),
- * angles out of range, altitudes outside GPS_ALT_MIN_M..GPS_ALT_MAX_M, and
- * calendar values the parser cannot have produced.
+ * angles out of range, altitudes outside GPS_ALT_MIN_M..GPS_ALT_MAX_M, and a
+ * month or day that does not exist (a spliced sentence). The year is no reason:
+ * a receiver with a week rollover has a good position and a date 1024 weeks in
+ * the past (#1451). Whether date and time may set the clock: gpsClockUsable().
  */
-bool gpsSamplePlausible(double lat, double lon, double alt, int year, int month, int day);
+bool gpsSamplePlausible(double lat, double lon, double alt, int month, int day);
+
+/* May this date and time set the clock? valid = the parser has both, build_year = lower bound (0: 2024). */
+bool gpsClockUsable(int build_year, bool valid, int year, int month, int day, int hour, int minute, int second);
 
 #endif /* _GPS_FILTER_H_ */

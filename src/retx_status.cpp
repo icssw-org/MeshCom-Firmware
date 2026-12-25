@@ -10,6 +10,7 @@
 #include <mesh_log.h>
 #include <loop_functions.h>
 #include <loop_functions_extern.h>
+#include "phone_gw.h"           // gwHasWay()
 #include <txring_functions.h>
 #include <aprs_functions.h>
 #include <dedup_functions.h>
@@ -364,7 +365,7 @@ bool updateRetransmissionStatus()
                 {
                     // Eigene Retry-id registrieren wie sendMessage() (sonst
                     // faelschlich als fremdes eigenes Echo erkannt).
-                    if(bGATEWAY && meshcom_settings.node_hasIPaddress)
+                    if(bGATEWAY && gwHasWay())
                         addLoraRxBuffer(pnNewId, true);
                     else
                         addLoraRxBuffer(pnNewId, false);

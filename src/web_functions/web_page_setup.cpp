@@ -1,4 +1,5 @@
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // web GUI is reachable over Ethernet only on nRF52
+#include "settings_sanitize.h"   // txPowerAllowed(), txPowerClamp()
 #include "web_page_common.h"
 #include "gps_functions.h"   // nodeAltNow()
 #include "alt_qnh.h"   // ALT_UNSET, altKnown()
@@ -6,6 +7,7 @@
 #include "lowpower_profile.h"   // MC_LP_SUPPORTED (the "Low power" switch)
 #include "esp32/pa_control.h"   // paHasRxBypass()
 #include "pos_precision.h"   // WEB-UI-02 D2: POSPRE_NAMES for the position precision select
+#include "../phone_gw_core.h"   // HAS_PHONE_GW
 #include "web_page_cards.h"   // webTelemetryCard(), webAprsWxCard()
 #include "aprs_wx_fields.h"   // aprsWxFieldsMaskOrDefault(): the effective APRS-IS field list for data-fields
 #include "pos_ina226_tx.h"   // POSFRAME-BUILDER: posTagSet(), why the classic frame left /B /A /N out
@@ -530,7 +532,7 @@ void sub_page_setup()
 
     { // TX power: dropdown TX_POWER_MIN..TX_POWER_MAX in 1 dB steps; a stored value outside the range stays visible, selected
         const int pw = meshcom_settings.node_power;
-        const bool inRange = (pw >= (int)TX_POWER_MIN && pw <= (int)TX_POWER_MAX);
+        const bool inRange = (txPowerAllowed(pw, TX_POWER_MIN, TX_POWER_MAX));
         web_client.println("<label for=\"txpower\">LoRa TX power:</label>");
         web_client.println("<select id=\"txpower\" name=\"txpower\">");
         if (!inRange)
@@ -541,6 +543,8 @@ void sub_page_setup()
         }
         for (int p = (int)TX_POWER_MIN; p <= (int)TX_POWER_MAX; p++)
         {
+            if (!txPowerAllowed(p, TX_POWER_MIN, TX_POWER_MAX))
+                continue;
             char lbl[16];
             snprintf(lbl, sizeof(lbl), "%i dBm", p);
             setupOption(String(p).c_str(), lbl, p == pw);
@@ -551,6 +555,10 @@ void sub_page_setup()
     #if defined(BOARD_TBEAM_1W)
     // TBEAM1W-PWR-02: chip power vs antenna port, current cap (hint only, range and stored value unchanged)
     web_client.printf("<div class=\"hint\">Chip power setting; about +14 dB at the antenna port. Current supply limit: setting %i</div>\n", (int)tbeam1wCurrentCap());
+    #endif
+    #if defined(LORA_MODULE_PA_HINT)
+    // the module cannot be detected, so this is a hint only: range and stored value unchanged
+    web_client.println("<div class=\"hint\">This drives the radio chip, not the antenna: E22 modules with 30S or 33S in the name amplify it. E22-900M33S: set 9 dBm (reported by users).</div>");
     #endif
 
     // CS-02: Max-Hop als Drop-down. Angeboten werden 4/3/2; hat --maxhop einen
@@ -574,6 +582,9 @@ void sub_page_setup()
     setupCardOpen("Mesh and gateway", "Open this for mesh forwarding and the gateway.", false, "grid2");
     _create_setup_switch_element("mesh", "Mesh", "enable mesh/forwarding of received LoRa messages", bMESH);
     _create_setup_switch_element("gateway", "Gateway", "HamNet/Internet gateway", bGATEWAY);
+    #if HAS_PHONE_GW
+    _create_setup_switch_element("gwphone", "Gateway over the phone", "Without an own network the app carries the server link. Needs a Bluetooth code.", meshcom_settings.node_gwphone);
+    #endif
     setupGrid("grid3");
     { // WEB-GWSRV-01: country server of the gateway, from the central table (gw_servers.cpp); setparam gwsrv -> --gateway srv
         #if defined(MC_AU_DEV_CHANNEL)
@@ -952,10 +963,17 @@ void sub_page_setup()
     #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
     setupCardOpen("Alarm / beeper", "Open this for the beeper and the alarm.", false, "grid2");
     _create_setup_switch_element("beep", "Beeper", "tone for a new message, callsign in Morse for a DM", meshcom_settings.node_beep);
-    _create_setup_switch_element("beepalarm", "Beeper alarm", "repeat the DM pattern until a click or the time-out", meshcom_settings.node_beep_alarm != 0);
+    _create_setup_switch_element("beepalarm", "Beeper alarm", "repeat the alarm for a DM or the emergency group until a click or the time-out", meshcom_settings.node_beep_alarm != 0);
     setupGrid("grid3");
     _create_setup_textinput_element("beeptime", "Beeper alarm time (s)", String(meshcom_settings.node_beep_time), "60", "beeptime", 4, false, false);
     _create_setup_textinput_element("beepemgrp", "Beeper emergency group", String(meshcom_settings.node_beep_emgrp), "0", "beepemgrp", 6, false, false);
+    setupGrid("grid2");
+    _create_setup_switch_element("beepdm", "Beeper for DM", "off: no DM tone and no DM alarm", meshcom_settings.node_beep_dm_off != 1);
+    _create_setup_switch_element("beepgroup", "Beeper for groups", "off: no group tone; the emergency alarm stays with Beeper alarm", meshcom_settings.node_beep_grp_off != 1);
+    setupGrid("grid3");
+    _create_setup_textinput_element("beepmeldm", "Melody DM, alarm off (0-3)", String((int)meshcom_settings.node_beep_mel_dm), "0", "beepmeldm", 1, false, false);
+    _create_setup_textinput_element("beepmelgroup", "Melody group (0-3)", String((int)meshcom_settings.node_beep_mel_grp), "0", "beepmelgroup", 1, false, false);
+    _create_setup_textinput_element("beepmelalarm", "Melody alarm (0-3)", String((int)meshcom_settings.node_beep_mel_alm), "0", "beepmelalarm", 1, false, false);
     setupGrid("grid2");
     _create_setup_switch_element("beeppol", "Beeper active low", "buzzer module triggered by a low level", meshcom_settings.node_beep_pol != 0);
     setupPinsHint("Beeper GPIO and LED GPIO");

@@ -125,8 +125,8 @@ static bool cmdRefusedByGate(const CmdCtx &ctx)
         return true;
     }
 #endif
-#if defined(NRF52_NO_ETH)
-    // No uplink in this build: refuse before the row saves the flag and announces HG to the
+#if defined(NRF52_NO_ETH) && !HAS_PHONE_GW
+    // No uplink in this build (no gateway over the phone either): refuse before the row saves the flag and announces HG to the
     // neighbours. "--gateway off" stays allowed so a stale flag from older firmware can be cleared.
     if(commandMatches(ctx.msg+2, "gateway on"))
     {
@@ -223,7 +223,7 @@ static bool cmdRunToggle(CmdCtx &ctx, CmdEnd &end)
 
 static const CmdRow *const CMD_FAMILIES[] = {
     CMD_ROWS_SYSTEM, CMD_ROWS_MESH, CMD_ROWS_POSITION, CMD_ROWS_DISPLAY, CMD_ROWS_RADIO, CMD_ROWS_NETWORK, CMD_ROWS_SERVICES,
-    CMD_ROWS_APRS, CMD_ROWS_SENSORS, CMD_ROWS_IO, CMD_ROWS_MANAGE, CMD_ROWS_BENCH, CMD_ROWS_HELP,
+    CMD_ROWS_APRS, CMD_ROWS_SENSORS, CMD_ROWS_IO, CMD_ROWS_MANAGE, CMD_ROWS_GETSET, CMD_ROWS_BENCH, CMD_ROWS_HELP,
 };
 
 static const CmdRow *cmdFind(const char *text)

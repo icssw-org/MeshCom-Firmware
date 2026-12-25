@@ -7,6 +7,7 @@
 #include "ip_change_notify.h"
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 #include "clock_valid.h"   // LIVE-HAZ-01: build-year clock validity
+#include "gps_filter.h"    // gpsClockUsable()
 #include "fw_expiry_runtime.h"   // IDEE-08: firmware-age check at boot
 #include "fw_expiry.h"   // IDEE-08: fwSourceTrusted() for the RTC write-back trust flag
 #include "clock_sync_decide.h"   // RTC-06: nRF52 clock-valid and node-date sync decision
@@ -164,6 +165,7 @@ void sendHeartbeat();
 #include <udp_functions.h>
 #include <web_functions/web_functions.h>
 #include <phone_commands.h>
+#include "phone_gw.h"      // gateway over the phone
 #include "phone_link.h"
 #include "applink.h"
 #include <mh_phone.h>
@@ -518,6 +520,7 @@ void blinkLED2();                                    // blink RED
 #include "settings_flags.h"
 #include "loop_beacons.h"   // position beacon, HEY and ping of the loop
 #include "reboot_defer.h"   // rebootDeferService(): deferred reboot of the config import (B9)
+#include "tx_status_page.h"
 
 
 #if defined(ENABLE_RTC)
@@ -1735,15 +1738,14 @@ void nrf52loop()
     {
         { INSTR_SECTION("rtc"); loopRTC(); }
 
-        if(posinfo_fix) // GPS hat Vorang zur RTC und setzt RTC
+        if(gpsFixHasTime()) // GPS hat Vorang zur RTC und setzt RTC
         {
             if(!bClkGated && mcClockSyncWriteRtc(true, true, mcClockYearValid(MyClock.Year(), mcBuildYear(__DATE__))) && rtcRefreshDue(millis(), rtc_refresh_timer))
             {
                 //only every minute
                 // RTC haelt UTC, MyClock haelt Knotenzeit (RTC-1). Nicht node_date_*:
                 // RTC-06: mit RTC und GPS-Fix zaehlt die Uhr ueber mcClockSyncDecide()
-                // als gueltig, die Felder werden nachgezogen. getGPS() setzt MyClock alle ~3 s neu,
-                // ohne isValid()-Pruefung -- daher die Jahres-Schranke.
+                // als gueltig, die Felder werden nachgezogen.
                 DateTime wutc((uint32_t)rtcUtcFromLocalFields(MyClock.Year(), MyClock.Month(), MyClock.Day(), MyClock.Hour(), MyClock.Minute(), MyClock.Second(), meshcom_settings.node_utcoff));
                 setRTCNow(wutc.year(), wutc.month(), wutc.day(), wutc.hour(), wutc.minute(), wutc.second(), fwSourceTrusted(cTimeSource, meshcom_settings.node_rtctrust));   // IDEE-08: GPS/NTP trusted, an RTC-derived clock keeps the flag
                 rtc_refresh_timer = millis() | 1;   // 0 = noch nie geschrieben
@@ -1842,9 +1844,9 @@ void nrf52loop()
     McClockSyncIn clkIn;
     clkIn.rtcPresent = rtcTimeValid();   // a chip without valid time must not hold the clock back
     clkIn.rtcReadOk = bRtcReadOk;
-    clkIn.timeSrcValid = posinfo_fix || bNTPDateTimeValid;
+    clkIn.timeSrcValid = gpsFixHasTime() || bNTPDateTimeValid;
     clkIn.myClockYearOk = mcClockYearValid(MyClock.Year(), mcBuildYear(__DATE__));
-    clkIn.gpsFix = posinfo_fix;
+    clkIn.gpsFix = gpsFixHasTime();
     bool bMyClock = mcClockSyncDecide(clkIn).clockValid;
 
     #if INSTRUMENT_ENABLED
@@ -2287,7 +2289,7 @@ void nrf52loop()
                     // Kommando-Ring leer: naechste Portion der MHeard-Liste nachlegen
                     mhPhoneListStep();
                 }
-                else if (!bf_empty(&phoneRing))
+                else if (!bf_empty(&phoneRing) || phoneGwOutPending())
                 {
                     sendToPhone();
                 }
@@ -2440,6 +2442,8 @@ void nrf52loop()
     gatewayService_nrf52();
 #endif
 
+    phoneGwLoop();   // also, and mainly, on boards without Ethernet
+
     #if defined(SHTC3)
 
     // TEMP/HUM
@@ -2479,6 +2483,7 @@ void nrf52loop()
     #endif
 
     { INSTR_SECTION("display_tick"); mainStartTimeLoop(); }
+    txStatusPageLoop();   // no-op without HAS_TX_STATUS_PAGE
 
     displayOffTick();
 
@@ -3203,6 +3208,10 @@ unsigned int getGPS(void)
     {
         has_gnss_location = true;
         posinfo_fix = true;
+        posinfo_date_ok = gpsClockUsable(mcBuildYear(__DATE__),
+            tinyGPSPlus.date.isValid() && tinyGPSPlus.time.isValid(),
+            tinyGPSPlus.date.year(), tinyGPSPlus.date.month(), tinyGPSPlus.date.day(),
+            tinyGPSPlus.time.hour(), tinyGPSPlus.time.minute(), tinyGPSPlus.time.second());
     }
     else
     {
@@ -3239,10 +3248,12 @@ unsigned int getGPS(void)
             nodeAltEmaFeed((int)lroundf((float)tinyGPSPlus.altitude.meters()));   // state reset by nodeSetAlt()
         }
 
-        CLK_SRC("GPS");
-        MyClock.setCurrentTime(meshcom_settings.node_utcoff, tinyGPSPlus.date.year(), tinyGPSPlus.date.month(), tinyGPSPlus.date.day(), tinyGPSPlus.time.hour(), tinyGPSPlus.time.minute(), tinyGPSPlus.time.second());
-        snprintf(cTimeSource, sizeof(cTimeSource), (char*)"GPS");
-
+        if(posinfo_date_ok)   // a wrong date (#1451) must not set the clock, the position above is still good
+        {
+            CLK_SRC("GPS");
+            MyClock.setCurrentTime(meshcom_settings.node_utcoff, tinyGPSPlus.date.year(), tinyGPSPlus.date.month(), tinyGPSPlus.date.day(), tinyGPSPlus.time.hour(), tinyGPSPlus.time.minute(), tinyGPSPlus.time.second());
+            snprintf(cTimeSource, sizeof(cTimeSource), (char*)"GPS");
+        }
 
         return setSMartBeaconing(dlat, dlon);
     }
@@ -3260,7 +3271,7 @@ unsigned int getGPS(void)
  */
 void sendHeartbeat()
 {
-    if (!neth.hasIPaddress)
+    if (!neth.hasIPaddress || !phoneGwOwnWay())   // only one way sends KEEP
         return;
 
     sendKEEP();

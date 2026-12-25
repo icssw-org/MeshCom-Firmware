@@ -2,6 +2,7 @@
 #include "cmd_common.h"
 #include "ble_policy.h"
 #include "wifi_start_gate.h"   // wifiSsidMissingBlocksStart()
+#include "../phone_gw.h"       // --gwphone
 
 // "--applink on" refusal reason, NULL when it would go through. One text for the console and the web switch
 // (setparam "why"), so the web page can say why instead of "Value could not be set."
@@ -611,6 +612,41 @@ static CmdEnd cmdPasswdShow(CmdCtx &ctx)
     return CMD_DONE;
 }
 
+#if HAS_PHONE_GW
+// --gwphone on|off: relay the server link over the phone. Needs a Bluetooth code.
+static CmdEnd cmdGwphoneOn(CmdCtx &ctx)
+{
+    if(meshcom_settings.bt_code <= 0 || meshcom_settings.bt_code > 999999)
+    {
+        cmdRefuse("--gwphone on needs a Bluetooth code, set --btcode 999999 first\n");
+        return CMD_DONE;
+    }
+    meshcom_settings.node_gwphone = true;
+    save_settings();
+    printfdeb("...gateway over the phone on%s\n", bGATEWAY ? "" : " (needs --gateway on)");
+    ctx.handled = true;
+    return CMD_TAIL;
+}
+
+static CmdEnd cmdGwphoneOff(CmdCtx &ctx)
+{
+    meshcom_settings.node_gwphone = false;
+    save_settings();
+    printfdeb("...gateway over the phone off\n");
+    ctx.handled = true;
+    return CMD_TAIL;
+}
+
+static CmdEnd cmdGwphone(CmdCtx &ctx)
+{
+    (void)ctx;
+    char st[96];
+    phoneGwStatusText(st, sizeof(st));
+    printfdeb("...gateway over the phone is %s\n", st);
+    return CMD_DONE;
+}
+#endif
+
 static CmdEnd cmdBtcode(CmdCtx &ctx)
 {
     int new_bt_code = 0;
@@ -647,6 +683,9 @@ static CmdEnd cmdBtcode(CmdCtx &ctx)
     }
 
     meshcom_settings.bt_code = new_bt_code;
+#if HAS_PHONE_GW
+    phoneGwCodeChanged();   // ends a relay over the phone until the next login
+#endif
 
     save_settings();
 
@@ -755,6 +794,11 @@ extern const CmdRow CMD_ROWS_SERVICES[] = {
     {"passwd ", cmdPasswd},
     {"passwd", cmdPasswdShow},
     {"btcode ", cmdBtcode},
+#if HAS_PHONE_GW
+    {"gwphone on", cmdGwphoneOn},
+    {"gwphone off", cmdGwphoneOff},
+    {"gwphone", cmdGwphone},
+#endif
     {"ble on", cmdBleOn},
     {"ble off", cmdBleOn},
     {nullptr, nullptr}

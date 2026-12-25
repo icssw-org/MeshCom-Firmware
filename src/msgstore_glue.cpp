@@ -36,6 +36,7 @@
 #include "loop_functions.h"        // addTxRingEntryOnce() with its default args, insertOwnTx()
 #include "dedup_functions.h"       // addLoraRxBuffer()
 #include "udp_functions.h"         // addNodeData()
+#include "phone_gw.h"              // gwHasWay()
 #include "udp_hold.h"              // udpHoldLoraHoldable()
 #include <loop_functions_extern.h> // ringBuffer[], bpCurrentState(), stat_last_window
 #include "printfdeb_functions.h"
@@ -214,7 +215,7 @@ static bool glueNotify(const struct MsgStoreEntry *e)
     // and a notice has none. Runs in the loop task (msgstoreLoop), after the
     // store lock is released (msgstore.cpp calls notify() on a snapshot); no
     // printf of our own here, and none inside any lock.
-    const bool gw_up = bGATEWAY && meshcom_settings.node_hasIPaddress;
+    const bool gw_up = bGATEWAY && gwHasWay();
 
     insertOwnTx(m.msg_id);
     addLoraRxBuffer(m.msg_id, gw_up);

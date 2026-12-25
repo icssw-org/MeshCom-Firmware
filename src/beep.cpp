@@ -140,7 +140,11 @@ void beepOnText(struct aprsMessage &aprsmsg, int group_no)
     const uint32_t emgrp = meshcom_settings.node_beep_emgrp > 0 ? (uint32_t)meshcom_settings.node_beep_emgrp : 0;
     const BeepKind k = beepClassify(aprsmsg.msg_destination_call, aprsmsg.msg_source_call, meshcom_settings.node_call,
                                     group_no > 0 ? (uint32_t)group_no : 0, emgrp, (uint32_t)aprsmsg.msg_id,
-                                    meshcom_settings.node_beep_alarm != 0, &g_ring);
+                                    meshcom_settings.node_beep_alarm != 0, &g_ring,
+                                    meshcom_settings.node_beep_dm_off != 1, meshcom_settings.node_beep_grp_off != 1);
+    const uint8_t mel_dm = meshcom_settings.node_beep_mel_dm;
+    const uint8_t mel_grp = meshcom_settings.node_beep_mel_grp;
+    const uint8_t mel_alm = meshcom_settings.node_beep_mel_alm;
     const uint32_t now = millis();
     const uint32_t timeout_ms = (meshcom_settings.node_beep_time >= 10 && meshcom_settings.node_beep_time <= 3600)
                                     ? (uint32_t)meshcom_settings.node_beep_time * 1000u : BEEP_ALARM_DEFAULT_MS;
@@ -148,10 +152,10 @@ void beepOnText(struct aprsMessage &aprsmsg, int group_no)
     switch(k)
     {
         case BEEP_K_MSG:       apply(beepCorePlay(g_core, BEEP_PAT_MSG, NULL, now)); break;
-        case BEEP_K_GROUP:     apply(beepCorePlay(g_core, BEEP_PAT_GROUP, NULL, now)); break;
-        case BEEP_K_DM:        apply(beepCorePlay(g_core, BEEP_PAT_MORSE, aprsmsg.msg_source_call, now)); break;
-        case BEEP_K_DM_ALARM:  apply(beepAlarmTrigger(g_core, BEEP_ALARM_DM, aprsmsg.msg_source_call, timeout_ms, now)); break;
-        case BEEP_K_EMC_ALARM: apply(beepAlarmTrigger(g_core, BEEP_ALARM_EMC, aprsmsg.msg_source_call, timeout_ms, now)); break;
+        case BEEP_K_GROUP:     apply(beepCorePlay(g_core, BEEP_PAT_GROUP, NULL, now, mel_grp)); break;
+        case BEEP_K_DM:        apply(beepCorePlay(g_core, BEEP_PAT_MORSE, aprsmsg.msg_source_call, now, mel_dm)); break;
+        case BEEP_K_DM_ALARM:  apply(beepAlarmTrigger(g_core, BEEP_ALARM_DM, aprsmsg.msg_source_call, timeout_ms, now, mel_alm)); break;
+        case BEEP_K_EMC_ALARM: apply(beepAlarmTrigger(g_core, BEEP_ALARM_EMC, aprsmsg.msg_source_call, timeout_ms, now, mel_alm)); break;
         default: break;
     }
 #endif
@@ -170,21 +174,46 @@ bool beepBusy()
     return g_core.seq.run || beepAlarmActive(g_core);
 }
 
-void beepAlarmTest()
+void beepDmAlarmEnd()
+{
+    if(beepAlarmClearDm(g_core))
+        silence();
+}
+
+void beepAlarmTest(int melody)
 {
 #if defined(BEEP_OUT_AUDIO)
+    (void)melody;
     audio_play_file_or_cw(meshcom_settings.node_audio_msg, 12, 'r');
 #else
     if(!outReady())
         return;
     beepAlarmClear(g_core);
     g_core.seq.run = false;
-    apply(beepCorePlay(g_core, BEEP_PAT_TEST, meshcom_settings.node_call, millis()));
+    if(melody < 0)
+        beepBuildTestConfigured(g_core.seq, meshcom_settings.node_call, meshcom_settings.node_beep_mel_dm,
+                                meshcom_settings.node_beep_mel_grp, meshcom_settings.node_beep_mel_alm);
+    else if(melody == 0)
+        beepBuildTest(g_core.seq, meshcom_settings.node_call);
+    else
+        beepBuildMelody(g_core.seq, (uint8_t)melody);
+    apply(beepSeqBegin(g_core.seq, millis()));
 #endif
+}
+
+// a stored value this firmware does not know falls back to the default
+static void checkStoredChoices()
+{
+    if(meshcom_settings.node_beep_dm_off > 1)  meshcom_settings.node_beep_dm_off = 0;
+    if(meshcom_settings.node_beep_grp_off > 1) meshcom_settings.node_beep_grp_off = 0;
+    if(meshcom_settings.node_beep_mel_dm > BEEP_MELODIES)  meshcom_settings.node_beep_mel_dm = 0;
+    if(meshcom_settings.node_beep_mel_grp > BEEP_MELODIES) meshcom_settings.node_beep_mel_grp = 0;
+    if(meshcom_settings.node_beep_mel_alm > BEEP_MELODIES) meshcom_settings.node_beep_mel_alm = 0;
 }
 
 void beepOutputApply()
 {
+    checkStoredChoices();   // runs at boot, after the settings are loaded
 #if defined(BEEP_OUT_LEDC)
     beepOutInit();
 #endif

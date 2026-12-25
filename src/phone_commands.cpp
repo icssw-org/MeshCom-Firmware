@@ -9,6 +9,7 @@
 #include <loop_functions_extern.h>
 #include <phone_commands.h>
 #include "phone_link.h"
+#include "phone_gw.h"    // gateway over the phone: the 0x47 frames
 #include "applink.h"
 #include <regex_functions.h>
 #include <debugconf.h>
@@ -116,6 +117,10 @@ static void blePhoneDrainReport(const char *ring, BlePhoneDrain r, const BlePhon
 	}
 }
 
+#if HAS_PHONE_GW
+uint16_t phoneBleMtu() { return blePhoneMtu(); }
+#endif
+
 /** AppLink sink: one phone frame as one WebSocket binary message (mtu 0 = no clamp). */
 static BlePhoneSend applinkPhoneSink(void *, const uint8_t *buf, uint16_t len)
 {
@@ -161,6 +166,22 @@ void sendToPhone()
             break;
     }
 
+#if HAS_PHONE_GW
+    // the 0x47 frame of the gateway over the phone, in turns with the ring; Bluetooth only
+    if(drainOk && g_phoneLink.owner == PL_BLE)
+    {
+        const BlePhoneDrain g = phoneGwWindow(sinkFn, NULL, sinkMtu, !bf_empty(&phoneRing));
+        if(g != BLE_DRAIN_EMPTY)
+        {
+            if(g == BLE_DRAIN_SENT)
+            {
+                bLED_BLUE = true;
+            }
+            ble_busy_flag = false;
+            return;
+        }
+    }
+#endif
 
     if(drainOk)
     {
@@ -182,6 +203,12 @@ void sendToPhone()
 		                       toPhoneBuff, sizeof(toPhoneBuff), &info);
 
 		blePhoneDrainReport("msg", r, info);
+#if HAS_PHONE_GW
+		if(r == BLE_DRAIN_RETRY || r == BLE_DRAIN_DOWN)
+			phoneGwRingRefused();
+		if(r == BLE_DRAIN_SENT)
+			phoneGwRingSent();
+#endif
 
 		if(r == BLE_DRAIN_SENT)
 		{
@@ -294,6 +321,9 @@ void phoneSessionEnded(PhoneLinkOwner who)
 		config_to_phone_prepare = false;
 		conffin_sent = false;
 		bAckInfo = false;
+#if HAS_PHONE_GW
+		phoneGwSessionEnd();
+#endif
 	}
 }
 
@@ -302,7 +332,27 @@ static_assert(PHONE_FRAME_SSID_CAP >= sizeof(meshcom_settings.node_ssid) && PHON
 
 static bool s_bleGateLogged = false;	// gate log line: once per unauthenticated stretch, cleared by an accepted hello
 
+
+#if HAS_PHONE_GW
+static void readPhoneCommandStd(const uint8_t *conf_data, size_t len, PhoneLinkOwner src);
+
 void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
+{
+#if HAS_PHONE_GW
+	// gateway over the phone, ahead of the decoder; its own gate (logged-in BLE session with a proven code)
+	if(len >= 2 && conf_data[1] == PHONE_TYPE_GW)
+	{
+		phoneGwFrameIn(conf_data, len, src);
+		return;
+	}
+#endif
+	readPhoneCommandStd(conf_data, len, src);
+}
+
+static void readPhoneCommandStd(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
+#else
+void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
+#endif
 {
 	/**
 	 * Config Messages
@@ -439,6 +489,11 @@ void readPhoneCommand(const uint8_t *conf_data, size_t len, PhoneLinkOwner src)
 					PhoneLinkOwner prev = phoneLinkClaim(&g_phoneLink, src);
 					if(prev == PL_BLE)
 						ble_disconnect_requested = true;   // drop the BLE central
+#if HAS_PHONE_GW
+					// The code counts as proven only for a Bluetooth session that sent its hash (checked above).
+					phoneGwSessionStart(src == PL_BLE && meshcom_settings.bt_code > 0 && meshcom_settings.bt_code <= 999999
+					                    ? meshcom_settings.bt_code : 0);
+#endif
 
 					s_bleGateLogged = false;
 					isPhoneReady = 1;

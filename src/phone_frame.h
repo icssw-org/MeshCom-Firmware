@@ -246,4 +246,27 @@ static inline void phoneFrameDecode(const uint8_t *buf, size_t len, PhoneFrame *
     out->status = PF_TRUNCATED;
 }
 
+// ---- RM-PORT-01: the 0x47 frames of the gateway over the phone. Same shape and direction rules. ----
+#define PHONE_TYPE_GW 0x47u
+#define PHONE_GW_MAX 244u
+
+// App to node: [length][0x47][op]..., op 0x01..0x7F. Returns the frame length, 0 when unusable. Reads only buf[0..len).
+static inline size_t phoneGwInLen(const uint8_t *buf, size_t len)
+{
+    if (len < 3 || buf[1] != PHONE_TYPE_GW)
+        return 0;
+    const size_t n = buf[0];
+    if (n < 3 || n > PHONE_GW_MAX || n > len)
+        return 0;
+    if (buf[2] < 0x01 || buf[2] > 0x7F)
+        return 0;
+    return n;
+}
+
+// Node to app: [0x47][length][op]..., op 0x81..0xFF, length = the whole frame, 3..244. Out byte for byte.
+static inline bool phoneGwOutOk(const uint8_t *frame, size_t len)
+{
+    return frame != NULL && len >= 3 && len <= PHONE_GW_MAX && frame[0] == PHONE_TYPE_GW && frame[1] == len && frame[2] >= 0x81;
+}
+
 #endif

@@ -1,6 +1,7 @@
 // Console commands: display, beeper, T-Deck backlight, theme and font. Table and calling rules: cmd_table.h.
 #include "cmd_common.h"
 #include "display_sleep.h"
+#include "beep_core.h"   // BEEP_MELODIES
 
 #if defined(WP_DISP) || defined(BOARD_E290)
 static CmdEnd cmdRotate(CmdCtx &ctx)
@@ -394,9 +395,88 @@ static CmdEnd cmdBeepEmgrp(CmdCtx &ctx)
     return CMD_DONE;
 }
 
+// "on" / "off" into a stored "off" flag (0 = on, the default); anything else is refused
+static bool beepStoreSwitch(const char *arg, uint8_t &off_flag, const char *name)
+{
+    const bool on = strcmp(arg, "on") == 0;
+    if(!on && strcmp(arg, "off") != 0)
+    {
+        cmdRefuse("--beep %s on|off, ignored\n", name);
+        return false;
+    }
+    off_flag = on ? 0 : 1;
+    save_settings();
+    printfdeb("--beep %s %s\n", name, on ? "on" : "off");
+    return true;
+}
+
+static CmdEnd cmdBeepDm(CmdCtx &ctx)
+{
+    if(beepStoreSwitch(ctx.msg+10, meshcom_settings.node_beep_dm_off, "dm") && meshcom_settings.node_beep_dm_off == 1)
+        beepDmAlarmEnd();
+    return CMD_DONE;
+}
+
+static CmdEnd cmdBeepGroup(CmdCtx &ctx)
+{
+    beepStoreSwitch(ctx.msg+13, meshcom_settings.node_beep_grp_off, "group");
+    return CMD_DONE;
+}
+
+static CmdEnd cmdBeepMelody(CmdCtx &ctx)
+{
+    const char *arg = ctx.msg+14;
+    uint8_t *dst = nullptr;
+    const char *kind = nullptr;
+
+    if(strncmp(arg, "dm ", 3) == 0)         { dst = &meshcom_settings.node_beep_mel_dm;  kind = "dm";    arg += 3; }
+    else if(strncmp(arg, "group ", 6) == 0) { dst = &meshcom_settings.node_beep_mel_grp; kind = "group"; arg += 6; }
+    else if(strncmp(arg, "alarm ", 6) == 0) { dst = &meshcom_settings.node_beep_mel_alm; kind = "alarm"; arg += 6; }
+    else
+    {
+        cmdRefuse("--beep melody dm|group|alarm <0..%i>, ignored\n", BEEP_MELODIES);
+        return CMD_DONE;
+    }
+
+    int iVar = 0;
+    int melody = *dst;
+    CmdSetResult setres = cmdStoreInt(arg, &melody, 0.0, (double)BEEP_MELODIES, &iVar);
+
+    if(setres == CMD_SET_NAN) { cmdArgNotNumber("beep melody", arg); return CMD_DONE; }
+
+    if(setres == CMD_SET_RANGE)
+    {
+        cmdRefuse("beep melody %i out of range (0..%i), ignored\n", iVar, BEEP_MELODIES);
+        return CMD_DONE;
+    }
+
+    *dst = (uint8_t)melody;
+    save_settings();
+    printfdeb("beep melody %s:%i\n", kind, melody);
+    return CMD_DONE;
+}
+
 static CmdEnd cmdBeepTest(CmdCtx &ctx)
 {
-    beepAlarmTest();   // one DM cycle with the own call, then one emergency cycle; works with the alarm off
+    int melody = -1;   // as configured
+    if(ctx.msg[11] != 0)
+    {
+        const char *arg = ctx.msg+12;
+        int iVar = 0;
+        CmdSetResult setres = cmdStoreInt(arg, &melody, 0.0, (double)BEEP_MELODIES, &iVar);
+
+        if(setres == CMD_SET_NAN) { cmdArgNotNumber("beep test", arg); return CMD_DONE; }
+
+        if(setres == CMD_SET_RANGE)
+        {
+            cmdRefuse("beep test %i out of range (0..%i), ignored\n", iVar, BEEP_MELODIES);
+            return CMD_DONE;
+        }
+    }
+    if(melody < 0)           // both work with every switch off
+        beepAlarmTest();
+    else
+        beepAlarmTest(melody);
     printdeb("--beep test\n");
     return CMD_DONE;
 }
@@ -422,7 +502,9 @@ static CmdEnd cmdBeeptest(CmdCtx &ctx)
 
 static CmdEnd cmdBeep(CmdCtx &ctx)
 {
-    printfdeb("...BEEP %s / alarm %s / time %i s / emgrp %i\n", meshcom_settings.node_beep ? "on" : "off", meshcom_settings.node_beep_alarm ? "on" : "off", meshcom_settings.node_beep_time, meshcom_settings.node_beep_emgrp);
+    printfdeb("...BEEP %s / alarm %s / time %i s / emgrp %i / dm %s / group %s / melody dm %i group %i alarm %i\n", meshcom_settings.node_beep ? "on" : "off", meshcom_settings.node_beep_alarm ? "on" : "off", meshcom_settings.node_beep_time, meshcom_settings.node_beep_emgrp,
+              meshcom_settings.node_beep_dm_off == 1 ? "off" : "on", meshcom_settings.node_beep_grp_off == 1 ? "off" : "on",
+              meshcom_settings.node_beep_mel_dm, meshcom_settings.node_beep_mel_grp, meshcom_settings.node_beep_mel_alm);
     return CMD_DONE;
 }
 #endif
@@ -684,6 +766,9 @@ extern const CmdRow CMD_ROWS_DISPLAY[] = {
     {"beep alarm off", cmdBeepAlarmOff},
     {"beep time ", cmdBeepTime},
     {"beep emgrp ", cmdBeepEmgrp},
+    {"beep dm ", cmdBeepDm},
+    {"beep group ", cmdBeepGroup},
+    {"beep melody ", cmdBeepMelody},
     {"beep test", cmdBeepTest},
     {"beep clear", cmdBeepClear},
     {"beeptest ", cmdBeeptest},

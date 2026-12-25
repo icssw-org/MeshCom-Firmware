@@ -110,14 +110,35 @@ inline bool mcPinReservedNrf52840(int pin)
     return pin == 0 || pin == 1 || pin == 18;
 }
 
-// TXP-MIN-01 / TXP-SX127-01: a TX power an older firmware could store or export. Above the limit it becomes the limit;
-// -9..0 becomes 1 dBm, because such a node was meant to be quiet. Everything else is returned as it is.
+// TXP-SX127-02: the SX127x boards are the ones with a limit of 20 dBm. Their amplifier output takes 2 to 17 dBm and, in
+// its high power mode, exactly 20: RadioLib refuses 18 and 19. Below 2 dBm RadioLib switches to the other output of the
+// chip, which has no antenna on these modules, so their TX_POWER_MIN is 2.
+#define TX_POWER_SX127X_MAX 20
+#define TX_POWER_SX127X_NORMAL_MAX 17
+
+inline bool txPowerAllowed(int power, int lo, int hi)
+{
+    const bool gap = hi == TX_POWER_SX127X_MAX && power > TX_POWER_SX127X_NORMAL_MAX && power < TX_POWER_SX127X_MAX;
+    return power >= lo && power <= hi && !gap;
+}
+
+// The next lower value the radio takes, or the lowest one.
+inline int txPowerClamp(int power, int lo, int hi)
+{
+    if (power < lo)
+        return lo;
+    if (power > hi)
+        return hi;
+    return txPowerAllowed(power, lo, hi) ? power : TX_POWER_SX127X_NORMAL_MAX;
+}
+
+// TXP-MIN-01 / TXP-SX127-01: a TX power an older firmware could store or export goes to the next value the board takes.
+// Below the lowest value that is the lowest, not the default, because such a node was meant to be quiet. Everything else
+// (not set, garbage) is returned as it is.
 inline int txPowerFromOlderFirmware(int power, int lo, int hi, bool zeroIsNotSet)
 {
-    if (power > hi && power <= 22)
-        return hi;
-    if (lo == 1 && power >= -9 && power <= 0 && !(power == 0 && zeroIsNotSet))
-        return lo;
-    return power;
+    if (power < -9 || power > 22 || (power == 0 && zeroIsNotSet))
+        return power;
+    return txPowerClamp(power, lo, hi);
 }
 

@@ -259,6 +259,11 @@ static inline bool flashLayoutCompatible(int stored)
 #define MC_HAS_U8G2 0
 #endif
 
+// Send-state page after an own text (tx_status_page.h): the u8g2 OLED boards. A variant may set it to 0.
+#ifndef HAS_TX_STATUS_PAGE
+#define HAS_TX_STATUS_PAGE MC_HAS_U8G2
+#endif
+
 // RF-EU-RETIRE-01 (2026-12-02): 8 symbols everywhere, like EU8. The 32-symbol
 // preamble of the retired EU profile does not come back; this also covers MAN
 // and the default row of countryProfile().
@@ -397,7 +402,7 @@ static inline bool flashLayoutCompatible(int stored)
 
 #if defined(BOARD_HELTEC_T114) || defined(BOARD_T_ECHO)
 #undef UDP_HOLD_BYTES
-#define UDP_HOLD_BYTES 0                   // no network interface: never a gateway, no RAM for the outage hold
+#define UDP_HOLD_BYTES 0                   // no network interface; the gateway over the phone runs without an outage hold
 #endif
 #ifndef UDP_HOLD_BYTES
 #define UDP_HOLD_BYTES 0                   // 0 = outage hold compiled out (no RAM)

@@ -36,6 +36,7 @@
 
 #include "byte_fifo.h"
 #include "ble_phone_frame.h"
+#include "phone_frame.h"      // phoneGwOutOk() for the slot
 
 // Failed retries after the first failed attempt before the frame is dropped.
 // One retry per drain window (300/400 ms): 5 retries tolerate 1.5-2 s of a
@@ -333,6 +334,117 @@ static inline BlePhoneDrain blePhoneDrainOneSeq(byte_fifo_t *ring, BlePhoneDrain
                                                 BlePhoneDrainInfo *info)
 {
     return blePhoneDrainCore(ring, st, stats, sink, ctx, mtu, wire, wire_size, info);
+}
+
+// ---- the one-place buffer for the 0x47 frames of the gateway over the phone (src/phone_gw.cpp) ----
+//
+// The two rings evict their oldest frame when they are full and frame every cell (0x40 tag, time tag, blelen+2 pad). A part of
+// a datagram must neither be evicted nor changed, so a 0x47 frame has its own place: ONE frame, taken by blePhoneSlotPutGw()
+// only while the place is free, sent byte for byte by blePhoneSlotDrain() and freed ONLY when the link took it (BLE-N1 rule).
+// Not in the ring, so AppLink gives it no resume number and never replays it. Turn: blePhoneSlotTurn() hands the next window
+// to the slot and to the ring in turns, so neither starves the other.
+#define BLE_PHONE_SLOT_MAX 244u
+
+struct BlePhoneSlot
+{
+    uint8_t len;          // 0 = free
+    uint8_t ringLast;     // the last window went to a ring frame: the slot is next
+    uint8_t lastOk;       // the link took the last slot frame (or none was tried yet): the caller may pace faster
+    uint8_t buf[BLE_PHONE_SLOT_MAX];
+    uint32_t sent;        // frames the link took
+    uint32_t refused;     // windows in which the link refused the frame (it stays)
+    uint32_t dropped;     // frames never sendable (longer than MTU-3 now): freed, counted
+    uint32_t bad;         // frames phoneOut() was given that are no 0x47 frame: freed, counted
+};
+
+static inline void blePhoneSlotInit(BlePhoneSlot *s)
+{
+    memset(s, 0, sizeof(*s));
+    s->lastOk = 1;
+}
+
+// Empties the place (session end: the frame belongs to the session that is gone). Counters stay.
+static inline void blePhoneSlotClear(BlePhoneSlot *s)
+{
+    s->len = 0;
+    s->ringLast = 0;
+    s->lastOk = 1;
+}
+
+// true = taken (also a frame that is no 0x47 frame: it is dropped and counted, "try again" would never end).
+// false = the place is taken, call again later.
+static inline bool blePhoneSlotPutGw(BlePhoneSlot *s, const uint8_t *frame, size_t len)
+{
+    if (s->len != 0)
+        return false;
+    if (frame == NULL || len > BLE_PHONE_SLOT_MAX || !phoneGwOutOk(frame, len))
+    {
+        s->bad++;
+        return true;
+    }
+    memcpy(s->buf, frame, len);
+    s->len = (uint8_t)len;
+    return true;
+}
+
+// Is the next window the slot's? Only a frame waiting can have it; with a ring frame waiting too, the two alternate.
+static inline bool blePhoneSlotTurn(const BlePhoneSlot *s, bool ringHasFrame)
+{
+    if (s->len == 0)
+        return false;
+    return !ringHasFrame || s->ringLast;
+}
+
+// The caller sent a ring frame in its window.
+static inline void blePhoneSlotRingSent(BlePhoneSlot *s)
+{
+    s->ringLast = 1;
+}
+
+// The link refused a ring frame: it has only BLE_PHONE_MAX_RETRIES tries, so the caller goes back to its normal pace
+// (phoneGwPaceMs) until the link takes a slot frame again. Without this the tries are used up in a few loop passes.
+static inline void blePhoneSlotRingRefused(BlePhoneSlot *s)
+{
+    s->lastOk = 0;
+}
+
+/**
+ * @brief One window for the slot: send the frame as it is, free the place only when the link took it.
+ *
+ * @param mtu  negotiated ATT MTU, 0 = no clamp (AppLink) or unknown. A frame longer than MTU-3 cannot be sent whole (the peer
+ *             would cut it): it is freed and counted, the app asks again.
+ * @return BLE_DRAIN_SENT (freed), BLE_DRAIN_RETRY (link busy, stays), BLE_DRAIN_DOWN (no link, stays),
+ *         BLE_DRAIN_BAD (never sendable, freed), BLE_DRAIN_EMPTY (nothing waits).
+ */
+static inline BlePhoneDrain blePhoneSlotDrain(BlePhoneSlot *s, BlePhoneSinkFn sink, void *ctx, uint16_t mtu)
+{
+    if (s->len == 0)
+        return BLE_DRAIN_EMPTY;
+    if (mtu != 0 && (uint16_t)s->len > (uint16_t)(mtu > 3u ? mtu - 3u : 0u))
+    {
+        s->len = 0;
+        s->dropped++;
+        return BLE_DRAIN_BAD;
+    }
+    const BlePhoneSend r = sink(ctx, s->buf, s->len);
+    if (r == BLE_SEND_SENT)
+    {
+        s->len = 0;
+        s->ringLast = 0;
+        s->lastOk = 1;
+        s->sent++;
+        return BLE_DRAIN_SENT;
+    }
+    if (r == BLE_SEND_BUSY)
+    {
+        s->lastOk = 0;
+        s->ringLast = 0;    // the ring has the next window: a refused frame must not hold the turn (a stuck slot would starve it)
+        s->refused++;
+        return BLE_DRAIN_RETRY;
+    }
+    s->lastOk = 0;
+    s->ringLast = 0;
+    return BLE_DRAIN_DOWN;
 }
 
 /**

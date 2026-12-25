@@ -7,6 +7,8 @@
 // preconditions, socket calls and error reactions, and hand the last three in
 // as a UdpDrainPort. Both compile on a host and are tested together by
 // test_udp_send_twin.
+// A third port is the gateway over the phone (src/phone_gw.cpp): its send() hands
+// the datagram to the splitter, and it is drained only while that is idle.
 
 #include <stdint.h>
 #include "configuration_global.h"   // UDP_TX_BUF_SIZE

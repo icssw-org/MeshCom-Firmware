@@ -1,4 +1,4 @@
-#if !defined(NRF52_SERIES) || HAS_NRF_ETH   // Ethernet only on nRF52 (ETH-less boards compile this empty); host twins do not define NRF52_SERIES
+#if !defined(NRF52_SERIES) || HAS_NRF_ETH || HAS_PHONE_GW   // nRF52: Ethernet or the gateway over the phone, else empty; host twins do not define NRF52_SERIES
 #include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "mc_text.h"
 #include "udp_frame_platform.h"   // IPAddress (nRF52: SPI + W5100S first), the hooks, handleUdpFrame()
@@ -72,7 +72,7 @@ static uint8_t udpFrameBuf[UDP_TX_BUF_SIZE + 50];
 // zero bytes (DR-20): the handler is a parser, not connectivity policy, so the
 // caller resets what its platform resets (ESP32 the UDP socket, nRF52 DHCP).
 // The busy flag (udp_is_busy) and the wipe of inc_udp_buffer are the caller's.
-int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_ip)
+int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_ip, bool viaPhone)
 {
     // R2-04: 20 -> MC_CALL_LEN_Z. Ein Rufzeichenfeld ist jetzt 21 Byte
     // breit, und GCC sieht das: "%s" aus einem 21-Byte-Feld in 20 Byte ist
@@ -82,8 +82,13 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
     char source_call[MC_CALL_LEN_Z] = {0};
     char destination_call[MC_CALL_LEN_Z] = {0};
 
+#if !HAS_PHONE_GW
+    viaPhone = false;   // constant, so every branch for the phone relay drops out of the build
+#endif
+
     // registration reply from the server: consumed here, it must not count as link-alive (no last_upd_timer)
-    if (packetSize > 0 && gwRegFrameIsOther(inc_udp_buffer, (size_t)packetSize) &&
+    // Not over the phone: the registration state never changes over the relay.
+    if (!viaPhone && packetSize > 0 && gwRegFrameIsOther(inc_udp_buffer, (size_t)packetSize) &&
         gwRegOnDatagram((uint32_t)src_ip, inc_udp_buffer, (size_t)packetSize, millis()))
         return 0;
 
@@ -115,9 +120,14 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
         // sign of life, whatever its type byte says (nRF52's rule; ESP32 used to stamp
         // only for 0x3A/0x21/0x40, so a GATE frame of another type, or a 4-byte one,
         // never refreshed the heartbeat watchdog). UDP-03: the OTHER bucket still does not.
-        udpPlatformNoteServerRx(millis(), false);
-        gwLinkNoteRx(millis());
-        hb_warn_logged = false;
+        if(viaPhone)
+          gwLinkPhoneNoteRx(millis());
+        else
+        {
+          udpPlatformNoteServerRx(millis(), false);
+          gwLinkNoteRx(millis());
+          hb_warn_logged = false;
+        }
 
         // Buffer filling
         const uint16_t lora_tx_msg_len = frame.gate_len;   // clamped to UDP_TX_BUF_SIZE by the core
@@ -167,6 +177,10 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
             bBlockedRx = true;
             logRxDropBlocked(aprsmsg.msg_source_path);
           }
+          // Over the phone a text that changes the node ({SET}: hop limit, {CET}: clock) is ignored like a blocked frame.
+          if(viaPhone && msg_type_b_lora > 0 && msg_type_b == 0x3A &&
+             (memcmp(aprsmsg.msg_payload, "{SET}", 5) == 0 || memcmp(aprsmsg.msg_payload, "{CET}", 5) == 0))
+            bBlockedRx = true;
         }
 
         if (msg_type_b == 0x3A || msg_type_b == 0x21 || msg_type_b == 0x40)
@@ -669,6 +683,10 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
       // TM-39: server-pushed CONF (callsign/longname/shortname, and
       // lat/lon/alt which we parse but do not yet apply), via the
       // shared parser in src/conf_frame.cpp.
+      else if (frame.cls == UDPF_CONF && viaPhone)
+      {
+        mlog('W', "gw.fail why=phone_conf len=%d", packetSize);
+      }
       else if (frame.cls == UDPF_CONF)
       {
         // C12: the time-stamped form of the two former copies, bDisplayInfo on both
@@ -764,9 +782,14 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
          * 15:16:08  <UDP_ETH> UDP Packet received with length: 22
           42 45 41 54 00 09 4F 45 31 4B 46 52 2D 47 57 01 05 4B 46 52 36 35
         */
-        udpPlatformNoteServerRx(millis(), false);
-        gwLinkNoteRx(millis());
-        hb_warn_logged = false;
+        if(viaPhone)
+          gwLinkPhoneNoteRx(millis());
+        else
+        {
+          udpPlatformNoteServerRx(millis(), false);
+          gwLinkNoteRx(millis());
+          hb_warn_logged = false;
+        }
       }
       else
       {

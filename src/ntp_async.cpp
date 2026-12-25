@@ -184,6 +184,7 @@ bool NtpAsync::tryConsume(IPAddress remoteIp, uint16_t remotePort, const uint8_t
         _haveMs = true;
     }
     _haveTime = true;
+    _replies++;
     _awaitEcho = false;
     _pendingSince = 0;
     _fails = 0;

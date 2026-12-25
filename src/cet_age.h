@@ -172,12 +172,12 @@ static inline bool cetStepAllowed(long delta_s, bool have_last, unsigned long si
 #include <stdio.h>
 #include <Arduino.h>                 // millis()
 #include <mesh_log.h>
-#include "loop_functions_extern.h"   // posinfo_fix, bNTPDateTimeValid, meshcom_settings
+#include "loop_functions_extern.h"   // gpsFixHasTime(), bNTPDateTimeValid, meshcom_settings
 #include "rtc_functions.h"           // rtcTimeValid()
 
 static inline bool cetDeviceTrusted(void)
 {
-    return cetClockTrusted(rtcTimeValid(), posinfo_fix, bNTPDateTimeValid);
+    return cetClockTrusted(rtcTimeValid(), gpsFixHasTime(), bNTPDateTimeValid);
 }
 
 // Jetzt in UTC-Epoche. node_date_* ist Ortszeit (node_utcoff Stunden vor UTC,
