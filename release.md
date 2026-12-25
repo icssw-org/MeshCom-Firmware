@@ -52,7 +52,13 @@
 #### T_CONNECT_PRO
 - t_connect_pro.bin
 
+#### T-ETH-ELITE 1262
+- T-ETH-ELITE_1262.bin
+
 ### RAK Wisblock
 - wiscore_rak4631.zip, .uf2
+
+### FAKETEC V4
+- faketec_v4.zip, .uf2
 
 ### Newer version > v4.35 able to upgrade via OTA-Flasher.
