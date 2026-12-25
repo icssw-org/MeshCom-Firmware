@@ -141,6 +141,7 @@ static constexpr WsParam wsParams[] = {
     WSP_ONOFF ("volt", "volt", bDisplayVolt),
     WSP_ONOFF ("via", "via", bVIA),
     WSP_ONOFF ("gateway", "gateway", bGATEWAY),
+    WSP_STR   ("gwsrv", "gateway srv", meshcom_settings.node_gwsrv),   // WEB-GWSRV-01: OE, DL, ...; the console refuses an unknown code
     WSP_INT   ("setalt", "setalt", meshcom_settings.node_alt),
     #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
     WSP_ONOFF ("gps", "gps", bGPSON),

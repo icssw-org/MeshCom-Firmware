@@ -795,7 +795,7 @@ void btn_event_handler_setup(lv_event_t * e)
  */
 void btn_event_handler_send(lv_event_t * e)
 {
-    char message_text[200] = {0};
+    char message_text[200] = {0};   // ":{CALL}" + text
 
     lv_event_code_t code = lv_event_get_code(e);
 

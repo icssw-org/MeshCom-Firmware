@@ -23,8 +23,8 @@ static void mbxFormatDuration(char *buf, size_t n, uint32_t ms)
 /**
  * ###########################################################################################################################
  * delivers the mailbox (store node) page to be injected into the scaffold. Stage 3,
- * read-only list of what this node is holding for
- * other stations plus user actions (deliver now / purge); the stored message TEXT is
+ * docs/dm-stage3-wave-plan-20260914.md -- read-only list of what this node is holding for
+ * other stations plus operator actions (deliver now / purge); the stored message TEXT is
  * never rendered, only its stripped length (plen). Owner-gated like every other page: the
  * password check already ran in work_webpage() before this is ever called.
  */

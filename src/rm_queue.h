@@ -31,6 +31,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "fnv1a.h"
+
 #if defined(NATIVE_BUILD)
 #define RMQ_LOCK()   ((void)0)
 #define RMQ_UNLOCK() ((void)0)
@@ -204,10 +206,7 @@ inline RmSeenState &rmqSeenState(void)
 
 inline uint32_t rmqTextHash(const char *text) // FNV-1a
 {
-    uint32_t h = 2166136261u;
-    for (; text != nullptr && *text != '\0'; text++)
-        h = (h ^ (uint8_t)*text) * 16777619u;
-    return h;
+    return fnv1aStr(FNV1A_INIT, text);
 }
 
 // true = this (src, id, text) was seen within RM_SEEN_MS; false = new (now remembered). id 0 is "unknown": never a duplicate.

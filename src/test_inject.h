@@ -116,6 +116,29 @@ void test_inject_service();
 // original byte length and decodeAPRS()'s return value.
 void test_inject_raw_report(uint16_t len, uint16_t res);
 
+// POS-NAN-01 bench: --injecttempnan on|off. While on, test_inject_temp() returns NaN instead of the
+// reading, so PositionToAPRS() sees a NaN temperature (RAM only, cleared by a reboot).
+void test_inject_tempnan_set(bool on);
+float test_inject_temp(float t);
+
+// Bench switches, RAM only (never saved, cleared by a reboot).
+//  rxdrop:  frames whose last hop equals the set call are dropped (one-way link).
+//  fakegw:  a HEY from the set call counts as if its destination were "HG".
+//  g9alias: group 9999 is treated like group 9 for the radio-only rule.
+// test_inject_command() parses "rxdrop <CALL>|off", "fakegw <CALL>|off",
+// "g9alias on|off"; returns true when handled.
+void test_inject_rxdrop_set(const char *call);
+bool test_inject_rxdrop(const char *last_hop);
+void test_inject_fakegw_set(const char *call);
+bool test_inject_fakegw(const char *src);
+void test_inject_g9alias_set(bool on);
+bool test_inject_g9alias();
+// portrot: "portrot" asks the gateway service to reopen the server socket on a new local port at
+// its next pass (udpReopenOnNewPort() / neth.reopenUDP()); portrot_take() returns true once per request.
+void test_inject_portrot_request();
+bool test_inject_portrot_take();
+bool test_inject_command(const char *args);
+
 #else
 
 // MC_INJECT_HOOKS=0: compiled out. Callers may call this unconditionally --
@@ -141,6 +164,46 @@ inline void test_inject_service()
 }
 inline void test_inject_raw_report(uint16_t, uint16_t)
 {
+}
+inline void test_inject_tempnan_set(bool)
+{
+}
+inline float test_inject_temp(float t)
+{
+    return t;
+}
+
+inline void test_inject_rxdrop_set(const char *)
+{
+}
+inline bool test_inject_rxdrop(const char *)
+{
+    return false;
+}
+inline void test_inject_fakegw_set(const char *)
+{
+}
+inline bool test_inject_fakegw(const char *)
+{
+    return false;
+}
+inline void test_inject_g9alias_set(bool)
+{
+}
+inline bool test_inject_g9alias()
+{
+    return false;
+}
+inline void test_inject_portrot_request()
+{
+}
+inline bool test_inject_portrot_take()
+{
+    return false;
+}
+inline bool test_inject_command(const char *)
+{
+    return false;
 }
 
 #endif // MC_INJECT_HOOKS

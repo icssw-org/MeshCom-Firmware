@@ -79,6 +79,7 @@
 #include "pos_builder.h"   // POSFRAME-BUILDER W2a: user-selected frame assembly
 #include "pos_tag_assemble.h"   // POS-NAN-01 / POS-PARM-01: tag block helpers
 #include "pos_uv_tag.h"   // POS-CFG-01 w3: /S= UV index tag and its validity
+#include "test_inject.h"   // POS-NAN-01 bench hook test_inject_temp()
 #include "deferred_save.h"   // QA-RX-02
 #include "prod_lock.h"   // production lock: {SET} hop range
 #include "instrument.h"   // INSTRUMENT_ENABLED
@@ -5767,7 +5768,7 @@ void posBudgetInputs(size_t *atxtLen, size_t *nameLen, size_t *grcLen, bool *tel
 size_t posValuesNow(PosValueNow *out, size_t max)
 {
     float v[16];
-    float t = posTempReading(node_temp_ok, meshcom_settings.node_temp);
+    float t = posTempReading(node_temp_ok, test_inject_temp(meshcom_settings.node_temp));
     float t2 = posTempReading(node_temp2_ok, meshcom_settings.node_temp2);
     posBuilderVals(v, meshcom_settings.node_press, meshcom_settings.node_hum, t, t2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
 
@@ -5801,6 +5802,7 @@ size_t posValuesNow(PosValueNow *out, size_t max)
 
 String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, char lat_c, double plon, char lon_c, int alt,  float press, float hum, float temp, float temp2, float gasres, float co2, int qfe, float qnh, bool dryRun, PosTextFit *fitOut)
 {
+    temp = test_inject_temp(temp);   // POS-NAN-01 bench hook (INSTRUMENT only): forced NaN temperature
     double lat=abs(plat);
     double lon=abs(plon);
 

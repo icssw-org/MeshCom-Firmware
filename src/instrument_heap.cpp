@@ -8,6 +8,7 @@
 
 #include "instrument.h"
 #include "instrument_heap.h"
+#include "fnv1a.h"
 #include "instrument_heaptrace.h"
 
 #if INSTRUMENT_ENABLED && defined(ESP32)
@@ -349,9 +350,9 @@ static uint16_t hw_site_get_locked(const uint32_t *pc, const char *task) { (void
 #else
 static inline uint32_t hw_site_hash(const uint32_t *pc)
 {
-    uint32_t h = 2166136261u;
+    uint32_t h = FNV1A_INIT;
     for (int i = 0; i < HW_PCS; i++)
-        h = (h ^ pc[i]) * 16777619u;
+        h = fnv1aAdd(h, pc[i]);
     return (h ^ (h >> 15)) & (HW_SITE_HASH - 1);
 }
 

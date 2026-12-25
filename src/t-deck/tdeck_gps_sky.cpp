@@ -259,16 +259,7 @@ void tdeckGpsSkyRefresh()
 
     const int n = gpsSkyCopy(s_sats, GPS_SKY_MAX_SATS, now);
 
-    uint32_t h = 2166136261u;
-    for(int i = 0; i < n; i++)
-    {
-        const GpsSkySat &s = s_sats[i];
-        h = (h ^ s.prn) * 16777619u;
-        h = (h ^ (uint8_t)s.elev) * 16777619u;
-        h = (h ^ (uint16_t)s.az) * 16777619u;
-        h = (h ^ (s.snr <= 0 ? 255u : (uint32_t)gpsSkySnrLevel(s.snr))) * 16777619u;
-    }
-    h = (h ^ (uint32_t)n) * 16777619u;
+    const uint32_t h = gpsSkyHash(s_sats, n);
     if(s_hash_valid && h == s_hash)
         return;
     s_hash = h;

@@ -1,5 +1,5 @@
 // IDEE-08: firmware age. FW_EXPIRY_DAYS after the build date the node stops RX and TX: 365 days, 90 in a build
-// with the dev channel (MC_AU_DEV_CHANNEL).
+// with the dev channel (MC_AU_DEV_CHANNEL: fork CI releases and local fork builds).
 // Pure logic, header-only, no Arduino includes. Wiring (boot, nightly, TX/RX gate, banner) lives elsewhere.
 // Trusted date sources: GPS, NTP and the RTC chip only. {CET} over LoRa, --setdate (CMD), the phone app
 // (PHONE) and soft-serial (SER) never move the stored date. The stored day (settings key node_fwtday)

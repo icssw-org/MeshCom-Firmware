@@ -3995,7 +3995,8 @@ static void bubble_delete_event_cb(lv_event_t * e)
     {
         const String &g = it->first;
         const MsgBubble &b = it->second;
-        if(g.equalsIgnoreCase(data->group) && b.timestamp == data->timestamp && b.header == data->header && b.body == data->body)
+        bool hit = g.equalsIgnoreCase(data->group) && b.timestamp == data->timestamp && b.header == data->header && b.body == data->body;
+        if(hit)
         {
             it = persisted_msgs.erase(it);
         }

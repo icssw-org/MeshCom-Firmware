@@ -32,5 +32,7 @@ bool gpsSkySatFresh(uint32_t seen_ms, uint32_t now_ms);      // millis rollover 
 int  gpsSkySatsInView(uint32_t now_ms);
 int  gpsSkyCopy(GpsSkySat *out, int max, uint32_t now_ms);   // fresh sats only, returns count
 GpsSkySnrLevel gpsSkySnrLevel(int snr);                      // >=35 high, >=20 mid, else low
+// FNV-1a over the sky as drawn (prn, elev, az, SNR level per sat, then the count): redraw only on change.
+uint32_t gpsSkyHash(const GpsSkySat *sats, int n);
 void gpsSkyProject(int elev, int az, int cx, int cy, int r, int *x, int *y);   // elev clamped to 0..90
 void gpsSkyFormatAge(char *buf, size_t n, bool fix_valid, uint32_t age_ms);    // "AGE %3lus" / "AGE   --s"

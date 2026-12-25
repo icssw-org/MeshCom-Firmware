@@ -420,4 +420,146 @@ void test_inject_raw_report(uint16_t len, uint16_t res)
         return;
     Serial.printf("[INJ];raw;len;%u;res;%u\n", (unsigned)len, (unsigned)res);
 }
+
+namespace {
+bool gInjectTempNan = false;
+}
+
+void test_inject_tempnan_set(bool on)
+{
+    gInjectTempNan = on;
+}
+
+float test_inject_temp(float t)
+{
+    return gInjectTempNan ? (float)NAN : t;
+}
+
+namespace {
+constexpr size_t kInjCallBuf = 24; // MAX_CALL_LEN 20 + NUL, with slack
+char gInjRxDrop[kInjCallBuf] = "";
+char gInjFakeGw[kInjCallBuf] = "";
+bool gInjG9Alias = false;
+
+void injCopyCall(char *dst, const char *call)
+{
+    if(call == NULL)
+    {
+        dst[0] = 0;
+        return;
+    }
+    strncpy(dst, call, kInjCallBuf - 1);
+    dst[kInjCallBuf - 1] = 0;
+}
+
+bool injCallEq(const char *set, const char *c)
+{
+    return set[0] != 0 && c != NULL && strncmp(set, c, kInjCallBuf - 1) == 0;
+}
+} // namespace
+
+void test_inject_rxdrop_set(const char *call)
+{
+    injCopyCall(gInjRxDrop, call);
+}
+
+bool test_inject_rxdrop(const char *last_hop)
+{
+    return injCallEq(gInjRxDrop, last_hop);
+}
+
+void test_inject_fakegw_set(const char *call)
+{
+    injCopyCall(gInjFakeGw, call);
+}
+
+bool test_inject_fakegw(const char *src)
+{
+    return injCallEq(gInjFakeGw, src);
+}
+
+void test_inject_g9alias_set(bool on)
+{
+    gInjG9Alias = on;
+}
+
+bool test_inject_g9alias()
+{
+    return gInjG9Alias;
+}
+
+static bool gInjPortRot = false;
+
+void test_inject_portrot_request()
+{
+    gInjPortRot = true;
+}
+
+bool test_inject_portrot_take()
+{
+    const bool r = gInjPortRot;
+    gInjPortRot = false;
+    return r;
+}
+
+bool test_inject_command(const char *args)
+{
+    if(args == NULL)
+        return false;
+    while(*args == ' ')
+        args++;
+
+    char key[12];
+    size_t k = 0;
+    while(args[k] != 0 && args[k] != ' ' && k < sizeof(key) - 1)
+    {
+        key[k] = args[k];
+        k++;
+    }
+    key[k] = 0;
+    if(args[k] != 0 && args[k] != ' ')
+        return false; // key longer than any known one
+
+    const char *arg = args + k;
+    while(*arg == ' ')
+        arg++;
+
+    char val[kInjCallBuf];
+    size_t v = 0;
+    while(arg[v] != 0 && arg[v] != ' ' && arg[v] != '\r' && arg[v] != '\n' && v < sizeof(val) - 1)
+    {
+        val[v] = arg[v];
+        v++;
+    }
+    val[v] = 0;
+
+    const bool off = (strcmp(val, "off") == 0);
+
+    if(strcmp(key, "rxdrop") == 0 && v > 0)
+    {
+        test_inject_rxdrop_set(off ? "" : val);
+        Serial.printf("[INJ];rxdrop;%s\n", gInjRxDrop[0] ? gInjRxDrop : "off");
+        return true;
+    }
+    if(strcmp(key, "fakegw") == 0 && v > 0)
+    {
+        test_inject_fakegw_set(off ? "" : val);
+        Serial.printf("[INJ];fakegw;%s\n", gInjFakeGw[0] ? gInjFakeGw : "off");
+        return true;
+    }
+    if(strcmp(key, "g9alias") == 0 && (off || strcmp(val, "on") == 0))
+    {
+        test_inject_g9alias_set(!off);
+        Serial.printf("[INJ];g9alias;%s\n", gInjG9Alias ? "on" : "off");
+        return true;
+    }
+    if(strcmp(key, "portrot") == 0)
+    {
+        test_inject_portrot_request();
+        Serial.println("[INJ];portrot;requested");
+        return true;
+    }
+    return false;
+}
+
 #endif // MC_INJECT_HOOKS

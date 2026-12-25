@@ -676,7 +676,7 @@ void getExtern(unsigned char incoming[], int len)
     Serial.println("[EXT] NUL in payload");
     return;
   }
-  if(strlen(dst) < 1 || strlen(dst) > 9 || strlen(msg) < 1 || strlen(msg) > 150) {
+  if(strlen(dst) < 1 || strlen(dst) > 9 || strlen(msg) < 1 || strlen(msg) > EXT_MSG_MAX) {
     Serial.printf("[EXT] invalid lengths dst:%i msg:%i\n", strlen(dst), strlen(msg));
     return;
   }

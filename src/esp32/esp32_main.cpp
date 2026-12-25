@@ -1076,17 +1076,17 @@ void esp32SetWifiEnabled(bool on)
 // LRF W2b: the Module* of the radio, kept for the read-only chip diagnostic (esp32_radio_diag.h).
 static Module *g_radio_mod = nullptr;
 #define MC_RADIO_MODULE(...) (g_radio_mod = new Module(__VA_ARGS__))
-#if defined(SX1262X) || defined(SX126X) || defined(SX1262_E22) || defined(SX1268_E22) || \
-    defined(SX1262_V3) || defined(USING_SX1262) || defined(SX1262_E290) || defined(SX1262_V4) || defined(BOARD_E220)
-#define MC_RADIO_SX126X_FAMILY 1
-#endif
 
-// "Receive without end" for startReceive() differs per chip. An SX127x reads the SX126x value 0xFFFFFF as a limit of
-// 1023 symbols (8.4 s at SF11) and then switches its receiver off.
+// RX-SINGLE-01: the "receive without end" value of startReceive() differs per chip. An SX127x reads the
+// SX126x value 0xFFFFFF as a limit of 1023 symbols (8.4 s at SF11, 4.2 s at SF10) and switches its receiver off.
 #ifdef SX127X
 #define LORA_RX_ENDLESS 0
 #else
 #define LORA_RX_ENDLESS RADIOLIB_SX126X_RX_TIMEOUT_INF
+#endif
+#if defined(SX1262X) || defined(SX126X) || defined(SX1262_E22) || defined(SX1268_E22) || \
+    defined(SX1262_V3) || defined(USING_SX1262) || defined(SX1262_E290) || defined(SX1262_V4) || defined(BOARD_E220)
+#define MC_RADIO_SX126X_FAMILY 1
 #endif
 
 #ifdef SX127X
@@ -3895,6 +3895,69 @@ static void tftSpriteReconcile(void)
 #endif
 
 #if !defined(BOARD_T5_EPAPER)
+// The end of a send: profile reset, OnTxDone, back to RX, timers.
+static void loraTxNormalEnd(void)
+{
+        #ifndef BOARD_TLORA_OLV216
+        // reset MeshCom now
+        if(bSetLoRaAPRS)
+        {
+            lora_setchip_meshcom();
+            bSetLoRaAPRS = false;
+        }
+        #endif
+
+        OnTxDone();
+
+        // Atomarer RX-Restart: Radio in RX BEVOR ISR aktiv
+        bEnableInterruptTransmit = false;
+        bEnableInterruptReceive = false;
+        radio.clearPacketSentAction();
+        radio.clearPacketReceivedAction();
+        #ifdef RADIO_CTRL
+            digitalWrite(RADIO_CTRL, HIGH);  // RX Mode [OE1KBC]
+            delay(2);
+        #endif
+        int state = radio.startReceive(LORA_RX_ENDLESS, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);           // Radio in RX zuerst
+        radio.setPacketReceivedAction(setFlagReceive);
+        bEnableInterruptReceive = true;
+        radio.setPacketReceivedAction(setFlagReceive); //KBC 0801
+
+        // Verpasste Flanke erkennen: wenn DIO1 bereits HIGH ist, hat ein Paket
+        // waehrend der Umschaltung ausgeloest
+        #ifdef LORA_DIO1
+        if(digitalRead(LORA_DIO1) == HIGH)
+        {
+            receiveFlag = true;
+            if(bLORADEBUG)
+                printlndeb(F("[MC-DBG] RX_RESTART missed_edge recovery"));
+        }
+        #endif
+
+        // Debug H: RX_RESTARTED after TX
+        if(bLORADEBUG)
+        {
+            printfdeb("[MC-SM] TX_DONE -> RX_LISTEN rc=%d\n", state);
+            printfdeb("[MC-DBG] RX_RESTARTED src=after_tx state=%d\n", state);
+        }
+
+        if (state != RADIOLIB_ERR_NONE)
+        {
+            if(bLORADEBUG)
+            {
+                printdeb(F("[LoRa]...Starting to listen again (1)... "));
+                printdeb(F("failed, code "));
+                printlndeb(state);
+            }
+        }
+
+        inoReceiveTimeOutTime=millis();
+
+        iReceiveTimeOutTime = millis(); // start to wait for next transmit
+        csma_reset();
+}
+
+
 // TX/CSMA half of the local-radio block of esp32loop(), moved here unchanged (TDECK-LAG-01) so the
 // web send wait can run it too (loraWebWaitService). fromWait == false is the loop call and behaves
 // exactly as the inline block did. fromWait == true skips the park drain and the RX processing
@@ -4161,63 +4224,7 @@ static void loraTxStep(bool fromWait)
                 disablePATransmit();
                 #endif
 
-                #ifndef BOARD_TLORA_OLV216
-                // reset MeshCom now
-                if(bSetLoRaAPRS)
-                {
-                    lora_setchip_meshcom();
-                    bSetLoRaAPRS = false;
-                }
-                #endif
-
-                OnTxDone();
-
-                // Atomarer RX-Restart: Radio in RX BEVOR ISR aktiv
-                bEnableInterruptTransmit = false;
-                bEnableInterruptReceive = false;
-                radio.clearPacketSentAction();
-                radio.clearPacketReceivedAction();
-                #ifdef RADIO_CTRL
-                    digitalWrite(RADIO_CTRL, HIGH);  // RX Mode [OE1KBC]
-                    delay(2);
-                #endif
-                int state = radio.startReceive(LORA_RX_ENDLESS, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);           // Radio in RX zuerst
-                radio.setPacketReceivedAction(setFlagReceive);
-                bEnableInterruptReceive = true;
-                radio.setPacketReceivedAction(setFlagReceive); //KBC 0801
-
-                // Verpasste Flanke erkennen: wenn DIO1 bereits HIGH ist, hat ein Paket
-                // waehrend der Umschaltung ausgeloest
-                #ifdef LORA_DIO1
-                if(digitalRead(LORA_DIO1) == HIGH)
-                {
-                    receiveFlag = true;
-                    if(bLORADEBUG)
-                        printlndeb(F("[MC-DBG] RX_RESTART missed_edge recovery"));
-                }
-                #endif
-
-                // Debug H: RX_RESTARTED after TX
-                if(bLORADEBUG)
-                {
-                    printfdeb("[MC-SM] TX_DONE -> RX_LISTEN rc=%d\n", state);
-                    printfdeb("[MC-DBG] RX_RESTARTED src=after_tx state=%d\n", state);
-                }
-
-                if (state != RADIOLIB_ERR_NONE)
-                {
-                    if(bLORADEBUG)
-                    {
-                        printdeb(F("[LoRa]...Starting to listen again (1)... "));
-                        printdeb(F("failed, code "));
-                        printlndeb(state);
-                    }
-                }
-
-                inoReceiveTimeOutTime=millis();
-
-                iReceiveTimeOutTime = millis(); // start to wait for next transmit
-                csma_reset();
+                loraTxNormalEnd();
             }
         }
 

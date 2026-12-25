@@ -54,6 +54,7 @@
 #include "gw_servers.h"   // GWU: gwCodes(), gwSelectNet() for --setnet / --gateway srv
 #include "pos_precision.h"  // WEB-UI-02 D2: --posprec
 #include "pos_values.h"     // POSFRAME-BUILDER: --posvalues, value table and byte budget
+#include "serial_command.h"   // serialLoraTxBusy()
 #include "radio_units.h"   // RF-01..RF-03 unit conversions
 #include "web_functions/web_auth.h" // WEB-AUTH-01: webAuthReset()
 #include "extudp_functions.h"
@@ -242,16 +243,23 @@ bool bRxFromPhone = false;
 
 size_t json_len = 0;
 
-// Radio commands (--txpower, --txfreq, --txbw, --txsf, --txcr): write the chip now and listen again at once.
-// On ESP32 lora_setchip_meshcom() leaves the chip in standby; without a restart the node stays deaf for 4 to 14 s.
-// Not through the RX timeout: when the command cuts off a reception, the chip still reports a preamble and the
-// timeout is put off several times. nRF52: lora_setchip_meshcom() ends in receive.
+// After lora_setchip_meshcom() an ESP32 chip is in standby. Without a restart the node stays deaf until something else restarts the receiver:
+// 4 to 14 s after "--txpower", 30 s after "--listen 5" (RXCMD-01, bench 2026-12-19). Not through the RX timeout: when the command cuts off a
+// reception, the chip still reports a preamble, the timeout is put off several times and the node missed every frame for 10 s.
+#if defined(ESP32)
+static void rxRestartNow(void)
+{
+    if(!serialLoraTxBusy())     // a send: its end (or the TX watchdog) goes back to receive
+        loraRxRearmAfterScan();
+}
+#endif
+
+// Radio commands: write the chip now. not during a send, the end of every send applies the settings.
 static void applyRadioSettings(void)
 {
     lora_setchip_meshcom();
 #ifdef ESP32
-    if(bRadio && !serialLoraTxBusy())     // a send: its end (or the TX watchdog) goes back to receive
-        loraRxRearmAfterScan();
+    rxRestartNow();     // nRF52: lora_setchip_meshcom() ends in receive
 #endif
 }
 
@@ -429,10 +437,10 @@ bool auRebootToSafeboot(void)
         return false;
     }
 
-    // The display comes after the boot switch and nothing blocks. On e-paper boards startDisplay() runs a full plus
-    // a fast panel refresh (several seconds, busy wait with yield() only); the old order (display, a blocking 2 s
-    // wait, then the switch) let the 5 s loop watchdog abort the node before the switch, so it came back in the
-    // app. Now even a watchdog reset lands in Safeboot. The e-paper keeps the text without power.
+    // OTA-EPD-01: the display comes after the boot switch and nothing blocks. On e-paper boards startDisplay() runs a
+    // full plus a fast panel refresh (several seconds, busy wait with yield() only); the old order (display, a
+    // blocking 2 s wait, then the switch) let the 5 s loop watchdog abort the node before the switch, so it came back in
+    // the app. Now even a watchdog reset lands in Safeboot. The e-paper keeps the text without power.
     esp_task_wdt_reset();
     if((bWEBSERVER || bGATEWAY) && meshcom_settings.node_hasIPaddress)
         startDisplay((char*)"OTA using WiFi", meshcom_settings.node_ip, meshcom_settings.node_gw);
@@ -744,7 +752,7 @@ static void tg_post_wind_on()
 static void tg_post_wind_off() { windEnd(); }
 #endif
 #if defined(ESP32)
-// Finding 3/4 became WEBUI-EXT-APRSWX B.7: "--aprswx on" is refused up front (aprsWxRefuseNow()) when the passcode,
+// Review findings 3/4 became WEBUI-EXT-APRSWX B.7: "--aprswx on" is refused up front (aprsWxRefuseNow()) when the passcode,
 // the Wi-Fi name or the WX call is missing, so this hook only re-arms the timer. A node that already had aprswx on
 // and lacks something gets the warning once per boot from aprsWxLoop().
 static void tg_post_aprswx_on()
@@ -2242,7 +2250,7 @@ void commandAction(char *umsg_text, bool ble)
             // the INSTRUMENT_ENABLED block in commandAction() and do not exist
             // in a normal board build, so --help must not advertise them there.
             #if INSTRUMENT_ENABLED
-            printdeb("\n== Bench (instrument build) ==\n--injectmsg <grp|call> <text>  queue a text as if received via LoRa\n--injectraw <hex>  feed a raw frame through the real RX path (decodeAPRS/dedup/relay)\n--loratx <n> <ms>  queue n test TX frames (max 20) at ms intervals (min 100)\n");
+            printdeb("\n== Bench (instrument build) ==\n--injectmsg <grp|call> <text>  queue a text as if received via LoRa\n--injectraw <hex>  feed a raw frame through the real RX path (decodeAPRS/dedup/relay)\n--loratx <n> <ms>  queue n test TX frames (max 20) at ms intervals (min 100)\n--injecttempnan on|off  feed a NaN temperature into the position frame\n");
             #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
             printdeb("--redrawlog on/off/refr/obj, --uistat, --tab list/<n>, --drawer on/off, --playtone start/msg/<file>, --tft on/off/state, --screencrc\n--spitrace on/off, --touch tap <x> <y> [ms] / down <x> <y> / up\n");
             #endif
@@ -8320,6 +8328,26 @@ void commandAction(char *umsg_text, bool ble)
     }
     else
 #endif
+    if(commandCheck(msg_text+2, (char*)"injecttempnan on") == 0 || commandCheck(msg_text+2, (char*)"injecttempnan off") == 0)
+    {
+        // POS-NAN-01 bench: the temperature fed into PositionToAPRS() becomes NaN (RAM only)
+        const bool on = commandCheck(msg_text+2, (char*)"injecttempnan on") == 0;
+        test_inject_tempnan_set(on);
+        Serial.printf("[INJ];tempnan;%u\n", (unsigned)on);
+        return;
+    }
+    else
+#if INSTRUMENT_ENABLED
+    if(commandCheck(msg_text+2, (char*)"inject ") == 0)
+    {
+        // G9-HN bench (INSTRUMENT builds only, RAM only): "rxdrop <CALL>|off",
+        // "fakegw <CALL>|off", "g9alias on|off". Calls are matched exactly (uppercase).
+        if(!test_inject_command(msg_text+9))
+            Serial.println("[INJ];inject;err;usage");
+        return;
+    }
+    else
+#endif
     if(commandCheck(msg_text+2, (char*)"loratx ") == 0)
     {
         // TM-06(b): non-blocking TX burst -- n frames (cap 20) at ms intervals
@@ -9223,7 +9251,7 @@ void commandAction(char *umsg_text, bool ble)
         {
             JsonDocument wdoc;
 
-            bleWxFixedKeys(wdoc, meshcom_settings);   // every key always, 0 = no value: the app reads them unchecked
+            bleWxFixedKeys(wdoc, meshcom_settings);   // every key always, 0 = no value (APP-INFO-QNH-01)
             {
                 // APP-SENS-01: which quantities are valid now (VOK) and which a switched-on sensor fails to deliver (VBAD)
                 uint16_t svok = 0, svbad = 0;

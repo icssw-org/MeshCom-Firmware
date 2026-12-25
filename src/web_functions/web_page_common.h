@@ -55,6 +55,14 @@ static inline String webTempMainName()
     #if defined(ENABLE_AHT20)
     if (bAHT20ON) n += n.length() ? "/AHT20" : "AHT20";
     #endif
+    #if defined(LPS33)
+    if (bLPS33) n += n.length() ? "/LPS33" : "LPS33";
+    #endif
+    if (dht_found)   // --onewire on drives both buses; name the DHT only once it has answered
+    {
+        if (n.length()) n += "/";
+        n += (meshcom_settings.node_dht_type == 22) ? "DHT22" : "DHT11";
+    }
     return n;   // empty: no main sensor switched on
 }
 static inline String webTempSecondName()

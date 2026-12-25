@@ -315,6 +315,11 @@ bool lora_setchip_meshcom()
 
 #if defined(BOARD_RAK4630) || defined(USE_HELTEC_T114) || defined(BOARD_T_ECHO)
 
+    #define MCP_SF   (uint32_t)meshcom_settings.node_sf
+    #define MCP_CR   (uint8_t)meshcom_settings.node_cr
+    #define MCP_PRE  (uint16_t)meshcom_settings.node_preamplebits
+    #define MCP_SYNC SYNC_WORD_SX127x
+
     //  Initialize the LoRa Transceiver
     RadioInit();
 

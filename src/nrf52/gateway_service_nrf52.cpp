@@ -13,6 +13,7 @@
 #include "gw_port_rotate.h"
 #include "gw_link_status.h"   // gwLinkRxCount()
 #include "gw_reg_runtime.h"   // gwRegBlocked()
+#include "test_inject.h"      // --inject portrot
 
 // C4 carve-out of the gateway service block out of nrf52_main.cpp; see
 // gateway_service.h for why it is carved but not unified. Moved unchanged.
@@ -34,7 +35,8 @@ void gatewayService_nrf52(void)
     static GwPortRotate s_rot = {};
     const bool linkUp = bGATEWAY && neth.hasIPaddress;
     const bool eligible = linkUp && (uint32_t)neth.udp_dest_addr != 0 && !gwRegBlocked();
-    if(gwPortRotateTick(s_rot, eligible, gwLinkRxCount(), millis()))
+    const bool inj = linkUp && test_inject_portrot_take();
+    if(gwPortRotateTick(s_rot, eligible, gwLinkRxCount(), millis()) || inj)
     {
         bSPI_ETH_Active = true;
         neth.reopenUDP(gwPortPick((uint32_t)random(0x7fffffff), neth.local_port));

@@ -45,7 +45,7 @@ function autorefresh() {if(cpage=='messages')updateMessages();if(cpage=='wx'&&!m
 // queued; the page shows a dialog (mcAlert, appended to body, so the
 // updateMessages() of the Send onclick does not touch it) and keeps the text.
 // Answers: ok, refused, dropped, invalid, failed, expired. Keep them in sync
-// with send_message() in web_functions.cpp.
+// with send_message() in web_functions.cpp and tools/tests/test_webgui_sendexpired.mjs.
 //
 // The destination survives the send when it is a group number: the tab
 // bar puts the selected group into #sendcall, and clearing it after every

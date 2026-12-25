@@ -9,6 +9,7 @@
 #include "gw_port_rotate.h"
 #include "gw_link_status.h"   // gwLinkRxCount()
 #include "gw_reg_runtime.h"   // gwRegBlocked()
+#include "test_inject.h"      // --inject portrot
 #include <WiFi.h>
 #include <IPAddress.h>
 
@@ -35,7 +36,8 @@ if(bGATEWAY)
     static GwPortRotate s_rot = {};
     const bool linkUp = bGATEWAY && meshcom_settings.node_hasIPaddress;
     const bool eligible = linkUp && WiFi.status() == WL_CONNECTED && (uint32_t)node_hostip != 0 && !gwRegBlocked();
-    if(gwPortRotateTick(s_rot, eligible, gwLinkRxCount(), millis()))
+    const bool inj = linkUp && test_inject_portrot_take();
+    if(gwPortRotateTick(s_rot, eligible, gwLinkRxCount(), millis()) || inj)
         udpReopenOnNewPort();
 }
 

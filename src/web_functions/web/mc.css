@@ -17,8 +17,8 @@
 /* WEB-LOOK-01: font size S/M/L of this page scales the root size (every rem and --fs-* token follows) */
 html[data-font=s] {--fscale:.85;}
 html[data-font=l] {--fscale:1.2;}
-/* WEB-UI-02 at 380 px: long selects (auto update) and the file input pushed the grid past the card; grid cells may shrink, selects stop at 55vw */
-@media screen and (max-width:600px) {html {font-size:calc(12px*var(--fscale));} :root{--widthfactor:0.7;--navicon:20px;} .grid>* {min-width:0;} .grid2 {grid-template-columns:minmax(0,550px) minmax(min-content,50px);} #content_inner select {max-width:55vw;} #content_inner input[type=file] {max-width:100%;min-width:0;box-sizing:border-box;}}
+/* WEB-UI-02 Chrome check at 380 px: long selects (auto update) and the file input pushed the grid past the card; grid cells may shrink, selects stop at 55vw */
+@media screen and (max-width:600px) {html {font-size:calc(12px*var(--fscale));} :root{--widthfactor:0.7;--navicon:20px;} .grid>* {min-width:0;} .grid.grid2 {grid-template-columns:minmax(0,550px) minmax(min-content,50px);} #content_inner select {max-width:55vw;} #content_inner .grid3 select {max-width:46vw;} #content_inner input[type=file] {max-width:100%;min-width:0;box-sizing:border-box;}}
 @media screen and (min-width:601px) {html {font-size:calc(14px*var(--fscale));} :root{--widthfactor:1.0;}}
 @media screen and (min-width:801px) {html {font-size:calc(14px*var(--fscale));} :root{--widthfactor:1.0;}}
 h1,h2,h3,h4,h5,h6,small,code,pre,kbd,samp,button,input,select,textarea {font-size:inherit;}
@@ -205,7 +205,7 @@ input[role=switch]:disabled:checked {background-color:var(--mcsw1);}
 #telprev {font-family:monospace;margin:7px 0;padding:6px;border:solid 1px var(--mcline);border-radius:5px;white-space:pre-wrap;overflow-wrap:anywhere;}
 #telstat {min-height:1.4em;margin:4px 0;}
 #telstat.telerr {color:var(--mcred);font-weight:bold;}
-/* POSFRAME-BUILDER 3b: position frame builder (script: POSB-JS block of mc.js); grid and states as in the approved mock */
+/* POSFRAME-BUILDER 3b: position frame builder (script: POSB-JS block of mc.js); grid and states as in the operator-approved mock */
 #poscard #posrows {margin:7px 0;}
 #poscard #posrows .telrow {display:grid;grid-template-columns:1.6em 6.2em 13.5em minmax(6em,1fr) 4.2em 7em;column-gap:8px;align-items:center;}
 #poscard #posrows .telrow>* {min-width:0;}
@@ -235,7 +235,7 @@ input[role=switch]:disabled:checked {background-color:var(--mcsw1);}
 #posprev {font-family:monospace;margin:7px 0;padding:6px;border:solid 1px var(--mcline);border-radius:5px;white-space:pre-wrap;overflow-wrap:anywhere;}
 #posstat {min-height:1.4em;margin:4px 0;}
 #posstat.telerr {color:var(--mcred);font-weight:bold;}
-@media (max-width:700px) {#poscard #posrows .telrow {grid-template-columns:1.6em 1fr 3em;row-gap:2px;}#poscard .pfhd {display:none;}#poscard .pfair, #poscard .pfsrc {grid-column:2/-1;}#poscard .pfm, #poscard .pfbtn {grid-column:2/-1;justify-self:start;}}
+@media (max-width:700px) {#poscard #posrows .telrow {grid-template-columns:1.6em 1fr auto;row-gap:2px;}#poscard #posrows .pfhd {display:none;}#poscard .pfb {grid-column:3;grid-row:1;}#poscard .pfair, #poscard .pfsrc {grid-column:2/-1;}#poscard .pfm, #poscard .pfbtn {grid-column:2/-1;justify-self:start;}#poscard .pfm {padding:1px 6px;}}
 .symtile,.symt{display:inline-block;position:relative;width:24px;height:24px;background-size:192px 96px;background-repeat:no-repeat;background-color:#fff;border-radius:3px;vertical-align:middle;flex:none;}
 .symov{position:absolute;left:0;right:0;top:0;bottom:0;display:flex;align-items:center;justify-content:center;font:bold 14px/1 sans-serif;color:#000;text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 2px #fff;pointer-events:none;}
 #symbtn{display:inline-flex;align-items:center;gap:8px;min-height:2.2em;}

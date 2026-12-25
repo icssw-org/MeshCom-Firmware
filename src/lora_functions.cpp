@@ -839,12 +839,20 @@ static void nbrMhLiveAfter(const char *last_hop, const NbrMhEdgeMark &before, ui
 // F6 (docs/soak-20260928-verdict.md Finding 6): the HEY destination tells the
 // neighbours whether the originator is a gateway. "HG" = yes, "H" = no, any
 // other frame (HN report, text, position) says nothing about it.
-static NbrGwHint nbrGwHintFromDest(char payload_type, const char *dest)
+static NbrGwHint nbrGwHintFromDest(char payload_type, const char *dest, const char *src)
 {
     if(payload_type != '@')
         return NBR_GW_UNKNOWN;
     if(is_equ(dest, "HG"))
         return NBR_GW_YES;
+#if INSTRUMENT_ENABLED
+    // G9-HN bench hook: treat this source's HEY as "HG", because no bench node
+    // may run in gateway mode.
+    if(is_equ(dest, "H") && test_inject_fakegw(src))
+        return NBR_GW_YES;
+#else
+    (void)src;
+#endif
     if(is_equ(dest, "H"))
         return NBR_GW_NO;
     return NBR_GW_UNKNOWN;
@@ -1091,6 +1099,10 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
     }
 #endif
 
+    // A relay hash this node could not resolve leaves the rebuilt path shorter than the real one, so the consumers below that read the
+    // path as "who did I hear directly" or "who heard whom" (neighbour matrix, live MHeard, mailbox presence, relay need, cover,
+    // heard-from message to the phone) skip such a frame. Everything that uses the content (display, ACK, upload, relay) goes on.
+
     if(handleACK(payload, size, rssi, snr))
     {
 #if INSTRUMENT_ENABLED
@@ -1134,6 +1146,23 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
         uint16_t msg_type_b_lora = decodeAPRS(RcvBuffer, size, aprsmsg);
 #if INSTRUMENT_ENABLED
         INSTR_PH("dec");
+
+        // G9-HN bench hook: drop every frame whose last hop is the call set with
+        // "--inject rxdrop <CALL>". This node then never hears that neighbour,
+        // while the neighbour still hears us: a one-way link on a 2 dBm bench.
+        if(msg_type_b_lora != 0 && test_inject_rxdrop(aprsmsg.msg_source_last))
+        {
+#if defined BOARD_RAK4630
+            taskENTER_CRITICAL();
+            rxBufInUse[rxBufIndex] = false;
+            taskEXIT_CRITICAL();
+#endif
+            is_receiving = false;
+            iReceiveTimeOutTime = millis();
+            csma_timeout = csma_compute_timeout(cad_attempt);
+            INSTR_ONRX_END();
+            return;
+        }
 #endif
 
         // BLK-01: a blocked frame has no effect on this node except the drop
@@ -1358,7 +1387,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
 
             nbrNoteFrameGw(nbrMatrix, aprsmsg.msg_source_path, aprsmsg.payload_type,
                            aprsmsg.msg_payload,
-                           nbrGwHintFromDest(aprsmsg.payload_type, aprsmsg.msg_destination_path),
+                           nbrGwHintFromDest(aprsmsg.payload_type, aprsmsg.msg_destination_path, aprsmsg.msg_source_call),
                            rssi, snr, now_min_hn);
             if(aprsmsg.msg_source_fw_on_air)   // sonst stuende hier mein eigener Stand
                 nbrNoteFw(nbrMatrix, aprsmsg.msg_source_call, aprsmsg.msg_source_fw_version,
@@ -1643,7 +1672,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
 
                 nbrNoteFrameGw(nbrMatrix, aprsmsg.msg_source_path, aprsmsg.payload_type,
                                aprsmsg.msg_payload,
-                               nbrGwHintFromDest(aprsmsg.payload_type, aprsmsg.msg_destination_path),
+                               nbrGwHintFromDest(aprsmsg.payload_type, aprsmsg.msg_destination_path, aprsmsg.msg_source_call),
                                rssi, snr, now_min);
                 if(aprsmsg.msg_source_fw_on_air)   // sonst stuende hier mein eigener Stand
                     nbrNoteFw(nbrMatrix, aprsmsg.msg_source_call, aprsmsg.msg_source_fw_version,
@@ -2627,13 +2656,20 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 // Ansicht, die nbrRelayNeed() braucht. Nach bSHORTPATH/dem
                                 // Anhaengen des eigenen Rufzeichens waere es bereits die
                                 // eigene Aussendung.
+                                // frame is relayed as without the matrix (nothing is suppressed on a guess)
                                 if(bNBRRELAY)
                                 {
                                     now_min_relay = uptimeMin16();
                                     // G9-01: group 9 is radio only, the server never hands it to a
                                     // gateway, so a neighbouring gateway still needs our relay.
-                                    const bool radio_only =
+                                    // INSTRUMENT bench hook test_inject_g9alias(): 9999 acts as 9.
+                                    bool radio_only =
                                         nbrFrameRadioOnly(aprsmsg.payload_type, aprsmsg.msg_destination_call);
+#if INSTRUMENT_ENABLED
+                                    if(!radio_only && test_inject_g9alias() &&
+                                       is_equ(aprsmsg.msg_destination_call, "9999"))
+                                        radio_only = nbrFrameRadioOnly(aprsmsg.payload_type, "9");
+#endif
                                     nn_relay = radio_only
                                         ? nbrRelayNeedRadioOnly(nbrMatrix, aprsmsg.msg_source_path, now_min_relay,
                                                                 bNBRSYM, (uint32_t)aprsmsg.msg_id)
@@ -4044,6 +4080,7 @@ void OnTxDone(void)
     if(bLORADEBUG)
         printfdeb("OnTXDone\n");
 
+
     #if defined BOARD_RAK4630
 
         // reset MeshCom
@@ -4088,6 +4125,7 @@ void OnTxTimeout(void)
 
     if(bLORADEBUG)
         printfdeb("OnTXTimeout\n");
+
 
     #if defined BOARD_RAK4630
 

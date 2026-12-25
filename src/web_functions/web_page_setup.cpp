@@ -573,6 +573,38 @@ void sub_page_setup()
     setupCardOpen("Mesh and gateway", "Open this for mesh forwarding and the gateway.", false, "grid2");
     _create_setup_switch_element("mesh", "Mesh", "enable mesh/forwarding of received LoRa messages", bMESH);
     _create_setup_switch_element("gateway", "Gateway", "HamNet/Internet gateway", bGATEWAY);
+    setupGrid("grid3");
+    { // WEB-GWSRV-01: country server of the gateway, from the central table (gw_servers.cpp); setparam gwsrv -> --gateway srv
+        #if defined(MC_AU_DEV_CHANNEL)
+        const bool devBuild = true;
+        #else
+        const bool devBuild = false;
+        #endif
+        const bool lab = strncmp(meshcom_settings.node_gwsrv, GW_LAB_CODE, 2) == 0;
+        const GwServer *cur = gwFind(meshcom_settings.node_gwsrv);
+        char codes[16][3];
+        const int n = gwCodes(codes, 16);
+        web_client.println("<label for=\"gwsrv\">Country server:</label>");
+        web_client.println("<select id=\"gwsrv\" name=\"gwsrv\">");
+        if (lab)   // --gateway lab <host>: shown, never offered
+            web_client.println("\t<option value=\"\" selected disabled>Lab server</option>");
+        for (int i = 0; i < n; i++)
+        {
+            if (!gwOffered(codes[i], meshcom_settings.node_gwsrv, devBuild))
+                continue;
+            const GwServer *row = gwFind(codes[i]);
+            char lbl[64];
+            snprintf(lbl, sizeof(lbl), "%s%s", row->label, gwHamnetOnly(row) ? ", HAMNET only" : "");
+            setupOption(codes[i], lbl, !lab && row == cur);
+        }
+        web_client.println("</select>");
+        setupSelButton("gwsrv", "gwsrv", "Country server");
+        #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+        web_client.println("<p class=\"hint\">Used while the gateway is on. A change takes effect after a reboot.</p>");
+        #else
+        web_client.println("<p class=\"hint\">Used while the gateway is on. With the gateway on, the node reboots 5 seconds after a change.</p>");
+        #endif
+    }
     setupCardClose();
 
     // 3. Time

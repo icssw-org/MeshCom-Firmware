@@ -5,7 +5,7 @@
  * WEB-UI-02 D2: reduced position precision for the own position.
  * No Arduino dependencies: this file also builds on the host.
  *
- * The user picks a step; the own position is rounded to the nearest
+ * The operator picks a step; the own position is rounded to the nearest
  * multiple of that step in arc minutes before it leaves the node (LoRa
  * position beacon, Track, APRS-IS WX body). The wire format is unchanged:
  * DDMM.MM still carries two decimals, the extra ones are simply zero.
