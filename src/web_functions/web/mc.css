@@ -205,7 +205,7 @@ input[role=switch]:disabled:checked {background-color:var(--mcsw1);}
 .pfpre {font-family:monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0;padding:6px;background-color:var(--mcempty);border:solid 1px var(--mcline);border-radius:5px;}
 /* WEB-UI-02: new shared rules go above the Remote page block at the end of this file (the rm test slices the tail). */
 /* WEB-UI-02 / TELE-WEB-02: telemetry card of the setup page (script: TELE-JS block of mc.js) */
-#telpool {display:flex;flex-wrap:wrap;gap:6px;margin:7px 0;}
+#telpool, #pospool {display:flex;flex-wrap:wrap;gap:6px;margin:7px 0;}
 .telchip {display:inline-block;border:solid 1px var(--mcgray);border-radius:5px;background:var(--mclightblue);padding:2px 8px;cursor:pointer;user-select:none;}
 .telchip.teldis {background:var(--mcempty);color:var(--mcmute);border-style:dashed;cursor:not-allowed;}
 .telchip:focus-visible,.telrow input:focus-visible,.telrow button:focus-visible,#telcard button:focus-visible,#telptime:focus-visible {outline:2px solid var(--mcred);outline-offset:2px;}
@@ -221,16 +221,17 @@ input[role=switch]:disabled:checked {background-color:var(--mcsw1);}
 #telprev {font-family:monospace;margin:7px 0;padding:6px;border:solid 1px var(--mcline);border-radius:5px;white-space:pre-wrap;overflow-wrap:anywhere;}
 #telstat {min-height:1.4em;margin:4px 0;}
 #telstat.telerr {color:var(--mcred);font-weight:bold;}
+/* The em columns grow with the font size, the card (600px) does not: the two text columns take what is left, so size L fits too. */
 /* POSFRAME-BUILDER 3b: position frame builder (script: POSB-JS block of mc.js); grid and states as in the operator-approved mock */
 #poscard #posrows {margin:7px 0;}
-#poscard #posrows .telrow {display:grid;grid-template-columns:1.6em 6.2em 13.5em minmax(6em,1fr) 4.2em 7em;column-gap:8px;align-items:center;}
+#poscard #posrows .telrow {display:grid;grid-template-columns:1.6em 5.6em minmax(0,13.5fr) minmax(0,6fr) 4.2em 7em;column-gap:8px;align-items:center;}
 #poscard #posrows .telrow>* {min-width:0;}
 #poscard .pfhd>span {font-size:var(--fs-s);font-weight:bold;color:var(--mcmute);}
 #poscard .pfhd>span:nth-child(5) {text-align:right;}
 #poscard .pfk {font-weight:bold;}
 #poscard .pfair {font-family:monospace;font-size:var(--fs-s);overflow-wrap:anywhere;}
 #poscard .pfair select {font-family:monospace;font-size:var(--fs-s);width:auto;margin:0 0 2px;padding:1px 4px;}
-#poscard .pfsrc {font-size:var(--fs-s);color:var(--mcmute);}
+#poscard .pfsrc {font-size:var(--fs-s);color:var(--mcmute);overflow-wrap:break-word;}
 #poscard .pfb {text-align:right;font-weight:bold;white-space:nowrap;}
 #poscard .pfm {text-align:center;font-size:var(--fs-s);border:dashed 1px var(--mcbord);border-radius:5px;padding:1px 0;}
 #poscard .pfm.pfna {border-style:dotted;font-style:italic;}

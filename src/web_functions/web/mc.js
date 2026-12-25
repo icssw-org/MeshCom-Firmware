@@ -704,7 +704,7 @@ b='<span class="pfbtn"><button type="button" data-i="'+i+'" data-a="up" aria-lab
 t=r.nw?(r.mx&&r.mx!=r.nw?telE(r.nw)+'<br><span class="pfmax">up to '+telE(r.mx)+'</span>':telE(r.nw)):na();
 if(k=='temp'||k=='onewire'){var isT=r.nw?r.nw.charAt(1)=='T':((k=='temp')==!posSw);t='<select data-k="'+k+'" aria-label="'+k+' is sent as"><option value="T"'+(isT?' selected':'')+'>/T= indoor</option><option value="O"'+(isT?'':' selected')+'>/O= outdoor</option></select><br>'+t;}
 src=r.held?'not sent now: telemetry is on (sent once you save this frame)':telE(x.src||'')+(x.off?' (no reading now)':'');
-rows+=row(k,t,src+(posbIn(k)?'<br><span class="pfalso">also in telemetry</span>':'')+(posL.indexOf(k)>=0?'<br><span class="pfovt">left out of the last frame</span>':'')+(r.over?'<br><span class="pfovt">over budget</span>':''),posbBytes(r.nw,r.mx),b,r.over?'pfover':(r.held?'pfoff':''));}
+rows+=row(k,t,src+(posbIn(k)?'<br><span class="pfalso">also in telemetry</span>':'')+(posL.indexOf(k)>=0?'<br><span class="pfovt">left out of the last frame</span>':'')+(r.over?'<br><span class="pfovt">over budget</span>':''),posbBytes(r.nw,r.mx.length),b,r.over?'pfover':(r.held?'pfoff':''));}
 h+=rows;h+=row('groups',d.r?telE(d.r):(m.grc?'/R=... (not shown without a position)':'&ndash;'),'Groups card on page Messages',m.grc+' B',MAND);
 if(m.key)h+=row('APRS-IS key',telE(m.key),'sets the telemetry layout on APRS-IS','4 B',MAND);
 over=m.over;posOver=over;
