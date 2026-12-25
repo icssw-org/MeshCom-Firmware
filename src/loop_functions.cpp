@@ -15,6 +15,7 @@
 #endif
 
 #include "loop_functions.h"
+#include "mcp_password.h"
 #include <mesh_log.h>
 #include "display_clock_gate.h"   // CLK-01: sendDisplayTime() redraw decision (test_display_clock)
 #include "page_ring.h"           // DISP-PAGE-01/03: ring count, WP browse window (test_page_ring)
@@ -3142,32 +3143,15 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
 
         // R2-04: Praezision statt blankem %s. Gekuerzt wurde hier immer schon
         // (snprintf ist auf sizeof(cset) begrenzt); mit fester Feldbreite
-        // sieht GCC es nun und verlangt, dass es dasteht. Gelesen werden
-        // ohnehin nur die Bytes 12..16 (cpasswd unten).
+        // sieht GCC es nun und verlangt, dass es dasteht.
         snprintf(cset, sizeof(cset), "%.*s", (int)sizeof(cset) - 1, aprsmsg.msg_payload);
-        char cpasswd[6];
-        memcpy(cpasswd, cset+5+2+2+3, 5);
 
         char clfd[10];
         memset(clfd, 0x00, sizeof(clfd));
         snprintf(clfd, sizeof(clfd), "%03i", (int)(aprsmsg.msg_id & 0x3FF));   // fix: was sizeof(cset)=30 written into clfd[10] (cppcheck bufferAccessOutOfBounds)
 
         // check pwd
-        bool bpass=true;
-        for(int ip=0;ip<5;ip++)
-        {
-            if(cpasswd[ip] != 0x00 && bpass)
-            {
-                bool bp=false;
-                for(int ic=0;ic<15;ic++)
-                {
-                    if(meshcom_settings.node_passwd[ic] == cpasswd[ip])
-                        bp=true;
-                }
-
-                bpass = bp;
-            }
-        }
+        bool bpass = mcpPasswordOk(cset, meshcom_settings.node_passwd);
 
         if(bpass)
         {

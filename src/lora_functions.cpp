@@ -111,6 +111,7 @@
 #include "external_radio_txq.h"   // async external-TX ownership record
 #endif
 #include "loop_functions.h"
+#include "gw_phone_route.h"
 #include <loop_functions_extern.h>
 #define CET_AGE_WITH_CLOCK
 #include "cet_age.h"
@@ -2223,7 +2224,9 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 else
                                 if(memcmp(aprsmsg.msg_payload, "{MCP}", 5) == 0)
                                 {
-                                    queueDisplayText(aprsmsg, rssi, snr);
+                                    // MCP-ADDR-01: only nodes the message is meant for switch, same rule as for a server text
+                                    if(gwUdpTextForNode(destination_call, meshcom_settings.node_call, bNoMSGtoALL))
+                                        queueDisplayText(aprsmsg, rssi, snr);
 
                                     bSendAckGateway=false;
                                 }
