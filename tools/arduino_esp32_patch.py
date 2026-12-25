@@ -1,11 +1,14 @@
-"""PlatformIO pre-script (AE-01..AE-03): patch arduino-esp32 2.0.17 in place.
+"""PlatformIO pre-script (AE-01..AE-03): patch arduino-esp32 2.0.17 (2.0.14 in part) in place.
 
 NOTE: this patches the GLOBAL package store (~/.platformio/packages/
 framework-arduinoespressif32), which every project on the machine shares. The patch is
 idempotent (marker plus the exact current block, no write when patched) and refuses unknown text (RuntimeError naming
-the id). The folder is swapped between arduino-esp32 2.0.17 (package.json "3.20017..."),
-Tasmota 3.3.x (safeboot) and 2.0.14 (espressif32@6.5.0 envs), so the build step patches only
-the 2.0.17 line the anchors were taken from; on any other version it prints one loud line
+the id). The package store holds one folder per framework version: arduino-esp32 2.0.17
+(package.json "3.20017..."), 2.0.14 ("3.20014...", the T-Deck envs) and Tasmota 3.3.x (safeboot).
+Which of them has the unsuffixed name can change on an install; a folder keeps its files when it
+is renamed, so a patch stays with its version. The build step asks the platform for the folder of
+this env and goes by its package.json: 2.0.17 gets all patches, 2.0.14 gets only AE-02 in
+WiFiUdp.cpp (and says which are not applied); on any other version it prints one loud line
 ("AE patches NOT applied: framework <ver>") and goes on, never patching blind and never
 failing the build of an env that cannot use the patches.
 Origin: IDF 4.4 review, FORMAL-01 wave 3b (rows 4, 5, 8).
@@ -62,7 +65,7 @@ switch); then the earlier caller's callback carries an outdated id, is ignored, 
 waits its 15 s and gets no address (it fails, it does not corrupt). An atomic claim
 (xEventGroupWaitBits with clear-on-exit) would change a stock line outside the anchor and could
 not be re-checked against the 2.0.17 text here, so it is not done. Callers today: the
-McTlsClient update task, which never resolves concurrently with another caller. A third
+McTlsClient update task and instrument_probe, which never resolve concurrently. A third
 caller that may resolve in parallel must serialise itself (mutex) before hostByName().
 
 Out of scope here: DNS outside tcpip_thread (review row 3) is handled in our own code.
@@ -440,13 +443,17 @@ PATCHES = (
 )
 
 
-def patch_framework(root: Path) -> list:
-    """Patch every target under root; return the list of (id, path) written.
+# 2.0.14 (T-Deck envs): only the parsePacket() correction, its anchor text is the 2.0.17 one.
+PATCHES_2014 = (("AE-02", UDP_REL, patch_udp_text),)
+
+
+def patch_framework(root: Path, patches=PATCHES) -> list:
+    """Patch every target of patches under root; return the list of (id, path) written.
 
     A missing target file is an error: the framework layout moved, never build unpatched.
     """
     done = []
-    for pid, rel, transform in PATCHES:
+    for pid, rel, transform in patches:
         path = root / rel
         if not path.is_file():
             raise RuntimeError(f"arduino_esp32_patch {pid}: {path} is missing")
@@ -484,9 +491,24 @@ def is_anchor_version(version: str) -> bool:
     return re.fullmatch(r"3\.20017\.[^+]*(\+.*)?", str(version)) is not None
 
 
+def is_udp_only_version(version: str) -> bool:
+    """True only for arduino-esp32 2.0.14 ("3.20014.<date>")."""
+    return re.fullmatch(r"3\.20014\.[^+]*(\+.*)?", str(version)) is not None
+
+
 def patch_if_supported(root: Path) -> list | None:
-    """patch_framework(root) on the 2.0.17 line; otherwise warn loudly, touch nothing, return None."""
+    """Patch what the framework version allows: all on 2.0.17, PATCHES_2014 on 2.0.14.
+
+    Any other version: warn loudly, touch nothing, return None.
+    """
     version = framework_version(root)
+    if is_udp_only_version(version):
+        print(
+            f"arduino_esp32_patch: framework {version}: AE-02 (WiFiUdp) only; "
+            "AE-01, AE-02 (WiFiClient), AE-03 NOT applied",
+            file=sys.stderr,
+        )
+        return patch_framework(root, PATCHES_2014)
     if not is_anchor_version(version):
         print(
             f"arduino_esp32_patch: AE patches NOT applied: framework {version or 'unknown'}",
