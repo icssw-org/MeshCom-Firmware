@@ -162,7 +162,7 @@ static inline void txStatusLayout(const TxStatusPage &p, int cols, int rows, cha
 
     // "To: " is dropped before the call sign is cut
     const bool prefix = (int)strlen(p.dst) + 4 <= cols;
-    snprintf(lines[0], (size_t)cols + 1, "%s%s", prefix ? "To: " : "", p.dst);
+    snprintf(lines[0], (size_t)cols + 1, "%s%.*s", prefix ? "To: " : "", prefix ? cols - 4 : cols, p.dst);
 
     const char *s = p.text;
     for (int r = 1; r < rows - 1; r++)
