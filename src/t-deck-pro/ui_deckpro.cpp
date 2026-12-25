@@ -15,7 +15,7 @@
 #include "time_functions.h"  // convertUNIXtoString()
 #include <command_functions.h>
 #include "regex_functions.h"
-#include "msg_input_budget.h"   // TD-25 byte budget of the message input
+#include "ui_common/ui_form.h"   // fields shared by all T-Decks
 #include "clock_valid.h"
 #include <esp32/esp32_main.h>   // TD-32: esp32SetBleEnabled
 #include "tdeck_pro_gps_sky.h"   // GPS-SKY W4
@@ -1768,42 +1768,12 @@ static bool bTEXT=true;
 // Destination and text of a message the node did not take; create7() puts them back once.
 static String kept_dest, kept_text;
 
-// TD-25: the input caps bytes (UTF-8), not characters. dm_keypad only counts when the send path
-// uses it (1..9 chars, TD-26).
 static lv_obj_t *input_budget_lab = NULL;
-static bool input_budget_busy = false;
-
-static const char *input_budget_dm(void)
-{
-    size_t n = strlen(lv_textarea_get_text(dm_keypad));
-    return (n > 0 && n <= 9) ? lv_textarea_get_text(dm_keypad) : NULL;
-}
 
 static void input_budget_cb(lv_event_t * e)
 {
     (void)e;
-    if(input_budget_busy || dm_keypad == NULL || input_keypad == NULL)
-        return;
-
-    input_budget_busy = true;  // set_text re-fires VALUE_CHANGED
-
-    size_t budget = msg_input_budget(input_budget_dm());
-    const char *txt = lv_textarea_get_text(input_keypad);
-    size_t len = strlen(txt);
-    size_t keep = msg_input_clamp(txt, len, budget);
-
-    if(keep < len)
-    {
-        String cut = String(txt).substring(0, keep);
-        lv_textarea_set_text(input_keypad, cut.c_str());
-        lv_textarea_set_cursor_pos(input_keypad, LV_TEXTAREA_CURSOR_LAST);
-        len = keep;
-    }
-
-    if(input_budget_lab != NULL)
-        lv_label_set_text_fmt(input_budget_lab, "%u bytes left", (unsigned)(budget - len));
-
-    input_budget_busy = false;
+    uiFormBudget(input_keypad, dm_keypad, input_budget_lab);
 }
 
 static void scr7_btn_event_cb(lv_event_t * e)
@@ -1816,38 +1786,16 @@ static void scr7_btn_event_cb(lv_event_t * e)
 
 static void lora_mode_send()
 {
-
-    if(strlen(lv_textarea_get_text(input_keypad)) < 2)
-    {
+    if(lv_textarea_get_text(input_keypad)[0] == '\0')
         return;
-    }
 
-    // TD-26: a typed destination that is not valid must not go out as a broadcast
-    if(strlen(lv_textarea_get_text(dm_keypad)) > 0 && !msg_input_dest_valid(lv_textarea_get_text(dm_keypad)))
+    int bp_rc = uiFormSend(lv_textarea_get_text(dm_keypad), lv_textarea_get_text(input_keypad));
+    if(bp_rc == UI_SEND_BAD_DEST)
     {
         if(input_budget_lab != NULL)
             lv_label_set_text(input_budget_lab, "Invalid call - not sent");
         return;
     }
-
-    // TD-25: clamp the text part on a code-point boundary to the byte budget
-    const char *in_txt = lv_textarea_get_text(input_keypad);
-    size_t in_keep = msg_input_clamp(in_txt, strlen(in_txt), msg_input_budget(input_budget_dm()));
-
-    char sendtxt[200];
-    if(input_budget_dm() != NULL)
-        snprintf(sendtxt, sizeof(sendtxt), "{%s}%.*s", lv_textarea_get_text(dm_keypad), (int)in_keep, in_txt);
-    else
-        snprintf(sendtxt, sizeof(sendtxt), "%.*s", (int)in_keep, in_txt);
-
-    int len = strlen(sendtxt);
-
-
-    // BP-01: origin GUI -- a QRS/QRT/QTA/QRV is written into the on-screen
-    // message view (TDeck_pro_lora_disp()), where received texts appear.
-    setMsgOrigin(ORIGIN_GUI);
-    int bp_rc = sendMessage(sendtxt, len);
-    setMsgOrigin(ORIGIN_NONE);
 
     // the screen switch below destroys both fields
     bool refused = bp_rc != BP_SEND_OK;
@@ -2371,63 +2319,15 @@ void btn_event_handler_save(lv_event_t * e)
 
     if(code == LV_EVENT_CLICKED)
     {
-        String sCall = lv_textarea_get_text(call_ta);
-
-        sCall.trim();
-        sCall.toUpperCase();
-
-        if(!checkRegexCall(sCall))
-        {
-            mlog('W', "ui.reject what=call why=invalid call=%s", sCall.c_str());
-            return;
-        }
-
-        // SSID auf die kanonische Form ziehen, wie bei --setcall.
-        if(!normalizeOwnCall(sCall))
-        {
-            mlog('W', "ui.reject what=call why=too_long call=%s", sCall.c_str());
-            return;
-        }
-
-        snprintf(meshcom_settings.node_call, sizeof(meshcom_settings.node_call), "%s",  sCall.c_str());
-
-        lv_textarea_set_text(call_ta, meshcom_settings.node_call);
-
-        String strgrp=lv_textarea_get_text(group_1);
-        meshcom_settings.node_gcb[0] = strgrp.toInt();
-        strgrp=lv_textarea_get_text(group_2);
-        meshcom_settings.node_gcb[1] = strgrp.toInt();
-        strgrp=lv_textarea_get_text(group_3);
-        meshcom_settings.node_gcb[2] = strgrp.toInt();
-        strgrp=lv_textarea_get_text(group_4);
-        meshcom_settings.node_gcb[3] = strgrp.toInt();
-        strgrp=lv_textarea_get_text(group_5);
-        meshcom_settings.node_gcb[4] = strgrp.toInt();
-        strgrp=lv_textarea_get_text(group_6);
-        meshcom_settings.node_gcb[5] = strgrp.toInt();
-
-        // GPS-11: position before the save, for gpsPosFilterManualSet()
-        double oldLat = meshcom_settings.node_lat, oldLon = meshcom_settings.node_lon;
-        char oldLatC = meshcom_settings.node_lat_c, oldLonC = meshcom_settings.node_lon_c;
-
-        String strtmp = lv_textarea_get_text(lat_ta);
-        double ltemp = strtmp.toDouble();
-        if(ltemp > 0 and ltemp<90.1)
-            meshcom_settings.node_lat = ltemp;
-
-        char lat_hemi = lv_textarea_get_text(lat_c_ta)[0];
-        if(lat_hemi != 0)     // an empty field keeps the hemisphere
-            meshcom_settings.node_lat_c = lat_hemi;
-
-        strtmp = lv_textarea_get_text(lon_ta);
-        ltemp = strtmp.toDouble();
-        if(ltemp > 0 and ltemp<180.1)
-            meshcom_settings.node_lon = ltemp;
-
-        char lon_hemi = lv_textarea_get_text(lon_c_ta)[0];
-        if(lon_hemi != 0)     // an empty field keeps the hemisphere
-            meshcom_settings.node_lon_c = lon_hemi;
-        gpsPosFilterManualSet(oldLat, oldLatC, oldLon, oldLonC);   // GPS-11: resets only on a change
+        const UiNodeForm form = {
+            lv_textarea_get_text(call_ta),
+            lv_textarea_get_text(lat_ta), lv_textarea_get_text(lat_c_ta),
+            lv_textarea_get_text(lon_ta), lv_textarea_get_text(lon_c_ta),
+            { lv_textarea_get_text(group_1), lv_textarea_get_text(group_2), lv_textarea_get_text(group_3),
+              lv_textarea_get_text(group_4), lv_textarea_get_text(group_5), lv_textarea_get_text(group_6) }
+        };
+        uiFormStoreNode(form);
+        lv_textarea_set_text(call_ta, meshcom_settings.node_call);   // the stored form, or the old one after a refusal
 
         save_settings();
     }
@@ -2450,117 +2350,34 @@ void btn_event_handler_switch(lv_event_t * e)
 
     if(code == LV_EVENT_VALUE_CHANGED)
     {
-        // WEBSERVER
-        if (lv_event_get_target(e) == web_sw)
-        {
-            if (lv_obj_has_state(web_sw, LV_STATE_CHECKED))
-            {
-                commandAction((char*)"--webserver on", false);
-                // bWEBSERVER=true;
-            }
-            else
-            {
-                commandAction((char*)"--webserver off", false);
-                // bWEBSERVER=false;
-            }
+        lv_obj_t *box = lv_event_get_target(e);
+        const bool on = lv_obj_has_state(box, LV_STATE_CHECKED);
 
-            return;
+        if (box == web_sw)
+        {
+            if (!uiFormSwitch(UI_SW_WEBSERVER, on))
+                lv_obj_clear_state(web_sw, LV_STATE_CHECKED);
         }
-
-        // MESH
-        if (lv_event_get_target(e) == mesh_sw)
+        else if (box == mesh_sw)
+            uiFormSwitch(UI_SW_MESH, on);
+        else if (box == noallmsg_sw)
+            uiFormSwitch(UI_SW_NOMSGALL, on);
+        else if (box == gpson_sw)
+            uiFormSwitch(UI_SW_GPS, on);
+        else if (box == track_sw)
+            uiFormSwitch(UI_SW_TRACK, on);
+        else if (box == mute_sw)
+            uiFormSwitch(UI_SW_MUTE, on);
+        else if (box == wifiap_sw)
         {
-            if (lv_obj_has_state(mesh_sw, LV_STATE_CHECKED))
-            {
-                commandAction((char*)"--mesh on", false);
-            }
-            else
-            {
-                commandAction((char*)"--mesh off", false);
-            }
-
-            return;
+            if (!uiFormSwitch(UI_SW_WIFIAP, on))
+                lv_obj_clear_state(wifiap_sw, LV_STATE_CHECKED);
         }
-
-        // NOALLMSG
-        if (lv_event_get_target(e) == noallmsg_sw)
+        else if (box == ble_sw)   // TD-32: same sequence as the T-Deck header icon / console "--ble"
         {
-            if (lv_obj_has_state(noallmsg_sw, LV_STATE_CHECKED))
-            {
-                commandAction((char*)"--nomsgall on", false);
-            }
-            else
-            {
-                commandAction((char*)"--nomsgall off", false);
-            }
-
-            return;
-        }
-
-        // GPSON
-        if (lv_event_get_target(e) == gpson_sw)
-        {
-            if (lv_obj_has_state(gpson_sw, LV_STATE_CHECKED))
-            {
-                commandAction((char*)"--gps on", false);
-            }
-            else
-            {
-                commandAction((char*)"--gps off", false);
-            }
-
-            return;
-        }
-
-        // TRACKON
-        if (lv_event_get_target(e) == track_sw)
-        {
-            if (lv_obj_has_state(track_sw, LV_STATE_CHECKED))
-            {
-                commandAction((char*)"--gps on", false);
-                commandAction((char*)"--track on", false);
-            }
-            else
-            {
-                commandAction((char*)"--track off", false);
-            }
-
-            return;
-        }
-
-        // MUTE
-        if (lv_event_get_target(e) == mute_sw)
-        {
-            meshcom_settings.node_mute = lv_obj_has_state(mute_sw, LV_STATE_CHECKED);
-            
+            meshcom_settings.node_bleon = on;
             save_settings();
-
-            return;
-        }
-
-        // BLE (TD-32): same sequence as the T-Deck header icon / console "--ble"
-        if (lv_event_get_target(e) == ble_sw)
-        {
-            meshcom_settings.node_bleon = lv_obj_has_state(ble_sw, LV_STATE_CHECKED);
-            save_settings();
-            esp32SetBleEnabled(meshcom_settings.node_bleon);
-
-            return;
-        }
-
-        // WIFIAP
-        if (lv_event_get_target(e) == wifiap_sw)
-        {
-            if (lv_obj_has_state(wifiap_sw, LV_STATE_CHECKED))
-            {
-                commandAction((char*)"--wifiap on", false);
-            }
-            else
-            {
-                commandAction((char*)"--wifiap off", false);
-            }
-
-            return;
+            esp32SetBleEnabled(on);
         }
     }
 }

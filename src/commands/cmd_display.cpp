@@ -484,13 +484,22 @@ static CmdEnd cmdThemeShow(CmdCtx &ctx)
 }
 #endif
 
-#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
-// T-Deck field switches: mute and the three position-persistence flags.
+#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
+// T-Deck field switches: mute (all T-Decks) and the three position-persistence flags.
 // Until 2026-09-13 they sat in the INSTRUMENT_ENABLED block below and were
 // therefore compiled out of every shipped image -- the GUI "Sound on"
 // switch (btn_soundon -> "--mute on/off") found no handler while --help
 // still advertised the commands. The bench-only UI hooks (--tft,
 // --screencrc, --playtone, ...) stay in the block below.
+static void muteApply(bool mute)
+{
+#if defined(BOARD_T_DECK_PRO)
+    (void)mute;     // no speaker: the vibration motor reads node_mute itself
+#else
+    audio_set_mute(mute);
+#endif
+}
+
 static CmdEnd cmdMuteOn(CmdCtx &ctx)
 {
     // HL-03: node_mute wurde gesetzt, aber nie gespeichert -- nach dem
@@ -498,7 +507,7 @@ static CmdEnd cmdMuteOn(CmdCtx &ctx)
     // damit der serielle Weg und der GUI-Schalter (der jetzt hierher zeigt)
     // dieselbe Wirkung haben.
     meshcom_settings.node_mute = true;
-    audio_set_mute(true);
+    muteApply(true);
     save_settings();
     Serial.println("[AUDIO];mute;1");
     return CMD_DONE;
@@ -507,12 +516,15 @@ static CmdEnd cmdMuteOn(CmdCtx &ctx)
 static CmdEnd cmdMuteOff(CmdCtx &ctx)
 {
     meshcom_settings.node_mute = false;
-    audio_set_mute(false);
+    muteApply(false);
     save_settings();
     Serial.println("[AUDIO];mute;0");
     return CMD_DONE;
 }
 
+#endif
+
+#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
 // TD-23: saved backlight levels and the auto day/night switch. Every form
 // answers with the [TFT];bl state line; a change is saved and applied at once.
 // The bare "bl" comes last: an exact token also matches "bl <argument>".
@@ -679,9 +691,11 @@ extern const CmdRow CMD_ROWS_DISPLAY[] = {
     {"theme ", cmdTheme},
     {"theme", cmdThemeShow},
 #endif
-#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
     {"mute on", cmdMuteOn},
     {"mute off", cmdMuteOff},
+#endif
+#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
     {"bl auto on", cmdBlAutoOn},
     {"bl auto off", cmdBlAutoOn},
     {"bl mode ", cmdBlMode},

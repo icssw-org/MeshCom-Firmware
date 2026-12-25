@@ -214,7 +214,7 @@ static CmdEnd cmdHelp(CmdCtx &ctx)
         #endif
         #endif
         #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
-        printhelp("--beep                 T-Deck: the message sound is switched with --mute\n");
+        printhelp("--beep                 T-Deck: the message sound is switched with \"mute\", see below\n");
         #endif
         printhelp("--relaynoise on/off    relay hold grows with the own receiver noise\n");
         #if defined(HAS_TFT_114)
@@ -226,8 +226,11 @@ static CmdEnd cmdHelp(CmdCtx &ctx)
         #if defined BOARD_T5_EPAPER
         printhelp("--t5 on/off\te-paper power\n");
         #endif
+        #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
+        printhelp("--mute on/off\tno sound for a message (T-Deck Pro: no vibration)\n");
+        #endif
         #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
-        printhelp("--mute on/off\tsound off\n--persistflash on/off\tpositions to flash\n--persistsd on/off\tpositions to SD\n--immediatesave on/off\tsave at once\n");
+        printhelp("--persistflash on/off\tpositions to flash\n--persistsd on/off\tpositions to SD\n--immediatesave on/off\tsave at once\n");
         #endif
         printhelp("--persiststat\tNVS-only values\n");
         #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)

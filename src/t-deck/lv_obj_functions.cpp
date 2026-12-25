@@ -28,7 +28,7 @@
 #include "display_clock_gate.h"   // dispMsgWakes (T114-DARK-01)
 #include <math.h>
 #include <cstring>
-#include "msg_input_budget.h"   // TD-25 byte budget of the message input
+#include "ui_common/ui_form.h"   // fields shared by all T-Decks
 #include <cctype>
 #include <vector>
 #include <SD.h>
@@ -708,37 +708,18 @@ lv_obj_t * SET_new_line(lv_obj_t * parent, lv_obj_t * last_line, lv_coord_t dist
 /**
  * defines GUI layout
  */
-// TD-25: the input caps bytes (UTF-8), not characters. Clamp text_input to the budget of the
-// current DM callsign on a code-point boundary and show the remaining bytes.
 static lv_obj_t *msg_budget_label = NULL;
-static bool msg_budget_busy = false;
 
 static void msg_input_budget_cb(lv_event_t *e)
 {
     (void)e;
-    if(msg_budget_busy || text_input == NULL || dm_callsign == NULL)
-        return;
+    uiFormBudget(text_input, dm_callsign, msg_budget_label);
+}
 
-    msg_budget_busy = true;  // set_text re-fires VALUE_CHANGED
-
-    const char *dm = lv_textarea_get_text(dm_callsign);
-    size_t budget = msg_input_budget(dm);
-    const char *txt = lv_textarea_get_text(text_input);
-    size_t len = strlen(txt);
-    size_t keep = msg_input_clamp(txt, len, budget);
-
-    if(keep < len)
-    {
-        String cut = String(txt).substring(0, keep);
-        lv_textarea_set_text(text_input, cut.c_str());
-        lv_textarea_set_cursor_pos(text_input, LV_TEXTAREA_CURSOR_LAST);
-        len = keep;
-    }
-
+void tdeck_msg_bad_dest(void)
+{
     if(msg_budget_label != NULL)
-        lv_label_set_text_fmt(msg_budget_label, "%u bytes left", (unsigned)(budget - len));
-
-    msg_budget_busy = false;
+        lv_label_set_text(msg_budget_label, "Invalid call - not sent");
 }
 
 // TD-28: a one-line textarea whose content (line + padding + border) is taller
