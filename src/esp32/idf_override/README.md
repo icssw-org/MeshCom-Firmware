@@ -33,3 +33,16 @@ On a framework bump (`package.json` version other than `3.20017.*`) check the ne
 matching IDF tag: `nm --defined-only` of the member and `nm -l` line numbers. If the IDF mdns changed,
 re-vendor, re-apply MD-01..05, or drop the override when upstream fixed them. The Arduino 3.x core
 (IDF 5) is not covered by the guard on purpose.
+
+## idf_unused.c
+
+Not a patched copy: empty or short versions of functions whose library object the firmware links but never needs. Defining the
+function keeps the linker from taking the object. It holds no `ESP_IDF_VERSION` guard, because none of the functions depends on it.
+
+| Function                             | Object left out     | Why it is not needed                                                                   |
+| ------------------------------------ | ------------------- | -------------------------------------------------------------------------------------- |
+| `mbedtls_ssl_handshake_server_step`  | `ssl_srv.c`         | the node is a TLS client only                                                          |
+| `esp_err_to_name`, `..._r`           | `esp_err_to_name.c` | the table of names; the log shows the number, for example `0x3001`                     |
+| `esp_core_dump_init`, `..._to_flash` | `core_dump_*.c`     | the core dump partition has 4 KB, no dump fits; the backtrace on the serial port stays |
+
+`tools/tests/test_idf_unused.py` checks the reasons: no TLS server in `src/`, no partition table with room for a core dump.

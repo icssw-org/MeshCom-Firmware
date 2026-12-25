@@ -618,7 +618,7 @@ void getExtern(unsigned char incoming[], int len)
 
   // decode the incomning message
   JsonDocument inputJson;
-  DeserializationError error = deserializeJson(inputJson, incoming, len);
+  DeserializationError error = deserializeJson(inputJson, (const char *)incoming, len);   // const char*: the same parser instance as config_json.cpp, 2 KB less flash
   if (error)
   {
     mlog('W', "ext.fail why=json text=\"%s\"", error.c_str());
