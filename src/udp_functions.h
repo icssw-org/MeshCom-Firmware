@@ -20,6 +20,7 @@ bool checkWifiPing();
 bool wifiHarvestGotIp();     // apply a driver-side got_ip (startMeshComUDP); true when UDP is ready
 bool wifiTrulyOffline();     // 5-min path may cycle the radio only when this is true
 void wifiRequestRestart();   // force the next 5-min evaluation to restart (resetMeshComUDP)
+void wifiRadioOff();         // WIFI-OFF-01: radio off, bring-up state cleared (--wifi off)
 void wifiDnsPoll();          // apply resolved server/NTP addresses
 // ESP32 only: re-resolve the server name on heartbeat timeout (rate-limited, QA-STAB-02)
 void wifiDnsRefreshServer();

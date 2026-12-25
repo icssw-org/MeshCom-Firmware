@@ -55,6 +55,7 @@ SPIClass ethSPI(FSPI);
 #include "esp32_flash.h"
 #include "fw_update.h"       // AU-05 (#1187): update policy (fwTick and friends)
 #include "wifi_start_gate.h" // D15: WiFi start rule for the auto update
+#include "lowpower_profile.h" // PWR-02: lowpowerActive()
 #include "aprs_is_client.h"  // MCFW-WX1: APRS-IS weather
 #include "fw_update_net.h"   // AU-05: CHECK / DOWNLOAD worker (own task)
 #include "rm_au_go.h"        // remote "upd go" state (rm_au_esp32.cpp)
@@ -1053,25 +1054,79 @@ void esp32SetBleEnabled(bool on)
 #endif
 }
 
-// TD-30: WLAN on/off, shared by the console ("--wifi on|off"), the T-Deck setup checkbox and the header
-// icon. Stores node_wifion, then starts or stops the network.
-#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+// WIFI-OFF-01 (was T-Deck only, TD-30): WLAN on/off on every ESP32 board, shared by the console ("--wifi on|off"),
+// the web setup switch, the T-Deck setup checkbox and its header icon. Stores node_wifion, then starts the network or
+// asks for the switch-off, which the loop does WIFI_OFF_DELAY_MS later (the web page gets its answer first).
+static bool     s_wifiOffPending = false;
+static uint32_t s_wifiOffRequestMs = 0;
+
+// node_netmode counts only on boards with Ethernet; elsewhere startNetwork() uses WiFi whatever is stored.
+static int wifiNetMode(void)
+{
+    #if defined(HAS_ETHERNET)
+    return meshcom_settings.node_netmode;
+    #else
+    return 0;
+    #endif
+}
+
 void esp32SetWifiEnabled(bool on)
 {
     meshcom_settings.node_wifion = on;
     save_settings();
     Serial.printf("[WIFI];wifion;%d\n", on ? 1 : 0);
-    if(on)
-        startNetwork();
-    else
+    s_wifiOffPending = false;
+
+    if(lowpowerActive())
     {
-        WiFi.disconnect(true, true);
-        WiFi.mode(WIFI_OFF);
-        { extern bool hasIPaddress; hasIPaddress = false; }
-        meshcom_settings.node_hasIPaddress = false;
+        Serial.print("[WIFI];wifion;note;stored, WiFi stays off while the low-power relay profile runs\n");
+        return;
     }
+    if(wifiNetMode() != 0)
+    {
+        Serial.print("[WIFI];wifion;note;stored, the node uses Ethernet\n");
+        return;
+    }
+    if(!on)
+    {
+        s_wifiOffPending = true;
+        s_wifiOffRequestMs = millis();
+        return;
+    }
+
+    // Radio still running ("on" while on, or within WIFI_OFF_DELAY_MS after "off"): a new bring-up would only tear
+    // the link down, and on an auto-update-only node nobody would finish the scan it starts.
+    if(WiFi.getMode() != WIFI_OFF)
+        return;
+
+    #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
+    // same rule as at boot: without a service that uses it the radio stays off
+    if(!bKISS && !wifiStartWanted(bGATEWAY, bEXTUDP, bWEBSERVER, bNETCONSOLE, meshcom_settings.node_autoupd,
+                                  bWIFIAP, meshcom_settings.node_ssid, bAPRSWX))
+    {
+        Serial.print("[WIFI];wifion;note;no service uses WiFi (e.g. --webserver on), radio stays off\n");
+        return;
+    }
+    #endif
+    startNetwork();
 }
-#endif
+
+// WIFI-OFF-01: WiFi switched off and the radio already stopped: the loop skips every WiFi service.
+static bool wifiSwitchedOff(void)
+{
+    return !s_wifiOffPending && wifiSwitchBlocksStart(meshcom_settings.node_wifion, wifiNetMode());
+}
+
+static void wifiOffTick(void)
+{
+    if(!wifiOffDue(s_wifiOffPending, millis(), s_wifiOffRequestMs))
+        return;
+    s_wifiOffPending = false;
+    stopWebserver();
+    wifiRadioOff();
+    bAllStarted = true;   // no bring-up to wait for: first HEY and telemetry are not held back
+    Serial.print("[WIFI];radio;off\n");
+}
 
 // LRF W2b: the Module* of the radio, kept for the read-only chip diagnostic (esp32_radio_diag.h).
 static Module *g_radio_mod = nullptr;
@@ -2999,6 +3054,9 @@ void esp32setup()
         // PWR-02: the low-power profile keeps WiFi off (lowpowerRelaySetup), no boot-time start either for AU
     }
     else
+    if(wifiSwitchedOff())
+        printlndeb("[WIFI]...switched off (--wifi on)");   // WIFI-OFF-01; bAllStarted stays true
+    else
     if(wifiStartWanted(bGATEWAY, bEXTUDP, bWEBSERVER, bNETCONSOLE, meshcom_settings.node_autoupd, bWIFIAP, meshcom_settings.node_ssid, bAPRSWX))
     {
         bAllStarted=false;
@@ -4491,7 +4549,7 @@ void esp32loop()
     {
         // MCFW-WX1: aprswx counts only when it may start Wi-Fi on its own (SSID set, not AP), as at boot
         const bool aprswx_net = wifiAprsWxWantsStart(bAPRSWX, bWIFIAP, meshcom_settings.node_ssid);
-        bool network_wanted = bGATEWAY || bEXTUDP || bWEBSERVER || bNETCONSOLE || aprswx_net;
+        bool network_wanted = !wifiSwitchedOff() && (bGATEWAY || bEXTUDP || bWEBSERVER || bNETCONSOLE || aprswx_net);
         // hasIPaddress (global) kippt bei "now listening at IP"; die Kopie in
         // meshcom_settings wird erst spaeter nachgezogen -- beide pruefen.
         extern bool hasIPaddress;
@@ -6029,12 +6087,15 @@ void esp32loop()
         flushExternQueue();
     }
 
+    wifiOffTick();   // WIFI-OFF-01: delayed "--wifi off"
+    const bool wifiOffNow = wifiSwitchedOff();
+
     // KISS/TCP lifecycle — kept OUT of the "if(bWEBSERVER||bEXTUDP||bGATEWAY||
     // bNETCONSOLE||bKISS)" service block below: on a KISS-only node with all four
     // others off that block is never entered, so kissStop() would be unreachable
     // and "--kiss off" could not close the (unauthenticated) listener.
     #ifndef DISABLE_KISS_TCP
-    if(bKISS && (s_auShedMask & FW_SHED_KISS) == 0)   // s_auShedMask: update job shedding (spec 8.1), restored by clearing it
+    if(bKISS && !wifiOffNow && (s_auShedMask & FW_SHED_KISS) == 0)   // s_auShedMask: update job shedding (spec 8.1), restored by clearing it
     {
         flushKissQueue();
         kissLoop();   // self-guarding on WiFi.status(); opens the socket once WiFi is up
@@ -6054,13 +6115,13 @@ void esp32loop()
     // listener stayed open (P-0169). Stopping needs no network, so no
     // iWlanWait gate either.
     #ifndef DISABLE_NET_CONSOLE
-    if(!bNETCONSOLE || (s_auShedMask & FW_SHED_CONSOLE) != 0)
+    if(!bNETCONSOLE || wifiOffNow || (s_auShedMask & FW_SHED_CONSOLE) != 0)
         stopNetConsole();   // no-op unless started
     #endif
 
     // MCFW-WX1: aprswx enters the service block under the boot rule (wifiAprsWxWantsStart: SSID set, not AP mode),
     // so "--aprswx on" at runtime never asks startNetwork() for a STA link it cannot have (review finding 3).
-    if(bWEBSERVER || bEXTUDP || bGATEWAY || bNETCONSOLE || bKISS || wifiAprsWxWantsStart(bAPRSWX, bWIFIAP, meshcom_settings.node_ssid))
+    if(!wifiOffNow && (bWEBSERVER || bEXTUDP || bGATEWAY || bNETCONSOLE || bKISS || wifiAprsWxWantsStart(bAPRSWX, bWIFIAP, meshcom_settings.node_ssid)))
     {
         if (web_timer == 0 || (iWlanWait > 0 && ((uint32_t)(millis() - web_timer) >= 1000)) || ((uint32_t)(millis() - web_timer) >= (HEARTBEAT_INTERVAL * 1000 * 10)))   // repeat 5 minutes
         {

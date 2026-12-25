@@ -8,6 +8,7 @@
 // Im AP-Modus ist die SSID irrelevant -- das Gate gilt nur fuer STA.
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <string.h>
 
 /**
@@ -47,6 +48,26 @@ static inline bool wifiAutoUpdateWantsStart(int autoupd, bool apMode, const char
 static inline bool wifiAprsWxWantsStart(bool aprswx, bool apMode, const char *ssid)
 {
     return aprswx && !apMode && !wifiSsidMissingBlocksStart(apMode, ssid);
+}
+
+/**
+ * @brief WIFI-OFF-01: the stored WiFi switch (--wifi on|off, node_wifion) keeps the radio off.
+ *        Only in WiFi mode: with netmode 1 (Ethernet) the node's network does not use the WiFi radio.
+ */
+static inline bool wifiSwitchBlocksStart(bool wifiOn, int netmode)
+{
+    return !wifiOn && netmode == 0;
+}
+
+// WIFI-OFF-01: "--wifi off" stops the radio this long after the command, so a web page still gets its answer.
+#define WIFI_OFF_DELAY_MS 1500u
+
+/**
+ * @brief WIFI-OFF-01: is the delayed switch-off due? Wrap-safe.
+ */
+static inline bool wifiOffDue(bool pending, uint32_t nowMs, uint32_t requestMs)
+{
+    return pending && (uint32_t)(nowMs - requestMs) >= WIFI_OFF_DELAY_MS;
 }
 
 /**

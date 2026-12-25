@@ -721,17 +721,12 @@ void wifiDnsPoll()
 
   #endif
 
-  #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+  // WIFI-OFF-01: the stored switch (--wifi on|off) holds for every caller. Ethernet mode returned above.
+  if(!meshcom_settings.node_wifion)
   {
-    if (!meshcom_settings.node_wifion)
-    {
-      printlndeb("[WIFI]...disabled by Settings (node_wifion=false)");
-      return false;
-    }
-
-    printlndeb("[WIFI]...enabled by Settings (node_wifion=true)");
+    printlndeb("[WIFI]...disabled by Settings (node_wifion=false)");
+    return false;
   }
-  #endif
 
   if(meshcom_settings.node_netmode == 0 && meshcom_settings.node_hasIPaddress)
   {
@@ -923,6 +918,26 @@ bool wifiTrulyOffline()
     return true;
   uint32_t ref = ((int32_t)(s_wifiLastGotIpMs - s_wifiBringupMs) > 0) ? s_wifiLastGotIpMs : s_wifiBringupMs;
   return (uint32_t)(now - ref) > WIFI_OFFLINE_MAX_MS;
+}
+
+// WIFI-OFF-01: radio off for "--wifi off". The bring-up state is cleared as well: with a scan still pending
+// doWiFiConnect() would call wifiBegin() and switch the radio on again.
+void wifiRadioOff()
+{
+  Udp.stop();
+  { WifiStall st("disconnect"); WiFi.disconnect(true, true); }
+  { WifiStall st("mode");       WiFi.mode(WIFI_OFF); }
+  hasIPaddress = false;
+  meshcom_settings.node_hasIPaddress = hasIPaddress;
+  s_wifiScanPending = false;
+  s_wifiGotIpPending = false;
+  s_wifiRestartWanted = false;
+  s_wifiDownSince = 0;
+  s_wifiWdStage = 0;
+  // switched off on purpose, nothing failed: the next bring-up connects directly, without the diagnostic scan
+  // (an auto-update-only node has nobody in the loop who would poll that scan)
+  s_wifiBringupCount = 0;
+  iWlanWait = 0;
 }
 
 void wifiRequestRestart()

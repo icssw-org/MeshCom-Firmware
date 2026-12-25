@@ -273,6 +273,8 @@
         M(int, node_beep_pin, 0)                                                                     \
         M(int, node_beep_led, 0)                                                                     \
         M(int, node_beep_pol, 0)                                                                     \
+        /* WIFI-OFF-01: WiFi radio switch (--wifi on|off), every ESP32 board; persisted, not exported */ \
+        M(bool, node_wifion, true)                                                                   \
         /* runtime: the NTP host in use, recopied from node_ownntp on every connect */              \
         A(char, node_ntp, [40], {0})
 #else
@@ -299,7 +301,6 @@
         M(bool, node_persist_to_sd, false)                                                           \
         M(bool, node_immediate_save, false)                                                          \
         M(bool, node_kbl_sync, true)                                                                 \
-        M(bool, node_wifion, true)                                                                   \
         /* TD-30: BLE advertising intent (header icon / ble on|off); stack stays initialised */    \
         M(bool, node_bleon, true)                                                                    \
         /* TD-23 backlight: day and night level 1..16 (SYM+B), auto day/night switch */             \

@@ -6,6 +6,7 @@
 #include "ui_port.h"
 #include "t5-src/assets.h"
 #include "fw_expiry_runtime.h"   // IDEE-08 firmware-age banner
+#include "meshcom_settings.h"    // node_wifion
 
 /* clang-format off */
 
@@ -1890,6 +1891,10 @@ static void wifi_config_event_handler(lv_event_t *e)
         WiFi.stopSmartConfig();
         Serial.println("return smart Config has Start;");
         smartConfigStart = false;
+        return;
+    }
+    if (!meshcom_settings.node_wifion) {   // WIFI-OFF-01: SmartConfig would switch the radio on
+        Serial.println("[wifi config] WiFi is switched off (--wifi on)");
         return;
     }
     WiFi.disconnect();

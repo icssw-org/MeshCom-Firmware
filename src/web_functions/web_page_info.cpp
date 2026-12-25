@@ -257,7 +257,9 @@ void sub_page_info()
     infoOnOff("Ethernet Mode", meshcom_settings.node_netmode == 1);
     #endif
     #ifndef BOARD_RAK4630
-    if (meshcom_settings.node_netmode == 0)
+    if (!meshcom_settings.node_wifion)
+        web_client.print("WiFi: switched off<br>");   // WIFI-OFF-01, seen over Ethernet
+    else if (meshcom_settings.node_netmode == 0)
     {
         if (bWIFIAP)
             web_client.printf("WiFi: access point %s<br>", htmlEscape(String(cBLEName)).c_str());

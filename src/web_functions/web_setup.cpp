@@ -114,6 +114,9 @@ static constexpr WsParam wsParams[] = {
     #if MC_LP_SUPPORTED
     WSP_ONOFF ("lowpower", "lowpower", meshcom_settings.node_lowpower),   // PWR-02: "--lowpower on|off"; the page confirms first (mc.js setvalue)
     #endif
+    #if defined(ESP32)
+    WSP_ONOFF ("wifi", "wifi", meshcom_settings.node_wifion),   // WIFI-OFF-01: "--wifi on|off"; the page confirms "off" first (mc.js setvalue)
+    #endif
     WSP_ONOFF ("tempswap", "tempswap", meshcom_settings.node_temp_swap),   // TEMP-SWAP-01: int-backed 0/1 (wsOnOffVar)
     #if defined(LPS33)
     WSP_ONOFF ("lps33", "lps33", bLPS33),          // WEB-UI-02 D8: same guard as the --lps33 rung (RAK variant)

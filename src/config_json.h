@@ -130,8 +130,10 @@
  *       stored layout is incompatible and wipe the flash.
  *   node_cflash                                     one-shot "wipe at next boot"
  *       trigger, not a setting -- importing a 1 would erase the restore.
- *   the T-Deck-only block (node_map ... node_wifion) per-device display,
+ *   the T-Deck-only block (node_map ... node_blfnight) per-device display,
  *       keyboard and audio preferences, not portable configuration.
+ *   node_wifion                                     WiFi radio switch (--wifi);
+ *       importing an "off" would cut the node off from its web page.
  *   node_date_* / node_age / node_device_eui / valid_mark_*  clock and flash
  *       markers, no NVS key on the ESP32.
  *   everything below the "nicht im Flash" line of the settings struct.

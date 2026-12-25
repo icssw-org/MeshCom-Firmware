@@ -9,6 +9,7 @@
 #include <TinyGPS++.h>
 #include "peripheral.h"
 #include "WiFi.h"
+#include "meshcom_settings.h"   // node_wifion
 #include <ctype.h>
 #include <TouchDrvCSTXXX.hpp>
 
@@ -210,6 +211,11 @@ int is_chinese_utf8(const char *str) {
 
 void ui_wifi_get_scan_info(ui_wifi_scan_info_t *list, int list_len)
 {
+    if(!meshcom_settings.node_wifion)   // WIFI-OFF-01: a scan would switch the radio on
+    {
+        memset(list, 0, (sizeof(*list) * list_len));
+        return;
+    }
     int n = WiFi.scanNetworks();
     if(n > list_len)
         n = list_len;

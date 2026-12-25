@@ -162,7 +162,9 @@ size_t fieldCount();
         /* NOTIFY-01: beeper pin / LED pin (0 = none) and polarity; persisted, not exported. */      \
         X("node_beeppin", CFG_INT, node_beep_pin, 0.0, 48.0, CFG_NOESC)                          \
         X("node_beepled", CFG_INT, node_beep_led, 0.0, 48.0, CFG_NOESC)                          \
-        X("node_beeppol", CFG_INT, node_beep_pol, 0.0, 1.0,  CFG_NOESC)
+        X("node_beeppol", CFG_INT, node_beep_pol, 0.0, 1.0,  CFG_NOESC)                          \
+        /* WIFI-OFF-01: WiFi radio switch (--wifi on|off); not exported: a restored "off" would cut the web page off */ \
+        X("node_wifion",  CFG_BOOL, node_wifion,  CFG_NORANGE, CFG_NOESC)
     #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO)
         #define SETTINGS_PERSIST_ONLY_LIST_PLATFORM(X)                                           \
             SETTINGS_PERSIST_WX(X)                                                               \
@@ -178,7 +180,6 @@ size_t fieldCount();
             X("node_persd",    CFG_BOOL, node_persist_to_sd,    CFG_NORANGE, CFG_NOESC)          \
             X("node_immsave",  CFG_BOOL, node_immediate_save,   CFG_NORANGE, CFG_NOESC)          \
             X("node_kblsync",  CFG_BOOL, node_kbl_sync,         CFG_NORANGE, CFG_NOESC)          \
-            X("node_wifion",   CFG_BOOL, node_wifion,           CFG_NORANGE, CFG_NOESC)          \
             X("node_bleon",    CFG_BOOL, node_bleon,            CFG_NORANGE, CFG_NOESC)          \
             X("node_blday",    CFG_INT,  node_bl_day,           CFG_NORANGE, CFG_NOESC)          \
             X("node_blnight",  CFG_INT,  node_bl_night,         CFG_NORANGE, CFG_NOESC)          \

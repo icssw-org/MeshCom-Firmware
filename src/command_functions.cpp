@@ -2050,7 +2050,7 @@ void commandAction(char *umsg_text, bool ble)
             #endif
             printhelp("--lowpower on/off\tlow-power relay: no WiFi/Ethernet/display/GPS, POS hourly; light sleep on Heltec V3 (Heltec V3, RAK4631; saved, after reboot; --lowpower shows state)\n");
             #if defined(ESP32)
-            printhelp("--wifi on/off\tWiFi radio (T-Deck, saved)\n--ble on/off\tBLE advertising (T-Deck, saved)\n--wifistat\tWiFi link/counters\n--udpstat\tMeshCom UDP RX/TX counters\n");
+            printhelp("--wifi on/off\tWiFi radio (saved; off: no web page, back on over Bluetooth or serial)\n--ble on/off\tBLE advertising (T-Deck, saved)\n--wifistat\tWiFi link/counters\n--udpstat\tMeshCom UDP RX/TX counters\n");
             #endif
             #if defined(NRF52_SERIES)
             printhelp("--ethstat\tEthernet link/counters\n--dumpsettings\tdump settings store (secrets masked)\n");
@@ -7570,13 +7570,8 @@ void commandAction(char *umsg_text, bool ble)
     else
     if(commandCheck(msg_text+2, (char*)"wifi on") == 0 || commandCheck(msg_text+2, (char*)"wifi off") == 0)
     {
-        // HL-01: the WLAN intent flag was GUI-only on the T-Deck
-        bool on = (commandCheck(msg_text+2, (char*)"wifi on") == 0);
-        #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
-        esp32SetWifiEnabled(on);   // TD-30: shared with the setup checkbox and the header icon
-        #else
-        Serial.printf("[WIFI];wifion;n/a;note;only the T-Deck gates WLAN on node_wifion (requested %d)\n", on ? 1 : 0);
-        #endif
+        // WIFI-OFF-01: every ESP32 board (HL-01/TD-30: was T-Deck only); shared with the web switch and the T-Deck UI
+        esp32SetWifiEnabled(commandCheck(msg_text+2, (char*)"wifi on") == 0);
         return;
     }
     else
@@ -7666,6 +7661,10 @@ void commandAction(char *umsg_text, bool ble)
         #endif
 
         Serial.printf("[PERSIST];gw;gwrf;%d;gwrc;%s;gwlab;%s\n", meshcom_settings.node_gwrf, meshcom_settings.node_gwrc, meshcom_settings.node_gwlab);
+
+        #if defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS) && !defined(BOARD_T_DECK_PRO)
+        Serial.printf("[PERSIST];wifi;wifion;%d\n", meshcom_settings.node_wifion ? 1 : 0);   // WIFI-OFF-01; the T-Deck prints it in the ui line below
+        #endif
 
         #if defined(ESP32) && (defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_T_DECK_PRO))
         Serial.printf("[PERSIST];stat;flash;%d;sd;%d;immediate;%d;mute;%d\n",
@@ -9831,6 +9830,7 @@ void commandAction(char *umsg_text, bool ble)
 
 
             #ifndef BOARD_RAK4630
+                printfdeb("...WIFI       %s\n", (meshcom_settings.node_wifion?"on":"off (switched off, --wifi on)"));   // WIFI-OFF-01
                 printfdeb("...WIFI-AP    %s\n", (bWIFIAP?"on":"off"));
                 if(bWIFIAP)
                 {

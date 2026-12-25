@@ -853,6 +853,10 @@ void sub_page_setup()
     #if defined(HAS_ETHERNET)
     _create_setup_switch_element("netmode", "Ethernet Mode", "switch between WiFi and Ethernet", meshcom_settings.node_netmode == 1);
     #endif
+    #if defined(ESP32)
+    // WIFI-OFF-01 (--wifi): switching off is confirmed in mc.js setvalue() before "off" is posted
+    _create_setup_switch_element("wifi", "WiFi", "off saves power; this page is then not reachable over WiFi", meshcom_settings.node_wifion);
+    #endif
     _create_setup_switch_element("extudp", "Enable external UDP", "", bEXTUDP);
     setupCardClose();
 
