@@ -30,8 +30,9 @@
 #include "t114_pos_list.h"
 #include "t114_dm_list.h"
 #include "t114_wx_page.h"
-#include "display_sleep.h"
 #endif
+
+#include "display_sleep.h"
 
 #if defined(BOARD_T_ECHO)
 #include "nrf52_functions.h"
@@ -55,54 +56,45 @@ void singleClick()
         return;
     #endif
 
-  #if defined(BOARD_HELTEC_T114)
-  // The T114 draws the page below via displayTFT() directly, which never touches
-  // the backlight: with the display off (--display off / double click) the click
-  // would paint onto a dark panel. This must run before the early returns below
-  // (sendDisplayHead(true) keeps the panel dark while bDisplayIsOff is set) and
-  // before the TRACK check, so a click can also wake the display in track mode.
-  // Switch the backlight on and, if the display is stored off, arm the same
-  // off-timer a received message uses.
-  // Every click restarts the 30 s off-timer while the display is stored off (also when it is already lit).
-  if(bDisplayOff)
-      DisplayOffWait = millis() + (30 * 1000);
-
-  if(bDisplayIsOff)
+  // Stored "off": the first click only wakes and redraws, every click restarts the 30 s off-timer
+  // (also when the display is already lit). Before the early returns and the TRACK check below, so a
+  // click also wakes the display in track mode.
+  if(displayButtonWake(bDisplayOff))
   {
-      bDisplayIsOff=false;
-      displayWake();
-
       if(bDisplayTrack)
       {
-          bOneButton = true;   // redraw the track page; the click only wakes the display
+          bOneButton = true;
+          sendDisplayTrack();   // the track page; the loop draws none while the off-timer runs
           return;
       }
 
+      #if defined(BOARD_HELTEC_T114)
+      // The T114 draws these pages via displayTFT() directly: the click only wakes and redraws them.
       if(t114GpsPageActive())
       {
-          t114GpsPageRedraw();   // the click only wakes the display
+          t114GpsPageRedraw();
           return;
       }
 
       if(t114PosPageActive())
       {
-          t114PosPageRedraw();   // the click only wakes the display
+          t114PosPageRedraw();
           return;
       }
 
       if(t114DmPageActive())
       {
-          t114DmPageRedraw();    // the click only wakes the display
+          t114DmPageRedraw();
           return;
       }
 
       if(t114WxPageActive())
       {
-          t114WxPageRedraw();    // the click only wakes the display
+          t114WxPageRedraw();
           return;
       }
+      #endif
   }
-  #endif
 
   #if defined(BOARD_HELTEC_T114)
   // Track mode keeps the track page, the click only toggles the graphic GPS page; unread
@@ -402,10 +394,15 @@ void tripleClick()
 
   bDisplayTrack=!bDisplayTrack;
 
-  bDisplayIsOff=false;
+  if(bDisplayOff)
+      displayWakeFor(DISPLAY_WAKE_MS);   // stored off: shown for 30 s, then off again
+  else
+  {
+      bDisplayIsOff=false;
+      displayWake();
+  }
 
   #if defined(BOARD_HELTEC_T114)
-  displayWake();
   t114GpsPageClose();                    // the track page replaces the GPS page
   t114PosPageClose();
   t114DmPageClose();
@@ -440,7 +437,10 @@ void tripleClick()
 
   bOneButton = true;
 
-  sendDisplayHead(false);
+  if(bDisplayOff && bDisplayTrack)
+      sendDisplayTrack();   // the loop draws none while the off-timer runs
+  else
+      sendDisplayHead(false);
 }
 
 #if defined(BOARD_TBEAM) || defined(BOARD_SX1262) || defined(BOARD_SX1268) || defined(BOARD_TBEAM_V3) || defined(BOARD_TBEAM_1W)
@@ -469,6 +469,8 @@ void PressLong()
       // der --deepsleep-Pfad loescht stattdessen das Panel sichtbar (wpShowDeepSleep).
       commandAction((char*)"--deepsleep", isPhoneReady, false);
   #elif defined(BOARD_E290)
+      if(bDisplayIsOff)
+          displayWakeFor(DISPLAY_WAKE_MS);
       sendDisplayMainline();
       E290DisplayUpdate();
   #else

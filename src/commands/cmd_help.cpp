@@ -36,7 +36,7 @@ static CmdEnd cmdHelp(CmdCtx &ctx)
         #ifndef DISABLE_NET_CONSOLE
         printhelp("--netconsole\tnet console status\n");
         #endif
-        printhelp("--lowpower on/off\tlow-power relay: no WiFi/Ethernet/display/GPS, POS hourly; light sleep on Heltec V3 (Heltec V3, RAK4631; saved, after reboot; --lowpower shows state)\n");
+        printhelp("--lowpower on/off\tESP32: CPU at 80 MHz (not T-Deck), light sleep on Heltec V3 (saved; older ESP32 boards after a reboot; --lowpower shows state)\n");
         #if defined(ESP32)
         printhelp("--wifi on/off\tWiFi radio (saved; off: no web page, back on over Bluetooth or serial)\n--ble on/off\tBLE advertising (T-Deck, saved)\n--wifistat\tWiFi link/counters\n--udpstat\tMeshCom UDP RX/TX counters\n");
         #endif

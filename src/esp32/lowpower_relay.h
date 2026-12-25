@@ -1,11 +1,7 @@
-// PWR-02: low-power relay profile, ESP32 part (Heltec V3). Runtime switch: the profile runs when
-// lowpowerActive() (src/lowpower_profile.h: stored setting node_lowpower, latched at boot, supported boards only).
-//
-// Profile: WiFi, display and GPS off, CPU at 80 MHz, POS at most hourly (HEY keeps the normal trickle ceiling
-// TRICKLE_IMAX_S: an hourly HEY would break the neighbour matrix, operator 2026-12-17), ESP32 light sleep
-// between loop passes, woken by the SX1262 DIO1 line (packet received) or a timer. The node stays a
-// relay: the radio keeps receiving in continuous RX while the host sleeps, and every frame is
-// processed, deduplicated and re-sent by the normal loop after the wake. BLE stays on (the way back out).
+// Light sleep part of --lowpower, ESP32 (boards in MC_LP_LIGHT_SLEEP, src/lowpower_profile.h). The loop sleeps between
+// passes, woken by the SX1262 DIO1 line (packet received), the button, the console or a timer. The node stays a relay:
+// the radio keeps receiving in continuous RX while the host sleeps, and every frame is processed, deduplicated and
+// re-sent by the normal loop after the wake.
 //
 // This header is the pure decision part (host-testable, no Arduino includes): lpCanSleep() decides
 // whether the loop may sleep now, lpSleepBudgetMs() how long. The ESP32 glue (lowpower_relay.cpp)
@@ -17,10 +13,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "lowpower_profile.h"   // MC_LP_SUPPORTED, LP_POS_INTERVAL_S, lpPosIntervalS()
+#include "lowpower_profile.h"   // MC_LP_LIGHT_SLEEP, lowpowerActive()
 
-// Profile constants.
-#define LP_CPU_MHZ           80u          // setCpuFrequencyMhz(); APB stays 80 MHz, SPI/UART clocks unchanged
+// Sleep constants.
 // BLE duty cycle (advertising stays on, the phone must find the node): the controller has no modem sleep here
 // (prebuilt sdkconfig CONFIG_BT_CTRL_SLEEP_MODE_EFF 0, internal RC clock, no 32 kHz crystal on the Heltec V3), so
 // it advertises only while the chip is awake, and the FreeRTOS tick (NimBLE host timers) does not advance in a light
@@ -30,13 +25,15 @@
 #define LP_SLEEP_CAP_MS      1000u        // longest single light sleep: loop jobs on a 1-s cadence slip by <= 1 s
 #define LP_AWAKE_WINDOW_MS   250u         // awake after every light sleep: BLE advertising and host timers
 // 1 = light sleep between loop passes; 0 = bench fallback with one edit (-D LP_LIGHT_SLEEP_ENABLED=0 also works):
-// the profile then keeps only WiFi/display/GPS off and 80 MHz, the loop never sleeps.
+// --lowpower then only caps the CPU clock, the loop never sleeps.
 #ifndef LP_LIGHT_SLEEP_ENABLED
 #define LP_LIGHT_SLEEP_ENABLED 1
 #endif
 #define LP_MIN_SLEEP_MS      20u          // shorter budgets are not worth the sleep entry/exit
 #define LP_BOOT_HOLD_MS      180000u      // no sleep in the first 3 min: console access, first POS/HEY window
 #define LP_CONSOLE_HOLD_MS   60000u       // stay awake 60 s after console activity (typed input is not lost)
+#define LP_BUTTON_HOLD_MS    1000u        // stay awake after the button was low, until the click is decoded
+#define LP_REJECT_HOLD_MS    1000u        // wait after a rejected sleep before the next try
 
 // Everything lpCanSleep() looks at. One field per blocking condition; the glue documents the
 // firmware variable behind each one.
@@ -57,41 +54,33 @@ struct LpState
     bool     csmaGatePending;  // iReceiveTimeOutTime == 0 and no TX armed: TX gate runs next pass
     bool     serialInput;      // Serial.available() > 0
     bool     phoneConnected;   // BLE client connected
-    bool     wifiOn;           // WiFi.getMode() != WIFI_OFF: --gateway on / --webserver on brought the link back
+    bool     wifiOn;           // WiFi.getMode() != WIFI_OFF: the radio's real state, not the setting
+    bool     ethernetOn;       // the node's network runs over Ethernet
+    bool     gpsOn;            // GPS on and detected: its characters are lost while asleep
+    bool     windOn;           // wind sensor counting: pulses are lost while asleep
+    bool     softSerialOn;     // soft serial on: received bytes are lost while asleep
+    bool     beeping;          // a beeper tone or alarm runs: it stops while asleep
+    bool     buttonDown;       // the button is pressed now
+    bool     buttonSeen;       // the button was low at least once (lastButtonMs valid)
+    uint32_t lastButtonMs;     // millis() of the last pass or wake that saw the button low
     bool     consoleSeen;      // console activity seen at least once (lastConsoleMs valid)
     uint32_t lastConsoleMs;    // millis() of the last console activity
     bool     bootHoldDone;     // latched once millis() reached LP_BOOT_HOLD_MS (lpBootHoldDone): no re-arm after the wrap
+    bool     bleOff;           // Bluetooth not running: no advertising, so no awake window between sleeps
     bool     haveSlept;        // at least one light sleep ran (lastWakeMs valid)
     uint32_t lastWakeMs;       // millis() at the end of the last light sleep (awake window)
 };
 
-// true only when every blocking condition is clear, the awake window after the last sleep is over and the boot
-// and console hold windows have passed.
-static inline bool lpCanSleep(const LpState &s)
+// The button is a wake source only when enabled, on a usable GPIO that is not the radio interrupt.
+static inline bool lpButtonWakeArm(bool enabled, bool pinValid, int pin, int radioPin)
 {
-    if (!LP_LIGHT_SLEEP_ENABLED)   // bench fallback: profile without light sleep
-        return false;
-    if (!s.radioUp)
-        return false;
-    if (s.txActive || s.txIrqArmed || s.txDonePending)
-        return false;
-    if (s.rxIrqDisarmed || s.rxFlagPending || s.rxReading || s.rxParked)
-        return false;
-    if (s.packetMidAir || s.dio1High)
-        return false;
-    if (s.txRingBusy || s.csmaGatePending)
-        return false;
-    if (s.serialInput || s.phoneConnected)
-        return false;
-    if (s.wifiOn)   // WiFi came back at runtime (--gateway on, --webserver on): no sleep with the STA link up
-        return false;
-    if (!s.bootHoldDone && s.nowMs < LP_BOOT_HOLD_MS)   // one-shot: no re-arm after the 49-day millis() wrap
-        return false;
-    if (s.haveSlept && (uint32_t)(s.nowMs - s.lastWakeMs) < LP_AWAKE_WINDOW_MS)   // BLE: advertise between sleeps
-        return false;
-    if (s.consoleSeen && (uint32_t)(s.nowMs - s.lastConsoleMs) < LP_CONSOLE_HOLD_MS)
-        return false;
-    return true;
+    return enabled && pinValid && pin != radioPin;
+}
+
+// Did the button end the sleep? A GPIO wake with the radio line low is the button even if it is released again.
+static inline bool lpButtonWoke(bool armed, bool gpioWake, bool pinLow, bool radioHigh)
+{
+    return armed && (pinLow || (gpioWake && !radioHigh));
 }
 
 // One scheduled loop job: due at atMs (millis() clock) when armed.
@@ -127,7 +116,7 @@ static inline uint32_t lpSleepBudgetMs(uint32_t nowMs, const LpDue *due, size_t 
 struct LpJobs
 {
     uint32_t posTimerMs;       // posinfo_timer: last POS
-    uint32_t posIntervalS;     // posinfo_interval (profile: lpEffectivePosIntervalS)
+    uint32_t posIntervalS;     // posinfo_interval
     uint32_t heyTimerMs;       // heyinfo_timer: last HEY
     uint32_t heyIntervalMs;    // trickle_interval_ms: current HEY trickle interval (extra_hey_time only delays it)
     uint32_t rxTimeoutStampMs; // iReceiveTimeOutTime: CSMA / RX restart stamp, 0 = no timeout pending
@@ -154,8 +143,16 @@ static inline bool lpBootHoldDone(bool alreadyDone, uint32_t nowMs)
     return alreadyDone || nowMs >= LP_BOOT_HOLD_MS;
 }
 
+// Hold after a rejected sleep, true while it runs. Armed flag plus elapsed time: a deadline compared by sign reads as
+// "in the future" from 2^31 ms of uptime on when it was never set, or was set that long ago.
+static inline bool lpRejectHold(bool &armed, uint32_t rejectedAtMs, uint32_t nowMs)
+{
+    if (armed && (uint32_t)(nowMs - rejectedAtMs) >= LP_REJECT_HOLD_MS) armed = false;
+    return armed;
+}
+
 // ---- Power hint: what held the light sleep off (operator 2026-12-17) -------------------------------------------
-// Every rejected sleep attempt is attributed to the first blocking reason (fixed priority, the order lpCanSleep()
+// Every rejected sleep attempt is attributed to the first blocking reason (fixed priority, the order lpFirstBlocker()
 // tests them) and the time until the next attempt is added to it. Every 15 min the shares are printed and stored
 // with lowpowerSetKeptReason(), then the counters restart.
 enum LpBlocker : uint8_t
@@ -171,7 +168,13 @@ enum LpBlocker : uint8_t
     LP_B_CSMA_WAIT,        // TX gate runs next pass
     LP_B_CONSOLE_INPUT,    // serial bytes waiting
     LP_B_PHONE,            // BLE client connected
-    LP_B_WIFI,             // WiFi came back
+    LP_B_WIFI,             // WiFi on
+    LP_B_ETHERNET,
+    LP_B_GPS,
+    LP_B_WIND,
+    LP_B_SOFTSER,
+    LP_B_BEEPER,
+    LP_B_BUTTON,           // pressed, or the click not decoded yet
     LP_B_BOOT_HOLD,        // first 3 min
     LP_B_AWAKE_WINDOW,     // awake window after the last sleep (BLE advertising)
     LP_B_CONSOLE_HOLD,     // 60 s after console activity
@@ -183,7 +186,7 @@ enum LpBlocker : uint8_t
 #define LP_KEPT_PERIOD_MS      900000UL   // report period (the [LPR];stat period)
 #define LP_KEPT_MIN_PCT        5u         // reasons below this share are not reported
 
-// First blocking reason, in the order lpCanSleep() tests; LP_B_NONE exactly when lpCanSleep() is true.
+// First blocking reason; LP_B_NONE = nothing blocks.
 static inline LpBlocker lpFirstBlocker(const LpState &s)
 {
     if (!LP_LIGHT_SLEEP_ENABLED)
@@ -212,13 +215,32 @@ static inline LpBlocker lpFirstBlocker(const LpState &s)
         return LP_B_PHONE;
     if (s.wifiOn)
         return LP_B_WIFI;
+    if (s.ethernetOn)
+        return LP_B_ETHERNET;
+    if (s.gpsOn)
+        return LP_B_GPS;
+    if (s.windOn)
+        return LP_B_WIND;
+    if (s.softSerialOn)
+        return LP_B_SOFTSER;
+    if (s.beeping)
+        return LP_B_BEEPER;
+    if (s.buttonDown || (s.buttonSeen && (uint32_t)(s.nowMs - s.lastButtonMs) < LP_BUTTON_HOLD_MS))
+        return LP_B_BUTTON;
     if (!s.bootHoldDone && s.nowMs < LP_BOOT_HOLD_MS)
         return LP_B_BOOT_HOLD;
-    if (s.haveSlept && (uint32_t)(s.nowMs - s.lastWakeMs) < LP_AWAKE_WINDOW_MS)
+    if (!s.bleOff && s.haveSlept && (uint32_t)(s.nowMs - s.lastWakeMs) < LP_AWAKE_WINDOW_MS)   // advertise between sleeps
         return LP_B_AWAKE_WINDOW;
     if (s.consoleSeen && (uint32_t)(s.nowMs - s.lastConsoleMs) < LP_CONSOLE_HOLD_MS)
         return LP_B_CONSOLE_HOLD;
     return LP_B_NONE;
+}
+
+// true only when every blocking condition is clear, the awake window after the last sleep is over and the boot
+// and console hold windows have passed.
+static inline bool lpCanSleep(const LpState &s)
+{
+    return lpFirstBlocker(s) == LP_B_NONE;
 }
 
 // Detailed name of a reason ("" for NONE / out of range). Used for the machine line ([LPR];kept) in snake_case below.
@@ -237,6 +259,12 @@ static inline const char *lpBlockerName(LpBlocker b)
         case LP_B_CONSOLE_INPUT:    return "console input";
         case LP_B_PHONE:            return "phone connected";
         case LP_B_WIFI:             return "WiFi on";
+        case LP_B_ETHERNET:         return "Ethernet in use";
+        case LP_B_GPS:              return "GPS on";
+        case LP_B_WIND:             return "wind sensor";
+        case LP_B_SOFTSER:          return "soft serial";
+        case LP_B_BEEPER:           return "beeper sounding";
+        case LP_B_BUTTON:           return "button";
         case LP_B_BOOT_HOLD:        return "boot hold";
         case LP_B_AWAKE_WINDOW:     return "awake window";
         case LP_B_CONSOLE_HOLD:     return "console activity";
@@ -262,6 +290,12 @@ static inline const char *lpBlockerMachine(LpBlocker b)
         case LP_B_CONSOLE_INPUT:    return "console_input";
         case LP_B_PHONE:            return "phone_connected";
         case LP_B_WIFI:             return "wifi_on";
+        case LP_B_ETHERNET:         return "ethernet";
+        case LP_B_GPS:              return "gps_on";
+        case LP_B_WIND:             return "wind_sensor";
+        case LP_B_SOFTSER:          return "soft_serial";
+        case LP_B_BEEPER:           return "beeper";
+        case LP_B_BUTTON:           return "button";
         case LP_B_BOOT_HOLD:        return "boot_hold";
         case LP_B_AWAKE_WINDOW:     return "awake_window";
         case LP_B_CONSOLE_HOLD:     return "console_activity";
@@ -273,7 +307,7 @@ static inline const char *lpBlockerMachine(LpBlocker b)
 
 // Plain reasons for the text people read (operator 2026-12-17: tell them in plain words what draws the battery).
 // Users can act on the phone, WiFi and console; the radio-internal states are one "radio traffic". Normal operation
-// (boot hold, the awake window after each sleep, a job due soon) is not a reason and has no plain group: it stays
+// (boot hold, the awake window after each sleep, a button click, a job due soon) is not a reason and has no plain group: it stays
 // in the machine line only.
 enum LpPlain : uint8_t
 {
@@ -282,6 +316,11 @@ enum LpPlain : uint8_t
     LP_PL_CONSOLE,      // console input and the hold after it
     LP_PL_PHONE,
     LP_PL_WIFI,
+    LP_PL_ETHERNET,
+    LP_PL_GPS,
+    LP_PL_WIND,
+    LP_PL_SOFTSER,
+    LP_PL_BEEPER,
     LP_PL_RADIO_OFF,
     LP_PL_SLEEP_OFF,
     LP_PL_REFUSED,
@@ -298,10 +337,15 @@ static inline LpPlain lpPlainGroup(LpBlocker b)
         case LP_B_CONSOLE_INPUT: case LP_B_CONSOLE_HOLD: return LP_PL_CONSOLE;
         case LP_B_PHONE:           return LP_PL_PHONE;
         case LP_B_WIFI:            return LP_PL_WIFI;
+        case LP_B_ETHERNET:        return LP_PL_ETHERNET;
+        case LP_B_GPS:             return LP_PL_GPS;
+        case LP_B_WIND:            return LP_PL_WIND;
+        case LP_B_SOFTSER:         return LP_PL_SOFTSER;
+        case LP_B_BEEPER:          return LP_PL_BEEPER;
         case LP_B_RADIO_OFF:       return LP_PL_RADIO_OFF;
         case LP_B_SLEEP_OFF:       return LP_PL_SLEEP_OFF;
         case LP_B_SLEEP_REFUSED:   return LP_PL_REFUSED;
-        default:                   return LP_PL_HIDDEN;   // NONE, boot hold, awake window, next job
+        default:                   return LP_PL_HIDDEN;   // NONE, button, boot hold, awake window, next job
     }
 }
 
@@ -313,6 +357,11 @@ static inline const char *lpPlainName(LpPlain g)
         case LP_PL_CONSOLE:    return "console activity";
         case LP_PL_PHONE:      return "phone connected";
         case LP_PL_WIFI:       return "WiFi on";
+        case LP_PL_ETHERNET:   return "Ethernet in use";
+        case LP_PL_GPS:        return "GPS on";
+        case LP_PL_WIND:       return "wind sensor";
+        case LP_PL_SOFTSER:    return "soft serial";
+        case LP_PL_BEEPER:     return "beeper";
         case LP_PL_RADIO_OFF:  return "radio off";
         case LP_PL_SLEEP_OFF:  return "light sleep off in this build";
         case LP_PL_REFUSED:    return "the chip refused light sleep (please report)";
@@ -525,10 +574,8 @@ static inline void lpComposeHint(bool phone, bool wifi, const LpAcct &a, uint32_
     lpFormatKept(a, total_ms, ageMin, out, cap);
 }
 
-#if defined(BOARD_HELTEC_V3)
-// Apply the profile once, after the settings are loaded and before setup() starts the network (lowpowerActive()).
-void lowpowerRelaySetup(void);
-// End of esp32loop(): light sleep up to the budget when lpCanSleep() allows it.
+#if MC_LP_LIGHT_SLEEP
+// End of esp32loop(): while lowpowerActive(), light sleep up to the budget when lpCanSleep() allows it.
 void lowpowerRelayLoopTail(void);
 #endif
 

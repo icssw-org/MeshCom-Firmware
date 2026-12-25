@@ -28,7 +28,7 @@ This file contains all web-based setup functions
 #include "web_pos_frame.h" // POSFRAME-BUILDER: webPosFrameApply (the "posframe" parameter)
 #include "ipv4_check.h"  // CMD-06: the four address fields
 #include "web_int_clamp.h" // POS-CFG-01 w5: webIntMatches (postime/ptime: a value the setter clamped is OK)
-#include "lowpower_profile.h" // PWR-02: MC_LP_SUPPORTED (the "lowpower" row)
+#include "lowpower_profile.h" // MC_LP_SUPPORTED (the "lowpower" row)
 #include "gpio_control.h" // GPIO-01 Part B: gpioCtlCommand (ESP32 only)
 #include <string>
 #if defined(ESP32)
@@ -114,7 +114,7 @@ static constexpr WsParam wsParams[] = {
     WSP_INT_RO("dht", meshcom_settings.node_dht_type), // no 1-Wire on this board: read-only
     #endif
     #if MC_LP_SUPPORTED
-    WSP_ONOFF ("lowpower", "lowpower", meshcom_settings.node_lowpower),   // PWR-02: "--lowpower on|off"; the page confirms first (mc.js setvalue)
+    WSP_ONOFF ("lowpower", "lowpower", meshcom_settings.node_lowpower),   // "--lowpower on|off"
     #endif
     #if defined(ESP32)
     WSP_ONOFF ("wifi", "wifi", meshcom_settings.node_wifion),   // WIFI-OFF-01: "--wifi on|off"; the page confirms "off" first (mc.js setvalue)

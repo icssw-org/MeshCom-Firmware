@@ -30,6 +30,7 @@ extern TFT_eSPI tft;
 uint8_t current_brightness_level = 0;
 uint8_t pre_sleep_brightness_level = BRIGHTNESS_STEPS;
 bool tft_is_sleeping = false;
+int keyboard_backlight_sent = -1;
 
 // TD-23: saved day/night backlight level (node_bl_day / node_bl_night / node_bl_auto).
 // s_bl_period is the period whose saved level is active; SYM+B writes into its slot.
@@ -274,6 +275,7 @@ void setBrightness(uint8_t value)
         digitalWrite(TDECK_TFT_BACKLIGHT, 1);
         current_brightness_level = BRIGHTNESS_STEPS;
         tft_is_sleeping = false;
+        lv_obj_invalidate(lv_scr_act());   // repaint everything that changed while the panel slept
         delayMicroseconds(30);
     }
     
@@ -305,6 +307,7 @@ void setBrightness(uint8_t value)
  */
 void setKeyboardBacklight(uint8_t value)
 {
+    keyboard_backlight_sent = value;
     Wire.beginTransmission(0x55);
     Wire.write(0x01);
     Wire.write(value);

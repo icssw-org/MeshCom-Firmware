@@ -15,6 +15,7 @@
 
 #include <Arduino.h>
 #include "instrument.h"
+#include "display_sleep.h"   // displayOffTick()
 #include "lora_web_wait.h"   // TDECK-LAG-01
 #if defined(BOARD_HELTEC_T114)
 #include "t114_backlight.h"
@@ -57,7 +58,6 @@
 bool bDEEP_SLEEP = false;
 
 #ifdef HAS_TFT_114
-#include "display_sleep.h"
 #include <Adafruit_GFX.h>    // Core graphics library
 #include <Adafruit_ST7789.h> // Hardware-specific library for ST7789
 
@@ -166,7 +166,6 @@ void sendHeartbeat();
 #include <phone_commands.h>
 #include "phone_link.h"
 #include "applink.h"
-#include "lowpower_nrf52.h"   // PWR-02: low-power relay profile (RAK4631, runtime switch node_lowpower)
 #include <mh_phone.h>
 #include <topo_ui.h>
 #include <clock.h>
@@ -826,12 +825,6 @@ void nrf52setup()
         mlog('I', "app.state lan=on port=8002");   // visible: the setting may be a stale pair of old bits (applink.h)
     applinkSetPassword(meshcom_settings.node_passwd);
     applinkApplySetting();
-
-    // PWR-02: latch the low-power profile once (setting node_lowpower, supported boards only) and switch GPS, display
-    // and the Ethernet flags off in RAM before the setup code below acts on them (stored settings stay).
-    lowpowerLatch(meshcom_settings.node_lowpower);
-    if(lowpowerActive())
-        lowpowerNrf52Apply();
 
     bDisplayInfo = bLORADEBUG;
 
@@ -2487,25 +2480,7 @@ void nrf52loop()
 
     { INSTR_SECTION("display_tick"); mainStartTimeLoop(); }
 
-    if(DisplayOffWait > 0)
-    {
-        INSTR_SECTION("display_off");
-        if ((int32_t)(millis() - DisplayOffWait) > 0)
-        {
-            DisplayOffWait = 0;
-            if(bDisplayOff)
-            {
-                bDisplayIsOff=true;
-
-                #if defined(BOARD_HELTEC_T114)
-                t114BacklightRelease(false);            // end of the dimmed phase, then off
-                displaySleep();
-                #endif
-
-                sendDisplay1306(true, true, 0, 0, (char*)"#C");
-            }
-        }
-    }
+    displayOffTick();
 
     #if defined(BOARD_HELTEC_T114)
     t114BacklightTick();   // dims in the second half of the off timer, back to full on activity
@@ -2768,10 +2743,6 @@ void nrf52loop()
     }   // else from 
     #endif
 
-    // PWR-02: low-power profile, hardware actions after the setup and the Ethernet guard (RAK4631)
-    if(lowpowerActive())
-        lowpowerNrf52LoopTail();
-
     //  We are on FreeRTOS, give other tasks a chance to run
     // CSMA-03: while a CAD runs or its result waits to be consumed, poll fast so the
     // result is not 60-97 ms old when TX uses it.
@@ -2784,7 +2755,7 @@ void nrf52loop()
         // The loop body is cheap (measured: ~0 ms), so this delay IS the loop period. With the button
         // enabled, sleep in steps of at most 10 ms and poll it: OneButton needs two equal reads 50 ms
         // apart, so one 100 ms sleep loses short clicks (upstream #1265). Without it keep the one long
-        // sleep (low-power profile). The CSMA-03 period stays.
+        // sleep (saves power). The CSMA-03 period stays.
         #if defined(BOARD_HELTEC_T114)
         // T114: always in steps, also to empty the GPS UART ring: with GSV on for the GPS page the
         // L76K sends ~1 kB/s in bursts and the 250 byte ring would overflow within 100 ms (upstream #1266).

@@ -28,6 +28,24 @@
 #include <instrument.h>     // INSTRUMENT_ENABLED
 #include <mesh_log.h>
 
+#if !defined(BOARD_FAKETEC_V4)
+#include <nrf_soc.h>
+
+// Supply the processor from its DC-DC converter instead of the linear regulator: less current for the same work.
+// Needs the coil at the DCC pin. RAK4631, T114 and T-Echo have it (MeshCore runs all three this way); boards built
+// around other nRF52840 modules may not. Goes through the SoftDevice, so it must run after Bluefruit.begin().
+static void enableDcdc()
+{
+	const uint32_t rc = sd_power_dcdc_mode_set(NRF_POWER_DCDC_ENABLE);
+	if(rc == NRF_SUCCESS)
+		mlog('I', "sys.boot what=dcdc");
+	else
+		mlog('E', "sys.fail what=dcdc code=%lu", (unsigned long)rc);
+}
+#else
+static void enableDcdc() {}
+#endif
+
 extern int isPhoneReady;
 extern bool bAckInfo;
 extern bool ble_busy_flag;
@@ -112,6 +130,7 @@ void init_ble(void)
 #endif
 	// Start BLE
 	Bluefruit.begin(1, 0);
+	enableDcdc();
 	// BLE Pin 
 	Bluefruit.Security.setPIN(PAIRING_PIN);
 

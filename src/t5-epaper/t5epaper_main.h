@@ -93,6 +93,12 @@ void disp_full_clean();
 void disp_next_status(String name, int *x, int *y, bool font_large);
 void disp_next_power(bool power);
 
+// display off: front light off; on: the stored level again
+void t5DisplayLight(bool on);
+
+// front light, touch and LoRa/GPS rail off before deep sleep (ui_port.cpp)
+void t5PrepareDeepSleep(void);
+
 void indev_touch_en();
 void indev_touch_dis();
 

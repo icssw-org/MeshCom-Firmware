@@ -54,7 +54,7 @@ SPIClass ethSPI(FSPI);
 #include "esp32_flash.h"
 #include "fw_update.h"       // AU-05 (#1187): update policy (fwTick and friends)
 #include "wifi_start_gate.h" // D15: WiFi start rule for the auto update
-#include "lowpower_profile.h" // PWR-02: lowpowerActive()
+#include "lowpower_profile.h" // --lowpower: lowpowerActive(), lpCpuStep()
 #include "aprs_is_client.h"  // MCFW-WX1: APRS-IS weather
 #include "fw_update_net.h"   // AU-05: CHECK / DOWNLOAD worker (own task)
 #include "rm_au_go.h"        // remote "upd go" state (rm_au_esp32.cpp)
@@ -1075,13 +1075,12 @@ static int wifiNetMode(void)
 }
 
 
-// the one rule for "a service wants WiFi", at boot, for "--wifi on" and in the loop. The low-power profile keeps
-// WiFi off for the auto update and AppLink too. KISS is separate: only the loop starts WiFi for it.
+// the one rule for "a service wants WiFi", at boot, for "--wifi on" and in the loop. KISS is separate: only the
+// loop starts WiFi for it.
 static bool wifiServiceWanted(void)
 {
-    const bool lp = lowpowerActive();
-    return wifiStartWanted(bGATEWAY, bEXTUDP, bWEBSERVER, bNETCONSOLE, lp ? 0 : meshcom_settings.node_autoupd,
-                           bWIFIAP, meshcom_settings.node_ssid, bAPRSWX, bAPPLINK && !lp);
+    return wifiStartWanted(bGATEWAY, bEXTUDP, bWEBSERVER, bNETCONSOLE, meshcom_settings.node_autoupd,
+                           bWIFIAP, meshcom_settings.node_ssid, bAPRSWX, bAPPLINK);
 }
 
 void esp32SetWifiEnabled(bool on)
@@ -1091,11 +1090,6 @@ void esp32SetWifiEnabled(bool on)
     mlog('I', "wifi.state what=wifion enabled=%d", on ? 1 : 0);
     s_wifiOffPending = false;
 
-    if(lowpowerActive())
-    {
-        mlog('I', "wifi.state what=wifion to=off why=low_power");
-        return;
-    }
     if(wifiNetMode() != 0)
     {
         mlog('I', "wifi.state what=wifion to=off why=eth");
@@ -1258,7 +1252,7 @@ static void loraRxParkDrain(void);
 // (no publish/forward step as on nRF52). Counters always run; prints and chip reads only under --loradebug.
 #include "rx_silence.h"
 #include "esp32_radio_diag.h"
-#include "esp32/lowpower_relay.h"   // PWR-02: low-power relay profile (Heltec V3, runtime switch node_lowpower)
+#include "esp32/lowpower_relay.h"   // --lowpower: light sleep (MC_LP_LIGHT_SLEEP boards)
 static RxSilenceTracker g_rxs;
 static uint32_t g_rxs_cad_busy = 0, g_rxs_cad_scans = 0, g_rxs_restarts = 0;
 
@@ -1406,7 +1400,7 @@ static bool loraPacketMidAir(void)
     return loraIrqPacketActive(radio.getIrqFlags()) && loraRssiIsSignal(radio.getRSSI(false));
 }
 
-// PWR-02: the low-power relay sleep gate (src/esp32/lowpower_relay.cpp) reads it too; the function itself stays static
+// The light sleep gate (src/esp32/lowpower_relay.cpp) reads it too; the function itself stays static
 // (test_spectral_sweep pins that).
 bool lowpowerPacketMidAir(void)
 {
@@ -1714,6 +1708,8 @@ void console_txbuf_apply(HardwareSerial &port)
 
 void flashClearOnBoot(bool operatorClean); // esp32_flash.cpp
 
+static void lowpowerCpuReconcile(void);
+
 void esp32setup()
 {
     ///< Initialize T5-EPAPER GUI
@@ -1979,6 +1975,7 @@ void esp32setup()
     save_settings();
 
     settingsToFlags();   // settings_flags.cpp: the switches both platforms load the same way; the rest is below
+    lowpowerCpuReconcile();   // --lowpower: saves the boot clock and caps it, before any radio starts (two PLLs, lowpower_profile.h)
     #if defined(BOARD_WIRELESS_PAPER) || defined(BOARD_E213)
     // WP / E213: Display-Aus-Zustand NICHT ueber Reboots persistieren. Der User-Button-Long-Press
     // ("--display off") wuerde das Panel sonst dauerhaft aus lassen - und weil E-Ink sein
@@ -2937,23 +2934,10 @@ void esp32setup()
     mlog('I', "sys.ready what=client");
     delay(500);
 
-    // PWR-02: latch the low-power profile once (setting node_lowpower, supported boards only), then apply it before
-    // the network starts: WiFi, display, GPS off, 80 MHz, POS hourly (RAM only, the stored settings stay)
-    lowpowerLatch(meshcom_settings.node_lowpower);
-#if defined(BOARD_HELTEC_V3)
-    if(lowpowerActive())
-        lowpowerRelaySetup();
-#endif
-
     ///////////////////////////////////////////////////////
     // WIFI
     // AU-05 (#1187): the firmware auto update needs the STA link on its own, independent of the gateway flag.
     // D15: for AU alone only with an SSID set and not in AP mode (wifi_start_gate.h)
-    if(lowpowerActive())
-    {
-        // PWR-02: the low-power profile keeps WiFi off (lowpowerRelaySetup), no boot-time start either for AU
-    }
-    else
     if(wifiSwitchedOff())
         mlog('I', "wifi.state to=off why=user");   // WIFI-OFF-01; bAllStarted stays true
     else
@@ -3806,9 +3790,30 @@ static void auTick(void)
     }
 }
 
+// --lowpower: CPU clock cap, set here in the loop task so a change takes effect at once. Lifted while an update job
+// runs (same state as tftSpriteReconcile below).
+static void lowpowerCpuReconcile(void)
+{
+    static LpCpu cpu;
+    const bool active = lowpowerActive();
+    bool updating = false;
+    if(active)
+    {
+        FwNetStatus st;
+        fwNetGetStatus(st);
+        updating = s_auShedMask != 0 || st.state == FWS_BUSY;
+    }
+    const uint32_t mhz = lpCpuStep(cpu, getCpuFrequencyMhz(), active, updating, MC_LP_CPU_FIXED, MC_LP_TWO_PLLS);
+    if(mhz != 0)
+    {
+        setCpuFrequencyMhz(mhz);
+        mlog('I', "sys.low_power what=cpu mhz=%u", (unsigned)getCpuFrequencyMhz());
+    }
+}
+
 #if defined(HAS_TFT)
-// AU-21: the loop owns the TFT sprite. Released while the update job holds FW_SHED_TFT or the stored display
-// setting is off (bDisplayOff, not the screensaver); never re-acquired while an AU job runs. A failed acquire retries
+// AU-21: the loop owns the TFT sprite. Released while the update job holds FW_SHED_TFT or while the
+// display is off (bDisplayIsOff); never re-acquired while an AU job runs. A failed acquire retries
 // at most every 30 s, a transition (hold ends, display on again) retries at once. Nothing else creates the
 // sprite: displayTFT is a no-op without it and initTFT runs once at boot.
 static void tftSpriteReconcile(void)
@@ -3820,21 +3825,21 @@ static void tftSpriteReconcile(void)
 
     const bool held = (s_auShedMask & FW_SHED_TFT) != 0;
     bool busy = false;
-    if(!bDisplayOff && !held)   // only then can a running job change the verdict
+    if(!bDisplayIsOff && !held)   // only then can a running job change the verdict
     {
         FwNetStatus st;
         fwNetGetStatus(st);
         busy = (st.state == FWS_BUSY);
     }
-    const bool wanted = fwTftSpriteWanted(bDisplayOff, held, busy);
-    const bool transition = (lastHeld && !held) || (lastOff && !bDisplayOff);
+    const bool wanted = fwTftSpriteWanted(bDisplayIsOff, held, busy);
+    const bool transition = (lastHeld && !held) || (lastOff && !bDisplayIsOff);
     lastHeld = held;
-    lastOff = bDisplayOff;
+    lastOff = bDisplayIsOff;
 
     if(!wanted && tftSpriteActive())
     {
         tftSpriteRelease();
-        if(held && !bDisplayOff)
+        if(held && !bDisplayIsOff)
             tftShowUpdating();
     }
     else if(wanted && !tftSpriteActive())
@@ -5543,23 +5548,7 @@ void esp32loop()
     // CLK-PING-01: clock tick always; the clock line skips itself while a held frame is shown.
     { INSTR_SECTION("display_tick"); LOOP_SECTION(LSEC_DISPLAY); mainStartTimeLoop(); }
 
-    #if not defined(BOARD_T_DECK_PRO)
-    if(DisplayOffWait > 0)
-    {
-        if ((int32_t)(millis() - DisplayOffWait) > 0)
-        {
-            DisplayOffWait = 0;
-            if(bDisplayOff)
-            {
-                bDisplayIsOff=true;
-
-                displaySleep();   // T-Connect Pro, Wireless Tracker: TFT off; a no-op on every other board (display_sleep.cpp)
-
-                sendDisplay1306(true, true, 0, 0, (char*)"#C");
-            }
-        }
-    }
-    #endif
+    displayOffTick();
 
     // rebootAuto
     if(rebootAuto > 0)
@@ -5951,9 +5940,9 @@ void esp32loop()
 
     // WOR/KBC not necesary     delay(100);
 
-#if defined(BOARD_HELTEC_V3)
-    if(lowpowerActive())
-        lowpowerRelayLoopTail();   // PWR-02: light sleep until DIO1, UART or the next due job
+    lowpowerCpuReconcile();
+#if MC_LP_LIGHT_SLEEP
+    lowpowerRelayLoopTail();   // --lowpower: light sleep until DIO1, button, UART or the next due job
 #endif
 
     // yield();

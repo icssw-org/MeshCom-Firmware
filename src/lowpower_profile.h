@@ -1,63 +1,103 @@
 #pragma once
-// PWR-02: low-power relay profile, runtime switch (operator 2026-12-17).
-//
-// The stored setting meshcom_settings.node_lowpower (`--lowpower on|off`) is read once at boot; the profile is
-// latched for the whole run (WiFi/Ethernet, display and GPS are decided at boot), so a change takes effect after a
-// reboot. BLE stays on in every case: it is the remote control path back out of the profile.
-//
-// Supported boards: Heltec V3 (ESP32-S3 + SX1262, light sleep on DIO1) and the RAK4631 (nRF52840 + SX1262).
-// On every other board the command answers "n/a" and lowpowerActive() is false.
+// Low power, runtime switch: `--lowpower on|off` (stored setting meshcom_settings.node_lowpower). It caps the CPU
+// clock (every ESP32) and lets the loop light sleep (boards in MC_LP_LIGHT_SLEEP). Nothing else is switched: WiFi,
+// Bluetooth, display, GPS and positions have their own switches. A change takes effect at once,
+// on the classic ESP32 partly after a restart (MC_LP_TWO_PLLS).
+// nRF52 sleeps between tasks in every mode and has no clock switch: nothing to switch there.
 
+// The one list of boards that can light sleep (ESP32, radio interrupt on a GPIO below 32).
 #if defined(BOARD_HELTEC_V3)
-#define MC_LP_SUPPORTED 1
-#elif defined(BOARD_RAK4630) && !defined(BOARD_T_ECHO) && !defined(BOARD_HELTEC_T114) && !defined(BOARD_FAKETEC_V4)
+#define MC_LP_LIGHT_SLEEP 1
+#else
+#define MC_LP_LIGHT_SLEEP 0
+#endif
+
+#if defined(ESP32) || MC_LP_LIGHT_SLEEP
 #define MC_LP_SUPPORTED 1
 #else
 #define MC_LP_SUPPORTED 0
 #endif
 
-// true when the profile was latched on at boot (setting on and board supported); false before the boot latch.
+// The T-Deck sets its own clock (tdeck_main.cpp) and keeps it until scrolling and sound are checked at the cap.
+#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+#define MC_LP_CPU_FIXED true
+#else
+#define MC_LP_CPU_FIXED false
+#endif
+
+// Classic ESP32: 240 MHz runs from the 480 MHz PLL, 80 and 160 MHz from the 320 MHz PLL. A change between them
+// stops the PLL that clocks WiFi and Bluetooth, so it happens before the radios start and never afterwards.
+// ESP32-S3 runs 80 and 240 MHz from one PLL.
+#if defined(ESP32) && __has_include("sdkconfig.h")
+#include "sdkconfig.h"   // CONFIG_IDF_TARGET_ESP32
+#endif
+#if defined(CONFIG_IDF_TARGET_ESP32)
+#define MC_LP_TWO_PLLS 1
+#else
+#define MC_LP_TWO_PLLS 0
+#endif
+
+// true while the stored setting is on and the board is supported.
 bool lowpowerActive(void);
 
-// ---- PWR-02 rework (IMPL-1217 wave 3, J2): everything below is added to the contract above ----
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
 
-// POS in the profile: at most once an hour (a longer --postime is kept). HEY keeps the normal trickle ceiling
-// TRICKLE_IMAX_S: an hourly HEY would break the neighbour matrix (operator 2026-12-17).
-#define LP_POS_INTERVAL_S    3600u
+#define LP_CPU_MHZ           80u          // lowest clock that runs WiFi and Bluetooth; APB stays 80 MHz
+#define LP_PLL320_MAX_MHZ    160u         // two PLLs: the highest clock the 320 MHz PLL gives
 
-// Raise a configured POS interval (seconds) to the profile minimum; 0 (= the firmware default) becomes the minimum.
-static inline uint32_t lpPosIntervalS(uint32_t userPostimeS)
+// Zero-initialise: static LpCpu cpu;
+struct LpCpu
 {
-    return userPostimeS > LP_POS_INTERVAL_S ? userPostimeS : LP_POS_INTERVAL_S;
+    uint32_t bootMhz;   // clock found on the first call, restored when the cap goes
+    bool     capped;
+};
+
+// The clock to set now in MHz, 0 = leave it alone. The cap holds while the profile is on and no update job runs.
+// The first call is the boot call, before the radios: any change is allowed there. Later calls on a chip with two PLLs
+// stay on the running one: above 160 MHz the clock is kept until the restart, a lifted cap ends at 160 MHz.
+static inline uint32_t lpCpuStep(LpCpu &c, uint32_t curMhz, bool active, bool updating, bool fixedClock, bool twoPlls)
+{
+    const bool boot = c.bootMhz == 0;
+    if (boot) c.bootMhz = curMhz;
+    const bool cap = active && !updating && !fixedClock && c.bootMhz > LP_CPU_MHZ;
+    if (cap == c.capped) return 0;
+    uint32_t mhz = cap ? LP_CPU_MHZ : c.bootMhz;
+    if (twoPlls && !boot)
+    {
+        if (curMhz > LP_PLL320_MAX_MHZ) return 0;
+        if (mhz > LP_PLL320_MAX_MHZ) mhz = LP_PLL320_MAX_MHZ;
+    }
+    c.capped = cap;
+    return mhz;
 }
 
-// The POS interval the loops must use: untouched without the profile, at least LP_POS_INTERVAL_S with it. Every
-// writer of posinfo_interval (GPS block, --postime, GPS commands, web setup) may overwrite the profile value, so
-// the loops apply this right before the "beacon due" test (esp32_main.cpp, nrf52_main.cpp).
-static inline uint32_t lpEffectivePosIntervalS(bool active, uint32_t configuredS)
+// The CPU part of the --lowpower on|off answer; curMhz is the clock running when the command arrives.
+static inline const char *lpCpuAnswer(bool on, bool fixedClock, bool twoPlls, uint32_t curMhz)
 {
-    return active ? lpPosIntervalS(configuredS) : configuredS;
+    if (fixedClock) return "CPU stays at 160 MHz on the T-Deck";
+    if (twoPlls && on && curMhz > LP_PLL320_MAX_MHZ) return "CPU capped at 80 MHz after a restart";
+    if (twoPlls && !on && curMhz <= LP_PLL320_MAX_MHZ) return "CPU at 160 MHz, full clock after a restart";
+    return on ? "CPU capped at 80 MHz" : "CPU clock restored";
 }
 
-// Decision of the boot latch: the profile runs only on a supported board with the stored setting on.
-static inline bool lpProfileDecide(bool supported, bool settingOn)
+// State for --info, --lowpower and the web Info page; curMhz is the running clock.
+static inline const char *lpStatus(bool active, bool fixedClock, bool twoPlls, uint32_t curMhz)
 {
-    return supported && settingOn;
+    if (active && twoPlls && !fixedClock && curMhz > LP_PLL320_MAX_MHZ) return "on after a restart";
+    return active ? "on" : "off";
 }
 
-// Latch the profile once, early in setup() right after the settings are loaded; settingOn is
-// meshcom_settings.node_lowpower. The first call decides for the whole run, later calls are ignored (the setting
-// itself can change at runtime, the profile only after the next boot). lowpowerActive() is false before it.
-void lowpowerLatch(bool settingOn);
+// The running CPU clock in MHz where the answers depend on it (MC_LP_TWO_PLLS), else 0.
+uint32_t lowpowerCpuMhz(void);
 
+// lpRailCutAllowed, lpI2cDeviceName and lpFormatFound have no caller yet: the sensor rail switch of the RAK4631
+// (`--gps off`, wave 4) uses them.
 // RAK4631: the switched 3V3_S rail feeds the WisBlock slot modules. Cutting it under a present I2C device lets the loop
 // poll a dead chip; the Adafruit nRF52 Wire has no timeout, so the node could hang with no BLE or serial way back.
 // The decision rests on an I2C scan taken while the rail is still on (a hand-kept device list missed the MCP23017):
-// the rail is cut only when no device answered. The found devices are named in the log, in --lowpower and in --info,
-// as a hint on what keeps drawing the battery (operator 2026-12-17).
+// the rail is cut only when no device answered.
 static inline bool lpRailCutAllowed(unsigned found_count)
 {
     return found_count == 0;
@@ -98,7 +138,7 @@ static inline void lpFormatFound(const uint8_t *addrs, size_t n, char *out, size
     }
 }
 
-// Power hint: what the profile could not switch off, in plain words ("" when everything is off). Set by the platform
-// glue, read by --lowpower, --info and the web Info page.
+// Power hint: what holds the light sleep off, in plain words. Set by the platform glue, read by --lowpower, --info and
+// the web Info page; "" while the profile is off.
 void lowpowerSetKeptReason(const char *text);
 const char *lowpowerKeptReason(void);

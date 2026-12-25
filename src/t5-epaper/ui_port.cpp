@@ -463,7 +463,7 @@ void ui_shutdown(void)
     PPM.shutdown();
 }
 
-void ui_sleep(void)
+void t5PrepareDeepSleep(void)
 {
     touch.sleep();
     lora_sleep();
@@ -479,6 +479,11 @@ void ui_sleep(void)
     analogWrite(BOARD_BL_EN, 0);
 
     epd_poweroff();
+}
+
+void ui_sleep(void)
+{
+    t5PrepareDeepSleep();
 
     esp_sleep_enable_ext0_wakeup((gpio_num_t)BOARD_BOOT_BTN, 0);
     // esp_sleep_enable_ext1_wakeup((1UL << KEY_BTN), ESP_EXT1_WAKEUP_ANY_LOW); 

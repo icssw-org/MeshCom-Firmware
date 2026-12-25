@@ -165,6 +165,11 @@ bool beepAlarmClear()
     return was;
 }
 
+bool beepBusy()
+{
+    return g_core.seq.run || beepAlarmActive(g_core);
+}
+
 void beepAlarmTest()
 {
 #if defined(BEEP_OUT_AUDIO)

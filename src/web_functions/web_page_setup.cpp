@@ -3,7 +3,7 @@
 #include "gps_functions.h"   // nodeAltNow()
 #include "alt_qnh.h"   // ALT_UNSET, altKnown()
 #include "tbeam1w_pa_cap.h"   // TBEAM1W-PWR-02: T-Beam 1W power text; lost in the page split (7eee254d)
-#include "lowpower_profile.h"   // PWR-02: MC_LP_SUPPORTED (the "Low-power relay" switch)
+#include "lowpower_profile.h"   // MC_LP_SUPPORTED (the "Low power" switch)
 #include "pos_precision.h"   // WEB-UI-02 D2: POSPRE_NAMES for the position precision select
 #include "web_page_cards.h"   // webTelemetryCard(), webAprsWxCard()
 #include "aprs_wx_fields.h"   // aprsWxFieldsMaskOrDefault(): the effective APRS-IS field list for data-fields
@@ -632,8 +632,10 @@ void sub_page_setup()
             setupPinsHint("Charge LED");
     }
     #if MC_LP_SUPPORTED
-    // PWR-02 (--lowpower): the switch is confirmed in mc.js setvalue() before "on" is posted
-    _create_setup_switch_element("lowpower", "Low-power relay", "no WiFi, display and GPS; takes effect after reboot", meshcom_settings.node_lowpower);
+    // --lowpower
+    _create_setup_switch_element("lowpower", "Low power", MC_LP_LIGHT_SLEEP ? "cap CPU clock, light sleep (not while WiFi is on)"
+        : MC_LP_CPU_FIXED ? "no effect on the T-Deck yet"
+        : MC_LP_TWO_PLLS ? "cap CPU clock at 80 MHz after a reboot" : "cap CPU clock at 80 MHz", meshcom_settings.node_lowpower);
     #endif
     #if defined(BAT_UVLO_SUPPORT) && defined(ESP32)
     // TBEAM1W-UVLO-01 (--lowbattsleep): deep sleep below the cut-off voltage, timer wake until the pack is recharged

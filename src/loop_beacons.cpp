@@ -10,7 +10,6 @@
 #include "instrument.h"
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
-#include "lowpower_profile.h"  // PWR-02: lowpowerActive()
 #include "mesh_log.h"
 #include "meshcom_settings.h"
 #include "nbr_matrix.h"
@@ -28,10 +27,6 @@ static unsigned long resendPing = 0;
 // interval; neighbour count and signal go out in the HEY frames.
 void loopPositionBeacon(void)
 {
-    // PWR-02: the low-power profile keeps POS at most hourly; the GPS code of the loop, --postime and the GPS
-    // commands all write posinfo_interval, so the minimum is applied right before the test (no-op without the profile).
-    posinfo_interval = lpEffectivePosIntervalS(lowpowerActive(), posinfo_interval);
-
     // posinfo_interval in Seconds
     if (posinfoDue(millis(), posinfo_timer, posinfo_interval, (millis() > 100000 && millis() < 130000 && bPosFirst), posinfo_shot))
     {

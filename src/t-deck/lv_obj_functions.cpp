@@ -2582,7 +2582,8 @@ void tft_on()
  */
 void tft_off()
 {
-    if (!meshcom_settings.node_backlightlock)
+    // The lock only holds off the idle timer; a stored "--display off" wins.
+    if (!meshcom_settings.node_backlightlock || bDisplayOff)
     {
         // Only turn off if not already off to avoid recursion loop with setBrightness(0)
         if(current_brightness_level > 0) {
@@ -2601,14 +2602,16 @@ void tft_off()
         tft.writecommand(TFT_DISPOFF);
         tft.writecommand(TFT_SLPIN);
         tft_is_sleeping = true;
-        mlog('I', "disp.state to=off why=idle idle_ms=%lu",
+        mlog('I', "disp.state to=off why=%s idle_ms=%lu", bDisplayOff ? "off" : "idle",
              (unsigned long)(millis() - tdeck_tft_timer));
+        setKeyboardBacklight(0);
+        return;
     }
 
-    // always turn off keyboard backlight
-
-    setKeyboardBacklight(0);
-
+    // Lock: the panel stays lit, the keyboard light goes out. The loop calls this on every pass
+    // after the timeout, so write over I2C only on a change.
+    if (keyboard_backlight_sent != 0)
+        setKeyboardBacklight(0);
 }
 
 

@@ -5,6 +5,9 @@
 
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
+#include "display_sleep.h"
+
+void deckproKeyLight(bool on);   // tdeck_pro_refresh.cpp
 #include "mesh_log.h"
 
 #define KEYPAD_ROWS 4
@@ -49,6 +52,7 @@ keypad_cb keypad_listener = NULL;
 char keypad_curr_val = ' ';
 int keypad_state = KEYPAD_RELEASE;
 bool keypad_update = false;
+static int keypad_wake_key = -1;   // the key that woke an off display: its release does nothing either
 
 // 0...small characters
 // 1...large characters
@@ -127,6 +131,22 @@ void keypad_loop(void)
     { // press event
         k = k - KEYPAD_PRESS_VAL_MIN;
         state = KEYPAD_PRESS;
+    }
+
+    // Display off: the first key only wakes. A locked keyboard wakes nothing.
+    if(state != -1 && !meshcom_settings.node_keyboardlock)
+    {
+        if(state == KEYPAD_PRESS && displayButtonWake(bDisplayOff))   // also restarts the 30 s while "off" is stored
+        {
+            keypad_wake_key = k;
+            return;
+        }
+        if(k == keypad_wake_key)
+        {
+            keypad_wake_key = -1;
+            if(state == KEYPAD_RELEASE)
+                return;
+        }
     }
 
     if(state != -1)
@@ -249,10 +269,7 @@ void keypad_loop(void)
                 {
                     meshcom_settings.node_backlightlock = !meshcom_settings.node_backlightlock;
                     
-                    if(meshcom_settings.node_backlightlock)
-                        digitalWrite(BOARD_KEYBOARD_LED, HIGH);
-                    else
-                        digitalWrite(BOARD_KEYBOARD_LED, LOW);
+                    deckproKeyLight(meshcom_settings.node_backlightlock);
 
                     //if(!meshcom_settings.node_backlightlock)
                     //    tft_off();

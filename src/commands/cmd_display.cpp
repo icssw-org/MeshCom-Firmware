@@ -1,5 +1,6 @@
 // Console commands: display, beeper, T-Deck backlight, theme and font. Table and calling rules: cmd_table.h.
 #include "cmd_common.h"
+#include "display_sleep.h"
 
 #if defined(WP_DISP) || defined(BOARD_E290)
 static CmdEnd cmdRotate(CmdCtx &ctx)
@@ -98,6 +99,9 @@ static CmdEnd cmdDisplayOn(CmdCtx &ctx)
 
     save_settings();
 
+    pageHold = 0;   // wakes even when a page is held
+    displayWake();
+
     sendDisplayHead(false);
 
     #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
@@ -128,6 +132,7 @@ static CmdEnd cmdDisplayOff(CmdCtx &ctx)
     pageHold = 0;   // a browse click holds the page for 5 s; --display off must not wait for it
 
     sendDisplayHead(false);
+    displayBlankAndSleep();   // T5 returns early from sendDisplayHead, and a draw in progress does too
 
     #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
     tft_off();      // TM-33 (b): backlight off + panel sleep, like the 30 s timeout

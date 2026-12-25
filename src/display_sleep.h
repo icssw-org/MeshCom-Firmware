@@ -1,7 +1,11 @@
 #pragma once
 
+#include <stdint.h>
+
+// displaySleep() and displayWake() are the only code that switches a display controller. Loop task only.
+
 /**
- * @brief Put the TFT into its low-power state.
+ * @brief Put the display into its low-power state.
  *
  * Only the display sleeps, the node keeps running.
  *
@@ -15,13 +19,19 @@
  * waits exactly that.
  *
  * Heltec Wireless Tracker (ST7735S): sets the backlight PWM duty to 0, then
- * sends the sleep-in command (0x10) through TFT_eSPI and waits 120 ms, as the
- * datasheet requires before the next command. In sleep-in the DC/DC converter,
+ * sends the sleep-in command (0x10) through TFT_eSPI, waits 120 ms, as the
+ * datasheet requires before the next command, and releases the drawing buffer. In sleep-in the DC/DC converter,
  * the internal display oscillator and the panel scanning are stopped. The
  * datasheet section does not say whether the display memory keeps its content.
  *
- * All other boards: displaySleep() and displayWake() do nothing.
+ * OLED boards (SSD1306 / SH1106): u8g2 power save, nothing without a display
+ * object. The caller sends the black frame first (displayBlankAndSleep()).
  *
+ * T5 e-paper and T-Deck Pro: switch the front / key light off; the panel holds
+ * its image unpowered.
+ *
+ * All other boards: displaySleep() and displayWake() do nothing.
+ * *
  * @note Wireless Tracker: blocks the calling (loop) task for 120 ms on each
  *       sleep-in and on each sleep-out, never when the state does not change.
  *       The 120 ms wait after sleep-out also keeps the 120 ms minimum between
@@ -47,7 +57,7 @@
 void displaySleep();
 
 /**
- * @brief Make sure the TFT is awake and lit.
+ * @brief Make sure the display is awake and lit.
  *
  * Heltec T114 (ST7789) and LilyGo T-Connect Pro (ST7796S): if the controller is
  * asleep, sends the sleep-out command (0x11) and waits before the next command:
@@ -57,10 +67,14 @@ void displaySleep();
  * in the meantime, the caller has to redraw.
  *
  * Heltec Wireless Tracker (ST7735S): if the controller is asleep, sends the
- * sleep-out command (0x11) through TFT_eSPI and waits 120 ms, as the datasheet
- * requires before the next command. Then restores the backlight through
- * tftBacklight() (node_contrast; stays dark while bDisplayIsOff is set). This
- * function does not redraw.
+ * sleep-out command (0x11) through TFT_eSPI, waits 120 ms, as the datasheet
+ * requires before the next command, and allocates the drawing buffer (not while
+ * an update job runs). With a buffer it restores the backlight through
+ * tftBacklight() (node_contrast; stays dark while bDisplayIsOff is set), without
+ * one the backlight is left as it is. This function does not redraw.
+ *
+ * OLED boards: ends power save and invalidates the frame compare, so the next
+ * frame is sent. T5 e-paper and T-Deck Pro: light on.
  *
  * All other boards: does nothing.
  *
@@ -72,3 +86,29 @@ void displaySleep();
  *       actually sent sleep-out (datasheet).
  */
 void displayWake();
+
+/** @brief The black frame for an off display; e-paper boards draw nothing. In loop_functions.cpp. */
+void displayBlankFrame();
+
+/** @brief Off: black frame first, then sleep. The caller has set bDisplayIsOff. */
+void displayBlankAndSleep();
+
+#define DISPLAY_WAKE_MS 30000UL
+
+/**
+ * @brief Wake for content that is shown for ms: clears bDisplayIsOff, arms
+ *        DisplayOffWait and wakes. Call it before drawing.
+ */
+void displayWakeFor(uint32_t ms);
+
+/**
+ * @brief A button click. With the display stored as off every click restarts the
+ *        DISPLAY_WAKE_MS timer. Returns true if this click woke the display.
+ */
+bool displayButtonWake(bool storedOff);
+
+/**
+ * @brief Switch the display off when its timer (DisplayOffWait) has run out and
+ *        `--display off` is stored. Called by both main loops on every pass, on every board.
+ */
+void displayOffTick();

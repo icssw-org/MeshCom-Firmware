@@ -666,6 +666,7 @@ int wpMsgIdx = 0;
 // sendDisplayHead). The first click then goes to the next older message, not to the same one.
 bool wpLiveNewest = false;
 bool wpArrived = false;        // T114-DARK-01: a message arrived since the last click (also one stored with --msgwake off)
+static int wpLastOff = -1;     // bDisplayIsOff as mainStartTimeLoop() last saw it; 1 = the panel was cleared
 
 
 void wpApplyLayout(bool compact)
@@ -872,9 +873,9 @@ bool ble_disconnect_requested = false;
 // zum Telefon -- sind Byte-Ringe (src/byte_fifo.h), keine Schlitzfelder mehr.
 // Vorher lagen sie als [MAX_RING][260], [MAX_RING][260] und [MAX_RING_UDP][256]
 // im statischen RAM, 15,2 kB auf der 20er-Klasse, davon im Dauerlauf 70 %
-// Luft. Die Erzeuger klemmen die Laenge wie bisher (UDP: UDP_TX_BUF_SIZE,
+// Luft. Die Erzeuger klemmen die Laenge wie bisher (UDP: UDP_UPLOAD_MAX,
 // Telefon: UDP_TX_BUF_SIZE-4 bzw. 255 fuer 'D'-Frames, Kommandos: 245); der
-// Ring selbst nimmt jeden Frame bis 255 Byte.
+// Ring selbst nimmt jeden Frame bis BF_MAX_FRAME.
 static uint8_t udpOutStore[RING_BYTES_UDP];
 byte_fifo_t udpOutRing = BYTE_FIFO_INIT(udpOutStore);
 
@@ -1619,6 +1620,11 @@ void sendDisplay1306(bool bClear, bool bTransfer, int x, int y, char *text)
             dispStoreRingLines(bNeu);   // store-only: the ring write below, no panel push
         if(!bDispStoreOnly)
         {
+        #if MC_HAS_U8G2
+        if(!bDisplayIsOff)
+            displayWake();   // safety net: nothing is drawn into a sleeping OLED
+        #endif
+
         #if defined HAS_EPAPER
             if(pageLineAnz > 0)
             {
@@ -1723,7 +1729,8 @@ void sendDisplay1306(bool bClear, bool bTransfer, int x, int y, char *text)
             displayWake();   // message pages rely on this transfer to wake the display
 
         #if defined(HAS_TFT)
-        tftBacklight();   // #1182: dark on "#C" while bDisplayIsOff, even with no lines drawn
+        if(bDisplayIsOff || tftSpriteActive())   // lit only with a drawing buffer
+            tftBacklight();   // #1182: dark on "#C" while bDisplayIsOff, even with no lines drawn
         #endif
 
         if(pageLineAnz > 0)
@@ -1966,13 +1973,22 @@ void oledStat()
 extern bool nrf52LastRxQuality(int16_t *rssi, int8_t *snr);   // nrf52_main.cpp
 #endif
 
+// E-paper: no panel access while off (no reset, clear or refresh), it keeps its image.
+void displayBlankFrame()
+{
+#if defined(HAS_EPAPER)
+    pageLineAnz = 0;
+#else
+    sendDisplay1306(true, true, 0, 0, (char*)"#C");
+#endif
+}
+
 // Applies bDisplayIsOff before a page is built. Returns false if the caller must not draw.
 static bool applyDisplayState()
 {
     if(bDisplayIsOff)
     {
-        displaySleep();
-        sendDisplay1306(true, true, 0, 0, (char*)"#C");   // blanks the display
+        displayBlankAndSleep();
         return false;
     }
 
@@ -2810,6 +2826,8 @@ void mainStartTimeLoop()
             #endif
 
             bDisplayIsOff = bDisplayOff;
+            if(bDisplayIsOff)
+                displayBlankAndSleep();
 
             DisplayTimeWait=0;
         }
@@ -2852,9 +2870,18 @@ void mainStartTimeLoop()
                 {
                     if(wpLastTrack != -1)
                     {
-                        epaper_display.clear();          // physischer Voll-Clear (weiss)
+                        if(!bDisplayIsOff)
+                            epaper_display.clear();      // physischer Voll-Clear (weiss)
                         if(bDisplayTrack)
+                        {
                             bDisplayDirty = true;        // Track-Seite sofort aufbauen (kein Tastendruck)
+                            // An off-timer is running: the gate below draws only after it, the panel would stay white.
+                            if(DisplayOffWait != 0)
+                            {
+                                sendDisplayTrack();      // draws only with the flag set, and clears it
+                                bDisplayDirty = true;
+                            }
+                        }
                         else
                             sendDisplayHead(true);       // normale Info-Seite wiederherstellen
                     }
@@ -2865,14 +2892,13 @@ void mainStartTimeLoop()
                 // auf bDisplayIsOff den Schirm daher physisch loeschen (--display off -> weiss).
                 // Das Wieder-Anzeigen bei --display on uebernimmt der Befehl selbst
                 // (sendDisplayHead). wpRefreshClock wird im aus-Zustand uebersprungen (s. unten).
-                static int wpLastOff = -1;
                 if(wpLastOff != (int)bDisplayIsOff)
                 {
                     if(wpLastOff != -1)
                     {
                         if(bDisplayIsOff)
                             epaper_display.clear();      // --display off -> Panel physisch weiss
-                        else
+                        else if(DisplayOffWait == 0)   // a wake for a message or a click draws itself
                             // --display on -> Info-Seite KOMPLETT neu aufbauen. bInit=true umgeht
                             // den pageHold/bSetDisplay-Guard in sendDisplayHead (der sonst nur die
                             // Statuszeile via wpRefreshClock durchkommen liesse).
@@ -3162,18 +3188,12 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
         #if defined(BOARD_E290)
         wxBtnForeignDraw();   // WXPAGE-01: the pong replaces the BOOT weather page
         #endif
-        DisplayPong((char*)cmsg, (char*)aprsmsg.msg_source_call, (char*)cset, (char*)cdur);
-
         // text immer meshcom_settings.node_pingtime stehenlassen und Display immer ON
         // T114: with --display off and --msgwake off the PONG is still received, but the display stays dark
         if(dispPingWakes())
-        {
-            DisplayOffWait = millis() + (meshcom_settings.node_pingtime * 1000);
-            bDisplayIsOff=false;
-            #if defined(BOARD_HELTEC_T114)
-            displayWake();   // DisplayPong draws nothing on the T114: wake the panel here, before the dim phase lights it
-            #endif
-        }
+            displayWakeFor(meshcom_settings.node_pingtime * 1000);
+
+        DisplayPong((char*)cmsg, (char*)aprsmsg.msg_source_call, (char*)cset, (char*)cdur);
 
         return;
     }
@@ -3352,10 +3372,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
     const bool bMsgWakes = dispMsgWakes(bMsgWake, bDisplayIsOff);
     const DispStoreOnlyScope storeOnlyScope(!bMsgWakes);   // suppressed: stored only, nothing is pushed to a panel
     if(bMsgWakes)
-    {
-        DisplayOffWait = millis() + (30 * 1000); // 30 seconds
-        bDisplayIsOff=false;
-    }
+        displayWakeFor(30 * 1000);
 
     #if defined(BOARD_HELTEC_T114)
     t114GpsPageClose();   // draws nothing: the GPS page must be inactive so the next click shows the message
@@ -4356,7 +4373,16 @@ void printBuffer_ack(uint8_t payload[UDP_TX_BUF_SIZE+10], int16_t size, const Pk
 void DisplayPong(char line1[20], char line2[20], char line3[20], char line4[20])
 {
     #if (defined(BOARD_E290) || defined(BOARD_WIRELESS_PAPER) || defined(BOARD_E213))
-    // do nothing
+    // No ping frame on these panels.
+    #if defined(WP_DISP)
+    // A ping or pong that woke an off display finds the panel cleared, and mainStartTimeLoop() leaves a wake with a
+    // running timer to whoever woke it: draw the info page here.
+    if(wpLastOff == 1)
+    {
+        wpLastOff = 0;
+        sendDisplayHead(true);
+    }
+    #endif
     #elif defined(BOARD_T_ECHO) || defined(BOARD_HELTEC_T114) || defined(BOARD_STICK_V3)
     // do nothing
     #elif defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS) || defined(BOARD_TRACKER) || defined (BOARD_T5_EPAPER) || defined(BOARD_T_DECK_PRO) || defined(BOARD_T_CONNECT_PRO)
@@ -4463,6 +4489,10 @@ int oledTextTest(const char *utf8, int font, int hold_s)
         nl++;
     }
 
+    if(hold_s < 1) hold_s = 1;
+    if(hold_s > 600) hold_s = 600;
+    displayWakeFor((uint32_t)hold_s * 1000UL);
+
     u8g2->clearDisplay();
     oledInvalidate();
     u8g2->firstPage();
@@ -4473,13 +4503,8 @@ int oledTextTest(const char *utf8, int font, int hold_s)
             u8g2->drawStr(0, base + i * step, lines[i]);   // Latin-1 bytes, as the message display
     } while (u8g2->nextPage());
 
-    if(hold_s < 1) hold_s = 1;
-    if(hold_s > 600) hold_s = 600;
-    DisplayOffWait = millis() + (unsigned long)hold_s * 1000UL;
     bHeldFrameDrawn = true;   // CLK-PING-01
     heldFrameUntilMs = 0;     // PING-HOLD-01: hold text keeps its own duration (DisplayOffWait)
-    if(DisplayOffWait == 0) DisplayOffWait = 1;
-    bDisplayIsOff = false;
     return 0;
 }
 #endif
@@ -4598,6 +4623,11 @@ PingResult sendPing(char msg_call[10])
         return PING_RING_REFUSED;
     }
 
+    // text immer meshcom_settings.node_pingtime stehenlassen und Display immer ON
+    // T114: --display off + --msgwake off keeps the display dark; the ping is sent regardless
+    if(dispPingWakes())
+        displayWakeFor(meshcom_settings.node_pingtime * 1000);
+
     if(!bPingSend)
     {
         char cmsg[30];
@@ -4605,17 +4635,6 @@ PingResult sendPing(char msg_call[10])
         char cmsg1[30];
         snprintf(cmsg1, sizeof(cmsg1), "PING %c%c%c", cmsg[7], cmsg[8], cmsg[9]);
         DisplayPong((char*)cmsg1, (char*)msg_call, (char*)"SENT", (char*)"");
-    }
-
-    // text immer meshcom_settings.node_pingtime stehenlassen und Display immer ON
-    // T114: --display off + --msgwake off keeps the display dark; the ping is sent regardless
-    if(dispPingWakes())
-    {
-        DisplayOffWait = millis() + (meshcom_settings.node_pingtime * 1000);
-        bDisplayIsOff=false;
-        #if defined(BOARD_HELTEC_T114)
-        displayWake();   // DisplayPong draws nothing on the T114: wake the panel here, before the dim phase lights it
-        #endif
     }
 
     meshcom_settings.node_pingduration = millis();
@@ -4626,18 +4645,12 @@ PingResult sendPing(char msg_call[10])
 
 void PongFail(String msg_call)
 {
-    DisplayPong((char*)"PONG", (char*)msg_call.c_str(), (char*)"FAILED", (char*)"");
-
     // text immer meshcom_settings.node_pingtime stehenlassen und Display immer ON
     // T114: --display off + --msgwake off keeps the display dark; the ping is sent regardless
     if(dispPingWakes())
-    {
-        DisplayOffWait = millis() + (meshcom_settings.node_pingtime * 1000);
-        bDisplayIsOff=false;
-        #if defined(BOARD_HELTEC_T114)
-        displayWake();   // DisplayPong draws nothing on the T114: wake the panel here, before the dim phase lights it
-        #endif
-    }
+        displayWakeFor(meshcom_settings.node_pingtime * 1000);
+
+    DisplayPong((char*)"PONG", (char*)msg_call.c_str(), (char*)"FAILED", (char*)"");
 }
 
 void SendPong(String msg_call, unsigned int msg_id)
@@ -6343,7 +6356,7 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
         #elif defined(BOARD_STICK_V3)
         // none -- hat u8g2, aber keine Track-Seite
         #elif MC_HAS_U8G2
-            if(u8g2 != NULL)
+            if(u8g2 != NULL && !bDisplayIsOff)
             {
                 char cvers[20];
 

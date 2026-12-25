@@ -45,8 +45,6 @@ TouchDrvCSTXXX touch;
 GxEPD2_BW<GxEPD2_310_GDEQ031T10, GxEPD2_310_GDEQ031T10::HEIGHT> display(GxEPD2_310_GDEQ031T10(BOARD_EPD_CS, BOARD_EPD_DC, BOARD_EPD_RST, BOARD_EPD_BUSY)); // GDEQ031T10 240x320, UC8253, (no inking, backside mark KEGMO 3100)
 
 uint8_t *decodebuffer = NULL;
-lv_timer_t *flush_timer = NULL;
-int disp_refr_mode = DISP_REFR_MODE_PART;
 
 const char HelloWorld1[] = "   T-Deck-Pro\n\n   " MESHCOM_TITLE "\n";
 const char HelloWorld2[] = "   @ by icssw.org\n   OE1KBC & OE1KFR";
@@ -95,45 +93,6 @@ static bool ink_screen_init()
     return true;
 }
 
-static void flush_timer_cb(lv_timer_t *t)
-{
-    lv_disp_t *disp = lv_disp_get_default();
-    if(disp->rendering_in_progress == false)
-    {
-        lv_coord_t w = LV_HOR_RES;
-        lv_coord_t h = LV_VER_RES;
-
-        if(disp_refr_mode == DISP_REFR_MODE_PART) {
-            display.setPartialWindow(0, 0, w, h);
-        } else if(disp_refr_mode == DISP_REFR_MODE_FULL){
-            display.setFullWindow();
-        }
-
-        display.firstPage();
-        do {
-            display.drawInvertedBitmap(0, 0, decodebuffer, w, h - 3, GxEPD_BLACK);
-        }
-        while (display.nextPage());
-        display.hibernate();
-        
-
-        disp_refr_mode = DISP_REFR_MODE_PART;
-        lv_timer_pause(flush_timer);
-    }
-}
-
-static void disp_render_start_cb(struct _lv_disp_drv_t * disp_drv)
-{
-    if(flush_timer == NULL)
-    {
-        flush_timer = lv_timer_create(flush_timer_cb, 3000, NULL);
-    }
-    else
-    {
-        lv_timer_resume(flush_timer);
-    }
-}
-
 static void disp_flush(lv_disp_drv_t * disp_drv, const lv_area_t * area, lv_color_t * color_p)
 {
     uint32_t w = (area->x2 - area->x1);
@@ -172,6 +131,8 @@ static void touchpad_read(lv_indev_drv_t * indev_drv, lv_indev_data_t * data)
     static lv_coord_t last_y = 0;
 
     uint8_t touched = touch.getPoint(&last_x, &last_y, 1);
+    if(deckproTouchSwallowed(touched != 0))
+        touched = 0;
     if(touched) {
         data->state = LV_INDEV_STATE_PR;
 
@@ -535,11 +496,6 @@ void loopTDeck_pro()
 /*********************************************************************************
  *                              GLOBAL PROTOTYPES
  * *******************************************************************************/
-void disp_full_refr(void)
-{
-    disp_refr_mode = DISP_REFR_MODE_FULL;
-}
-
 void TDeck_pro_lora_disp(String strHead, String strText)
 {
     //Serial.printf("TDeck_pro_lora_disp <%s><%s>\n", strHead.c_str(), strText.c_str());

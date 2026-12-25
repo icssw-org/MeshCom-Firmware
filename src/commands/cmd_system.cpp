@@ -527,30 +527,39 @@ static CmdEnd cmdSetrtc(CmdCtx &ctx)
 }
 #endif
 
+#if !MC_LP_SUPPORTED
+// nRF52: nothing to switch, the setting is not stored
+static const char LOWPOWER_NA[] = "[LPR];lowpower;n/a;note;this board already sleeps between tasks, there is nothing to switch\n";
+#endif
+
 static CmdEnd cmdLowpowerOn(CmdCtx &ctx)
 {
-    // PWR-02: low-power relay profile, stored now, latched at the next boot (WiFi/Ethernet, display and GPS off;
-    // light sleep on the Heltec V3)
-    bool on = (commandMatches(ctx.msg+2, "lowpower on"));
+    // --lowpower on|off: stored, takes effect at once (CPU cap on ESP32, light sleep on MC_LP_LIGHT_SLEEP boards)
     #if MC_LP_SUPPORTED
+    const bool on = (commandMatches(ctx.msg+2, "lowpower on"));
     meshcom_settings.node_lowpower = on;
     save_settings();
-    printfdeb("[LPR];lowpower;%d;note;takes effect after reboot\n", on ? 1 : 0);
+    const char *cpu = lpCpuAnswer(on, MC_LP_CPU_FIXED, MC_LP_TWO_PLLS, lowpowerCpuMhz());
+    const char *sleep = !on ? "light sleep off" : !MC_LP_LIGHT_SLEEP ? "no light sleep on this board"
+                      : WiFi.getMode() != WIFI_OFF ? "WiFi is on, the node cannot light sleep" : "light sleep between packets";
+    printfdeb("[LPR];lowpower;%d;note;%s, %s\n", on ? 1 : 0, cpu, sleep);
     #else
-    printfdeb("[LPR];lowpower;n/a;note;only the Heltec V3 and the RAK4631 have the low-power relay profile (requested %d)\n", on ? 1 : 0);
+    (void)ctx;
+    printfdeb(LOWPOWER_NA);
     #endif
     return CMD_DONE;
 }
 
 static CmdEnd cmdLowpower(CmdCtx &ctx)
 {
-    // PWR-02: status form: stored setting and whether the profile runs now
+    // status form
     #if MC_LP_SUPPORTED
-    printfdeb("[LPR];lowpower;stored;%d;active;%d\n", meshcom_settings.node_lowpower ? 1 : 0, lowpowerActive() ? 1 : 0);
+    const char *state = lpStatus(lowpowerActive(), MC_LP_CPU_FIXED, MC_LP_TWO_PLLS, lowpowerCpuMhz());
+    printfdeb("[LPR];lowpower;stored;%d;active;%d\n", meshcom_settings.node_lowpower ? 1 : 0, strcmp(state, "on") == 0 ? 1 : 0);
     if(lowpowerKeptReason()[0])
         printfdeb("Low power hint: %s\n", lowpowerKeptReason());   // power hint
     #else
-    printfdeb("[LPR];lowpower;n/a\n");
+    printfdeb(LOWPOWER_NA);
     #endif
     return CMD_DONE;
 }
@@ -587,7 +596,7 @@ static CmdEnd cmdPersiststat(CmdCtx &ctx)
     Serial.printf("[PERSIST];sens;dht;%d\n", meshcom_settings.node_dht_type);   // SENS-04
 
     Serial.printf("[PERSIST];fwage;node_fwtday;%u\n", (unsigned)meshcom_settings.node_fwtday);   // IDEE-08 last trusted day, persist-only
-    Serial.printf("[PERSIST];lowpower;%d\n", meshcom_settings.node_lowpower ? 1 : 0);   // PWR-02 low-power relay profile
+    Serial.printf("[PERSIST];lowpower;%d\n", meshcom_settings.node_lowpower ? 1 : 0);   // --lowpower
     Serial.printf("[PERSIST];fwage;node_rtctrust;%d\n", meshcom_settings.node_rtctrust ? 1 : 0);   // IDEE-08 RTC last set from GPS/NTP
 
     Serial.printf("[PERSIST];sound;beep;%d\n", meshcom_settings.node_beep ? 1 : 0);   // T114 beeper (upstream #1347), member exists on every board

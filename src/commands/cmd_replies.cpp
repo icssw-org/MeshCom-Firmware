@@ -476,9 +476,9 @@ static void replyInfo(CmdCtx &ctx)
                 printfdeb("...RELAYNOISE %s / none / n %u / age %u s\n", meshcom_settings.node_relaynoise ? "on" : "off", (unsigned)rnN, (unsigned)rnAge);
         }
         #if MC_LP_SUPPORTED
-        printfdeb("Low power: %s\n", lowpowerActive() ? (meshcom_settings.node_lowpower ? "on (active)" : "off (active until reboot)") : (meshcom_settings.node_lowpower ? "on (after reboot)" : "off"));   // PWR-02
+        printfdeb("Low power: %s\n", lpStatus(lowpowerActive(), MC_LP_CPU_FIXED, MC_LP_TWO_PLLS, lowpowerCpuMhz()));
         if(lowpowerKeptReason()[0])
-            printfdeb("Low power hint: %s\n", lowpowerKeptReason());   // what still draws the battery
+            printfdeb("Low power hint: %s\n", lowpowerKeptReason());   // what holds the light sleep off
         #endif
         #if defined(BAT_UVLO_SUPPORT) && defined(ESP32)
         printfdeb("...LOWBATTSLEEP %s (sleep below %.1f V, wake above %.1f V)\n", (meshcom_settings.node_lowbattsleep?"on":"off"), BAT_CUTOFF_VOLTAGE, BAT_RECOVER_VOLTAGE);   // TBEAM1W-UVLO-01

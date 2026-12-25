@@ -549,6 +549,9 @@ static void disp_flush(lv_disp_drv_t *disp, const lv_area_t *area, lv_color_t *c
     // from lv_obj_invalidate() when the test hands the panel back.
     if(tdeck_dbg_disptest_running()) { lv_disp_flush_ready( disp ); return; }
 
+    // The panel sleeps: draw nothing, setBrightness() repaints the whole screen on the wake.
+    if(tft_is_sleeping) { lv_disp_flush_ready( disp ); return; }
+
     if ( xSemaphoreTake( xSemaphore, portMAX_DELAY ) == pdTRUE ) {
         INSTR_T0(_instr_flush_t0);          // TEMPORARY -- see src/instrument.h
         // EXPERIMENT (flushfix): no other task may run while the transfer is on the wire.

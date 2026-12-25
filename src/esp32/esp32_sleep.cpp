@@ -19,7 +19,11 @@
 #include "esp32_pmu.h"
 #include "beep.h"   // NOTIFY-01: sleep tone and pin hold
 #include "batt_functions.h"
+#include "display_sleep.h"
 #include "loop_functions_extern.h"   // remoteLedForceOff()
+#if defined(BOARD_T5_EPAPER)
+extern void t5PrepareDeepSleep(void);   // t5-epaper/ui_port.cpp
+#endif
 #include "sleep_wake_pull.h"   // #1341: wake pin pull-up also with --button off
 #include "loop_breadcrumb.h"   // INS-05: loopCrumbClear() right before the sleep
 #if defined(BAT_UVLO_SUPPORT)
@@ -45,30 +49,6 @@ extern bool bButtonCheck;
 #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
 #include <t-deck/lv_obj_functions.h>
 #endif
-
-// Same negative guard command_functions.cpp and loop_functions.cpp use to
-// declare/define the U8G2 display object: boards on a different display
-// technology (e-ink WP_DISP, TFT/LVGL T-Deck family, T5-epaper, T-Connect
-// Pro, BOARD_TRACKER) or with no display driven from this TU (nRF52
-// BOARD_HELTEC_T114/BOARD_T_ECHO) never compile the `u8g2` symbol at all --
-// keep this file's reference to it under the identical guard or those
-// boards fail to link.
-#if !defined(BOARD_E290) && !defined(BOARD_WIRELESS_PAPER) && !defined(BOARD_E213) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS) && !defined(BOARD_TRACKER) && !defined(BOARD_HELTEC_T114) && !defined(BOARD_T_ECHO) && !defined(BOARD_T5_EPAPER) && !defined(BOARD_T_DECK_PRO) && !defined(BOARD_T_CONNECT_PRO)
-#include <U8g2lib.h>
-extern U8G2 *u8g2;
-#endif
-
-// (b) u8g2 part of the display-off step, shared with the PWR-02 low-power relay profile
-// (lowpower_relay.cpp). Same guard as the u8g2 declaration above; a no-op on every other board.
-void esp32SleepOledPowerSave(void)
-{
-    #if !defined(BOARD_E290) && !defined(BOARD_WIRELESS_PAPER) && !defined(BOARD_E213) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS) && !defined(BOARD_TRACKER) && !defined(BOARD_HELTEC_T114) && !defined(BOARD_T_ECHO) && !defined(BOARD_T5_EPAPER) && !defined(BOARD_T_DECK_PRO) && !defined(BOARD_T_CONNECT_PRO)
-    if (u8g2 != NULL)
-    {
-        u8g2->setPowerSave(1);
-    }
-    #endif
-}
 
 // Console drain before a sleep, shared by the deep sleep (g) and the PWR-02 light sleep.
 void esp32SleepConsoleDrain(void)
@@ -247,13 +227,13 @@ void esp32EnterDeepSleep()
     #endif
     tbeam1wSleepPinsOff();   // T-Beam 1W: fan and GPS off (no-op elsewhere)
 
-    // (b) Display off. u8g2 boards: real power-down via the U8g2 API.
+    // (b) Display off (displaySleep(): OLED, TFT controller, front light).
     // Heltec V2/V3/V4 additionally gate the OLED off its Vext rail (moved
     // here from the old --deepsleep body, now covering V4 too -- V3 and V4
     // share the same Vext-gated OLED design, see batt_functions.cpp's own
     // "#if defined(BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4)" pattern for
     // the same pin).
-    esp32SleepOledPowerSave();
+    displaySleep();
 
     #if defined(BOARD_HELTEC) || defined(BOARD_HELTEC_V3) || defined(BOARD_HELTEC_V4) || defined(BOARD_STICK_V3)
     pinMode(Vext, OUTPUT);
@@ -310,6 +290,11 @@ void esp32EnterDeepSleep()
     // (c) PMU: LoRa + GPS rails off. No-op on boards without an AXP192/
     // AXP2101 PMU (T-Beam family only today).
     pmuSleepRails();
+
+    // T5 e-paper: front light, touch, LoRa/GPS rail and panel supply off, as its own sleep menu does.
+    #if defined(BOARD_T5_EPAPER)
+    t5PrepareDeepSleep();
+    #endif
 
     // (d) heltec_wireless_tracker ("HWT"): VEXT_CTRL/ADC_CTRL gate its
     // TFT+GPS rail, driven HIGH at boot (esp32_main.cpp:995-999) and never

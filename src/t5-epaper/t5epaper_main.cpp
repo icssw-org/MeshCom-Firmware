@@ -360,6 +360,24 @@ static bool rtc_pcf8563_init(void)
     return true;
 }
 
+void t5DisplayLight(bool on)
+{
+    static bool s_off = false;
+
+    if(!on)
+    {
+        analogWrite(BOARD_BL_EN, 0);
+        s_off = true;
+    }
+    else if(s_off)
+    {
+        int level = 0;
+        ui_setting_get_backlight(&level);
+        ui_setting_set_backlight(level);
+        s_off = false;
+    }
+}
+
 void disp_next_power(bool power)
 {
     if(power)

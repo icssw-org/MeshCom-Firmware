@@ -1,24 +1,20 @@
-// PWR-02: boot latch of the low-power relay profile (platform-neutral). Contract and decision: lowpower_profile.h.
+// Low power switch and power hint (platform-neutral). Contract: lowpower_profile.h.
 #include "lowpower_profile.h"
+#include "meshcom_settings.h"
 #include <stdio.h>
-
-static bool s_latched = false;
-static bool s_active = false;
 
 bool lowpowerActive(void)
 {
-    return s_active;
+    return MC_LP_SUPPORTED && meshcom_settings.node_lowpower;
 }
 
-void lowpowerLatch(bool settingOn)
-{
-    if (s_latched)
-        return;
-    s_latched = true;
-    s_active = lpProfileDecide(MC_LP_SUPPORTED != 0, settingOn);
-}
+#if MC_LP_TWO_PLLS
+#include <Arduino.h>
+uint32_t lowpowerCpuMhz(void) { return getCpuFrequencyMhz(); }
+#else
+uint32_t lowpowerCpuMhz(void) { return 0; }
+#endif
 
-// PWR-02 power hint (operator 2026-12-17): what stays on, set once by the platform glue.
 static char s_keptReason[240];
 
 void lowpowerSetKeptReason(const char *text)
@@ -28,5 +24,5 @@ void lowpowerSetKeptReason(const char *text)
 
 const char *lowpowerKeptReason(void)
 {
-    return s_keptReason;
+    return lowpowerActive() ? s_keptReason : "";
 }

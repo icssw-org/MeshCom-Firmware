@@ -15,9 +15,6 @@
  *                                   DEFINES
  * *******************************************************************************/
 
-#define DISP_REFR_MODE_FULL 0
-#define DISP_REFR_MODE_PART 1
-
 //KBC #define TINY_GSM_MODEM_SIM7672
 #define TINY_GSM_RX_BUFFER 1024 // Set RX buffer to 1Kb
 #define MODEM_GPS_ENABLE_GPIO               (-1)
@@ -58,6 +55,21 @@ union flush_buf_pixel
 void flush_timer_cb_one();
 
 void disp_full_refr(void); // Next global refresh
+
+// tdeck_pro_refresh.cpp: LVGL render start, arms the deferred e-paper refresh
+struct _lv_disp_drv_t;
+void disp_render_start_cb(struct _lv_disp_drv_t *disp_drv);
+
+// Display off: key light off, no e-paper refresh (the panel hibernates after each one).
+// On: key light as before, one full refresh. No effect when the state is unchanged.
+void deckproDisplayLight(bool on);
+
+// Key light level; while the display is off only remembered for the wake.
+void deckproKeyLight(bool on);
+
+// Display off: the first touch only wakes. Called with every touch reading; true while that waking touch is held,
+// the caller then reports "released".
+bool deckproTouchSwallowed(bool touched);
 
 void initTDeck_pro();
 void loopTDeck_pro();

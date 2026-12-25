@@ -74,7 +74,7 @@ void ui_setting_set_language(int language)
 }
 void ui_setting_set_keypad_light(bool on)
 {
-    digitalWrite(BOARD_KEYBOARD_LED, on);
+    deckproKeyLight(on);
     default_keypad_light = on;
 }
 void ui_setting_set_motor_status(bool on)

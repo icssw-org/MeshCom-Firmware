@@ -1,16 +1,16 @@
 /**
- * PA Control for Heltec V4
+ * Radio front end of the Heltec V4 for 868/915 MHz: transmit amplifier and receive amplifier.
+ * The 433 MHz version has none. Built with HELTEC_V4_HAS_PA (platformio.ini).
  *
- * The Heltec V4 868/915MHz version has an external PA (Power Amplifier)
- * that requires explicit GPIO control during LoRa transmissions.
- * The 433MHz version does NOT have a PA.
+ * Two versions exist, told apart at boot by the pull inside the chip at GPIO 2:
  *
- * PA Pins (868/915MHz only):
- * - P_LORA_PA_POWER (GPIO 7)  - PA power enable
- * - P_LORA_PA_EN (GPIO 2)     - PA enable
- * - P_LORA_PA_TX_EN (GPIO 46) - PA TX enable during transmission
+ *   pin                      V4.2 (GC1109)           V4.3 (KCT8103L)
+ *   GPIO 7  P_LORA_PA_POWER  supply                  supply
+ *   GPIO 2  P_LORA_PA_EN     chip on, pulled low     chip on, pulled high
+ *   GPIO 46 P_LORA_PA_TX_EN  high while sending      not used
+ *   GPIO 5  P_LORA_PA_CTX    not used                high while sending; receive: low = amplifier, high = bypass
  *
- * To enable PA control, define HELTEC_V4_HAS_PA in platformio.ini build flags.
+ * DIO2 of the SX1262 switches between sending and receiving on both.
  */
 
 #pragma once
@@ -19,22 +19,13 @@
 
 #if defined(BOARD_HELTEC_V4) && defined(HELTEC_V4_HAS_PA)
 
-/**
- * Initialize PA control pins
- * Call once during setup after SPI initialization
- */
+/** Finds the front end and sets its pins for receive. Call once during setup, before the radio starts. */
 void initPAControl();
 
-/**
- * Enable PA for transmission
- * Call before radio.startTransmit()
- */
+/** Call before radio.startTransmit(). */
 void enablePATransmit();
 
-/**
- * Disable PA after transmission
- * Call after radio.finishTransmit()
- */
+/** Back to receive. Call after radio.finishTransmit(). */
 void disablePATransmit();
 
 #endif

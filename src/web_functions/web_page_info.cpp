@@ -7,7 +7,7 @@
 #include "pos_values.h"   // POSFRAME-BUILDER: posValsToKw
 #include "aprs_is_format.h"   // MCFW-WX1: aprsIsWxCall (the WX call as the reports use it)
 #include "fw_expiry_runtime.h"   // IDEE-08 firmware-age row
-#include "lowpower_profile.h"   // PWR-02: MC_LP_SUPPORTED, lowpowerActive()
+#include "lowpower_profile.h"   // MC_LP_SUPPORTED, lowpowerActive()
 #include <fw_schedule.h>   // install plan defaults (FWSCHED_*)
 
 /**
@@ -201,11 +201,9 @@ void sub_page_info()
     infoOnOff("Low battery sleep", meshcom_settings.node_lowbattsleep == 1);   // TBEAM1W-UVLO-01
     #endif
     #if MC_LP_SUPPORTED
-    // PWR-02: same wording as --info (stored setting vs. the profile latched at boot)
-    web_client.printf("Low-power relay: %s<br>", lowpowerActive() ? (meshcom_settings.node_lowpower ? "on (active)" : "off (active until reboot)")
-                                                                   : (meshcom_settings.node_lowpower ? "on (after reboot)" : "off"));
+    infoText("Low power", lpStatus(lowpowerActive(), MC_LP_CPU_FIXED, MC_LP_TWO_PLLS, lowpowerCpuMhz()));   // --lowpower, as --info
     if(lowpowerKeptReason()[0])
-        infoText("Low-power hint", lowpowerKeptReason());   // what the profile could not switch off
+        infoText("Low-power hint", lowpowerKeptReason());   // what holds the light sleep off
     #endif
     web_client.print("</td></tr>\n");
 

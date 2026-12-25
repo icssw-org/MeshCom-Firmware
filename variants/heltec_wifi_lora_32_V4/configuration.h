@@ -116,7 +116,8 @@
 // PA Control Pins (defined in platformio.ini build flags)
 // P_LORA_PA_POWER 7   - PA power enable
 // P_LORA_PA_EN    2   - PA enable
-// P_LORA_PA_TX_EN 46  - PA TX enable during transmission
+// P_LORA_PA_TX_EN 46  - V4.2: high while sending
+// P_LORA_PA_CTX   5   - V4.3: high while sending, low = receive amplifier on
 
 // W7 (D6-01): die Flottenvorgaben stehen in src/configuration_default.h.
 // Der Include gehoert ans ENDE: was diese Datei oben selbst setzt, hat es
