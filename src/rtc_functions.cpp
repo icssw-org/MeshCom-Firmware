@@ -12,6 +12,19 @@
 #include <rtc_functions.h>
 #include <num_parse.h>
 #include "i2c_bus.h"
+#include "clock_valid.h"
+
+DateTime now;
+
+// judged on every read of the chip into `now`, so a write turns it true without a reboot.
+static bool s_rtcTimeOk = false;
+
+static void rtcReadNow();
+
+bool rtcTimeValid()
+{
+    return bRTCON && s_rtcTimeOk;
+}
 
 // IDEE-08: remember whether the chip now holds a GPS/NTP time; save only on change.
 static void rtcNoteSource(bool fromGpsNtp)
@@ -34,7 +47,11 @@ static void rtcNoteSource(bool fromGpsNtp)
 
 char daysOfTheWeek[7][12] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
 
-DateTime now;
+static void rtcReadNow()
+{
+    now = rtc.now();
+    s_rtcTimeOk = mcClockYearValid(now.year(), mcBuildYear(__DATE__));
+}
 
 bool setupRTC()
 {  
@@ -47,10 +64,12 @@ bool setupRTC()
     {
         mlog('W', "clock.fail what=rtc why=not_found");
         Serial.flush();
+        s_rtcTimeOk = false;
         return false;
     }
 
-    if (rtc.lostPower())
+    const bool lostPower = rtc.lostPower();
+    if (lostPower)
     {
         mlog('W', "clock.fail what=rtc why=lost_power");
         // When time needs to be set on a new device, or after a power loss, the
@@ -71,6 +90,10 @@ bool setupRTC()
 
     bRTCON = true;
 
+    rtcReadNow();
+    if (lostPower)
+        s_rtcTimeOk = false;
+
     return true;
 }
 
@@ -85,7 +108,7 @@ bool loopRTC()
         i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
     #endif
 
-    now = rtc.now();
+    rtcReadNow();
 
     return true;
 }
@@ -111,7 +134,7 @@ void setRTCNow(String strDate, bool fromGpsNtp)
     rtc.adjust(DateTime(dt.y, dt.mo, dt.d, dt.h, dt.mi, dt.s));
     rtcNoteSource(fromGpsNtp);
 
-    now = rtc.now();
+    rtcReadNow();
 }
 
 void setRTCNow(int year, int month, int day, int hour, int minute, int second, bool fromGpsNtp)
@@ -124,7 +147,7 @@ void setRTCNow(int year, int month, int day, int hour, int minute, int second, b
     rtc.adjust(DateTime(year, month, day, hour, minute, second));
     rtcNoteSource(fromGpsNtp);
 
-    now = rtc.now();
+    rtcReadNow();
 }
 
 DateTime getRTCNow()
@@ -141,4 +164,11 @@ String getStringRTCNow()
 
     return strDate;
 }
+#else
+
+bool rtcTimeValid()
+{
+    return false;
+}
+
 #endif

@@ -36,6 +36,7 @@
 #include "rm_rx_gate.h"     // RM: the one receive hook, shared with the server ingress
 #include "hey_echo_upload.h"  // gateway upload of own HEY echoes
 #include "onrx_stats.h"     // OR-STAT: OnRxDone time histogram for the STAT line
+#include "ack_text.h"       // ackTextParse(): text acknowledgements (every board)
 #if defined(ENABLE_MSGSTORE)
 #include "msgstore_hook.h"  // SNF-GW-01: shared ack/store classification
 #include "msgstore_api.h"   // stage 3: store node (last-hop mailbox) receive-path hooks
@@ -1987,17 +1988,16 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 else
                                 {
 
-                                    int iAckPos=mcIndexOfStr(aprsmsg.msg_payload, ":ack");
-                                    int iRefPos=mcIndexOfStr(aprsmsg.msg_payload, ":rej");
+                                    const AckText ack = ackTextParse(aprsmsg.msg_payload);
                                     int iEnqPos=mcpMessageNumberAt(aprsmsg.msg_payload, mcIndexOfStrFrom(aprsmsg.msg_payload, "{", 1));
                                     uint16_t stoNnn=0;   // stage 4: :sto custody notice NNN
 
-                                    if(iAckPos > 0 || iRefPos > 0)
+                                    if(ack.kind != ACK_TEXT_NONE)
                                     {
                                         //
                                         // next sequence only to mark a massage to node_call with ACK
                                         //
-                                        unsigned int iAckId = (unsigned int)mcSliceToLong(aprsmsg.msg_payload, (size_t)((iAckPos > 0 ? iAckPos : iRefPos)+4), strlen(aprsmsg.msg_payload));
+                                        unsigned int iAckId = (unsigned int)ack.number;
                                         msg_counter = ((_GW_ID & 0x3FFFFF) << 10) | (iAckId & 0x3FF);
 
                                         uint16_t plen = buildAckPhoneFrame(print_buff, msg_counter, 0x02, aprsmsg.msg_source_call);
@@ -2023,7 +2023,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                             // F1: count only the first ACK per own DM
                                             // (the server path may have delivered it already).
                                             // DM-17: a :rej is not an ack -- count only on :ack.
-                                            if(iAckPos > 0 && dmStatNoteAck((uint16_t)(iAckId & 0x3FF), millis()))
+                                            if(ack.kind == ACK_TEXT_ACK && dmStatNoteAck((uint16_t)(iAckId & 0x3FF), millis()))
                                                 dmstat_peer_ack.fetch_add(1);
 
                                             // BUG #8 fix: clear ringBuffer entry to stop retransmission.
@@ -2736,11 +2736,9 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                    !mcStartsWith(aprsmsg.msg_payload, "{ping}") &&
                    !mcStartsWith(aprsmsg.msg_payload, "{pong}"))
                 {
-                    int iReackAckPos = mcIndexOfStr(aprsmsg.msg_payload, ":ack");
-                    int iReackRejPos = mcIndexOfStr(aprsmsg.msg_payload, ":rej");
                     int iReackEnqPos = mcIndexOfStrFrom(aprsmsg.msg_payload, "{", 1);
 
-                    if(iReackAckPos <= 0 && iReackRejPos <= 0 && iReackEnqPos > 0)
+                    if(ackTextParse(aprsmsg.msg_payload).kind == ACK_TEXT_NONE && iReackEnqPos > 0)
                     {
                         uint16_t reackNnn = (uint16_t)mcSliceToLong(aprsmsg.msg_payload, (size_t)(iReackEnqPos + 1), strlen(aprsmsg.msg_payload));
 
@@ -3577,11 +3575,9 @@ bool updateRetransmissionStatus()
                            strcmp(giveupMsg.msg_destination_call, "*") != 0 &&
                            CheckGroup(giveupMsg.msg_destination_call) == 0)
                         {
-                            int iGiveupAckPos = mcIndexOfStr(giveupMsg.msg_payload, ":ack");
-                            int iGiveupRejPos = mcIndexOfStr(giveupMsg.msg_payload, ":rej");
                             int iGiveupEnqPos = mcIndexOfStrFrom(giveupMsg.msg_payload, "{", 1);
 
-                            if(iGiveupAckPos <= 0 && iGiveupRejPos <= 0 && iGiveupEnqPos > 0)
+                            if(ackTextParse(giveupMsg.msg_payload).kind == ACK_TEXT_NONE && iGiveupEnqPos > 0)
                             {
                                 dmstat_giveup.fetch_add(1);
 

@@ -37,6 +37,7 @@
 #include "gw_reg_runtime.h"
 #include "gw_reg_state.h"
 #include "blocked_calls.h"   // BLK-01
+#include "ack_text.h"       // ackTextParse(): text acknowledgements (every board)
 #if defined(ENABLE_MSGSTORE)
 #include "msgstore_hook.h"  // SNF-GW-01: shared ack/store classification
 #include "msgstore_api.h"   // SNF-GW-03: store node hook on the server ingress
@@ -404,20 +405,18 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
                 bool bStoConsumed = false; // stage 4: :sto notice consumed, don't display/forward
                 uint16_t stoNnn = 0;
 
-                int iAckPos=mcIndexOfStr(aprsmsg.msg_payload, ":ack");
-                int iRefPos=mcIndexOfStr(aprsmsg.msg_payload, ":rej");
+                AckText ack = ackTextParse(aprsmsg.msg_payload);
                 int iEnqPos=mcpMessageNumberAt(aprsmsg.msg_payload, mcIndexOfStrFrom(aprsmsg.msg_payload, "{", 1));
 
                 if(strcmp(destination_call, "*") == 0)
                 {
-                  iAckPos=0;
-                  iRefPos=0;
+                  ack = AckText{ACK_TEXT_NONE, 0, 0};
                   iEnqPos=0;
                 }
                 
-                if(iAckPos > 0 || iRefPos > 0)
+                if(ack.kind != ACK_TEXT_NONE)
                 {
-                    unsigned int iAckId = (unsigned int)mcSliceToLong(aprsmsg.msg_payload, (size_t)((iAckPos > 0 ? iAckPos : iRefPos)+4), strlen(aprsmsg.msg_payload));
+                    unsigned int iAckId = (unsigned int)ack.number;
                     msg_counter = ((_GW_ID & 0x3FFFFF) << 10) | (iAckId & 0x3FF);
 
                     uint8_t print_buff[30];
@@ -446,7 +445,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
                         // F1: server-delivered ACK for an own DM -- ack=/rtt= count once
                         // per DM at the FIRST ack (LoRa or server), see dm_stats.h.
                         // DM-17: a :rej is not an ack -- count only on :ack.
-                        if(iAckPos > 0 && dmStatNoteAck((uint16_t)(iAckId & 0x3FF), millis()))
+                        if(ack.kind == ACK_TEXT_ACK && dmStatNoteAck((uint16_t)(iAckId & 0x3FF), millis()))
                             dmstat_peer_ack.fetch_add(1);
                         ack_status = 0x02;  // 02...ACK
                       }
@@ -525,13 +524,13 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
                 // command or a reply (rm_rx_gate.h, same hook as OnRxDone). A command is consumed: not
                 // shown, not handed to the phone; a reply is only copied to the verifier.
                 bool bRmConsumed = false;
-                if(iAckPos <= 0 && iRefPos <= 0 && bDmDedupNew && !bStoConsumed &&
+                if(ack.kind == ACK_TEXT_NONE && bDmDedupNew && !bStoConsumed &&
                    strcmp(destination_call, meshcom_settings.node_call) == 0)
                     bRmConsumed = rmRxTryQueue(aprsmsg.msg_source_call, aprsmsg.msg_payload,
                                                rmRxEnabled(meshcom_settings.node_rm, meshcom_settings.node_passwd),
                                                (uint32_t)aprsmsg.msg_id, (uint32_t)millis());
 
-                if(iAckPos <= 0 && bDmDedupNew && !bStoConsumed && !bRmConsumed && bForNode)
+                if(ack.kind != ACK_TEXT_ACK && bDmDedupNew && !bStoConsumed && !bRmConsumed && bForNode)
                 {
                   sendDisplayText(aprsmsg, 99, 0);
                 }

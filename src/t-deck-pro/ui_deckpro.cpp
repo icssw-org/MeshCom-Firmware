@@ -572,6 +572,9 @@ static void exit1_1(void)
 }
 static void destroy1_1(void)
 {
+    // ui_lora_disp() is called at any time, also while this screen does not exist
+    lora_lab_buf = NULL;
+
     if(menu_taskbar)
     {
         lv_obj_del(menu_taskbar);
@@ -2557,7 +2560,8 @@ static void cb_9_handler(int state, char keypay_v)
     {
         if(keypay_v == 0x7F)
         {
-            lv_textarea_del_char(obj_keyboard);
+            if(obj_keyboard != NULL)
+                lv_textarea_del_char(obj_keyboard);
         }
         else
         if(keypay_v == 0xF9) // SEND
@@ -2574,7 +2578,8 @@ static void cb_9_handler(int state, char keypay_v)
             char txt[2];
             sprintf(txt, "%c", keypay_v);
 
-            lv_textarea_add_text(obj_keyboard, txt);
+            if(obj_keyboard != NULL)
+                lv_textarea_add_text(obj_keyboard, txt);
         }
    }
 }
@@ -2634,6 +2639,9 @@ static void create9(lv_obj_t *parent)
     lv_textarea_set_accepted_chars(call_ta, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-");
 
     lv_obj_add_event_cb(call_ta, check_active_cap, LV_EVENT_ALL, call_ta);
+
+    // keys go to the callsign until another field is touched
+    obj_keyboard = call_ta;
 
     /////////////////////////////////////////////////////////////////////////////
     // GROUP A
@@ -2990,15 +2998,23 @@ static void entry9(void)
 
     ui_disp_full_refr();
 
+    // the callsign field takes capitals only, lower case would be dropped
+    ui_input_set_keypay_layer(1);
+
     keypad_register_cb(cb_9_handler);
 }
 static void exit9(void)
 {
     ui_disp_full_refr();
 
+    ui_input_set_keypay_layer(0);   // the CAP/SYM layer of a Setup field ends with the screen
+
     keypad_register_cb(NULL);
 }
-static void destroy9(void) { }
+static void destroy9(void)
+{
+    obj_keyboard = NULL;    // the fields go with the screen
+}
 
 static scr_lifecycle_t screen9 = {
     .create = create9,

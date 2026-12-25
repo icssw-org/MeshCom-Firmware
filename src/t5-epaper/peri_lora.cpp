@@ -171,7 +171,8 @@ bool lora_sx1262_init(void)
     vTaskSuspend(lora_handle);
     */
 
-    xTaskCreate(lora_task, "lora_task", 1024 * 3, NULL, LORA_PRIORITY, &lora_handle);
+    // checkRX() decodes the frame in this task: about 3.4 KB along the deepest path
+    xTaskCreate(lora_task, "lora_task", 1024 * 6, NULL, LORA_PRIORITY, &lora_handle);
 
     lora_set_mode(LORA_MODE_RECV);
 

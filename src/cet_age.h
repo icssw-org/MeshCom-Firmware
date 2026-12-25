@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include "aprs_path_scan.h"   // aprsPathScan(): the decoder's path field split
 
 #ifndef CET_MAX_AGE_S
 #define CET_MAX_AGE_S 150   // halbes Kombi-Intervall der beiden Server-Quellen (D1)
@@ -88,6 +89,18 @@ static inline int32_t cetAgeS(uint32_t now_utc, uint32_t payload_utc)
     return (int32_t)(now_utc - payload_utc);
 }
 
+// offset of the payload of a text frame (frame[0] = 0x3A), split like decodeAPRS(): the
+// source path ends at '>', the destination path at the type byte. A ':' inside a path member therefore
+// does not count. 0 when the frame has no such payload.
+static inline uint16_t cetPayloadOffset(const uint8_t *frame, uint16_t len)
+{
+    if(frame == NULL || len < 8 || frame[0] != 0x3A) return 0;
+    const AprsPathField src = aprsPathScan(frame, 6, len, '>');
+    if(!src.found) return 0;
+    const AprsPathField dst = aprsPathScan(frame, (uint16_t)(src.end + 1), len, frame[0]);
+    return dst.found ? (uint16_t)(dst.end + 1) : 0;
+}
+
 // Sucht die {CET}-Nutzlast in einem rohen Text-Frame. `frame` ist der Frame so,
 // wie ihn addTxRingEntry() bekommt, also ringBuffer[slot] + 2 (NICHT der Slot
 // selbst): [0]=Typ 0x3A, [1..4]=msg_id, [5]=Flags, ab [6] "SRC[,via..]>DEST:" und
@@ -95,13 +108,8 @@ static inline int32_t cetAgeS(uint32_t now_utc, uint32_t payload_utc)
 // Frame-Offset 6 sucht). `len` ist die Frame-Laenge (= ringBuffer[slot][0]).
 static inline bool cetFindInFrame(const uint8_t *frame, uint16_t len, uint32_t *utc_epoch)
 {
-    if(frame == NULL || len < 8 || frame[0] != 0x3A) return false;
-    for(uint16_t i = 6; i < len; i++)
-    {
-        if(frame[i] == ':')
-            return cetParsePayload((const char *)frame + i + 1, (size_t)(len - i - 1), utc_epoch);
-    }
-    return false;
+    const uint16_t p = cetPayloadOffset(frame, len);
+    return p != 0 && cetParsePayload((const char *)frame + p, (size_t)(len - p), utc_epoch);
 }
 
 // Uhr-Eingaenge fuer die {CET}-Entscheidung (Geraet fuellt sie mit cetDeviceClock()).
@@ -120,19 +128,15 @@ struct CetClock
 static inline bool cetFrameStale(const uint8_t *frame, uint16_t len, bool trusted,
                                  bool now_ok, uint32_t now_utc)
 {
-    if(frame == NULL || len < 8 || frame[0] != 0x3A) return false;
-    for(uint16_t i = 6; i < len; i++)
-    {
-        if(frame[i] != ':') continue;
-        const uint16_t rest = (uint16_t)(len - i - 1);
-        if(rest < 5 || memcmp(frame + i + 1, "{CET}", 5) != 0) return false;
-        if(!trusted || !now_ok) return true;
-        uint32_t pl;
-        if(!cetParsePayload((const char *)frame + i + 1, (size_t)rest, &pl)) return true;
-        const int32_t age = cetAgeS(now_utc, pl);
-        return age > (int32_t)CET_MAX_AGE_S || age < -(int32_t)CET_MAX_AGE_S;
-    }
-    return false;
+    const uint16_t p = cetPayloadOffset(frame, len);
+    if(p == 0) return false;
+    const uint16_t rest = (uint16_t)(len - p);
+    if(rest < 5 || memcmp(frame + p, "{CET}", 5) != 0) return false;
+    if(!trusted || !now_ok) return true;
+    uint32_t pl;
+    if(!cetParsePayload((const char *)frame + p, (size_t)rest, &pl)) return true;
+    const int32_t age = cetAgeS(now_utc, pl);
+    return age > (int32_t)CET_MAX_AGE_S || age < -(int32_t)CET_MAX_AGE_S;
 }
 
 static inline bool cetFrameStale(const uint8_t *frame, uint16_t len, const CetClock &c)
@@ -168,11 +172,12 @@ static inline bool cetStepAllowed(long delta_s, bool have_last, unsigned long si
 #include <stdio.h>
 #include <Arduino.h>                 // millis()
 #include <mesh_log.h>
-#include "loop_functions_extern.h"   // bRTCON, posinfo_fix, bNTPDateTimeValid, meshcom_settings
+#include "loop_functions_extern.h"   // posinfo_fix, bNTPDateTimeValid, meshcom_settings
+#include "rtc_functions.h"           // rtcTimeValid()
 
 static inline bool cetDeviceTrusted(void)
 {
-    return cetClockTrusted(bRTCON, posinfo_fix, bNTPDateTimeValid);
+    return cetClockTrusted(rtcTimeValid(), posinfo_fix, bNTPDateTimeValid);
 }
 
 // Jetzt in UTC-Epoche. node_date_* ist Ortszeit (node_utcoff Stunden vor UTC,

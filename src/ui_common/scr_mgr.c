@@ -178,19 +178,18 @@ bool scr_mgr_switch(int id, bool anim)  // 清空栈，然后切换到指定 id�
     if(tgt_card == NULL) // 没有找到该屏幕
         return false;
 
-    if(scr_stack_top != NULL) { // 如果有多张屏幕卡片叠在一起，就先记录顶层卡片
-        curr_obj = scr_stack_top->obj;
+    // Every card goes, and with it its screen. The screen still being shown is
+    // kept until the new one is loaded (the caller may be one of its events).
+    while(scr_stack_top != NULL) {
+        lv_obj_t *obj = scr_stack_top->obj;
         stack_scr = scr_stack_top->prev;
         scr_mgr_remove(scr_stack_top);
         lv_mem_free((void *)scr_stack_top);
         scr_stack_top = stack_scr;
-    }
-    while(scr_stack_top != NULL) { // 然后清除所有卡片
-        stack_scr = scr_stack_top->prev;
-        curr_obj = scr_stack_top->obj;
-        scr_mgr_remove(scr_stack_top);
-        lv_mem_free((void *)scr_stack_top);
-        scr_stack_top = stack_scr;
+        if(obj == lv_scr_act())
+            curr_obj = obj;
+        else
+            lv_obj_del(obj);
     }
 
     stack_scr = (scr_card_t *)lv_mem_alloc(sizeof(scr_card_t));

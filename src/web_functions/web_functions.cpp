@@ -51,6 +51,7 @@ bool bweb_server_running = false;
 // WEB-AUTH-01: login nonces and session tokens draw from mcRandomFill (hw_random.h, WebAuthRng signature)
 #include "hw_random.h"
 #include "clock_valid.h"
+#include "ack_text.h"         // ackTextParse()
 #if defined(ESP32)
 #include "aprs_is_client.h"   // WEBUI-EXT-APRSWX B.6: aprsWxPreview()
 #endif
@@ -2600,7 +2601,7 @@ void sub_content_messages()
                 // {CET} time beacons sit in the ring for the phone app's clock
                 // sync; they are not user traffic and would light the tab
                 // badges on every beacon, so the web list skips them
-                if (mcIndexOfStr(aprsmsg.msg_payload, ":ack") < 1 && !mcStartsWith(aprsmsg.msg_payload, "{CET}"))
+                if (ackTextParse(aprsmsg.msg_payload).kind != ACK_TEXT_ACK && !mcStartsWith(aprsmsg.msg_payload, "{CET}"))
                 {
                     String msgtxt = aprsmsg.msg_payload;
 

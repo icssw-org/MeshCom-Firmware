@@ -2,9 +2,6 @@
 
 #include <Regexp.h>
 
-// match state object
-MatchState regex_call;
-
 //char* regex_call_match = (char*)"^[A-Z]{1,2}|[0-9][A-Z])[0-9][A-Z]{1,3}(-[0-9]{1,2}|$";
 char* regex_call_match = (char*)"^[0-9A-Z]?[A-Z]?[0-9]+[A-Z][A-Z]?[A-Z]?[%-]?[0-9]?[0-9]?$";
 
@@ -45,6 +42,8 @@ bool checkRegexCall(String callsign)
 	if(callsign.compareTo("OE2YOTA-1") == 0)
 		return true;
 
+	// local: the loop, radio and BLE tasks all check callsigns
+	MatchState regex_call;
 	regex_call.Target((char*)callsign.c_str());
 
 	if(regex_call.Match(regex_call_match) <= 0)
@@ -147,7 +146,7 @@ bool normalizeOwnCall(String &callsign)
 	// zulaessig, und die Weitergabe an APRS.fi haengt daran, ob eine SSID
 	// gesetzt ist oder nicht.
 	if(iDash < 0)
-		return true;
+		return callsign.length() <= 9;
 
 	String sBase = callsign.substring(0, iDash);
 	String sSSID = callsign.substring(iDash + 1);
@@ -159,7 +158,7 @@ bool normalizeOwnCall(String &callsign)
 	// "*", "H", "HG", "TEST", "TESTER", "WLNK-1", "APRS2SOTA", "OE2YOTA-1" --
 	// von selbst unberuehrt, ohne sie hier noch einmal aufzuzaehlen.
 	if(sBase.length() < 3 || sBase.length() > 6)
-		return true;
+		return callsign.length() <= 9;
 
 	bool bDigit = false;
 	bool bAlpha = false;
@@ -174,11 +173,11 @@ bool normalizeOwnCall(String &callsign)
 		if(cc >= 'A' && cc <= 'Z')
 			bAlpha = true;
 		else
-			return true;
+			return callsign.length() <= 9;
 	}
 
 	if(!bDigit || !bAlpha)
-		return true;
+		return callsign.length() <= 9;
 
 	// Die SSID ist eine Zahl, kein Text: "-01" und "-1" bezeichnen dieselbe
 	// Station, kanonisch ist die Form ohne fuehrende Null. "-0", "-00" und
@@ -189,7 +188,7 @@ bool normalizeOwnCall(String &callsign)
 		char cc = sSSID.charAt(ic);
 
 		if(cc < '0' || cc > '9')
-			return true;
+			return callsign.length() <= 9;
 	}
 
 	int iSSID = sSSID.toInt();

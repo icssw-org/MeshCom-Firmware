@@ -21,6 +21,8 @@
 
 #pragma once
 
+#include <setjmp.h>
+
 
 // Maximum of captures we can return.
 // Increase if you need more, decrease to save memory.
@@ -88,6 +90,8 @@ public:
 
   // used internally
   char *src_end;  /* end of source string */
+  // exit for pattern errors, per object: several tasks match at the same time
+  jmp_buf error_return;
 
   // returned fields:
 

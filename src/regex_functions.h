@@ -36,9 +36,10 @@ String viaCanonical(const String &value);
 // Dedup, ACK-Zuordnung und der Via-Pfad-Vergleich nicht mehr deckungsgleich mit
 // dem, was auf der Luft steht.
 //
-// Liefert false, wenn die kanonische Form nicht darstellbar ist (mehr als neun
-// Zeichen) -- der Aufrufer weist das Rufzeichen dann zurueck, statt es
-// abgeschnitten zu speichern. Sonst true, auch wenn nichts geaendert wurde.
+// Returns false, and leaves the string unchanged, when the canonical form (or
+// the string as given, where it is not rewritten) is over nine characters: the
+// caller refuses the callsign instead of storing it cut. Otherwise true, also
+// when nothing changed.
 bool normalizeOwnCall(String &callsign);
 
 #endif
