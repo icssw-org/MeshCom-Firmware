@@ -4626,22 +4626,7 @@ void PongFail(String msg_call)
 
 void SendPong(String msg_call, unsigned int msg_id)
 {
-    // no ping within track mode
-    //
-    // Gleiches stummes Verhalten wie bei sendPing() -- Marker-only, Signatur
-    // bleibt void, static-Flag unabhaengig von der in sendPing().
-    static bool bPongTrackNoticeShown = false;
-    if(bDisplayTrack)
-    {
-        if(!bPongTrackNoticeShown)
-        {
-            mlog('W', "msg.ping kind=pong why=track_mode");
-            bPongTrackNoticeShown = true;
-        }
-        return;
-    }
-    bPongTrackNoticeShown = false;
-
+    // a pong goes out in TRACK mode too, like the ACK of a direct message; only sendPing() is suppressed there.
     uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
 
     struct aprsMessage aprsmsg;
