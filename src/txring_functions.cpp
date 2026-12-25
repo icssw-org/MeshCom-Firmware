@@ -24,6 +24,8 @@
 // in addTxRingEntryCore() below for every caller (addTxRingEntry() and
 // addTxRingEntryOnce() alike).
 #include <dm_stats.h>
+#include "pn_retry.h"     // FNK-01: pnFrameSourceIs()
+#include "ack_text.h"     // FNK-01: ackTextParse()
 #include <csma_timing.h>
 
 #if defined(NATIVE_BUILD)
@@ -752,14 +754,8 @@ static bool supersedeSameDest(const uint8_t *a, int alen, const uint8_t *b, int 
 // {CET}-Text: Praefix "{CET}" direkt nach dem ersten ':' ab Offset 6.
 static bool supersedeIsCetText(const uint8_t *frame, int len)
 {
-    if(len < 8 || frame[0] != MSG_TYPE_TEXT)
-        return false;
-    for(int i = 6; i < len; i++)
-    {
-        if(frame[i] == ':')
-            return (len - i - 1) >= 5 && memcmp(frame + i + 1, "{CET}", 5) == 0;
-    }
-    return false;
+    const uint16_t p = cetPayloadOffset(frame, (uint16_t)len);
+    return p != 0 && len - p >= 5 && memcmp(frame + p, "{CET}", 5) == 0;
 }
 
 // Nur Slots, die weder in der Luft (INFLIGHT) noch extern gehalten (EXT_PENDING)
@@ -803,6 +799,69 @@ static void csmaRearmOnEnqueue(uint8_t prio, uint32_t extra_ms)
 #if defined(NRF52_SERIES)
     taskEXIT_CRITICAL();
 #endif
+}
+
+// FNK-01: evicted own texts, see txring_functions.h.
+static TxEvictedOwn s_evictedOwn[MAX_RING];
+static uint8_t s_evictedCount = 0;
+
+// Caller holds the ring lock. Records the slot if it holds an own user text (class 1 or 2): no telemetry,
+// no ACK text, no service text ({CET}, {ping}, ...), and to a callsign only a DM (no RM1, no store notice).
+static void noteEvictedOwnText(int slot)
+{
+    const uint8_t *frame = ringBuffer[slot] + 2;
+    const uint16_t len = ringBuffer[slot][0];
+
+    if(s_evictedCount >= MAX_RING || ringPriority[slot] > MSG_PRIO_HIGH || frame[0] != MSG_TYPE_TEXT ||
+       !pnFrameSourceIs(frame, len, meshcom_settings.node_call))
+        return;
+
+    const uint8_t *gt = (const uint8_t *)memchr(frame + 6, '>', len - 6);
+    if(gt == nullptr)
+        return;
+    const uint8_t *colon = (const uint8_t *)memchr(gt + 1, ':', (size_t)(frame + len - (gt + 1)));
+    if(colon == nullptr)
+        return;
+
+    const char *text = (const char *)(colon + 1);
+    if(memchr(text, 0x00, (size_t)((const char *)(frame + len) - text)) == nullptr ||
+       text[0] == '{' || ackTextParse(text).kind != ACK_TEXT_NONE)
+        return;
+
+    const uint8_t *dst = gt + 1;
+    for(const uint8_t *p = dst; p < colon; p++)
+        if(*p == ',')
+            dst = p + 1;
+    if(pnDestIsPersonal((const char *)dst, (size_t)(colon - dst)) && !pnFrameIsPn(frame, len))
+        return;
+
+    TxEvictedOwn &ev = s_evictedOwn[s_evictedCount];
+    size_t n = (size_t)(colon - dst);
+    if(n >= sizeof(ev.dst))
+        n = sizeof(ev.dst) - 1;
+    memcpy(ev.dst, dst, n);
+    ev.dst[n] = 0;
+    ev.msgId = pnFrameMsgId(frame);
+    s_evictedCount++;
+}
+
+bool txRingTakeEvictedOwn(TxEvictedOwn *out)
+{
+    bool have = false;
+#if defined(NRF52_SERIES)
+    taskENTER_CRITICAL();
+#endif
+    if(s_evictedCount > 0)
+    {
+        *out = s_evictedOwn[0];   // oldest first
+        s_evictedCount--;
+        memmove(s_evictedOwn, s_evictedOwn + 1, s_evictedCount * sizeof(s_evictedOwn[0]));
+        have = true;
+    }
+#if defined(NRF52_SERIES)
+    taskEXIT_CRITICAL();
+#endif
+    return have;
 }
 
 /**
@@ -1091,6 +1150,7 @@ static int addTxRingEntryCore(const uint8_t* frame, uint16_t len,
                               ringBuffer[victim][1] != RING_STATUS_DONE;
             w = victim;
             depthAfter = queued;   // evicted one out, new one in
+            noteEvictedOwnText(victim);   // FNK-01: before the slot is overwritten
         }
         else
         {

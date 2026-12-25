@@ -72,6 +72,24 @@ static inline bool beaconShotAllowed(uint32_t now_ms, uint32_t last_ms,
 
 // Manual send command with its own spacing (--sendtele, --sendtrack): one state
 // per command, so they neither block each other nor automatic beacons.
+// Track mode sends LoRa-APRS frames on another frequency. MeshCom nodes do not hear them (and drop that format), so
+// a normal mesh position goes out as well, at least this often.
+#define TRACK_MESH_MS 300000UL
+
+struct PosRoute
+{
+    bool aprs;
+    bool mesh;
+};
+
+// hasTrackFreq: the country has a LoRa-APRS frequency (868 has none, the mesh position stays).
+static inline PosRoute posRoute(bool track, bool fix, bool hasTrackFreq, uint32_t now_ms, uint32_t last_mesh_ms)
+{
+    if(!track || !fix)
+        return {false, true};
+    return {hasTrackFreq, (uint32_t)(now_ms - last_mesh_ms) >= TRACK_MESH_MS};
+}
+
 struct CmdShotState
 {
     uint32_t last_ms;

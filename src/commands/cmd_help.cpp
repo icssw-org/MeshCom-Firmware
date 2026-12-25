@@ -135,7 +135,7 @@ static CmdEnd cmdHelp(CmdCtx &ctx)
         #ifndef DISABLE_NET_CONSOLE
         printhelp("--netconsole on/off\tconsole on TCP 2323\n");
         #endif
-        printhelp("--passwd <pwd>/none\tnet console password\n");
+        printhelp("--passwd <pwd>/none\tnode password: net console, remote management, AppLink, KISS auth\n");
         #if defined(ESP32) && !defined(DISABLE_KISS_TCP)
         printhelp("--kiss on/off\tKISS/TCP port 8001\n--kiss tx on/off\tKISS may transmit\n--kiss meta on/off\tKISS metadata frames\n--kiss auth on/off\tKISS authentication\n");
         #endif

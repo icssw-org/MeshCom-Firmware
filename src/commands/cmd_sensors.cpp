@@ -24,7 +24,7 @@ static CmdEnd cmdShunt(CmdCtx &ctx)
 
     if(!ina226cal::shuntInRange((float)dVar))
     {
-        printfdeb("INA226 Rs (shunt) %.3f .. %.3f Ω\n", ina226cal::kMinShuntOhm, ina226cal::kMaxShuntOhm);
+        cmdRefuse("INA226 Rs (shunt) %.3f .. %.3f Ω\n", ina226cal::kMinShuntOhm, ina226cal::kMaxShuntOhm);
         return CMD_DONE;
     }
 
@@ -65,7 +65,7 @@ static CmdEnd cmdImax(CmdCtx &ctx)
     float imaxLim = ina226cal::imaxLimit(meshcom_settings.node_shunt);
     if(!ina226cal::pairOk((float)dVar, meshcom_settings.node_shunt))
     {
-        printfdeb("INA226 maxCurrent %.2f .. %.2f A for R(shunt) %.3f Ω\n", ina226cal::kMinImaxA, imaxLim, meshcom_settings.node_shunt);
+        cmdRefuse("INA226 maxCurrent %.2f .. %.2f A for R(shunt) %.3f Ω\n", ina226cal::kMinImaxA, imaxLim, meshcom_settings.node_shunt);
         return CMD_DONE;
     }
 
@@ -96,7 +96,7 @@ static CmdEnd cmdIsamp(CmdCtx &ctx)
 
     if(iVar < 0 || iVar > 7)
     {
-        printfdeb("INA226 Samples 0...7\n");
+        cmdRefuse("INA226 Samples 0...7\n");
         return CMD_DONE;
     }
 
@@ -663,7 +663,7 @@ static CmdEnd cmdSoftserBaud(CmdCtx &ctx)
     int iSsNew = 0;
     if(!cmdArgInt(ctx.msg+15, &iSsNew) || iSsNew < 0 || iSsNew > 1000000)   // LIVE-HAZ-01: range of config_json node_ss_bd
     {
-        printlndeb("Wrong SOFTSER baud only >= 0 and <= 1000000");
+        cmdRefuse("Wrong SOFTSER baud only >= 0 and <= 1000000\n");
 
         return CMD_DONE;
     }
@@ -680,7 +680,7 @@ static CmdEnd cmdSoftserRxpin(CmdCtx &ctx)
     int iSsNew = 0;
     if(!cmdArgInt(ctx.msg+16, &iSsNew) || iSsNew < 0 || iSsNew > 99)   // LIVE-HAZ-01: range of config_json node_ss_rx
     {
-        printlndeb("Wrong SOFTSER rxpin only >= 0 and <= 99");
+        cmdRefuse("Wrong SOFTSER rxpin only >= 0 and <= 99\n");
 
         return CMD_DONE;
     }
@@ -697,7 +697,7 @@ static CmdEnd cmdSoftserTxpin(CmdCtx &ctx)
     int iSsNew = 0;
     if(!cmdArgInt(ctx.msg+16, &iSsNew) || iSsNew < 0 || iSsNew > 99)   // LIVE-HAZ-01: range of config_json node_ss_tx
     {
-        printlndeb("Wrong SOFTSER txpin only >= 0 and <= 99");
+        cmdRefuse("Wrong SOFTSER txpin only >= 0 and <= 99\n");
 
         return CMD_DONE;
     }
@@ -811,7 +811,7 @@ static CmdEnd cmdShowi2c(CmdCtx &ctx)
     }
     else
     {
-        printf("\n\n%s", print_buff);
+        printfdeb("\n\n%s", print_buff);
     }
 
     return CMD_DONE;

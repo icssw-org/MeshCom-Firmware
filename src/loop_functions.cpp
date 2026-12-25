@@ -24,10 +24,12 @@
 #include "text_fold.h"     // CHARS-01: fold what the display font lacks
 #include "ack_attribution.h"
 #include "txring_functions.h"
+#include "retx_status.h"   // bpNoticeEvictedText()
 #include "bp_notice_frame.h"
 #include "dedup_functions.h"
 #include "id_table_find.h"
 #include "beacon_rate.h"
+#include "country_profile.h"   // countryHasTrackFreq()
 #include "counter_flush.h"   // deferred message-counter write
 #include "rtc_functions.h"    // rtcTimeValid()
 #include "autosymbol.h"   // GPS-AUTOSYM-02/03
@@ -5011,6 +5013,19 @@ static void bpRoute(BpNotice notice)
     bpEmitNotice(notice, target, bp_episode_dst);
 }
 
+// FNK-01: the full ring evicted a queued or parked own group text. Which
+// transport it came from is not kept, so every local one that shows notices
+// gets it. Nothing goes over the air.
+void bpNoticeEvictedText(const char *dst)
+{
+    bpEmitNotice(BP_NOTICE_QTA, ORIGIN_GUI, dst);   // log line and T-Deck screen
+
+    if(g_ble_uart_is_connected || bWEBSERVER)
+        bpNoticeToPhone(bpNoticeText(BP_NOTICE_QTA), dst);
+
+    sendExternNotice(bpNoticeText(BP_NOTICE_QTA), dst);
+}
+
 void bpPollDrain(void)
 {
     bpRoute(bp_state.poll(txRingDepth(), millis()));
@@ -6162,7 +6177,8 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
 
     // --sendtrack with TRACK off: doTX() would drop the LoRa-APRS frame,
     // so nothing is queued or uploaded and posSendDone() stays false.
-    if(uintervall == POS_SEND_TRACK && !bDisplayTrack)
+    // The same without a LoRa-APRS frequency (country 868).
+    if(uintervall == POS_SEND_TRACK && (!bDisplayTrack || !countryHasTrackFreq(meshcom_settings.node_track_freq)))
         return;
 
     // WEB-UI-02 D2: reduced precision of the own position on LoRa (beacon and
@@ -6215,15 +6231,11 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
 
     uint8_t msg_buffer[MAX_MSG_LEN_PHONE];
 
-    bool bSendViaAPRS = false;
-    bool bSendViaMesh = true;
-
     // TRACk only allowed on receivind GPS singnals with having fix
-    if(bDisplayTrack && posinfo_fix)
-    {
-        bSendViaAPRS = bDisplayTrack;
-        bSendViaMesh = !bDisplayTrack;
-    }
+    const bool bTrackFreq = countryHasTrackFreq(meshcom_settings.node_track_freq);
+    const PosRoute route = posRoute(bDisplayTrack, posinfo_fix, bTrackFreq, millis(), posfixinterall);
+    bool bSendViaAPRS = route.aprs;
+    bool bSendViaMesh = route.mesh;
 
     unsigned long intervall = uintervall;
 
@@ -6249,18 +6261,10 @@ void sendPosition(unsigned long uintervall, double lat, char lat_c, double lon, 
     if((uint32_t)(millis() - lastHeardTime) >= 15000 && (intervall == POSINFO_INTERVAL || intervall == 0x9999)) // wenn die letzte gehörte LoRa-Nachricht < 5sec dann auch via MeshCom
     {
         bSendViaMesh = true;
-
-        // Zeitmessung
-        posfixinterall = millis();
     }
 
-    if((uint32_t)(millis() - posfixinterall) >= (POSINFO_INTERVAL * 1000))
-    {
-        bSendViaMesh = true;
-
-        // Zeitmessung
-        posfixinterall = millis();
-    }
+    if(bSendViaMesh)
+        posfixinterall = millis();   // Zeitmessung
 
     #ifdef BOARD_TLORA_OLV216
         bSendViaAPRS = false;
@@ -7261,6 +7265,9 @@ void sendTelemetry(int ID)
         // store last message to compare later on
         insertOwnTx(aprsmsg.msg_id);
 
+        // TRACK sends the values as a LoRa-APRS frame instead, where the country has a frequency for it
+        const bool bViaAprs = bDisplayTrack && countryHasTrackFreq(meshcom_settings.node_track_freq);
+
         // if GATEWAY only to Server
         if(bGATEWAY)
         {
@@ -7271,12 +7278,12 @@ void sendTelemetry(int ID)
         {
             // Master RingBuffer for transmission
             // local messages send to LoRa TX
-            if(!bDisplayTrack)
+            if(!bViaAprs)
                 addTxRingEntry(msg_buffer, (uint16_t)aprsmsg.msg_len, 0xFF, "phone_msg"); // 0xFF no retransmission
         }
 
         // send value messages to Lora-APRS
-        if(bDisplayTrack && !bGATEWAY)
+        if(bViaAprs && !bGATEWAY)
         {
             uint16_t tlng=0;
 

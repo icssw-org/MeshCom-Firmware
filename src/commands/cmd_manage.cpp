@@ -259,6 +259,9 @@ static __attribute__((noinline)) bool auSchedCommand(const char *arg)
 #if defined(ESP32)
 static CmdEnd cmdOtaUpdate(CmdCtx &ctx)
 {
+    if(cmdRefusedOff(ctx.msg, "ota-update"))
+        return CMD_DONE;
+
     // OTA-SAFEBOOT-01 (#1300), operator D1 (b): an old Safeboot is reported, the update proceeds
     if(fwManualOtaDecide(fwNetSafebootVersion(), AU_SAFEBOOT_MIN, fwNetSafebootOld()) == FWOTA_WARN_OLD)
     {

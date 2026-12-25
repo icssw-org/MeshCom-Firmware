@@ -74,6 +74,16 @@ int getNextTxSlot(void);
 //                       DROP      verworfen ohne Senden: Slot frei
 //   txRingIsPreempt(): true, wenn ein belegter Slot aelter (ringEnqueueTime) ist
 //                     als `slot` -- Definition von stat_preempt_count.
+// FNK-01: an own user text (DM or group) that the full ring evicted, queued or
+// parked. addTxRingEntry() records it under its lock; the loop task takes the
+// records and tells the user. At most MAX_RING wait; further ones are not kept.
+struct TxEvictedOwn
+{
+    uint32_t msgId;     // as on the wire
+    char     dst[12];   // destination call or group, "*" for broadcast
+};
+bool txRingTakeEvictedOwn(TxEvictedOwn *out);
+
 enum TxRingFinish { TXRING_FIN_SENT = 0, TXRING_FIN_ROLLBACK = 1, TXRING_FIN_DROP = 2 };
 // expectEnqueueTime (optional): ringEnqueueTime[slot] zum Zeitpunkt der Auswahl;
 // weicht er unter dem Lock ab, wurde der Slot inzwischen neu belegt -> false.

@@ -71,6 +71,7 @@ void commandAction(char *msg_text, int iphone, bool rxFromPhone)
     // CMD-DASH-01: before the splitter looks for "--". Writes only when a non-ASCII dash is present,
     // so the (char*)"--..." literals some callers pass are never touched.
     commandFoldDashes(msg_text);
+    cmdOwnNetNewLine();
 
     // loop more commands from one string
     // --setcall OE3WAS-10 --setpwd 12345678 --setssid Drei_H288A_24G_yAFG --webserver on --button gpio 12 --button on ......

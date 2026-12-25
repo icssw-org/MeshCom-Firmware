@@ -40,6 +40,7 @@ extern volatile uint32_t g_csma04_free_t;
 #include "batt_uvlo.h"   // TBEAM1W-UVLO-01: battUvloBootCheck()
 #endif
 #include <RadioLib.h>
+#include "radio_object.h"   // the definitions below are checked against this declaration
 
 #include <Wire.h>               
 #include <SPI.h>

@@ -1,16 +1,66 @@
 // Console commands: WiFi, Ethernet, addresses, Hamnet/Internet choice, EXTUDP. Table and calling rules: cmd_table.h.
 #include "cmd_common.h"
+#include "ipv4_check.h"   // CMD-06
+
+// CMD-06: the restart armed by cmdOwnNetRebootCheck(), and the last refused address
+static unsigned long s_ownNetArmed = 0;
+static uint32_t s_ownNetRefusedMs = 0;
+static bool s_ownNetRefused = false;
+
+// A new command line may correct a refused address and must get its restart. The web form sends its fields one by one
+// without a line, there the 2 s below hold the set together.
+void cmdOwnNetNewLine()
+{
+    s_ownNetRefused = false;
+}
 
 // Auto-reboot after a --setown* change once ip/gw/ms are either all set or all empty (the setown* rungs).
 static void cmdOwnNetRebootCheck()
 {
+    // the other addresses of a set with a refused one must not restart the node into a mix of old and new
+    if(s_ownNetRefused && (uint32_t)millis() - s_ownNetRefusedMs < 2000)
+        return;
+
     if((strlen(meshcom_settings.node_ownip) >= 7 && strlen(meshcom_settings.node_owngw) >= 7 && strlen(meshcom_settings.node_ownms) >= 7) ||
        (strlen(meshcom_settings.node_ownip) < 7 && strlen(meshcom_settings.node_owngw) < 7 && strlen(meshcom_settings.node_ownms) < 7))
     {
         #if !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS)
         armAutoReboot(15000, true);
+        s_ownNetArmed = rebootAuto;
         #endif
     }
+}
+
+// CMD-06: copy a trimmed --setownip/gw/ms/dns argument into its field. False (refusal sent): not an IPv4 address,
+// "none" or empty; the field stays and no restart for the addresses is pending.
+static bool cmdOwnAddrSet(char *dst, size_t dstSize, const char *arg, bool mask, const char *label)
+{
+    String value = arg;
+    value.trim();
+
+    if(!(mask ? ipv4MaskOk(value.c_str()) : ipv4SettingOk(value.c_str())))
+    {
+        // Also when another command (--setcall) had armed a restart before: it would come up with a mix of old and
+        // new addresses. The corrected address arms it again.
+        const bool cancel = rebootAuto != 0 && rebootAuto == s_ownNetArmed;
+        if(cancel)
+            rebootAuto = 0;
+        s_ownNetRefused = true;
+        s_ownNetRefusedMs = (uint32_t)millis();
+        cmdRefuse("%s: not a valid IPv4 %s (a.b.c.d or none), not saved%s. Correct it before the next restart\n", label,
+                  mask ? "netmask" : "address", cancel ? ", restart cancelled" : "");
+        return false;
+    }
+
+#if defined(NRF52_SERIES)
+    // the nRF52 Ethernet code takes "0.0.0.0" as a static address: store it as empty
+    uint32_t addr = 0;
+    if(ipv4Parse(value.c_str(), &addr) && addr == 0)
+        value = "";
+#endif
+
+    snprintf(dst, dstSize, "%s", value.c_str());
+    return true;
 }
 
 // Same for --setssid/--setpwd (inline: only referenced outside BOARD_RAK4630, avoids -Wunused-function there).
@@ -182,12 +232,15 @@ static CmdEnd cmdSetssid(CmdCtx &ctx)
     // max. 32 char
     ctx.msg[10+32]=0x00;
 
-    cmdWifiCredSet(meshcom_settings.node_ssid, sizeof(meshcom_settings.node_ssid), ctx.msg+10);
-
     if(ctx.ble)
     {
         ctx.wantWifi = true;
     }
+
+    if(cmdRefusedNoneSpelling(ctx.msg+10, "setssid"))
+        return CMD_DONE;
+
+    cmdWifiCredSet(meshcom_settings.node_ssid, sizeof(meshcom_settings.node_ssid), ctx.msg+10);
 
     save_settings();
 
@@ -201,12 +254,15 @@ static CmdEnd cmdSetpwd(CmdCtx &ctx)
     // max. 63 char
     ctx.msg[63+9]=0x00;
 
-    cmdWifiCredSet(meshcom_settings.node_pwd, sizeof(meshcom_settings.node_pwd), ctx.msg+9);
-
     if(ctx.ble)
     {
         ctx.wantWifi = true;
     }
+
+    if(cmdRefusedNoneSpelling(ctx.msg+9, "setpwd"))
+        return CMD_DONE;
+
+    cmdWifiCredSet(meshcom_settings.node_pwd, sizeof(meshcom_settings.node_pwd), ctx.msg+9);
 
     save_settings();
 
@@ -312,12 +368,13 @@ static CmdEnd cmdSetownip(CmdCtx &ctx)
     // max. 40 char
     ctx.msg[50]=0x00;
 
-    snprintf(meshcom_settings.node_ownip, sizeof(meshcom_settings.node_ownip), "%s", ctx.msg+11);
-
     if(ctx.ble)
     {
         ctx.wantWifi = true;
     }
+
+    if(!cmdOwnAddrSet(meshcom_settings.node_ownip, sizeof(meshcom_settings.node_ownip), ctx.msg+11, false, "setownip"))
+        return CMD_DONE;
 
     save_settings();
 
@@ -331,12 +388,13 @@ static CmdEnd cmdSetowndns(CmdCtx &ctx)
     // max. 40 char
     ctx.msg[50]=0x00;
 
-    snprintf(meshcom_settings.node_owndns, sizeof(meshcom_settings.node_owndns), "%s", ctx.msg+12);
-
     if(ctx.ble)
     {
         ctx.wantWifi = true;
     }
+
+    if(!cmdOwnAddrSet(meshcom_settings.node_owndns, sizeof(meshcom_settings.node_owndns), ctx.msg+12, false, "setowndns"))
+        return CMD_DONE;
 
     save_settings();
 
@@ -359,12 +417,13 @@ static CmdEnd cmdSetowngw(CmdCtx &ctx)
     // max. 40 char
     ctx.msg[50]=0x00;
 
-    snprintf(meshcom_settings.node_owngw, sizeof(meshcom_settings.node_owngw), "%s", ctx.msg+11);
-
     if(ctx.ble)
     {
         ctx.wantWifi = true;
     }
+
+    if(!cmdOwnAddrSet(meshcom_settings.node_owngw, sizeof(meshcom_settings.node_owngw), ctx.msg+11, false, "setowngw"))
+        return CMD_DONE;
 
     save_settings();
 
@@ -378,12 +437,13 @@ static CmdEnd cmdSetownms(CmdCtx &ctx)
     // max. 40 char
     ctx.msg[50]=0x00;
 
-    snprintf(meshcom_settings.node_ownms, sizeof(meshcom_settings.node_ownms), "%s", ctx.msg+11);
-
     if(ctx.ble)
     {
         ctx.wantWifi = true;
     }
+
+    if(!cmdOwnAddrSet(meshcom_settings.node_ownms, sizeof(meshcom_settings.node_ownms), ctx.msg+11, true, "setownms"))
+        return CMD_DONE;
 
     save_settings();
 

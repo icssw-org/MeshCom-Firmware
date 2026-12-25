@@ -9,7 +9,7 @@ static CmdEnd cmdUtcoff(CmdCtx &ctx)
     if(bUtcParsed)
         meshcom_settings.node_utcoff = fUtcoff;
     else
-        printfdeb("utcoff: value must be -12.0 .. 14.0, setting unchanged\n");
+        cmdRefuse("utcoff: value must be -12.0 .. 14.0, setting unchanged\n");
     // TODO: adapt node_time accordingly!
 
     // TZ-01 D1: a manual offset wins over a TZ rule -- the rule would
@@ -145,7 +145,7 @@ static CmdEnd cmdMaxv(CmdCtx &ctx)
     float fMaxv = 0.0F;
     if(!cmdArgFloat(ctx.msg+7, &fMaxv) || !isfinite(fMaxv) || fMaxv < 0.0f || fMaxv > 20.0f)   // LIVE-HAZ-01: setting unchanged; range as config_json.h
     {
-        printlndeb("Wrong MAXV value");
+        cmdRefuse("Wrong MAXV value\n");
 
         return CMD_DONE;
     }
@@ -169,6 +169,12 @@ static CmdEnd cmdMaxv(CmdCtx &ctx)
 
 static CmdEnd cmdCleanflash(CmdCtx &ctx)
 {
+    if(cmdRefusedOff(ctx.msg, "cleanflash"))
+        return CMD_DONE;
+
+    // console and, for a phone command, the phone
+    cmdRefuse("cleanflash: everything is deleted incl. network, passwords, block list, pairings; the node needs setup on site\n");
+
     meshcom_settings.node_cleanflash = 1;
     
     save_settings();
@@ -244,6 +250,9 @@ static CmdEnd cmdDumpsettings(CmdCtx &ctx)
 
 static CmdEnd cmdReboot(CmdCtx &ctx)
 {
+    if(cmdRefusedOff(ctx.msg, "reboot"))
+        return CMD_DONE;
+
     if(ctx.ble)
     {
         addBLECommandBack((char*)"--reboot now");
@@ -293,6 +302,9 @@ static CmdEnd cmdId(CmdCtx &ctx)
 
 static CmdEnd cmdAll(CmdCtx &ctx)
 {
+    if(cmdRefusedOff(ctx.msg, "all"))
+        return CMD_DONE;
+
     printlndeb("all on");
 
     bPosDisplay=true;
@@ -311,6 +323,9 @@ static CmdEnd cmdAll(CmdCtx &ctx)
 
 static CmdEnd cmdDeepsleep(CmdCtx &ctx)
 {
+    if(cmdRefusedOff(ctx.msg, "deepsleep"))
+        return CMD_DONE;
+
     // NB: vEXT_CTRL (dead, no variant defines the lowercase macro) and the
     // BOARD_HELTEC/_V3/_V4 Vext-off block that used to live here have moved
     // into esp32EnterDeepSleep() (src/esp32/esp32_sleep.cpp), which the

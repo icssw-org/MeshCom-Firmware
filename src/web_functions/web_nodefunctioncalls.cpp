@@ -88,7 +88,7 @@ void webFunctionCall(funCallStruct* functionData) {
             commandAction((char*)"--sendpos", bPhoneReady);
             //Serial.println("SendPos");
         }
-        functionData->returnCode = WF_RETURNCODE_OKAY;
+        functionData->returnCode = posSendDone() ? WF_RETURNCODE_OKAY : WF_RETURNCODE_FAIL;   // nothing went out: no position, 30 s spacing
         return;
     } else
     if(functionData->functionName.compareTo("reboot")==0) {

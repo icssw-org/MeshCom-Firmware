@@ -19,43 +19,7 @@
 #include <nrf52/nrf52_radio.h>
 #endif
 
-#ifdef SX127X
-    #include <RadioLib.h>
-    extern SX1278 radio;
-    extern int transmissionState;
-#endif
-
-#ifdef SX1262X
-    #include <RadioLib.h>
-    extern SX1262 radio;
-    extern int transmissionState;
-#endif
-
-//#endif
-
-#ifdef SX126X
-    #include <RadioLib.h>
-    extern SX1268 radio;
-    extern int transmissionState;
-#endif
-
-#if defined(SX1262_E22) || defined(USING_SX1262)
-    #include <RadioLib.h>
-    extern SX1262 radio;
-    extern int transmissionState;
-#endif
-
-#ifdef SX1268_E22
-    #include <RadioLib.h>
-    extern SX1268 radio;
-    extern int transmissionState;
-#endif
-
-#if defined(SX1262_V3) || defined(SX1262_E290) || defined(SX1262_WIRELESS_PAPER) || defined(SX1262_V4)
-    #include <RadioLib.h>
-    extern SX1262 radio;
-    extern int transmissionState;
-#endif
+#include "radio_object.h"   // extern radio, one declaration for all files
 
 #if defined(BOARD_T5_EPAPER)
 #include <t5-epaper/t5epaper_extern.h>
@@ -535,7 +499,9 @@ bool lora_setchip_new(float rf_freq, float rf_bw, int rf_sf, int rf_cr, int rf_s
     if(bLORADEBUG)
         mlog('D', "radio.config freq=%.3f", rf_freq);
 
-    if (radio.setFrequency(rf_freq) == RADIOLIB_ERR_INVALID_FREQUENCY)
+    // Above 960 MHz is no band this firmware uses (a region without a track frequency carries a
+    // placeholder up there, country_profile.cpp); the SX1276 itself would accept up to 1020 MHz.
+    if (rf_freq > 960.0f || radio.setFrequency(rf_freq) == RADIOLIB_ERR_INVALID_FREQUENCY)
     {
         mlog('E', "radio.config_fail what=freq why=invalid");
         return false;

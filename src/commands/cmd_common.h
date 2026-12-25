@@ -268,6 +268,9 @@ extern bool s_cmdFromPhone;
 void cmdRefusePhone(char *text);
 void cmdRefuse(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void cmdRefuse(const char *fmt, ...);
+void cmdOwnNetNewLine();   // CMD-06: start of a command line, see cmd_network.cpp
+bool cmdRefusedOff(const char *msg, const char *name);             // "--<name> off" for a command without off
+bool cmdRefusedNoneSpelling(const char *arg, const char *label);   // "None"/"NONE" on a password or WLAN field
 void posValsLeftOutKw(char *out, size_t cap);
 void cmdArgNotNumber(const char *label, const char *arg);
 bool cmdNumber(const CmdCtx &ctx, const char *label, int *out);      // the number behind "--<label> ", or a refusal

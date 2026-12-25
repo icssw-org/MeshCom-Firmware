@@ -6,7 +6,7 @@
 // (does a parked ring slot survive 9 minutes) via ringstat_*.
 //
 // Writers: LORA task (OnRxDone / updateRetransmissionStatus in
-// lora_functions.cpp), loop() (sendMessage in loop_functions.cpp) and
+// lora_functions.cpp and retx_status.cpp), loop() (sendMessage in loop_functions.cpp) and
 // addTxRingEntry() (txring_functions.cpp). std::atomic like stat_* in
 // loop_functions_extern.h; the printer resets them with exchange(0).
 // Platform-neutral on purpose: compiled into the native suite.

@@ -150,7 +150,7 @@ static CmdEnd cmdSetctry(CmdCtx &ctx)
 
     if(getCountry(iVar) == "none")
     {
-        printfdeb("Country not allowed <%i>\n", iVar);
+        cmdRefuse("Country not allowed <%i>\n", iVar);
     }
     else
     {
@@ -231,8 +231,6 @@ static CmdEnd cmdTxpower(CmdCtx &ctx)
     if(!cmdNumber(ctx, "txpower", &iVar))
         return CMD_DONE;
 
-    printdeb(iVar);
-
     if(iVar < TX_POWER_MIN || iVar > TX_POWER_MAX)
     {
         cmdRefuse("txpower %i dBm not between %i and max %i dBm\n", iVar, TX_POWER_MIN, TX_POWER_MAX);
@@ -307,7 +305,7 @@ static CmdEnd cmdTxbw(CmdCtx &ctx)
 
     if((fVar != 125 && fVar != 250))
     {
-        printfdeb("txbw %.0f MHz not 125 or 250 kHz\n", fVar);
+        cmdRefuse("txbw %.0f kHz not 125 or 250 kHz\n", fVar);
     }
     else
     {
@@ -343,7 +341,7 @@ static CmdEnd cmdTxsf(CmdCtx &ctx)
 
     if(iVar < 6 || iVar > 12)
     {
-        printfdeb("txsf %i only 6 to 12\n", iVar);
+        cmdRefuse("txsf %i only 6 to 12\n", iVar);
     }
     else
     {
@@ -374,7 +372,7 @@ static CmdEnd cmdTxcr(CmdCtx &ctx)
 
     if(iVar < 5 || iVar > 8)
     {
-        printfdeb("txcr %i only 5 to 8 (4/5 to 4/8)\n", iVar);
+        cmdRefuse("txcr %i only 5 to 8 (4/5 to 4/8)\n", iVar);
     }
     else
     {
@@ -539,7 +537,7 @@ static CmdEnd cmdLora(CmdCtx &ctx)
     }
     else
     {
-        printf("\n%s", print_buff+2);
+        printfdeb("\n%s", print_buff+2);
     }
 
     return CMD_DONE;

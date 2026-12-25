@@ -308,7 +308,11 @@ static CmdEnd cmdSetcall(CmdCtx &ctx)
 
     if(!checkRegexCall(sVar))
     {
-        printfdeb("\n[ERR]..Callsign <%s> not valid%s\n", sVar.c_str(), callRejectHint(sVar).c_str());
+        // the validator already rejects a call that is too long: the phone learns that one too
+        if(sVar.length() > 9)
+            cmdRefuse("Callsign too long, not set (max 9)\n");
+        else
+            printfdeb("\n[ERR]..Callsign <%s> not valid%s\n", sVar.c_str(), callRejectHint(sVar).c_str());
         return CMD_DONE;
     }
 
@@ -317,7 +321,7 @@ static CmdEnd cmdSetcall(CmdCtx &ctx)
     // geht. Ein Rufzeichen ohne SSID bleibt zulaessig.
     if(!normalizeOwnCall(sVar))
     {
-        printfdeb("\n[ERR]..Callsign <%s> too long with SSID\n", sVar.c_str());
+        cmdRefuse("Callsign too long, not set (max 9)\n");
         return CMD_DONE;
     }
 

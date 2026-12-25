@@ -2,6 +2,20 @@
 #include "cmd_common.h"
 
 #if !defined(BOARD_T_DECK_PRO)
+// Only an RTC GPIO can wake an ESP32 from deep sleep (ext1); any other button still works while the node is awake.
+static bool buttonCannotWake(int pin)
+{
+    const PinChip chip = pinBoardContext(PIN_FN_BUTTON).chip;
+
+    if(pin == 99)   // no button
+        return false;
+
+    if(chip == PIN_CHIP_ESP32)
+        return !(pin == 0 || pin == 2 || pin == 4 || (pin >= 12 && pin <= 15) || (pin >= 25 && pin <= 27) || (pin >= 32 && pin <= 39));
+
+    return chip == PIN_CHIP_ESP32S3 && pin > 21;
+}
+
 static CmdEnd cmdButtonGpio(CmdCtx &ctx)
 {
     int ibt = meshcom_settings.node_button_pin;
@@ -11,7 +25,7 @@ static CmdEnd cmdButtonGpio(CmdCtx &ctx)
 
     if(meshcom_settings.node_button_pin < 0 || meshcom_settings.node_button_pin > 99)
     {
-        printlndeb("Wrong BUTTON GPIO PIN only >= 0 and <= 99");
+        cmdRefuse("Wrong BUTTON GPIO PIN only >= 0 and <= 99\n");
         
         meshcom_settings.node_button_pin = ibt;
 
@@ -50,6 +64,16 @@ static CmdEnd cmdButtonGpio(CmdCtx &ctx)
     // GPIO-02: OneButton reads iButtonPin once at boot; the running button stays on its pin,
     // the new pin applies after a restart (/pinassign shows restart=1).
     printlndeb("BUTTON GPIO stored, restart needed to apply");
+
+    if(buttonCannotWake(meshcom_settings.node_button_pin))
+    {
+        char note[64];
+        snprintf(note, sizeof(note), "BUTTON GPIO %i cannot wake from deep sleep", meshcom_settings.node_button_pin);
+        printlndeb(note);
+
+        if(ctx.ble)
+            addBLECommandBack(note);
+    }
     return CMD_TAIL;
 }
 #endif
@@ -64,7 +88,7 @@ static CmdEnd cmdAnalogGpio(CmdCtx &ctx)
 
     if(meshcom_settings.node_analog_pin <= 0 || meshcom_settings.node_analog_pin >= 99)
     {
-        printfdeb("Wrong ANALOG GPIO PIN only > 0 and < 99");
+        cmdRefuse("Wrong ANALOG GPIO PIN only > 0 and < 99");
         
         meshcom_settings.node_analog_pin = iap;
 
@@ -159,7 +183,7 @@ static CmdEnd cmdAnalogSlope(CmdCtx &ctx)
 
     if(dVar < 0 || dVar >= 10.)
     {
-        printfdeb("ADCSlope only between 0 and 9.999");
+        cmdRefuse("ADCSlope only between 0 and 9.999");
         return CMD_DONE;
     }
 
@@ -185,7 +209,7 @@ static CmdEnd cmdAnalogOffset(CmdCtx &ctx)
 
     if(dVar < 0 || dVar >= 1000.0)
     {
-        printfdeb("ADCOffset only between 0 and 999 [mV]");
+        cmdRefuse("ADCOffset only between 0 and 999 [mV]");
         return CMD_DONE;
     }
 
@@ -211,7 +235,7 @@ static CmdEnd cmdAnalogAtten(CmdCtx &ctx)
 
     if(dVar < 0 || dVar > 3)
     {
-        printfdeb("ADCAttenuator only between 0 and 3");
+        cmdRefuse("ADCAttenuator only between 0 and 3");
         return CMD_DONE;
     }
 
@@ -391,6 +415,15 @@ static CmdEnd cmdSetioClear(CmdCtx &ctx)
         memset(meshcom_settings.node_mcp17t[io], 0, 16);
 
     save_settings();
+
+    setupMCP23017();   // the pins become inputs now, not at the next restart
+
+    char note[64];
+    snprintf(note, sizeof(note), "setio cleared%s", bMCP23017 ? ": all pins input, outputs off" : ", no MCP23017 found");
+    printlndeb(note);
+
+    if(ctx.ble)
+        addBLECommandBack(note);
 
     return CMD_DONE;
 }

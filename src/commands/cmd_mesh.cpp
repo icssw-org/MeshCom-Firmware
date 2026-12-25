@@ -58,6 +58,9 @@ static CmdEnd cmdMsgid(CmdCtx &ctx)
 
 static CmdEnd cmdMsg(CmdCtx &ctx)
 {
+    if(cmdRefusedOff(ctx.msg, "msg"))
+        return CMD_DONE;
+
     printlndeb("msg on");
 
     bPosDisplay=false;
@@ -110,7 +113,19 @@ static CmdEnd cmdVia(CmdCtx &ctx)
 
 static CmdEnd cmdSendhey(CmdCtx &ctx)
 {
-    sendHeyShot();   // FL-02: 30 s floor on the command path, trickle keeps sendHey()
+    // sendHey() sends nothing while ping mode is on, although sendHeyShot() then returns true
+    if(meshcom_settings.node_call[0] != 0x00 && meshcom_settings.node_pingtime > 0)
+    {
+        cmdRefuse("sendhey: nothing sent, HEY is off in ping mode\n");
+        return CMD_DONE;
+    }
+
+    // FL-02: 30 s floor on the command path, trickle keeps sendHey()
+    if(!sendHeyShot())
+    {
+        cmdRefuse("sendhey: nothing sent, less than 30 s since the last one\n");
+        return CMD_DONE;
+    }
 
     if(ctx.ble)
     {
@@ -120,11 +135,19 @@ static CmdEnd cmdSendhey(CmdCtx &ctx)
     return CMD_DONE;
 }
 
+// CMD-02: sendPosition() queued and uploaded nothing
+static void cmdSendRefused(const char *name)
+{
+    cmdRefuse("%s: nothing sent (no position, 30 s spacing or TX queue full)\n", name);
+}
+
 static CmdEnd cmdSendpos(CmdCtx &ctx)
 {
     sendPosition(0x9999, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
 
-    if(ctx.ble)
+    if(!posSendDone())
+        cmdSendRefused("sendpos");
+    else if(ctx.ble)
     {
         addBLECommandBack((char*)"--posted");
     }
@@ -136,7 +159,9 @@ static CmdEnd cmdSendtele(CmdCtx &ctx)
 {
     sendPosition(POS_SEND_TELE, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
 
-    if(ctx.ble)
+    if(!posSendDone())
+        cmdSendRefused("sendtele");
+    else if(ctx.ble)
     {
         addBLECommandBack((char*)"--posted");
     }
@@ -148,10 +173,17 @@ static CmdEnd cmdSendtrack(CmdCtx &ctx)
 {
     sendPosition(POS_SEND_TRACK, meshcom_settings.node_lat, meshcom_settings.node_lat_c, meshcom_settings.node_lon, meshcom_settings.node_lon_c, nodeAltNow(), meshcom_settings.node_press, meshcom_settings.node_hum, meshcom_settings.node_temp, meshcom_settings.node_temp2, meshcom_settings.node_gas_res, meshcom_settings.node_co2, meshcom_settings.node_press_alt, meshcom_settings.node_press_asl);
 
-    if(ctx.ble)
+    if(posSendDone())
     {
-        addBLECommandBack((char*)"--posted");
+        if(ctx.ble)
+            addBLECommandBack((char*)"--posted");
     }
+    else if(!bDisplayTrack)
+        cmdRefuse("sendtrack: nothing sent, TRACK is off\n");
+    else if(!countryHasTrackFreq(meshcom_settings.node_track_freq))
+        cmdRefuse("sendtrack: nothing sent, no LoRa-APRS frequency for this country\n");
+    else
+        cmdSendRefused("sendtrack");
 
     return CMD_DONE;
 }

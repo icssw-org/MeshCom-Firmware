@@ -6,6 +6,7 @@
 #include <debugconf.h>
 #include "web_config.h"
 #include "web_functions.h"   // send_http_header, RESPONSE_TYPE_*
+#include "web_page_common.h" // htmlEscape()
 #include "web_rm_util.h"     // extern web_client (reused, not redeclared)
 #include "web_io.h"          // webReadBody, webSendFixedHead
 #include "web_body.h"        // WB_SHORT
@@ -132,7 +133,7 @@ void sub_config_download(void)
  */
 void sub_config_upload(long content_length)
 {
-    char err[160] = {0};
+    char err[320] = {0};   // counts plus the names of fields not taken over
 
     if (!web_cfg_alloc())
     {
@@ -161,7 +162,7 @@ void sub_config_upload(long content_length)
     if (rc != 0)
     {
         send_http_header(400, RESPONSE_TYPE_TEXT);
-        web_client.printf("<p>config import failed: %s</p>", err);
+        web_client.printf("<p>config import failed: %s</p>", htmlEscape(String(err)).c_str());
         return;
     }
 

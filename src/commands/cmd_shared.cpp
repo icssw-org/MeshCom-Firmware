@@ -196,6 +196,36 @@ void cmdRefuse(const char *fmt, ...)
     cmdRefusePhone(buf);
 }
 
+// CMD-14: true (refusal sent) for "--<name> off" on a command that has no off: it would run, or switch on.
+// Only that argument; "--reboot now" and "--msg on" pass.
+bool cmdRefusedOff(const char *msg, const char *name)
+{
+    const char *arg = msg + 2 + strlen(name);
+    if(*arg != ' ')
+        return false;
+
+    String sArg = arg;
+    sArg.trim();
+    if(strcasecmp(sArg.c_str(), "off") != 0)
+        return false;
+
+    cmdRefuse("%s off is not a command, nothing done\n", name);
+    return true;
+}
+
+// CMD-13: only lower-case "none" clears a password or WLAN field. Another spelling is refused, so it neither
+// deletes the value nor becomes it. Stored values are not touched.
+bool cmdRefusedNoneSpelling(const char *arg, const char *label)
+{
+    String sArg = arg;
+    sArg.trim();
+    if(strcasecmp(sArg.c_str(), "none") != 0 || sArg == "none")
+        return false;
+
+    cmdRefuse("%s: write none in lower case to clear, not changed\n", label);
+    return true;
+}
+
 // POSFRAME-BUILDER: the values the budget left out of the frame the node would send now, as keywords ("" = none).
 // A fresh dry build refreshes the record first, so it never shows an older frame (a phone position does not write it).
 void posValsLeftOutKw(char *out, size_t cap)

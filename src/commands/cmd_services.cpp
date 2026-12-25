@@ -71,7 +71,7 @@ void nodePasswdApply(const char *pw)
         applinkSetPassword("");
         if(bAPPLINK)
             printfdeb("...AppLink stopped: no password\n");
-        printfdeb("...net console password cleared (open access)\n");
+        printfdeb("...node password cleared: net console open access, remote management, AppLink and KISS auth off\n");
         // D6: KISS auth without a password is never on; clear it here, the save below persists it
         if(bKISSAUTH || (meshcom_settings.node_sset4 & 0x0080))
         {
@@ -524,11 +524,20 @@ static CmdEnd cmdWebpwd(CmdCtx &ctx)
 
     sVar.trim();
 
+    if(cmdRefusedNoneSpelling(sVar.c_str(), "webpwd"))
+        return CMD_DONE;
+
     if(sVar == "none")
         sVar = "";
 
+    // CMD-11: refused, not cut: a cut password does not match the one typed at the login. Bytes, not characters.
     if(sVar.length() > sizeof(meshcom_settings.node_webpwd) - 1)
-        sVar = sVar.substring(0, sizeof(meshcom_settings.node_webpwd) - 1);
+    {
+        cmdRefuse("webpwd: longer than %u bytes, not changed\n", (unsigned)(sizeof(meshcom_settings.node_webpwd) - 1));
+        if(ctx.ble)
+            sendNodeSetting();   // the app shows the stored value again
+        return CMD_DONE;
+    }
 
     snprintf(meshcom_settings.node_webpwd, sizeof(meshcom_settings.node_webpwd), "%s", sVar.c_str());
     webAuthReset(); // WEB-AUTH-01: a new web password drops every session and nonce
@@ -566,6 +575,9 @@ static CmdEnd cmdPasswd(CmdCtx &ctx)
 
     snprintf(_owner_c, sizeof(_owner_c), "%s", ctx.msg+9);
 
+    if(cmdRefusedNoneSpelling(_owner_c, "passwd"))
+        return CMD_DONE;
+
     // RM GUI: strip trailing blanks as every key derivation does, then reject (never truncate) a password
     // that RM would silently ignore: leading blank, longer than 14, non-printable or non-ASCII.
     {
@@ -602,7 +614,7 @@ static CmdEnd cmdBtcode(CmdCtx &ctx)
     int new_bt_code = 0;
     if(!cmdArgInt(ctx.msg+9, &new_bt_code))   // LIVE-HAZ-01: garbage must not read as 0 = security off
     {
-        printfdeb("Wrong BT Code only >= 100000 and <= 999999\n");
+        cmdRefuse("Wrong BT Code only >= 100000 and <= 999999\n");
         return CMD_DONE;
     }
 
@@ -619,7 +631,7 @@ static CmdEnd cmdBtcode(CmdCtx &ctx)
             ze++;
         if(nz == 0 || nz > 6 || *ze != 0)
         {
-            printfdeb("Wrong BT Code only >= 100000 and <= 999999\n");
+            cmdRefuse("Wrong BT Code only >= 100000 and <= 999999\n");
             return CMD_DONE;
         }
 
@@ -628,7 +640,7 @@ static CmdEnd cmdBtcode(CmdCtx &ctx)
     }
     else if(new_bt_code < 100000 || new_bt_code > 999999)
     {
-        printfdeb("Wrong BT Code only >= 100000 and <= 999999\n");
+        cmdRefuse("Wrong BT Code only >= 100000 and <= 999999\n");
         return CMD_DONE;
     }
 

@@ -1,5 +1,6 @@
 // Console commands: own position, GPS, track mode, position frame content, map symbol. Table and calling rules: cmd_table.h.
 #include "cmd_common.h"
+#include "beacon_rate.h"   // TRACK_MESH_MS
 
 // POSFRAME-BUILDER D10: the old on/off switches edit the builder list. add = letters to append (on) or remove (off);
 // only called while posValsInUse(node_posvals). Over budget: told, the list stays as it is, false.
@@ -148,7 +149,7 @@ static CmdEnd cmdTrackOn(CmdCtx &ctx)
         printfdeb("[PING]...warning: ping is now suppressed while TRACK mode is active\n");
     }
 
-    track_to_meshcom_timer=0;   // damit auch alle 5 minuten zu MeshCom gesendet wird wenn TRACK ON
+    posfixinterall = millis() - TRACK_MESH_MS;   // the next position goes to the mesh too, then every 5 minutes
 
     meshcom_settings.node_sset |= 0x0020;
 
@@ -353,7 +354,7 @@ static CmdEnd cmdGpsdebug(CmdCtx &ctx)
     int iGpsDbgNew = 0;
     if(!cmdArgInt(ctx.msg+11, &iGpsDbgNew))   // LIVE-HAZ-01: not a number -> unchanged
     {
-        printlndeb("Wrong GPSDEBUG value");
+        cmdRefuse("Wrong GPSDEBUG value\n");
 
         return CMD_DONE;
     }
