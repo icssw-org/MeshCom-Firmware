@@ -2886,6 +2886,8 @@ bool fwNetSafebootOld(void)
 }
 
 // Safeboot capability version (AU-12): one scan of the "safeboot" partition per boot, cached.
+// It stops at the version marker (about 21 KB in): the whole 704 KB held the loop and LoRa for 400 to 500 ms when a
+// web page asked first (TDECK-LAG-01). Only a Safeboot without marker is still read to its end.
 // State 0 = unclaimed, 1 = a task is scanning, 2 = s_sbVer is final. Never holds s_mux over flash reads.
 static uint8_t s_sbState = 0;
 static int s_sbVer = -1;
@@ -2922,7 +2924,7 @@ int fwNetSafebootVersion(void)
         SafebootVerScan sc;
         uint8_t buf[256];
         bool ok = true;
-        for (size_t off = 0; off < p->size; off += sizeof(buf))
+        for (size_t off = 0; off < p->size && !sc.settled(); off += sizeof(buf))
         {
             const size_t n = (p->size - off) < sizeof(buf) ? (p->size - off) : sizeof(buf);
             if (esp_partition_read(p, off, buf, n) != ESP_OK)
