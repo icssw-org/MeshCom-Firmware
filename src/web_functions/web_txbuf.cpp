@@ -3,6 +3,7 @@
  * Device binding of the web send buffer (web_txbuf.h): CommonWebClient::write/stop/txEnd.
  * One file-static WebTxBuf shared by all copies of the client (only one web client at a time).
  */
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include <Arduino.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -163,7 +164,7 @@ void CommonWebClient::txEnd()
         txLogAbort();
         Base::stop();
     }
-    else if (!s_tx.aborted && bDEBUG)
+    else if (!s_tx.aborted && DBG_GEN)
     {
         Serial.printf("[WEB];tx;done;sent;%lu;ms;%lu;flushes;%u\n", (unsigned long)s_tx.sentBytes,
                       (unsigned long)(millis() - s_tx.startMs), (unsigned)s_tx.flushes);

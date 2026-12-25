@@ -2,6 +2,7 @@
 //
 // 20230326: Version 4.00: START
 
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "configuration.h"
 #include "ip_change_notify.h"
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
@@ -759,6 +760,7 @@ void nrf52setup()
     snprintf(meshcom_settings.node_fwversion, sizeof(meshcom_settings.node_fwversion), "%-4.4s%-1.1s", SOURCE_VERSION, SOURCE_VERSION_SUB);
     gwRegBoot();
 
+
 #if defined(ENABLE_MSGSTORE)
     // S3: store node -- glue first (installs the MsgStoreEnv), then the persisted
     // --store/--storecall/--storetime/--storeslots/--storenotice settings.
@@ -848,6 +850,7 @@ void nrf52setup()
     bBMP3ON = meshcom_settings.node_sset3 & 0x0010;
     bAHT20ON = meshcom_settings.node_sset3 & 0x0020;
     bUSER_BOARD_LED = meshcom_settings.node_sset3 & 0x0080;   // LED-07: --board led
+    bWXDEBUG = meshcom_settings.node_sset3 & 0x0200;   // --wxdebug survives a reboot (ESP32 restores it too)
     bGPSAutosymbol = meshcom_settings.node_sset3 & 0x1000;   // --gps autosymbol (as on ESP32)
     bGPSUBLOX = meshcom_settings.node_sset3 & 0x2000;   // --setublox on (as on ESP32)
     bGPSL76K = meshcom_settings.node_sset3 & 0x4000;    // --setl76k on (as on ESP32)
@@ -1407,14 +1410,14 @@ void nrf52setup()
    
         if(ethIsStaticConfigured())
         {
-            if(bDEBUG)
+            if(DBG_GEN)
                 Serial.println("[init] ETH FIX-IP init");
 
             neth.initethfixIP();
         }
         else
         {
-            if(bDEBUG)
+            if(DBG_GEN)
                 Serial.println("[init] ETH DHCP init");
 
             neth.initethDHCP();
@@ -1469,7 +1472,8 @@ static void nrf52LoraTxStep(void)
     if(iReceiveTimeOutTime > 0)
     {
         INSTR_SECTION("lora_rx_timeout");
-        if((uint32_t)(millis() - iReceiveTimeOutTime) >= (uint32_t)csma_timeout)
+        const unsigned long csma_wait = csma_timeout;
+        if((uint32_t)(millis() - iReceiveTimeOutTime) >= (uint32_t)csma_wait)
         {
             if(bLORADEBUG)
                 Serial.printf("[MC-DBG] RX_TIMEOUT_FIRE ts=%lu wait=%lu delta=%lu\n",
@@ -1677,8 +1681,10 @@ static void nrf52LoraTxStep(void)
                 else
                 {
                     // Double-check confirmed busy — backoff
-                    cad_attempt++;
-                    csma_timeout = csma_compute_timeout_nofloor(cad_attempt); // CAD_BUSY: no age floor
+                    {
+                        cad_attempt++;
+                        csma_timeout = csma_compute_timeout_nofloor(cad_attempt); // CAD_BUSY: no age floor
+                    }
 
                     if(bLORADEBUG)
                     {
@@ -2643,7 +2649,7 @@ void nrf52loop()
         // no need on static IPs
         if(!ethIsStaticConfigured())
         {
-            if(bDEBUG)
+            if(DBG_GEN)
             {
                 Serial.print(getTimeString());
                 Serial.println(" [MAIN] checkDHCP");
@@ -3170,7 +3176,7 @@ void getTEMP(void)
 
     const bool shtc3_read_ok = shtc3.getEvent(&humidity, &temp); // populate temp and humidity objects with fresh data
 
-    if(bWXDEBUG)
+    if(DBG_WX)
     {
         Serial.print("Temperature: "); Serial.print(temp.temperature); Serial.println(" degrees C");
         Serial.print("Humidity: "); Serial.print(humidity.relative_humidity); Serial.println("% rH");
@@ -3190,7 +3196,7 @@ void getPRESSURE(void)
     
     const bool lps22_read_ok = g_lps22hb.getEvent(&pressure, &temp);
 
-    if(bWXDEBUG)
+    if(DBG_WX)
     {
         Serial.print("Temperature: ");Serial.print(temp.temperature);Serial.println(" degrees C");
         Serial.print("Pressure: ");Serial.print(pressure.pressure);Serial.println(" hPa");

@@ -1,3 +1,4 @@
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "configuration.h"
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
@@ -91,18 +92,22 @@ bool loopBMP390()
         i2cBusBegin(Wire, I2C_SDA, I2C_SCL, 100000, 50);
     #endif
 
+    static bool readFailed = false;
     if (!bmp.performReading())
     {
-        if(bWXDEBUG)
-            Serial.println("Failed to perform reading BMP390");
+        // the caller keeps the old values, so this line is the only report: once per failure, each time with --wxdebug
+        if(!readFailed || DBG_WX)
+            Serial.println("[WX]...BMP390 read failed");
+        readFailed = true;
 
         return false;
     }
+    readFailed = false;
 
     dTemp = bmp.temperature + meshcom_settings.node_tempi_off;
     dPress = bmp.pressure / 100.0;
 
-    if(bWXDEBUG)
+    if(DBG_WX)
     {	
         Serial.print("Temperature (390) = ");
         Serial.print(dTemp);

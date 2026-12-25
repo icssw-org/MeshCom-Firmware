@@ -62,7 +62,7 @@ static int mcHandleError(int err, const char *function, int line)
     }
 #ifdef MBEDTLS_ERROR_C
     char error_buf[100];
-    mbedtls_strerror(err, error_buf, 100);
+    mcTlsErrorText(err, error_buf, sizeof error_buf);
     log_e("[%s():%d]: (%d) %s", function, line, err, error_buf);
 #else
     log_e("[%s():%d]: code %d", function, line, err);

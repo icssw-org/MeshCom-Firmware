@@ -17,7 +17,7 @@
 #endif
 
 // Tage seit 1970-01-01 fuer ein buergerliches Datum (Howard Hinnant, days_from_civil).
-static inline int32_t cetDaysFromCivil(int32_t y, uint32_t m, uint32_t d)
+inline int32_t cetDaysFromCivil(int32_t y, uint32_t m, uint32_t d)
 {
     y -= (m <= 2);
     const int32_t era = (y >= 0 ? y : y - 399) / 400;
@@ -27,13 +27,13 @@ static inline int32_t cetDaysFromCivil(int32_t y, uint32_t m, uint32_t d)
     return era * 146097 + (int32_t)doe - 719468;
 }
 
-static inline bool cetIsLeap(uint32_t y)
+inline bool cetIsLeap(uint32_t y)
 {
     return (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
 }
 
 // UTC-Epoche aus Datum/Zeit; false bei unmoeglichen Feldern oder Jahr < 2024.
-static inline bool cetEpochFromFields(uint32_t y, uint32_t mo, uint32_t d,
+inline bool cetEpochFromFields(uint32_t y, uint32_t mo, uint32_t d,
                                       uint32_t h, uint32_t mi, uint32_t s,
                                       uint32_t *utc_epoch)
 {
@@ -48,7 +48,7 @@ static inline bool cetEpochFromFields(uint32_t y, uint32_t mo, uint32_t d,
     return true;
 }
 
-static inline bool cetDigits(const char *p, int n, uint32_t *out)
+inline bool cetDigits(const char *p, int n, uint32_t *out)
 {
     uint32_t v = 0;
     for(int i = 0; i < n; i++)
@@ -62,7 +62,7 @@ static inline bool cetDigits(const char *p, int n, uint32_t *out)
 
 // "{CET}YYYY-MM-DD hh:mm:ss" (UTC trotz des Namens). "{CET}<" (falsche Zeit) und
 // alles Kuerzere/Fehlerhafte -> false.
-static inline bool cetParsePayload(const char *payload, size_t len, uint32_t *utc_epoch)
+inline bool cetParsePayload(const char *payload, size_t len, uint32_t *utc_epoch)
 {
     if(payload == NULL || len < 24 || memcmp(payload, "{CET}", 5) != 0) return false;
     const char *t = payload + 5;   // YYYY-MM-DD hh:mm:ss

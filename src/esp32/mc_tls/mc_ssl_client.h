@@ -51,6 +51,16 @@ typedef struct mc_ssl_context {
     unsigned long handshake_timeout;
 } mc_ssl_context;
 
+// Text of an mbedTLS error. Classic ESP32: the code only ("mbedTLS -0x2700"), the sentences take 11 kB of flash.
+static inline void mcTlsErrorText(int err, char *buf, size_t size)
+{
+#if defined(CONFIG_IDF_TARGET_ESP32)
+    snprintf(buf, size, "mbedTLS -0x%04X", (unsigned)-err);
+#else
+    mbedtls_strerror(err, buf, size);
+#endif
+}
+
 // Zero the context and init the mbedTLS members (handshake_timeout is set by the caller).
 void mc_ssl_init(mc_ssl_context *ctx);
 // B1: seed the RNG, configure, set the hostname and allocate the record buffers. 0 or an mbedTLS error

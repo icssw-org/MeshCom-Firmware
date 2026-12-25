@@ -1439,6 +1439,7 @@ bool loraRxDisarmForScan(void)
 }
 
 // Back to RX after the scan returned the chip from FSK to LoRa (sx126x_spectral_finish_scan()).
+// Also after a radio command, which leaves the chip in standby (rxRestartNow() in command_functions.cpp).
 // The TX-watchdog recovery restricted to what a returning radio needs: no finishTransmit (no TX was
 // active, loraRxDisarmForScan() refused otherwise), same startReceive / setPacketReceivedAction calls.
 // false: startReceive failed (logged); the interrupt is wired anyway so the RX-timeout path retries.
@@ -4862,6 +4863,7 @@ void esp32loop()
     } // bRadio active
 
     #endif
+
 
     // RM-05 (#1189): authenticated remote-management DMs queued by OnRxDone; crypto, execution,
     // flash write and the reply run here, in the loop task. Outside the T5 / local-radio #if above

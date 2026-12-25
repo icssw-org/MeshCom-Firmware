@@ -1,4 +1,5 @@
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // Ethernet only on nRF52 (ETH-less boards compile this empty); host twins do not define NRF52_SERIES
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "mc_text.h"
 #include "udp_frame_platform.h"   // IPAddress (nRF52: SPI + W5100S first), the hooks, handleUdpFrame()
 #include <Arduino.h>
@@ -92,7 +93,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
     udpFrameClassify(inc_udp_buffer, packetSize > 0 ? (size_t)packetSize : 0, &frame);
 
     // C4 (the more informative trace of the two former copies, bDEBUG on both)
-    if(packetSize > 0 && bDEBUG)
+    if(packetSize > 0 && DBG_GEN)
       printfdeb("[UDP_ETH] UDP zerocount: %i ? > %i\n", frame.zero_run, MAX_ZEROS);
 
     if (frame.cls != UDPF_REJECT_ZEROS)
@@ -105,7 +106,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
 
       if (frame.cls == UDPF_GATE)
       {
-        if(bDEBUG)
+        if(DBG_GEN)
           printfdeb("[GATE] Received a LoRa packet to transmit\n");
 
         // D1 (operator decision 2026-11-27): every GATE frame from the server is a
@@ -353,7 +354,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
           mcAppendChar(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), ',');
           mcAppend(aprsmsg.msg_source_path, sizeof(aprsmsg.msg_source_path), meshcom_settings.node_call);
 
-          if(bDEBUG)
+          if(DBG_GEN)
             printfdeb("RX-UDP Source-Path:%s\n", aprsmsg.msg_source_path);
 
           aprsmsg.msg_server = true;
@@ -373,7 +374,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
           if(size > UDP_TX_BUF_SIZE)
               size = UDP_TX_BUF_SIZE;
 
-          if(bDEBUG)
+          if(DBG_GEN)
             printfdeb("RX-UDP Check-payload (%i):%02X \n", size, msg_type_b);
 
           // GW-GROUP-01/GW-DM-01: decided once; gates only what the phone and the display get.
@@ -654,7 +655,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
                 // (position, HEY, {SET}/{CET}) goes to the phone; a text frame not for this node does not.
                 if(isPhoneReady == 1 && bBLELoopOut && gwUdpPhoneWants(msg_type_b, aprsmsg.msg_payload, bForNode))
                 {
-                    if(bDEBUG)
+                    if(DBG_GEN)
                       printfdeb("RX-UDP addBLEOutBuffer\n");
 
                     addBLEOutBuffer(udpFrameBuf, size);
@@ -791,7 +792,7 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
       else
       {
         // C13
-        if(bDEBUG)
+        if(DBG_GEN)
           printfdeb("[ERROR] Received udp message without indicator\n");
         // TM-39: raw & unconditional
         Serial.printf("[GW];rx;type;OTHER;len;%d;ms;%lu\n", packetSize, (unsigned long)millis());

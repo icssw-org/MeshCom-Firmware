@@ -487,7 +487,9 @@ void instrument_report_gui(void)
 
 #if defined(ESP32)
 /* ---- R1-F: OnRxDone print/total split and IRQ->read latency ---------------- */
+#ifndef ONRX_RING
 #define ONRX_RING   16
+#endif
 #define ONRX_PHASES 12
 
 struct OnrxRec

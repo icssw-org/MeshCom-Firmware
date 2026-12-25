@@ -1,3 +1,4 @@
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include <Arduino.h>
 #include <configuration.h>
 #include "printfdeb_functions.h"
@@ -478,7 +479,7 @@ static float battRawHeltecSwitched(void)
 	float floatVoltage = factor * analogValue;
 	uint16_t voltage = (int)(floatVoltage);
 
-	if(bDEBUG && bDisplayCont)
+	if(DBG_GEN && bDisplayCont)
 	{
 		printdeb("[readBatteryVoltage] ADC : ");
 		printlndeb(analogValue);

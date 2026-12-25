@@ -31,44 +31,44 @@ struct NbrMask
     uint64_t w[NBR_MASK_WORDS];
 };
 
-static inline NbrMask nbrMaskNone()
+inline NbrMask nbrMaskNone()
 {
     NbrMask m;
     for (int i = 0; i < NBR_MASK_WORDS; i++) m.w[i] = 0;
     return m;
 }
 
-static inline NbrMask nbrMaskBit(int idx)
+inline NbrMask nbrMaskBit(int idx)
 {
     NbrMask m = nbrMaskNone();
     if (idx >= 0 && idx < NBR_MAX_ROWS) m.w[idx >> 6] = (uint64_t)1 << (idx & 63);
     return m;
 }
 
-static inline bool nbrMaskTest(const NbrMask &m, int idx)
+inline bool nbrMaskTest(const NbrMask &m, int idx)
 {
     if (idx < 0 || idx >= NBR_MAX_ROWS) return false;
     return (m.w[idx >> 6] >> (idx & 63)) & 1u;
 }
 
-static inline void nbrMaskSet(NbrMask &m, int idx)
+inline void nbrMaskSet(NbrMask &m, int idx)
 {
     if (idx >= 0 && idx < NBR_MAX_ROWS) m.w[idx >> 6] |= (uint64_t)1 << (idx & 63);
 }
 
-static inline void nbrMaskClear(NbrMask &m, int idx)
+inline void nbrMaskClear(NbrMask &m, int idx)
 {
     if (idx >= 0 && idx < NBR_MAX_ROWS) m.w[idx >> 6] &= ~((uint64_t)1 << (idx & 63));
 }
 
-static inline NbrMask nbrMaskOr(const NbrMask &a, const NbrMask &b)
+inline NbrMask nbrMaskOr(const NbrMask &a, const NbrMask &b)
 {
     NbrMask r;
     for (int i = 0; i < NBR_MASK_WORDS; i++) r.w[i] = a.w[i] | b.w[i];
     return r;
 }
 
-static inline NbrMask nbrMaskAnd(const NbrMask &a, const NbrMask &b)
+inline NbrMask nbrMaskAnd(const NbrMask &a, const NbrMask &b)
 {
     NbrMask r;
     for (int i = 0; i < NBR_MASK_WORDS; i++) r.w[i] = a.w[i] & b.w[i];
@@ -76,28 +76,28 @@ static inline NbrMask nbrMaskAnd(const NbrMask &a, const NbrMask &b)
 }
 
 // a & ~b
-static inline NbrMask nbrMaskAndNot(const NbrMask &a, const NbrMask &b)
+inline NbrMask nbrMaskAndNot(const NbrMask &a, const NbrMask &b)
 {
     NbrMask r;
     for (int i = 0; i < NBR_MASK_WORDS; i++) r.w[i] = a.w[i] & ~b.w[i];
     return r;
 }
 
-static inline bool nbrMaskEmpty(const NbrMask &m)
+inline bool nbrMaskEmpty(const NbrMask &m)
 {
     for (int i = 0; i < NBR_MASK_WORDS; i++)
         if (m.w[i]) return false;
     return true;
 }
 
-static inline bool nbrMaskEqual(const NbrMask &a, const NbrMask &b)
+inline bool nbrMaskEqual(const NbrMask &a, const NbrMask &b)
 {
     for (int i = 0; i < NBR_MASK_WORDS; i++)
         if (a.w[i] != b.w[i]) return false;
     return true;
 }
 
-static inline int nbrMaskCount(const NbrMask &m)
+inline int nbrMaskCount(const NbrMask &m)
 {
     int n = 0;
     for (int i = 0; i < NBR_MASK_WORDS; i++) n += __builtin_popcountll(m.w[i]);
@@ -105,7 +105,7 @@ static inline int nbrMaskCount(const NbrMask &m)
 }
 
 // Iteration: for (int i = nbrMaskNext(m, -1); i >= 0; i = nbrMaskNext(m, i))
-static inline int nbrMaskNext(const NbrMask &m, int after)
+inline int nbrMaskNext(const NbrMask &m, int after)
 {
     for (int idx = after + 1; idx < NBR_MAX_ROWS; idx++)
     {

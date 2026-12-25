@@ -27,7 +27,7 @@ enum ExtudpTargetVerdict
 
 // Strict dotted quad: four decimal octets 0..255, nothing else. Hostnames
 // return false and are left to DNS (ESP32) or to IPAddress::fromString().
-static inline bool extudp_parse_ipv4(const char *s, uint32_t &out)
+inline bool extudp_parse_ipv4(const char *s, uint32_t &out)
 {
     if (s == nullptr)
         return false;

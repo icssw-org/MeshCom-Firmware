@@ -49,6 +49,7 @@
 #include "clock_tick.h"   // CLK-01: tick arithmetic (test_clock_tick)
 
 #include <time.h>
+#include "date_format.h"   // IMAGE-SLIM-01: fixed formats without strftime()
 
 #include "configuration.h"
 #include "nbr_matrix.h"   // nbrMatrix, nbrSetClock() -- Clock::SetClock(time_t, bool) below
@@ -208,7 +209,7 @@ bool Clock::EnableAlarm(/*const*/ bool boEnable /*= true*/)
 //const
 char* Clock::GetDateStr()
 {
-	strftime(szDateStr_m, sizeof(szDateStr_m), "%e. %b. %Y", &suClock_m);
+	fmtDateShort(szDateStr_m, sizeof(szDateStr_m), &suClock_m);
 	return szDateStr_m;
 }
 

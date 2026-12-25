@@ -17,7 +17,7 @@
 // bei cetFindInFrame(): ringBuffer[slot] + 2, `len` = ringBuffer[slot][0].
 // Andere eigene Einmal-Texte mit prio 1 ({ping}, RM1-Antwort, Mailbox) sind
 // keine ACKs und altern nicht.
-static inline bool txRingFrameIsAck(const uint8_t *frame, uint16_t len)
+inline bool txRingFrameIsAck(const uint8_t *frame, uint16_t len)
 {
     if(frame == NULL || len < 1)
         return false;

@@ -1,6 +1,7 @@
 // WX-01 (upstream #999): minimal LTR-390UV-01 UV driver. UVS mode, gain 18x, 20-bit, 500 ms.
 #ifdef ENABLE_LTR390
 
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include <Arduino.h>
 #include <Wire.h>
 
@@ -54,7 +55,7 @@ bool ltr390Begin(void)
 		return true;
 	}
 
-	if (bWXDEBUG && !bLtr390NotFoundLogged)
+	if (DBG_WX && !bLtr390NotFoundLogged)
 		Serial.println("[LTR390] not found");
 	bLtr390NotFoundLogged = true;
 
@@ -95,7 +96,7 @@ bool ltr390Read(uint32_t *raw, float *uvi)
 	if (uvi)
 		*uvi = u;
 
-	if (bWXDEBUG)
+	if (DBG_WX)
 		Serial.printf("[LTR390] raw=%lu gain=18 res=20 uvi=%.1f\n", (unsigned long)r, u);
 
 	return true;

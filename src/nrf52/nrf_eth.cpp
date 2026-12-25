@@ -3,6 +3,7 @@
    @brief  Sets up a UDP client to transmit the buffers we receive from Lora
 **/
 
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include <SPI.h>
 #include "instrument.h"   // INSTRUMENT_ENABLED for the --srvip bench hook below
 #include <RAK13800_W5100S.h> // Click to install library: http://librarymanager/All#RAK13800_W5100S
@@ -444,7 +445,7 @@ bool NrfETH::sendUDP(uint8_t buffer [UDP_TX_BUF_SIZE], uint16_t rx_buf_size)
   uint32_t t0 = millis();
   udpBeginRaw_nrf52();
   
-  if(bDEBUG)
+  if(DBG_GEN)
   {
     printdeb("UDP Out Buff:");
     printBuffer(buffer, rx_buf_size);
@@ -511,7 +512,7 @@ int NrfETH::getUDP()
 
   // HEARTBEAT keine Ausgabe
   //if(packetSize != 22 && packetSize > 0 && bDEBUG)
-  if(packetSize > 0 && bDEBUG)
+  if(packetSize > 0 && DBG_GEN)
     printfdeb("[UDP_ETH] UDP Packet received with length: %i\n", packetSize);
 
   if (packetSize <= UDP_TX_BUF_SIZE && packetSize > 0)

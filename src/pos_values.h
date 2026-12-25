@@ -41,7 +41,18 @@ struct PosValueDef
     uint8_t longest;   // byte length of the longest possible tag
 };
 
-static const PosValueDef POS_VALUE_TABLE[] = {
+// The table is a template static member (C++11, no inline variables): one merged copy in the image, not one per
+// translation unit (IMAGE-SLIM-01). POS_VALUE_TABLE stays usable as an array name.
+#define POS_VALUE_COUNT 12   // rows of the table below (an initializer with more rows does not compile)
+
+template <typename T>
+struct PosValueTableT
+{
+    static const PosValueDef t[POS_VALUE_COUNT];
+};
+
+template <typename T>
+const PosValueDef PosValueTableT<T>::t[POS_VALUE_COUNT] = {
     {'P', "press",    "hPa",  300.0f,   1100.0f, 9},    // /P=1100.0
     {'H', "hum",      "%",    0.0f,     100.0f,  8},    // /H=100.0
     {'T', "temp",     "C",    -55.0f,   125.0f,  8},    // /T=-55.0
@@ -56,7 +67,9 @@ static const PosValueDef POS_VALUE_TABLE[] = {
     {'D', "digital",  "",     0.0f,     0.0f,    3 + MCP17_BITS_LEN},  // /D=xxxxxxxx
 };
 
-static inline size_t posValueCount(void) { return sizeof(POS_VALUE_TABLE) / sizeof(POS_VALUE_TABLE[0]); }
+#define POS_VALUE_TABLE PosValueTableT<void>::t
+
+static inline size_t posValueCount(void) { return POS_VALUE_COUNT; }
 
 static inline const PosValueDef *posValueAt(size_t i)
 {

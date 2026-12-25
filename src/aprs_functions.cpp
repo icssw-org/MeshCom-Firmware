@@ -1,4 +1,5 @@
 #include "mc_text.h"
+#include "scan_num.h"
 #include <math.h>
 #include <cmath>   // std::isfinite (LIVE-HAZ-01 W4)
 #include "aprs_path_scan.h"
@@ -671,7 +672,7 @@ static void aprsExtractTag(const char *PayloadBuffer, size_t PayloadLen, int pos
                 case APRS_TAG_FLOAT:
                 {
                     float v = 0.0f;
-                    if(sscanf(decode_text, "%f", &v) == 1 && std::isfinite(v))
+                    if(scanNum(decode_text, &v) == 1 && std::isfinite(v))
                         *(float *)target = v;
                     break;
                 }
@@ -726,7 +727,7 @@ uint16_t decodeAPRSPOS(const char *Payload, struct aprsPosition &aprspos)
 
             double raw = 0.0;
             // LIVE-HAZ-01 W8: no number rejects the position, like out of range (was a valid 0.0)
-            if (sscanf(decode_text, "%lf", &raw) != 1 || !aprsPosRawInRange(raw))
+            if (scanNum(decode_text, &raw) != 1 || !aprsPosRawInRange(raw))
                 return 0x00;
             aprspos.lat = raw;
 
@@ -766,7 +767,7 @@ uint16_t decodeAPRSPOS(const char *Payload, struct aprsPosition &aprspos)
 
             double raw = 0.0;
             // LIVE-HAZ-01 W8: no number rejects the position, like out of range (was a valid 0.0)
-            if (sscanf(decode_text, "%lf", &raw) != 1 || !aprsPosRawInRange(raw))
+            if (scanNum(decode_text, &raw) != 1 || !aprsPosRawInRange(raw))
                 return 0x00;
             aprspos.lon = raw;
             aprspos.lon_c = PayloadBuffer[itxt];

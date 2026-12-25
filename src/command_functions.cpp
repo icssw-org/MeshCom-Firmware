@@ -1,4 +1,6 @@
 //2025-09-16 23:036
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
+#include "scan_num.h"
 #include <stdarg.h>   // CMD-REFUSE-01: cmdRefuse()
 #include "command_functions.h"
 #include "posinfo_next.h"   // POSINFO-NEXT-01: clamped NEXT countdown
@@ -18,6 +20,7 @@
 #include "tft_display_functions.h"   // #1182: tftBacklight()
 #endif
 #include "printfdeb_functions.h"
+#include "help_text.h"
 #include "mc_board_id.h" // F4-1a: --id board marker
 #include "command_match.h" // D2-10: commandMatches(), the ladder's matching rule
 #include "command_dash.h"  // CMD-DASH-01: look-alike dashes (U+2212, U+2013, U+2014) -> "--"
@@ -60,10 +63,10 @@
 #include "extudp_functions.h"
 #include "ntp_async.h"
 #include "cet_restamp.h"   // CET-RESTAMP-01: --cetsrc bench probe (gpsNowUtcMs, GPS_NMEA_LATENCY_MS)
-#include "serial_command.h"   // serialLoraTxBusy()
 #include "ble_json_frame.h"
 #include "ble_wx_json.h"   // fixed keys of the phone register W, jsonFinite()
 #include "sens_valid.h"     // APP-SENS-01: VOK / VBAD masks of the register W
+#include "ble_sens_json.h" // phone registers SE and S1
 #include "ble_phone_drain.h"   // BLE-N1/N2: blePhoneStatsFormat(), g_blePhoneStats
 #include "applink.h"           // AppLink: bAPPLINK, applinkSetPassword/ApplySetting/Status, APPLINK_SSET_WORD / APPLINK_SSET_BIT
 #if defined(HAS_APPLINK)
@@ -661,6 +664,20 @@ static void tg_post_811_off() { mcu811_found = false; }
 // against the *sset mask write / save_settings(), neither of which
 // resetExternUDP() depends on.
 static void tg_post_extudp_off() { resetExternUDP(); }
+// --help text: a tab stands for the padding up to the description column (help_text.h)
+static void printhelp(const char *text)
+{
+    helpExpand(text, [](const char *chunk) { printdeb(chunk); });
+}
+
+// DEBUG-GATE: on a normal nRF52 build the --debug/--bledebug/--wxdebug output lines are not in the image
+// (debug_gate.h). The switch is still stored; say so once instead of staying silent.
+static void tg_post_dbg_gate()
+{
+#if DEBUG_GATE_COMPILED_OUT
+    printfdeb("[CMD] debug lines are not in this build (INSTRUMENT build has them)\n");
+#endif
+}
 // F6: the HEY destination ("HG" vs "H") is how neighbours learn the gateway
 // flag. Web ("--gateway %s") and BLE reach this row through commandAction()
 // too, so this one hook covers serial, BLE and web.
@@ -835,7 +852,7 @@ static const ToggleRow COMMAND_TOGGLES[] =
     { "--mesh on",            &bMESH,                &meshcom_settings.node_sset2,    0xFFFFFFDF,   0x00000000,   nullptr,                       TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN | TG_FLAG_TRUE },
     { "--mesh off",           &bMESH,                &meshcom_settings.node_sset2,    0xFFFFFFFF,   0x0020,       nullptr,                       TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN },
     { "--extudp off",         &bEXTUDP,              &meshcom_settings.node_sset,     0xFFFFDFFF,   0x00000000,   tg_post_extudp_off,            TG_DIRTY_WIFI,   TG_SAVE | TG_BRETURN },
-    { "--debug on",           &bDEBUG,               &meshcom_settings.node_sset,     0xFFFFFFFF,   0x0008,       nullptr,                       TG_DIRTY_NONE,   TG_SAVE | TG_FLAG_TRUE | TG_BLE_ECHO },
+    { "--debug on",           &bDEBUG,               &meshcom_settings.node_sset,     0xFFFFFFFF,   0x0008,       tg_post_dbg_gate,              TG_DIRTY_NONE,   TG_SAVE | TG_FLAG_TRUE | TG_BLE_ECHO },
     { "--debug off",          &bDEBUG,               &meshcom_settings.node_sset,     0xFFFFFFF7,   0x00000000,   nullptr,                       TG_DIRTY_NONE,   TG_SAVE | TG_BLE_ECHO },
     { "--txcapture on",       &bTXCAPTURE,           &meshcom_settings.node_sset4,    0xFFFFFFFF,   0x0008,       nullptr,                       TG_DIRTY_NONE,   TG_SAVE | TG_FLAG_TRUE | TG_BLE_ECHO },
     { "--txcapture off",      &bTXCAPTURE,           &meshcom_settings.node_sset4,    0xFFFFFFF7,   0x00000000,   nullptr,                       TG_DIRTY_NONE,   TG_SAVE | TG_BLE_ECHO },
@@ -866,7 +883,7 @@ static const ToggleRow COMMAND_TOGGLES[] =
     // DK5EN-1 2026-09-25; toggle_table_lint.py check 9).
     { "--via on",             &bVIA,                 &meshcom_settings.node_sset2,    0xFFFFFFFF,   0x4000,       nullptr,                       TG_DIRTY_NODE,   TG_SAVE | TG_FLAG_TRUE },
     { "--via off",            &bVIA,                 &meshcom_settings.node_sset2,    0xFFFFBFFF,   0x00000000,   nullptr,                       TG_DIRTY_NODE,   TG_SAVE },
-    { "--bledebug on",        &bBLEDEBUG,            &meshcom_settings.node_sset3,    0xFFFFFFFF,   0x0004,       nullptr,                       TG_DIRTY_NONE,   TG_SAVE | TG_FLAG_TRUE | TG_BLE_ECHO },
+    { "--bledebug on",        &bBLEDEBUG,            &meshcom_settings.node_sset3,    0xFFFFFFFF,   0x0004,       tg_post_dbg_gate,              TG_DIRTY_NONE,   TG_SAVE | TG_FLAG_TRUE | TG_BLE_ECHO },
     { "--bledebug off",       &bBLEDEBUG,            &meshcom_settings.node_sset3,    0xFFFFFFFB,   0x00000000,   nullptr,                       TG_DIRTY_NONE,   TG_SAVE | TG_BLE_ECHO },
 #if defined BOARD_T5_EPAPER
     { "--t5 on",              nullptr,               nullptr,                         0xFFFFFFFF,   0x00000000,   tg_post_t5_on,                 TG_DIRTY_NONE,   0 },
@@ -1438,7 +1455,7 @@ void commandAction(char *umsg_text, bool ble)
     bool bNodeSetting=false;
     bool bAnalogSetting=false;
 
-    if(bBLEDEBUG && ble)
+    if(DBG_BLE && ble)
     {
         if(sVar.startsWith("--aprsis pass"))
             printfdeb("commandAction [--aprsis pass ***] ble:%i\n", ble);
@@ -1571,7 +1588,7 @@ void commandAction(char *umsg_text, bool ble)
     {
         // LIVE-HAZ-01 W7: parse into a temp; only a finite value in -12..14 (as config_json.h node_utcof) is taken
         float fUtcoff = 0.0f;
-        const bool bUtcParsed = (sscanf(msg_text+9, "%f", &fUtcoff) == 1 && isfinite(fUtcoff) && fUtcoff >= -12.0f && fUtcoff <= 14.0f);
+        const bool bUtcParsed = (scanNum(msg_text+9, &fUtcoff) == 1 && isfinite(fUtcoff) && fUtcoff >= -12.0f && fUtcoff <= 14.0f);
         if(bUtcParsed)
             meshcom_settings.node_utcoff = fUtcoff;
         else
@@ -1587,7 +1604,7 @@ void commandAction(char *umsg_text, bool ble)
             printfdeb("utcoff: TZ rule cleared, fixed offset %.1f h\n", meshcom_settings.node_utcoff);
         }
 
-        if(bBLEDEBUG)
+        if(DBG_BLE)
             printfdeb("[COMMAND]utcoff:%f\n", meshcom_settings.node_utcoff);
 
         if(ble)
@@ -1664,7 +1681,7 @@ void commandAction(char *umsg_text, bool ble)
 
             save_settings();
 
-            if(bBLEDEBUG)
+            if(DBG_BLE)
                 printfdeb("[COMMAND]rotate: display offset -> %i deg\n", iRot);
 
             // Neue Rotation SOFORT anwenden (gleiche Quelle wie beim Boot), DANN Voll-Refresh:
@@ -1675,7 +1692,7 @@ void commandAction(char *umsg_text, bool ble)
         }
         else
         {
-            if(bBLEDEBUG)
+            if(DBG_BLE)
                 printfdeb("[COMMAND]rotate: ungueltiger Wert %i (erlaubt: 0/90/180/270)\n", iRot);
         }
 
@@ -2027,38 +2044,38 @@ void commandAction(char *umsg_text, bool ble)
             printfdeb("MeshCom %-4.4s%-1.1s commands   (a/b = pick one, <x> = value)\n", SOURCE_VERSION, SOURCE_VERSION_SUB);
             delay(100);
 
-            printdeb("\n== Show ==\n--info                  node info\n--id                    board identity (env, hwid, build tag)\n--pos                   lat/lon/alt/time\n--weather               temp/hum/press (alias --wx)\n--lora                  LoRa settings\n--mheard                heard stations, 12 h (alias --mh)\n--path                  routes per sender (alias --hey)\n--neighbours            neighbour matrix (alias --nbr)\n--msgid                 message-id counter\n--io                    IO config\n--showI2C               scan I2C bus\n--seset                 show sensor settings\n--wifiset               show WiFi settings\n--nodeset               show node settings\n--analogset             show analog settings\n--tel                   show telemetry settings\n--aprsset               show APRS settings\n--regex <call>          test callsign against the validator\n");
+            printhelp("\n== Show ==\n--info\tnode info\n--id\tboard identity (env, hwid, build tag)\n--pos\tlat/lon/alt/time\n--weather\ttemp/hum/press (alias --wx)\n--lora\tLoRa settings\n--mheard\theard stations, 12 h (alias --mh)\n--path\troutes per sender (alias --hey)\n--neighbours\tneighbour matrix (alias --nbr)\n--msgid\tmessage-id counter\n--io\tIO config\n--showI2C\tscan I2C bus\n--seset\tshow sensor settings\n--wifiset\tshow WiFi settings\n--nodeset\tshow node settings\n--analogset\tshow analog settings\n--tel\tshow telemetry settings\n--aprsset\tshow APRS settings\n--regex <call>\ttest callsign against the validator\n");
             #ifndef DISABLE_NET_CONSOLE
-            printdeb("--netconsole            net console status\n");
+            printhelp("--netconsole\tnet console status\n");
             #endif
-            printdeb("--lowpower on/off       low-power relay: no WiFi/Ethernet/display/GPS, POS hourly; light sleep on Heltec V3 (Heltec V3, RAK4631; saved, after reboot; --lowpower shows state)\n");
+            printhelp("--lowpower on/off\tlow-power relay: no WiFi/Ethernet/display/GPS, POS hourly; light sleep on Heltec V3 (Heltec V3, RAK4631; saved, after reboot; --lowpower shows state)\n");
             #if defined(ESP32)
-            printdeb("--wifi on/off           WiFi radio (T-Deck, saved)\n--ble on/off            BLE advertising (T-Deck, saved)\n--wifistat              WiFi link/counters\n--udpstat               MeshCom UDP RX/TX counters\n");
+            printhelp("--wifi on/off\tWiFi radio (T-Deck, saved)\n--ble on/off\tBLE advertising (T-Deck, saved)\n--wifistat\tWiFi link/counters\n--udpstat\tMeshCom UDP RX/TX counters\n");
             #endif
             #if defined(NRF52_SERIES)
-            printdeb("--ethstat               Ethernet link/counters\n--dumpsettings          dump settings store (secrets masked)\n");
+            printhelp("--ethstat\tEthernet link/counters\n--dumpsettings\tdump settings store (secrets masked)\n");
             #endif
             delay(100);
 
-            printdeb("\n== Node ==\n--setcall <call>        callsign (OE0XXX-1)\n--setname <name>/none   operator first name (alias --operatorname)\n--setctry 0-99          country -> LoRa preset\n--setgrc 9;..9;         groups\n--utcoff -12..14        UTC offset h (clears --settz)\n--settz <rule>|none    POSIX TZ rule, e.g. CET-1CEST,M3.5.0,M10.5.0/3\n--settime yyyy.mm.dd hh:mm:ss  set clock (UTC)\n");
+            printhelp("\n== Node ==\n--setcall <call>\tcallsign (OE0XXX-1)\n--setname <name>/none\toperator first name (alias --operatorname)\n--setctry 0-99\tcountry -> LoRa preset\n--setgrc 9;..9;\tgroups\n--utcoff -12..14\tUTC offset h (clears --settz)\n--settz <rule>|none    POSIX TZ rule, e.g. CET-1CEST,M3.5.0,M10.5.0/3\n--settime yyyy.mm.dd hh:mm:ss  set clock (UTC)\n");
             #if defined(ENABLE_RTC)
-            printdeb("--setrtc d.m.yyyy h:m:s  set RTC chip\n");
+            printhelp("--setrtc d.m.yyyy h:m:s  set RTC chip\n");
             #endif
-            printdeb("--btcode 999999         BLE pairing code\n--bleshort              BLE advertising short, reboots\n--blelong               BLE advertising long, reboots\n--all                   display: all frames\n--msg                   display: messages only\n--save                  write settings to flash\n--reboot                reboot\n--deepsleep             enter deep sleep\n--cleanflash            wipe settings flash (recovery)\n");
+            printhelp("--btcode 999999\tBLE pairing code\n--bleshort\tBLE advertising short, reboots\n--blelong\tBLE advertising long, reboots\n--all\tdisplay: all frames\n--msg\tdisplay: messages only\n--save\twrite settings to flash\n--reboot\treboot\n--deepsleep\tenter deep sleep\n--cleanflash\twipe settings flash (recovery)\n");
             #if defined(NRF52_SERIES)
-            printdeb("--dfu                   reboot into UF2 bootloader\n");
+            printhelp("--dfu\treboot into UF2 bootloader\n");
             #endif
             #ifdef ESP32
-            printdeb("--ota-update            reboot into safeboot OTA\n");
+            printhelp("--ota-update\treboot into safeboot OTA\n");
             #endif
             #if defined(ESP32)
-            printdeb("--autoupdate notify      firmware update mode (ESP32)\n--autoupdate status      mode and planned install\n--autoupdate delay 0-7   planned install: days after the release (default 3)\n--autoupdate day off|mon..sun  planned install on a weekday (replaces the delay)\n--autoupdate time HH:MM  planned install time (default 03:00); shown only, nothing installs by itself\n--updchan " AU_UPDCHAN_HELP "\n");
-            printdeb("--update check/install/status/apply  firmware update now (ESP32)\n");
+            printhelp("--autoupdate notify      firmware update mode (ESP32)\n--autoupdate status      mode and planned install\n--autoupdate delay 0-7   planned install: days after the release (default 3)\n--autoupdate day off|mon..sun  planned install on a weekday (replaces the delay)\n--autoupdate time HH:MM  planned install time (default 03:00); shown only, nothing installs by itself\n--updchan " AU_UPDCHAN_HELP "\n");
+            printhelp("--update check/install/status/apply  firmware update now (ESP32)\n");
             #endif
-            printdeb("--conffin               send config-finished to app\n");
+            printhelp("--conffin\tsend config-finished to app\n");
             delay(100);
 
-            printdeb("\n== LoRa / mesh ==\n--txpower 99            TX power dBm\n--txfreq 999.999        TX frequency MHz\n--txbw 999              bandwidth kHz\n--txsf 6-12             spreading factor\n--txcr 5-8              coding rate 4/x\n");
+            printhelp("\n== LoRa / mesh ==\n--txpower 99\tTX power dBm\n--txfreq 999.999\tTX frequency MHz\n--txbw 999\tbandwidth kHz\n--txsf 6-12\tspreading factor\n--txcr 5-8\tcoding rate 4/x\n");
             // --maxhop: printfdeb needed here for the %i/%i substitution.
             printfdeb("--maxhop %d-%-13dtext hop limit (no value: show)\n", MAXHOP_TEXT_MIN, MAXHOP_TEXT_MAX);
             // "--store" alone (no value: show) is the one rung that compiles
@@ -2068,181 +2085,184 @@ void commandAction(char *umsg_text, bool ble)
             // commandAction()); its own mention must stay unguarded too, or
             // help_parity_lint.py's guard-parity check (D) fires on the
             // boards where the modal --store lines below do not compile.
-            printdeb("--store                 mailbox status (no value: show)\n");
+            printhelp("--store\tmailbox status (no value: show)\n");
             #if defined(ENABLE_MSGSTORE)
-            printdeb("--store off/own/list/heard store-node mode\n--storecall <list>/none store-node call list (list mode)\n--storetime 1-168       store-node hold hours (no value: show)\n--storeslots 1-50       store-node mailbox slots (no value: show)\n--storenotice on/off    sender-visible custody notice\n--stor on/off           announce mailbox calls to the server (STOR, default off)\n--mbox                  store-node mailbox contents\n");
+            printhelp("--store off/own/list/heard store-node mode\n--storecall <list>/none store-node call list (list mode)\n--storetime 1-168\tstore-node hold hours (no value: show)\n--storeslots 1-50\tstore-node mailbox slots (no value: show)\n--storenotice on/off\tsender-visible custody notice\n--stor on/off\tannounce mailbox calls to the server (STOR, default off)\n--mbox\tstore-node mailbox contents\n");
             #endif
-            printdeb("--mesh on/off           relay foreign frames\n");
-            printdeb("--blockcall <list>/none  blocked calls, dropped and not relayed (CALL = all SSIDs)\n");
-            printdeb("--remotemgmt on/off     remote management via LoRa (RM1, needs --passwd)\n");
-            printdeb("--rmstrictsecurity on/off  RM brute-force protection (default off): per-sender lockout,\n"
+            printhelp("--mesh on/off\trelay foreign frames\n");
+            printhelp("--blockcall <list>/none  blocked calls, dropped and not relayed (CALL = all SSIDs)\n");
+            printhelp("--remotemgmt on/off\tremote management via LoRa (RM1, needs --passwd)\n");
+            printhelp("--rmstrictsecurity on/off  RM brute-force protection (default off): per-sender lockout,\n"
                      "                          receiver rate limits and sender spacing/budget. Off = no punishment.\n"
                      "                          Caution: an off sender can push an on target into its lockout.\n"
                      "                          Hammering it also drops that sender's counter mark (one extra sync).\n");
             #ifndef BOARD_RAK4630
             #if defined(RELAY_SWITCH)
-            printdeb("--relay on/off          board relay output (GPIO)\n");
+            printhelp("--relay on/off\tboard relay output (GPIO)\n");
             #endif
             #endif
-            printdeb("--shortpath on/off      short path\n--via on/off/<call>     via callsign\n");
+            printhelp("--shortpath on/off\tshort path\n--via on/off/<call>\tvia callsign\n");
             #if defined(SX126X_V3) || defined(SX1262_E290) || defined(SX1262X) || defined(SX126X) || \
                 defined(SX1262_V3) || defined(USING_SX1262) || defined(BOARD_RAK4630)
-            printdeb("--setboostedgain on/off boosted RX gain\n");
+            printhelp("--setboostedgain on/off boosted RX gain\n");
             #endif
-            printdeb("--sendpos               send position now\n--sendtrack             send track/APRS beacon now\n--sendhey               send HEY beacon now\n--sendtele              send telemetry now\n--posshot               one-shot position now\n--postime 300..86400    position interval s (0 = default)\n--posvalues <list>      position frame values in send order: press,hum,temp,onewire,baroalt,qnh,gasres,co2,vbus,vcurrent,uvindex,digital; none = mandatory parts only, off = classic frame\n");
+            printhelp("--sendpos\tsend position now\n--sendtrack\tsend track/APRS beacon now\n--sendhey\tsend HEY beacon now\n--sendtele\tsend telemetry now\n--posshot\tone-shot position now\n--postime 300..86400\tposition interval s (0 = default)\n--posvalues <list>\tposition frame values in send order: press,hum,temp,onewire,baroalt,qnh,gasres,co2,vbus,vcurrent,uvindex,digital; none = mandatory parts only, off = classic frame\n");
             delay(100);
 
-            printdeb("\n== Neighbour matrix ==\n--nbrreset              clear matrix\n--nbrcheck              consistency check\n--nbrrelay off/count/on relay decision: off / log only / active\n--nbrsym on/off         assume symmetric links\n");
+            printhelp("\n== Neighbour matrix ==\n--nbrreset\tclear matrix\n--nbrcheck\tconsistency check\n--nbrrelay off/count/on relay decision: off / log only / active\n--nbrsym on/off\tassume symmetric links\n");
             delay(100);
 
-            printdeb("\n== APRS ==\n--symid <c>             symbol table\n--symcd <c>             symbol code\n--aprscomment <t>/none  comment (alias --atxt), up to 39 bytes stored, first 25 bytes go on air\n--aprsmc <call>         APRS destination call (default APRSMC)\n--track on/off          SmartBeaconing\n");
+            printhelp("\n== APRS ==\n--symid <c>\tsymbol table\n--symcd <c>\tsymbol code\n--aprscomment <t>/none\tcomment (alias --atxt), up to 39 bytes stored, first 25 bytes go on air\n--aprsmc <call>\tAPRS destination call (default APRSMC)\n--track on/off\tSmartBeaconing\n");
             #if defined (ENABLE_GPS) or defined(BOARD_RAK4630) or defined(BOARD_HELTEC_T114) or defined(BOARD_T_ECHO)
-            printdeb("--gps on/off            GPS chip\n");
+            printhelp("--gps on/off\tGPS chip\n");
             #ifndef BOARD_T_DECK_PRO
-            printdeb("--gps reset             GPS factory reset\n");
+            printhelp("--gps reset\tGPS factory reset\n");
             #endif
-            printdeb("--gps autosymbol/fixsymbol  symbol source\n");
+            printhelp("--gps autosymbol/fixsymbol  symbol source\n");
             #endif
-            printdeb("--setlat 44.12345       latitude\n--setlon 016.12345      longitude\n--setalt 999            altitude m (with GPS: seeds the filter)\n--setublox <cmd>        u-blox GPS passthrough\n--setl76k <cmd>         L76K GPS passthrough\n");
+            printhelp("--setlat 44.12345\tlatitude\n--setlon 016.12345\tlongitude\n--setalt 999\taltitude m (with GPS: seeds the filter)\n--setublox <cmd>\tu-blox GPS passthrough\n--setl76k <cmd>\tL76K GPS passthrough\n");
             delay(100);
 
-            printdeb("\n== Network ==\n");
+            printhelp("\n== Network ==\n");
             #ifndef BOARD_RAK4630
-            printdeb("--setssid <ssid>/none   WLAN SSID\n--setpwd <pwd>/none     WLAN password\n--wifiap on/off         WLAN access point\n");
+            printhelp("--setssid <ssid>/none\tWLAN SSID\n--setpwd <pwd>/none\tWLAN password\n--wifiap on/off\tWLAN access point\n");
             #endif
-            printdeb("--mtu 1280-1500         MTU, default 1280 (alias --ethmtu)\n");
-            printdeb("--wifitxpower 2-20      WiFi TX power dBm\n--setownip a.b.c.d      static IP\n--setowngw a.b.c.d      gateway\n--setownms a.b.c.d      netmask\n--setowndns a.b.c.d     DNS server\n--setownntp a.b.c.d     NTP server\n");
+            printhelp("--mtu 1280-1500\tMTU, default 1280 (alias --ethmtu)\n");
+            printhelp("--wifitxpower 2-20\tWiFi TX power dBm\n--setownip a.b.c.d\tstatic IP\n--setowngw a.b.c.d\tgateway\n--setownms a.b.c.d\tnetmask\n--setowndns a.b.c.d\tDNS server\n--setownntp a.b.c.d\tNTP server\n");
             #ifndef BOARD_RAK4630
             #if defined(HAS_ETHERNET)
-            printdeb("--netmode wifi/eth      network interface\n");
+            printhelp("--netmode wifi/eth\tnetwork interface\n");
             #endif
             #endif
-            printdeb("--gateway on/off/pos/nopos  MeshCom gateway\n");
+            printhelp("--gateway on/off/pos/nopos  MeshCom gateway\n");
             {
                 char _gwl[24];
                 gwCodesList(_gwl, sizeof(_gwl), '/');
                 printfdeb("--gateway srv %s  gateway server, reboots\n", _gwl);
                 #if INSTRUMENT_ENABLED
-                printdeb("--gateway lab <host[:port]>  lab server (instrumentation), reboots; --gateway srv OE restores\n");
+                printhelp("--gateway lab <host[:port]>  lab server (instrumentation), reboots; --gateway srv OE restores\n");
                 #endif
             }
-            printdeb("--setudpcall <call>     UDP callsign\n--setnet auto/inet/hamnet  gateway network (auto: Hamnet if own IP is 44.x)\n--setnet                show network mode\n--sethamnet on/off      deprecated alias of --setnet hamnet/inet\n--setinet on/off        deprecated alias of --setnet inet/hamnet\n--extudp on/off         external UDP\n--extudpip a.b.c.d/none external UDP peer\n--nopmother on/off      foreign DMs reach no output (ext UDP, KISS)\n--posprec exact|0.01|0.1|1|10  own position rounded to this step (arc minutes)\n--webserver on/off      web server\n--webpwd <pwd>/none     web password\n--webtimer 0            reset web session timer\n");
+            printhelp("--setudpcall <call>\tUDP callsign\n--setnet auto/inet/hamnet  gateway network (auto: Hamnet if own IP is 44.x)\n--setnet\tshow network mode\n--sethamnet on/off\tdeprecated alias of --setnet hamnet/inet\n--setinet on/off\tdeprecated alias of --setnet inet/hamnet\n--extudp on/off\texternal UDP\n--extudpip a.b.c.d/none external UDP peer\n--nopmother on/off\tforeign DMs reach no output (ext UDP, KISS)\n--posprec exact|0.01|0.1|1|10  own position rounded to this step (arc minutes)\n--webserver on/off\tweb server\n--webpwd <pwd>/none\tweb password\n--webtimer 0\treset web session timer\n");
             #ifndef DISABLE_NET_CONSOLE
-            printdeb("--netconsole on/off     console on TCP 2323\n");
+            printhelp("--netconsole on/off\tconsole on TCP 2323\n");
             #endif
-            printdeb("--passwd <pwd>/none     net console password\n");
+            printhelp("--passwd <pwd>/none\tnet console password\n");
             #if defined(ESP32) && !defined(DISABLE_KISS_TCP)
-            printdeb("--kiss on/off           KISS/TCP port 8001\n--kiss tx on/off        KISS may transmit\n--kiss meta on/off      KISS metadata frames\n--kiss auth on/off      KISS authentication\n");
+            printhelp("--kiss on/off\tKISS/TCP port 8001\n--kiss tx on/off\tKISS may transmit\n--kiss meta on/off\tKISS metadata frames\n--kiss auth on/off\tKISS authentication\n");
             #endif
-            printdeb("--applink on/off       AppLink (app over LAN, port 8002)\n--applink              AppLink status\n");
+            printhelp("--applink on/off       AppLink (app over LAN, port 8002)\n--applink              AppLink status\n");
             #if defined(ESP32) || defined(NRF52_SERIES)
-            printdeb("--udplog on/off         one [UDP] line per datagram\n");
+            printhelp("--udplog on/off\tone [UDP] line per datagram\n");
             #endif
             delay(100);
 
-            printdeb("\n== Sensors / battery ==\n");
+            printhelp("\n== Sensors / battery ==\n");
             #if defined(ENABLE_BMX280)
-            printdeb("--bmp on                use BMP280\n--bme on                use BME280\n--680 on                use BME680\n--811 on                use CCS811\n");
+            printhelp("--bmp on\tuse BMP280\n--bme on\tuse BME280\n--680 on\tuse BME680\n--811 on\tuse CCS811\n");
             #endif
             #if defined(ENABLE_BMP390)
-            printdeb("--390 on                use BMP390\n");
+            printhelp("--390 on\tuse BMP390\n");
             #endif
-            printdeb("--bmx off               BMx280/390/680 off\n--bmp off               BMx280/390 off\n--bme off               BMx280/390 off\n--680 off               BME680 off\n--390 off               BMP390 off\n--811 off               CCS811 off\n");
+            printhelp("--bmx off\tBMx280/390/680 off\n--bmp off\tBMx280/390 off\n--bme off\tBMx280/390 off\n--680 off\tBME680 off\n--390 off\tBMP390 off\n--811 off\tCCS811 off\n");
             #if defined (ENABLE_BMX280)
-            printdeb("--setpress              latch QNH at current altitude\n");
+            printhelp("--setpress\tlatch QNH at current altitude\n");
             #endif
             #if defined(ENABLE_AHT20)
-            printdeb("--aht20 on/off          AHT20\n");
+            printhelp("--aht20 on/off\tAHT20\n");
             #endif
             #if defined(ENABLE_SHT21)
-            printdeb("--sht21 on/off          SHT21\n");
+            printhelp("--sht21 on/off\tSHT21\n");
             #endif
             // WX-01: --windpin/--windcal exist on every board (boards without the sensor code answer
             // "not supported"); the on/off switches only where the COMMAND_TOGGLES rows are built
             #if defined(ENABLE_LTR390)
-            printdeb("--uv on/off             UV sensor\n");
+            printhelp("--uv on/off\tUV sensor\n");
             #endif
             #if defined(ENABLE_WIND)
-            printdeb("--wind on/off           anemometer\n");
+            printhelp("--wind on/off\tanemometer\n");
             #endif
-            printdeb("--windpin 99            anemometer GPIO (ESP32)\n--windcal 2.4           km/h per Hz (ESP32)\n");
+            printhelp("--windpin 99\tanemometer GPIO (ESP32)\n--windcal 2.4\tkm/h per Hz (ESP32)\n");
             #if defined(ESP32)
-            printdeb("--aprswx on/off         APRS-IS weather over Wi-Fi (--aprswx = status)\n--aprswxint 10          minutes between reports (5..1440)\n--aprswxcall X          WX call-SSID, required, not the node call (- = clear)\n--aprswxfields LIST     report values: wind,gust,t:main|t:second,hum,b:qnh|b:station (no argument = show)\n--aprsis server H|port P|pass N   APRS-IS server/port/passcode\n--sendaprswx            send one report now\n");
+            printhelp("--aprswx on/off\tAPRS-IS weather over Wi-Fi (--aprswx = status)\n--aprswxint 10\tminutes between reports (5..1440)\n--aprswxcall X\tWX call-SSID, required, not the node call (- = clear)\n--aprswxfields LIST\treport values: wind,gust,t:main|t:second,hum,b:qnh|b:station (no argument = show)\n--aprsis server H|port P|pass N   APRS-IS server/port/passcode\n--sendaprswx\tsend one report now\n");
             #endif
-            printdeb("--gpiocontrol on/off    free GPIO control master (ESP32)\n--gpio list            free GPIOs and levels\n--gpio 13 on/off/in/release  drive, read, free a pin\n");
-            printdeb("--tempswap on/off       main sensor as outdoor /O=\n");
+            printhelp("--gpiocontrol on/off\tfree GPIO control master (ESP32)\n--gpio list            free GPIOs and levels\n--gpio 13 on/off/in/release  drive, read, free a pin\n");
+            printhelp("--tempswap on/off\tmain sensor as outdoor /O=\n");
             #if defined(LPS33)
-            printdeb("--lps33 on/off          LPS33\n");
+            printhelp("--lps33 on/off\tLPS33\n");
             #endif
             #ifdef OneWire_GPIO
-            printdeb("--onewire on/off        1-Wire DSxxxx\n--onewire gpio 99       1-Wire pin\n--dht 11|22             1-Wire DHT type\n");
+            printhelp("--onewire on/off\t1-Wire DSxxxx\n--onewire gpio 99\t1-Wire pin\n--dht 11|22\t1-Wire DHT type\n");
             #endif
             #if defined (ENABLE_INA226)
-            printdeb("--ina226 tx on/off      INA226 values in the position frame\n");
-            printdeb("--ina226 on/off         INA226\n--shunt 9.999           INA226 shunt ohms\n--imax 9.9              INA226 max current A\n--isamp 9               INA226 sample count\n");
+            printhelp("--ina226 tx on/off\tINA226 values in the position frame\n");
+            printhelp("--ina226 on/off\tINA226\n--shunt 9.999\tINA226 shunt ohms\n--imax 9.9\tINA226 max current A\n--isamp 9\tINA226 sample count\n");
             #endif
             #if defined(ANALOG_PIN)
-            printdeb("--analog gpio 99        analog pin\n--analog factor 9.9     analog factor\n--analog alpha 9.9      analog filter alpha\n--analog slope 9.999    analog slope 0-9.999\n--analog offset 999     analog offset mV\n--analog atten 0-3      ADC attenuation\n--analog filter on/off  analog filter\n--analog check on/off   analog check\n");
+            printhelp("--analog gpio 99\tanalog pin\n--analog factor 9.9\tanalog factor\n--analog alpha 9.9\tanalog filter alpha\n--analog slope 9.999\tanalog slope 0-9.999\n--analog offset 999\tanalog offset mV\n--analog atten 0-3\tADC attenuation\n--analog filter on/off\tanalog filter\n--analog check on/off\tanalog check\n");
             #endif
-            printdeb("--batt factor 9.9       battery ADC factor\n--maxv 9.99             100% battery voltage\n--lowbattsleep on/off   deep sleep on low battery (T-Beam 1W)\n--volt on/off           show battery voltage\n--proz on/off           show battery percent\n--tempoff in/out 9.9    temperature offset\n--button on/off         user button check\n");
+            printhelp("--batt factor 9.9\tbattery ADC factor\n--maxv 9.99\t100% battery voltage\n--lowbattsleep on/off\tdeep sleep on low battery (T-Beam 1W)\n--volt on/off\tshow battery voltage\n--proz on/off\tshow battery percent\n--tempoff in/out 9.9\ttemperature offset\n--button on/off\tuser button check\n");
             #ifndef BOARD_T_DECK_PRO
-            printdeb("--button gpio 99        user button pin\n");
+            printhelp("--button gpio 99\tuser button pin\n");
             #endif
-            printdeb("--setio a0-b7 in/out    MCP IO pin mode\n--setio clear           clear MCP IO config\n--setout a0-b7 on/off   MCP output\n");
+            printhelp("--setio a0-b7 in/out\tMCP IO pin mode\n--setio clear\tclear MCP IO config\n--setout a0-b7 on/off\tMCP output\n");
             delay(100);
 
-            printdeb("\n== Telemetry ==\n--parm tm1,..,tm5       value names (unused: blank)\n--unit tm1,..,tm5       units (unused: blank)\n--format 1,1,1,1,1      decimals (unused: 0)\n--eqns 0,1,0,...        equations, 15 values\n--values press,hum,temp,onewire,co2  value sources\n--ptime 5..120          telemetry interval min\n--posparmkeep on/off   with --parm set: position frame keeps battery, altitude, neighbours\n--uvtag on/off         UV index /S= in the position frame (LTR390; default off)\n");
+            printhelp("\n== Telemetry ==\n--parm tm1,..,tm5\tvalue names (unused: blank)\n--unit tm1,..,tm5\tunits (unused: blank)\n--format 1,1,1,1,1\tdecimals (unused: 0)\n--eqns 0,1,0,...\tequations, 15 values\n--values press,hum,temp,onewire,co2  value sources\n--ptime 5..120\ttelemetry interval min\n--posparmkeep on/off   with --parm set: position frame keeps battery, altitude, neighbours\n--uvtag on/off         UV index /S= in the position frame (LTR390; default off)\n");
             delay(100);
 
-            printdeb("\n== Display ==\n--display on/off        display\n--nomsgall on/off       hide '*' messages\n--contrast 1-255        OLED contrast\n--msgwake on/off        message wakes an off display\n");
+            printhelp("\n== Display ==\n--display on/off\tdisplay\n--nomsgall on/off\thide '*' messages\n--contrast 1-255\tOLED contrast\n--msgwake on/off\tmessage wakes an off display\n");
             #if defined(BOARD_HELTEC_T114) || (defined(ESP32) && !defined(BOARD_T_DECK) && !defined(BOARD_T_DECK_PLUS))
-            printdeb("--beep on/off          beeper: tone for a message, DM = callsign in Morse\n--beep alarm on/off    repeat the alarm for a DM or the emergency group\n--beep time 10..3600  alarm timeout s\n--beep emgrp <n>       emergency group (0 = none)\n--beep test|clear      test alarm / end the alarm\n--beeptest <Hz> [ms]  test tone\n");
+            printhelp("--beep on/off          beeper: tone for a message, DM = callsign in Morse\n--beep alarm on/off    repeat the alarm for a DM or the emergency group\n--beep time 10..3600  alarm timeout s\n--beep emgrp <n>       emergency group (0 = none)\n--beep test|clear      test alarm / end the alarm\n--beeptest <Hz> [ms]  test tone\n");
             #if defined(BOARD_T_DECK_PRO)
-            printdeb("                       T-Deck Pro: no button click ends an alarm, only clear or the timeout\n");
+            printhelp("                       T-Deck Pro: no button click ends an alarm, only clear or the timeout\n");
             #endif
             #if defined(ESP32)
-            printdeb("--beep pin <gpio>      beeper pin (0 = none)\n--beep led <gpio>      beep LED pin (0 = none)\n--beep pol high|low   output polarity\n");
+            printhelp("--beep pin <gpio>      beeper pin (0 = none)\n--beep led <gpio>      beep LED pin (0 = none)\n--beep pol high|low   output polarity\n");
             #endif
             #endif
             #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
-            printdeb("--beep                 T-Deck: the message sound is switched with --mute\n");
+            printhelp("--beep                 T-Deck: the message sound is switched with --mute\n");
             #endif
-            printdeb("--relaynoise on/off    relay hold grows with the own receiver noise\n");
+            printhelp("--relaynoise on/off    relay hold grows with the own receiver noise\n");
             #if defined(HAS_TFT_114)
-            printdeb("--theme auto|dark|light  display theme (auto = light)\n");
+            printhelp("--theme auto|dark|light  display theme (auto = light)\n");
             #endif
             #if defined(WP_DISP) or defined(BOARD_E290)
-            printdeb("--rotate 0/90/180/270   e-ink rotation\n");
+            printhelp("--rotate 0/90/180/270\te-ink rotation\n");
             #endif
             #if defined BOARD_T5_EPAPER
-            printdeb("--t5 on/off             e-paper power\n");
+            printhelp("--t5 on/off\te-paper power\n");
             #endif
             #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
-            printdeb("--mute on/off           sound off\n--persistflash on/off   positions to flash\n--persistsd on/off      positions to SD\n--immediatesave on/off  save at once\n");
+            printhelp("--mute on/off\tsound off\n--persistflash on/off\tpositions to flash\n--persistsd on/off\tpositions to SD\n--immediatesave on/off\tsave at once\n");
             #endif
-            printdeb("--persiststat           NVS-only values\n");
+            printhelp("--persiststat\tNVS-only values\n");
             #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
-            printdeb("--keylock on/off        SYM+K lock\n");
-            printdeb("--bl                    backlight state\n--bl auto on/off        day/night switch\n--bl mode auto|day|night  display mode\n--bl day|night 1-16     saved level\n--theme auto|dark|light  display theme\n--chatfont s|m|l        chat text 12/14/16 px\n");
+            printhelp("--keylock on/off\tSYM+K lock\n");
+            printhelp("--bl\tbacklight state\n--bl auto on/off\tday/night switch\n--bl mode auto|day|night  display mode\n--bl day|night 1-16\tsaved level\n--theme auto|dark|light  display theme\n--chatfont s|m|l\tchat text 12/14/16 px\n");
             #endif
             #if defined(BOARD_LED) || (defined(LED_PIN) && defined(LED_PIXEL) && LED_PIXEL > 0)
-            printdeb("--board led off|on|steady  board LED: off, flash (on) or steady\n");
+            printhelp("--board led off|on|steady  board LED: off, flash (on) or steady\n");
             #endif
             #if defined(XPOWERS_CHIP_AXP192) || defined(XPOWERS_CHIP_AXP2101)
-            printdeb("--charge led on/off     charge indicator LED\n");
+            printhelp("--charge led on/off\tcharge indicator LED\n");
             #endif
             delay(100);
 
-            printdeb("\n== Debug ==\n--debug on/off          debug output\n--debug csv/man         output format\n--debug en/de           output language\n--bledebug on/off       BLE debug\n--loradebug on/off      LoRa debug\n--txcapture on/off      TX capture\n--nbrdebug on/off       neighbour debug\n--viadebug on/off       via debug\n--wxdebug on/off        weather debug\n--gpsdebug on/off       GPS debug (also 2/0)\n--gpsfilter on/off      GPS position filter (not saved)\n--ackinfo on/off        show who ACKed (not saved)\n--applinkdebug on/off   AppLink login/session log (not saved)\n--setinfo on/off        LoRa info lines on serial\n--setcont on/off        verbose serial output\n--setretx on/off        retransmit info on serial\n--setlog on/off/<call>  log one callsign\n");
-            #if defined(ENABLE_SOFTSER)
-            printdeb("--softser on/off        soft serial\n--softser send          soft serial send\n--softser app/app0      soft serial app\n--softser baud 9600     soft serial baud\n--softser rxpin 99      soft serial RX pin\n--softser txpin 99      soft serial TX pin\n--softser fixpegel 9.9  fixed level\n--softser fixpegel2 9.9 fixed level 2\n--softser fixtemp 9.9   fixed temperature\n--softserdebug on/off   soft serial debug\n--softserread on/off    show soft serial RX\n");
+            printhelp("\n== Debug ==\n--debug on/off\tdebug output\n--debug csv/man\toutput format\n--debug en/de\toutput language\n--bledebug on/off\tBLE debug\n--loradebug on/off\tLoRa debug\n--txcapture on/off\tTX capture\n--nbrdebug on/off\tneighbour debug\n--viadebug on/off\tvia debug\n--wxdebug on/off\tweather debug\n--gpsdebug on/off\tGPS debug (also 2/0)\n--gpsfilter on/off\tGPS position filter (not saved)\n--ackinfo on/off\tshow who ACKed (not saved)\n--applinkdebug on/off\tAppLink login/session log (not saved)\n--setinfo on/off\tLoRa info lines on serial\n--setcont on/off\tverbose serial output\n--setretx on/off\tretransmit info on serial\n--setlog on/off/<call>\tlog one callsign\n");
+            #if DEBUG_GATE_COMPILED_OUT
+            printhelp("\t(debug, bledebug, wxdebug: lines not in this build, loradebug is)\n");
             #endif
-            printdeb("--pingcall <call>       ping target\n--pingtime 99           ping interval s (fixed in release builds)\n--pingmax 99/max        ping count limit (fixed in release builds)\n--ping start/stop       start/stop pinging\n--spectrum              spectral scan\n");
+            #if defined(ENABLE_SOFTSER)
+            printhelp("--softser on/off\tsoft serial\n--softser send\tsoft serial send\n--softser app/app0\tsoft serial app\n--softser baud 9600\tsoft serial baud\n--softser rxpin 99\tsoft serial RX pin\n--softser txpin 99\tsoft serial TX pin\n--softser fixpegel 9.9\tfixed level\n--softser fixpegel2 9.9 fixed level 2\n--softser fixtemp 9.9\tfixed temperature\n--softserdebug on/off\tsoft serial debug\n--softserread on/off\tshow soft serial RX\n");
+            #endif
+            printhelp("--pingcall <call>\tping target\n--pingtime 99\tping interval s (fixed in release builds)\n--pingmax 99/max\tping count limit (fixed in release builds)\n--ping start/stop\tstart/stop pinging\n--spectrum\tspectral scan\n");
             #ifdef HEAP_TEST
-            printdeb("--spiffs reset          format SPIFFS\n");
+            printhelp("--spiffs reset\tformat SPIFFS\n");
             #endif
             #if MC_DIAG
-            printdeb("--specstart 999.9       scan start MHz (fixed in release builds)\n--specend 999.9         scan end MHz (fixed in release builds)\n--specstep 9.9          scan step MHz (fixed in release builds)\n--specsamples 500-2048  scan samples (fixed in release builds)\n");
+            printhelp("--specstart 999.9\tscan start MHz (fixed in release builds)\n--specend 999.9\tscan end MHz (fixed in release builds)\n--specstep 9.9\tscan step MHz (fixed in release builds)\n--specsamples 500-2048\tscan samples (fixed in release builds)\n");
             #endif
             delay(100);
 
@@ -2250,20 +2270,20 @@ void commandAction(char *umsg_text, bool ble)
             // the INSTRUMENT_ENABLED block in commandAction() and do not exist
             // in a normal board build, so --help must not advertise them there.
             #if INSTRUMENT_ENABLED
-            printdeb("\n== Bench (instrument build) ==\n--injectmsg <grp|call> <text>  queue a text as if received via LoRa\n--injectraw <hex>  feed a raw frame through the real RX path (decodeAPRS/dedup/relay)\n--loratx <n> <ms>  queue n test TX frames (max 20) at ms intervals (min 100)\n--injecttempnan on|off  feed a NaN temperature into the position frame\n");
+            printhelp("\n== Bench (instrument build) ==\n--injectmsg <grp|call> <text>  queue a text as if received via LoRa\n--inject sens <name>=<value>|off  feed a sensor value (RAM only; alone: list, off: clear all)\n--injectraw <hex>  feed a raw frame through the real RX path (decodeAPRS/dedup/relay)\n--loratx <n> <ms>  queue n test TX frames (max 20) at ms intervals (min 100)\n--injecttempnan on|off\tfeed a NaN temperature into the position frame\n");
             #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
-            printdeb("--redrawlog on/off/refr/obj, --uistat, --tab list/<n>, --drawer on/off, --playtone start/msg/<file>, --tft on/off/state, --screencrc\n--spitrace on/off, --touch tap <x> <y> [ms] / down <x> <y> / up\n");
+            printhelp("--redrawlog on/off/refr/obj, --uistat, --tab list/<n>, --drawer on/off, --playtone start/msg/<file>, --tft on/off/state, --screencrc\n--spitrace on/off, --touch tap <x> <y> [ms] / down <x> <y> / up\n");
             #endif
-            printdeb("--ntpsync  request an immediate NTP refresh now\n--battprobe [n]  raw battery divider ADC capture, n cycles 1-10 (~7.5 s each)\n\n");
+            printhelp("--ntpsync  request an immediate NTP refresh now\n--battprobe [n]  raw battery divider ADC capture, n cycles 1-10 (~7.5 s each)\n\n");
             #if defined(ESP32)   // the marks exist only on ESP32 (src/instrument_heapmark.h)
-            printdeb("--heapmarks  replay the [HMARK] internal-heap marks of the boot steps and tasks, then a fresh mark (AU-33)\n");
+            printhelp("--heapmarks  replay the [HMARK] internal-heap marks of the boot steps and tasks, then a fresh mark (AU-33)\n");
             #endif
-            printdeb("--udphold [status|outage on|off]  server outage hold ring, outage = behave as if the server were dead\n");
+            printhelp("--udphold [status|outage on|off]  server outage hold ring, outage = behave as if the server were dead\n");
             #if MC_HAS_U8G2
-            printdeb("--oledtext [-10] [-t<s>] <text>  show UTF-8 test text on the OLED (fold + fonts as messages; -10 = 10x20; held 60 s or -t<s>), no TX\n");
+            printhelp("--oledtext [-10] [-t<s>] <text>  show UTF-8 test text on the OLED (fold + fonts as messages; -10 = 10x20; held 60 s or -t<s>), no TX\n");
             #endif
-            printdeb("--clockstat, --timesrc all|cet|none, --oledshot, --tdshot  CLK-01 display-clock instrumentation (RAM only; --tdshot T-Deck only)\n");
-            printdeb("(bench/instrument commands -- this is an INSTRUMENT_ENABLED=1 measurement build, see src/instrument.h -- not listed individually here)\n");
+            printhelp("--clockstat, --timesrc all|cet|none, --oledshot, --tdshot  CLK-01 display-clock instrumentation (RAM only; --tdshot T-Deck only)\n");
+            printhelp("(bench/instrument commands -- this is an INSTRUMENT_ENABLED=1 measurement build, see src/instrument.h -- not listed individually here)\n");
             delay(100);
             #endif
         }
@@ -4555,7 +4575,9 @@ void commandAction(char *umsg_text, bool ble)
 
         meshcom_settings.node_sset3 = meshcom_settings.node_sset3 | 0x0200;
 
-        printfdeb("[CMD] wxdebug on");
+        printfdeb("[CMD] wxdebug on\n");
+
+        tg_post_dbg_gate();
 
         if(ble)
         {
@@ -4573,7 +4595,7 @@ void commandAction(char *umsg_text, bool ble)
 
         meshcom_settings.node_sset3 &= ~0x0200;
 
-        printfdeb("[CMD] wxdebug off");
+        printfdeb("[CMD] wxdebug off\n");
 
         if(ble)
         {
@@ -8125,7 +8147,8 @@ void commandAction(char *umsg_text, bool ble)
     {
         char call[16] = {0};
         double lat = 0.0, lon = 0.0;
-        if(sscanf(msg_text+12, "%15s %lf %lf", call, &lat, &lon) == 3)
+        char latText[24] = {0}, lonText[24] = {0};
+        if(sscanf(msg_text+12, "%15s %23s %23s", call, latText, lonText) == 3 && scanNum(latText, &lat) == 1 && scanNum(lonText, &lon) == 1)
         {
             #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
             // same two calls as a received POSITION frame (lora_functions.cpp),
@@ -8644,7 +8667,8 @@ void commandAction(char *umsg_text, bool ble)
         // the settings and save -- the next boot must report [FLASH]...sanitized.
         char field[16] = {0};
         float fval = 0;
-        if(sscanf(msg_text+12, "%15s %f", field, &fval) == 2)
+        char valText[24] = {0};
+        if(sscanf(msg_text+12, "%15s %23s", field, valText) == 2 && scanNum(valText, &fval) == 1)
         {
             bool ok = true;
             if(strcmp(field, "sf") == 0) meshcom_settings.node_sf = (int)fval;
@@ -9260,24 +9284,20 @@ void commandAction(char *umsg_text, bool ble)
             }
              
             // BLE-FB-01: live values for the app, read only (the telemetry windows belong to wx_telemetry.h and are
-            // never reset here). A key is absent when the sensor is off or has no sample yet:
-            //   UVI   UV index mean (--uv on, LTR390)
-            //   WSPD  wind speed mean in km/h (--wind on)
-            //   WGST  wind gust in km/h (--wind on)
-            // W is ~139 JSON bytes typical; it must stay <= BLE_JSON_PAYLOAD_MAX 244 in the worst case.
+            // never reset here). A key is absent when the sensor is off, has no sample yet or the value is not finite
+            // (bleWxOptionalKeys): UVI UV index mean (--uv on, LTR390), WSPD wind speed mean in km/h and WGST wind gust
+            // in km/h (--wind on). W is ~139 JSON bytes typical; it must stay <= BLE_JSON_PAYLOAD_MAX 244 in the worst case.
             {
-                float wxv = 0.0f;
+                float wxv_uv = 0.0f, wxv_ws = 0.0f, wxv_wg = 0.0f;
+                bool wxok_uv = false, wxok_ws = false, wxok_wg = false;
                 #if defined(ENABLE_LTR390)
-                if(bUVON && wxMeanGet(&wx_uv_mean, &wxv))
-                    wdoc["UVI"] = roundf(wxv * 10.0f) / 10.0f;
+                wxok_uv = bUVON && wxMeanGet(&wx_uv_mean, &wxv_uv);
                 #endif
                 #if defined(ENABLE_WIND)
-                if(bWINDON && wxMeanGet(&wx_wind_mean, &wxv))
-                    wdoc["WSPD"] = roundf(wxv * 10.0f) / 10.0f;
-                if(bWINDON && wxGustGet(&wx_wind_gust, &wxv))
-                    wdoc["WGST"] = roundf(wxv * 10.0f) / 10.0f;
+                wxok_ws = bWINDON && wxMeanGet(&wx_wind_mean, &wxv_ws);
+                wxok_wg = bWINDON && wxGustGet(&wx_wind_gust, &wxv_wg);
                 #endif
-                (void)wxv;
+                bleWxOptionalKeys(wdoc, wxok_uv, wxv_uv, wxok_ws, wxv_ws, wxok_wg, wxv_wg);
             }
 
             sendBleJsonRegister(wdoc); // JSN-01
@@ -9963,58 +9983,56 @@ void commandAction(char *umsg_text, bool ble)
 
         JsonDocument sensdoc;
 
-        sensdoc["TYP"] = "SE";
-        sensdoc["BME"] = bBMEON;
-        sensdoc["BMP"] = bBMPON;
-        sensdoc["BMP3"] = bBMP3ON;
-        sensdoc["BMP3F"] = bmp3_found;
-        sensdoc["AHT"] = bAHT20ON;
-        sensdoc["AHTF"] = aht20_found;
-        sensdoc["BMXF"] = bmx_found;
-        sensdoc["680"] = bBME680ON;
-        sensdoc["680F"] = bme680_found;
-        sensdoc["811"] = bMCU811ON;
-        sensdoc["811F"] = mcu811_found;
-        sensdoc["SS"] = bSOFTSERON;
-        sensdoc["LPS33"] = bLPS33;
-        sensdoc["OW"] = bONEWIRE;
-        sensdoc["OWPIN"] = meshcom_settings.node_owgpio;
-        sensdoc["OWF"] = one_found;
-        sensdoc["USERPIN"] = ibt;
+        BleSensSE sef;   // src/ble_sens_json.h: the keys and their order live there
+        sef.bme = bBMEON;
+        sef.bmp = bBMPON;
+        sef.bmp3 = bBMP3ON;
+        sef.bmp3f = bmp3_found;
+        sef.aht = bAHT20ON;
+        sef.ahtf = aht20_found;
+        sef.bmxf = bmx_found;
+        sef.b680 = bBME680ON;
+        sef.f680 = bme680_found;
+        sef.b811 = bMCU811ON;
+        sef.f811 = mcu811_found;
+        sef.ss = bSOFTSERON;
+        sef.lps33 = bLPS33;
+        sef.ow = bONEWIRE;
+        sef.owpin = meshcom_settings.node_owgpio;
+        sef.owf = one_found;
+        sef.userpin = ibt;
+        bleSensSE(sensdoc, sef);
         sendBleJsonRegister(sensdoc); // JSN-01
 
         JsonDocument sensdoc1;
 
-        sensdoc1["TYP"] = "S1";
-        // INA226 keys only when the build has the INA226 (the --ina226/--shunt/--imax/--isamp commands
-        // exist then): the app shows its INA226 settings only if these keys are there
+        BleSensS1 s1f;
+        // INA226 keys only when the build has the INA226 (the --ina226/--shunt/--imax/--isamp commands exist then)
         #if defined(ENABLE_INA226)
-        sensdoc1["INA226"] = ina226_found;
-        sensdoc1["SHUNT"] = meshcom_settings.node_shunt;
-        sensdoc1["IMAX"] = meshcom_settings.node_imax;
-        sensdoc1["SAMP"] = meshcom_settings.node_isamp;
+        s1f.has_ina226 = true;
+        s1f.ina226_found = ina226_found;
+        s1f.shunt = meshcom_settings.node_shunt;
+        s1f.imax = meshcom_settings.node_imax;
+        s1f.samp = meshcom_settings.node_isamp;
+        s1f.b226 = bINA226ON;
+        s1f.inatx = meshcom_settings.node_inatx;
         #endif
-        sensdoc1["SHT"] = bSHT21ON;
-        sensdoc1["SHTF"] = sht21_found;
-        #if defined(ENABLE_INA226)
-        sensdoc1["226"] = bINA226ON;
-        sensdoc1["226F"] = ina226_found;
-        sensdoc1["226TX"] = meshcom_settings.node_inatx;   // EXTUDP-STATUS-01 D4: --ina226 tx
-        #endif
-        // WX-01: UV and wind keys sit in S1, not SE: SE alone is 241 of the BLE_JSON_PAYLOAD_MAX 244 JSON bytes in
-        // the worst case, so +47..56 there would make bleJsonFrameFailSoft drop USERPIN. S1 with these keys: 199, 219 with WINDC (BLE-FB-01).
-        // The sizes are re-computed from this source by test_command_setters (no ArduinoJson in that env).
+        s1f.sht = bSHT21ON;
+        s1f.shtf = sht21_found;
+        // WX-01: UV and wind keys sit in S1, not SE (budget: see src/ble_sens_json.h), ESP32 only
         #if defined(ESP32)
-        sensdoc1["UV"] = bUVON;
+        s1f.has_uvwind = true;
+        s1f.uv = bUVON;
         #if defined(ENABLE_LTR390)
-        sensdoc1["UVF"] = ltr390_found;
+        s1f.uvf = ltr390_found;
         #else
-        sensdoc1["UVF"] = false;
+        s1f.uvf = false;
         #endif
-        sensdoc1["WIND"] = bWINDON;
-        sensdoc1["WINDP"] = meshcom_settings.node_wind_pin;
-        sensdoc1["WINDC"] = meshcom_settings.node_wind_cal;   // BLE-FB-01: --windcal km/h per Hz of reed pulses
+        s1f.wind = bWINDON;
+        s1f.wind_pin = meshcom_settings.node_wind_pin;
+        s1f.wind_cal = meshcom_settings.node_wind_cal;
         #endif
+        bleSensS1(sensdoc1, s1f);
 
         sendBleJsonRegister(sensdoc1); // JSN-01
 

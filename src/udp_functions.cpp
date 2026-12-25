@@ -2,6 +2,7 @@
  *  @author      Ralph Weich (DD5RW)
  *  @date        2025-12-03
  */
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include <Arduino.h>
 
 #include <udp_functions.h>
@@ -734,7 +735,7 @@ void wifiDnsPoll()
 
   if(meshcom_settings.node_netmode == 0 && meshcom_settings.node_hasIPaddress)
   {
-    if (bDEBUG)
+    if (DBG_GEN)
         printlndeb("[WIFI]...meshcom_settings.node_hasIPaddress=true");
 
     return false;
@@ -753,7 +754,7 @@ void wifiDnsPoll()
 
   if (bWIFIAP)
   {
-    if (bDEBUG)
+    if (DBG_GEN)
         printlndeb("[WIFI]...bWIFIAP=true");
 
     { WifiStall st("disconnect"); WiFi.disconnect(true, true); }
@@ -775,7 +776,7 @@ void wifiDnsPoll()
   }
   else
   {
-    if (bDEBUG)
+    if (DBG_GEN)
         printlndeb("[WIFI]...bWIFIAP=false");
 
     if(strcmp(meshcom_settings.node_ssid, "none") == 0)
@@ -785,7 +786,7 @@ void wifiDnsPoll()
     }
   }
 
-  if (bDEBUG)
+  if (DBG_GEN)
       printlndeb("[WIFI]...WiFi full radio reset");
 
   // Nicht blockieren (TM-20): Reset, asynchronen Scan starten, zurueck;
@@ -1190,7 +1191,7 @@ bool checkWifiPing()
       }
       wifiProbeStart();     // keine Aktion: naechste Runde, Auswertung beim naechsten Check
     }
-    if(bDEBUG && bDisplayCont)
+    if(DBG_GEN && bDisplayCont)
       printfdeb("%s [WIFI]..WiFi connected\n", getTimeString().c_str());
     return true;
   }
@@ -1324,7 +1325,7 @@ void startMeshComUDP()
     snprintf(meshcom_settings.node_dns, sizeof(meshcom_settings.node_dns), "%i.%i.%i.%i", WiFi.dnsIP()[0], WiFi.dnsIP()[1], WiFi.dnsIP()[2], WiFi.dnsIP()[3]);
     snprintf(meshcom_settings.node_subnet, sizeof(meshcom_settings.node_subnet), "%i.%i.%i.%i", WiFi.subnetMask()[0], WiFi.subnetMask()[1], WiFi.subnetMask()[2], WiFi.subnetMask()[3]);
 
-    if(bDEBUG)
+    if(DBG_GEN)
     {
       printf("[localIP] %i.%i.%i.%i", WiFi.localIP()[0], WiFi.localIP()[1], WiFi.localIP()[2], WiFi.localIP()[3]);
     }

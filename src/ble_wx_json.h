@@ -41,3 +41,17 @@ static inline void bleWxValidKeys(JsonDocument &wdoc, uint16_t vok, uint16_t vba
     wdoc["VOK"] = (unsigned)vok;
     wdoc["VBAD"] = (unsigned)vbad;
 }
+
+// BLE-FB-01: live values the app can read, appended after the fixed keys (so bleJsonFrameFailSoft drops them first).
+// A key is ABSENT (never 0, never null) when the sensor is off, has no sample yet (ok = false) or the value is not
+// finite: the app cannot tell a 0 from "no wind". Values are rounded to 0.1.
+//   UVI   UV index mean (--uv on, LTR390)       WSPD  wind speed mean in km/h (--wind on)       WGST  wind gust in km/h
+static inline void bleWxOptionalKeys(JsonDocument &wdoc, bool uv_ok, float uvi, bool wspd_ok, float wspd, bool wgst_ok, float wgst)
+{
+    if (uv_ok && isfinite(uvi))
+        wdoc["UVI"] = roundf(uvi * 10.0f) / 10.0f;
+    if (wspd_ok && isfinite(wspd))
+        wdoc["WSPD"] = roundf(wspd * 10.0f) / 10.0f;
+    if (wgst_ok && isfinite(wgst))
+        wdoc["WGST"] = roundf(wgst * 10.0f) / 10.0f;
+}

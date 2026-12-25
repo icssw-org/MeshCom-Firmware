@@ -1,6 +1,7 @@
 // WX-01 (upstream #999): GPIO interrupt pulse counter for the anemometer with software debounce.
 #ifdef ENABLE_WIND
 
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include <Arduino.h>
 #include <driver/gpio.h>
 #include <esp_timer.h>
@@ -77,7 +78,7 @@ uint32_t windTakePulses(void)
 
 void windDebugLog(uint32_t pulses, float seconds, float cal_kmh_per_hz)
 {
-    if (!bWXDEBUG)
+    if (!DBG_WX)
         return;
     float hz = seconds > 0.0f ? (float)pulses / seconds : 0.0f;
     Serial.printf("[WIND] pulses=%u/%.1f s hz=%.2f kmh=%.2f\n", (unsigned)pulses, (double)seconds,

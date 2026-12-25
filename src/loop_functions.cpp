@@ -1,3 +1,5 @@
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
+#include "scan_num.h"
 #include "mc_text.h"
 #include "fw_expiry_runtime.h"   // IDEE-08: firmware-age banner on the status line
 #include "sensor_refresh.h"   // SENS-07: sensorRefreshNow() for the weather page
@@ -49,6 +51,7 @@
 #include "cet_age.h"   // CET-AGE-01: back-step limits used by cet_filter.h
 #include "cet_filter.h" // CET-SCATTER-01 Part A: forward-only {CET} filter
 #include "time_rank.h"  // CET-SCATTER-01 Part B: time-source rank with holdover
+#include "net_time.h"   // cetApplyReceived()
 #include "board_led.h"
 #include "clock_valid.h"   // LIVE-08: mcUtcOffsetSeconds
 #include "num_parse.h"     // LIVE-HAZ-01: mcParseInt for received position fields
@@ -1076,7 +1079,7 @@ void addBLEOutBuffer(uint8_t *buffer, uint16_t len)
     else
         lost = blePhonePush(&phoneRing, &g_blePhoneStats, buffer, &len, UDP_TX_BUF_SIZE, NULL);
 
-    if(bBLEDEBUG)
+    if(DBG_BLE)
     {
         printfdeb("<%02X>BLEtoPhone RingBuff added len=%i unread=%u lost=%i\n", buffer[0], len, (unsigned)bf_unread(&phoneRing), lost);
         printBuffer(buffer, len);
@@ -1097,7 +1100,7 @@ void addBLEComToOutBuffer(uint8_t *buffer, uint16_t len)
     // clamp to 245 - length byte and destination buffer both size to this
     int lost = blePhonePush(&phoneComRing, &g_blePhoneStats, buffer, &len, 245, NULL);
 
-    if(bBLEDEBUG)
+    if(DBG_BLE)
     {
         printfdeb("<%s> BLEComToPhone RingBuff added len=%i unread=%u\n", buffer, len, (unsigned)bf_unread(&phoneComRing));
         if(lost > 0)
@@ -3026,6 +3029,65 @@ void flushDeferredSettingsSave(void)
     }
 }
 
+// One received network time (UTC), from a {CET} text: rank gate, forward-only
+// filter and quorum, so one beacon alone cannot turn a clock back. True when the clock was set. `src` goes into the log lines.
+bool cetApplyReceived(uint16_t Year, uint16_t Month, uint16_t Day, uint16_t Hour, uint16_t Minute, uint16_t Second, const char *src)
+{
+    if(mcClockYearValid(Year, mcBuildYear(__DATE__)))
+    {
+        // CET-SCATTER-01 Part A: forward-only filter. Delay only adds to the payload age, so
+        // a forward step never overshoots; a step back needs a quorum of stale beacons.
+        // delta = payload UTC - node clock UTC (node_date_* is local, minus node_utcoff).
+        static unsigned long cetLastAcceptMs = 0;
+        long cetDeltaS = 0;
+        uint32_t cetPlLocal = 0, cetNowLocal = 0;
+        const unsigned long cetSinceMs = millis() - cetLastAcceptMs;
+        const bool cetPlOk = cetEpochFromFields(Year, Month, Day, Hour, Minute, Second, &cetPlLocal);
+        const bool cetNowOk = cetEpochFromFields((uint32_t)meshcom_settings.node_date_year, (uint32_t)meshcom_settings.node_date_month,
+                              (uint32_t)meshcom_settings.node_date_day, (uint32_t)meshcom_settings.node_date_hour,
+                              (uint32_t)meshcom_settings.node_date_minute, (uint32_t)meshcom_settings.node_date_second,
+                              &cetNowLocal);
+        if(cetPlOk && cetNowOk)
+        {
+            const int32_t cetOffS = (int32_t)(meshcom_settings.node_utcoff * 3600.0f + (meshcom_settings.node_utcoff < 0 ? -0.5f : 0.5f));
+            cetDeltaS = (long)((int32_t)cetPlLocal - ((int32_t)cetNowLocal - cetOffS));
+        }
+        // live rank: NTP > GPS (fix, or valid module time without fix) > RTC
+        bool cetGpsLive = posinfo_fix;
+        #ifdef ENABLE_GPS
+        if(!cetGpsLive) cetGpsLive = WZ_GPS_TimeLive();
+        #endif
+        TimeRank cetLive = bNTPDateTimeValid ? TR_NTP : (cetGpsLive ? TR_GPS : (bRTCON ? TR_RTC : TR_NONE));
+        TimeRankState *cetRank = &s_timeRank;
+        #if INSTRUMENT_ENABLED
+        TimeRankState cetNoRank = {};
+        if(clockInstrCetOnly()) { cetLive = TR_NONE; cetRank = &cetNoRank; }   // --timesrc cet: bypass rank
+        #endif
+        const CetGateOut cetG = cetBeaconGate(cetRank, &s_cetFilter, cetLive, cetPlOk, cetNowOk, (int32_t)cetDeltaS, millis());
+        const CetVerdict cetV = cetG.v;
+
+        if(cetG.action == CETG_HOLD_RANK)
+            Serial.printf("[CET];hold;why;rank;by;%s;held_s;%lu;src;%s;ms;%lu\n", timeRankName(cetG.by), (unsigned long)cetG.held_s, src, (unsigned long)millis());
+        else if(cetG.action == CETG_BAD_PAYLOAD)
+            Serial.printf("[CET];skip;why;bad_payload;src;%s;ms;%lu\n", src, (unsigned long)millis());
+        else if(cetV == CET_V_BACK)
+            Serial.printf("[CET];skip;back_s;%ld;since_s;%lu;quorum;%u;src;%s;ms;%lu\n", -cetDeltaS, cetSinceMs / 1000UL, (unsigned)s_cetFilter.n_back, src, (unsigned long)millis());
+        else if(cetV == CET_V_BAND)
+            Serial.printf("[CET];hold;why;band;delta_s;%ld;src;%s;ms;%lu\n", cetDeltaS, src, (unsigned long)millis());
+
+        if(cetG.action == CETG_FILTER && cetVerdictApplies(cetV))
+        {
+            Serial.printf("[CET];apply;why;%s;delta_s;%ld;src;%s;ms;%lu\n", cetVerdictName(cetV), cetDeltaS, src, (unsigned long)millis());
+            CLK_SRC("CET");
+            MyClock.setCurrentTime(meshcom_settings.node_utcoff, Year, Month, Day, Hour, Minute, Second);
+            snprintf(cTimeSource, sizeof(cTimeSource), (char*)"{CET}");
+            cetLastAcceptMs = millis();
+            return true;
+        }
+    }
+    return false;
+}
+
 void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
 {
     // Fernwirken
@@ -3230,57 +3292,7 @@ void sendDisplayText(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
             Minute = (uint16_t)mcSliceToLong(aprsmsg.msg_payload, 19, 21);
             Second = (uint16_t)mcSliceToLong(aprsmsg.msg_payload, 22, 24);
 
-            if(mcClockYearValid(Year, mcBuildYear(__DATE__)))
-            {
-                // CET-SCATTER-01 Part A: forward-only filter. Delay only adds to the payload age, so
-                // a forward step never overshoots; a step back needs a quorum of stale beacons.
-                // delta = payload UTC - node clock UTC (node_date_* is local, minus node_utcoff).
-                static unsigned long cetLastAcceptMs = 0;
-                long cetDeltaS = 0;
-                uint32_t cetPlLocal = 0, cetNowLocal = 0;
-                const unsigned long cetSinceMs = millis() - cetLastAcceptMs;
-                const bool cetPlOk = cetEpochFromFields(Year, Month, Day, Hour, Minute, Second, &cetPlLocal);
-                const bool cetNowOk = cetEpochFromFields((uint32_t)meshcom_settings.node_date_year, (uint32_t)meshcom_settings.node_date_month,
-                                      (uint32_t)meshcom_settings.node_date_day, (uint32_t)meshcom_settings.node_date_hour,
-                                      (uint32_t)meshcom_settings.node_date_minute, (uint32_t)meshcom_settings.node_date_second,
-                                      &cetNowLocal);
-                if(cetPlOk && cetNowOk)
-                {
-                    const int32_t cetOffS = (int32_t)(meshcom_settings.node_utcoff * 3600.0f + (meshcom_settings.node_utcoff < 0 ? -0.5f : 0.5f));
-                    cetDeltaS = (long)((int32_t)cetPlLocal - ((int32_t)cetNowLocal - cetOffS));
-                }
-                // live rank: NTP > GPS (fix, or valid module time without fix) > RTC
-                bool cetGpsLive = posinfo_fix;
-                #ifdef ENABLE_GPS
-                if(!cetGpsLive) cetGpsLive = WZ_GPS_TimeLive();
-                #endif
-                TimeRank cetLive = bNTPDateTimeValid ? TR_NTP : (cetGpsLive ? TR_GPS : (bRTCON ? TR_RTC : TR_NONE));
-                TimeRankState *cetRank = &s_timeRank;
-                #if INSTRUMENT_ENABLED
-                TimeRankState cetNoRank = {};
-                if(clockInstrCetOnly()) { cetLive = TR_NONE; cetRank = &cetNoRank; }   // --timesrc cet: bypass rank
-                #endif
-                const CetGateOut cetG = cetBeaconGate(cetRank, &s_cetFilter, cetLive, cetPlOk, cetNowOk, (int32_t)cetDeltaS, millis());
-                const CetVerdict cetV = cetG.v;
-
-                if(cetG.action == CETG_HOLD_RANK)
-                    Serial.printf("[CET];hold;why;rank;by;%s;held_s;%lu;src;%s;ms;%lu\n", timeRankName(cetG.by), (unsigned long)cetG.held_s, aprsmsg.msg_source_call, (unsigned long)millis());
-                else if(cetG.action == CETG_BAD_PAYLOAD)
-                    Serial.printf("[CET];skip;why;bad_payload;src;%s;ms;%lu\n", aprsmsg.msg_source_call, (unsigned long)millis());
-                else if(cetV == CET_V_BACK)
-                    Serial.printf("[CET];skip;back_s;%ld;since_s;%lu;quorum;%u;src;%s;ms;%lu\n", -cetDeltaS, cetSinceMs / 1000UL, (unsigned)s_cetFilter.n_back, aprsmsg.msg_source_call, (unsigned long)millis());
-                else if(cetV == CET_V_BAND)
-                    Serial.printf("[CET];hold;why;band;delta_s;%ld;src;%s;ms;%lu\n", cetDeltaS, aprsmsg.msg_source_call, (unsigned long)millis());
-
-                if(cetG.action == CETG_FILTER && cetVerdictApplies(cetV))
-                {
-                    Serial.printf("[CET];apply;why;%s;delta_s;%ld;src;%s;ms;%lu\n", cetVerdictName(cetV), cetDeltaS, aprsmsg.msg_source_call, (unsigned long)millis());
-                    CLK_SRC("CET");
-                    MyClock.setCurrentTime(meshcom_settings.node_utcoff, Year, Month, Day, Hour, Minute, Second);
-                    snprintf(cTimeSource, sizeof(cTimeSource), (char*)"{CET}");
-                    cetLastAcceptMs = millis();
-                }
-            }
+            cetApplyReceived(Year, Month, Day, Hour, Minute, Second, aprsmsg.msg_source_call);
         }
 
         return;
@@ -3734,7 +3746,7 @@ void initAnalogPin()
 
         pinMode(ANAGPIO, INPUT);
 
-        if(bDEBUG && bDisplayInfo)
+        if(DBG_GEN && bDisplayInfo)
         {
             printfdeb("%s [ANALOG]...GPIO%i SET\n", getTimeString().c_str(), ANAGPIO);
         }
@@ -3861,7 +3873,7 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
             // LIVE-HAZ-01: network input, write only on a complete, finite, in-range parse
             {
                 double dlat = 0.0;
-                if(sscanf(scan_text, "%lf", &dlat) == 1 && isfinite(dlat) && dlat >= -90.0 && dlat <= 90.0)
+                if(scanNum(scan_text, &dlat) == 1 && isfinite(dlat) && dlat >= -90.0 && dlat <= 90.0)
                     lat = dlat;
             }
 
@@ -3898,7 +3910,7 @@ void sendDisplayPosition(struct aprsMessage &aprsmsg, int16_t rssi, int8_t snr)
         {
             {
                 double dlon = 0.0;
-                if(sscanf(scan_text, "%lf", &dlon) == 1 && isfinite(dlon) && dlon >= -180.0 && dlon <= 180.0)
+                if(scanNum(scan_text, &dlon) == 1 && isfinite(dlon) && dlon >= -180.0 && dlon <= 180.0)
                     lon = dlon;
             }
 
@@ -5713,12 +5725,14 @@ static void posBuilderVals(float *v, float press, float hum, float tmain, float 
             case 'O': x = tsec; break;
             case 'F': x = (float)qfe; break;
             case 'Q': x = qnh; break;
-            case 'G': x = bBME680ON ? gasres : NAN; break;
-            case 'C': x = bMCU811ON ? co2 : NAN; break;
-            case 'U': x = bINA226ON ? meshcom_settings.node_vbus : NAN; break;
-            case 'I': x = bINA226ON ? meshcom_settings.node_vcurrent : NAN; break;
+            case 'G': x = (bBME680ON || test_inject_sens_has(TI_GAS)) ? gasres : NAN; break;
+            case 'C': x = (bMCU811ON || test_inject_sens_has(TI_CO2)) ? co2 : NAN; break;
+            case 'U': x = test_inject_sens_or(TI_VBUS, bINA226ON ? meshcom_settings.node_vbus : NAN); break;
+            case 'I': x = test_inject_sens_or(TI_VCURRENT, bINA226ON ? meshcom_settings.node_vcurrent : NAN); break;
 #if defined(ENABLE_LTR390)
-            case 'S': x = (bUVON && ltr390_found && posUvValid(&wx_uv_state, (uint32_t)millis())) ? wx_uv_last : NAN; break;
+            case 'S': x = test_inject_sens_or(TI_UV, (bUVON && ltr390_found && posUvValid(&wx_uv_state, (uint32_t)millis())) ? wx_uv_last : NAN); break;
+#else
+            case 'S': x = test_inject_sens_or(TI_UV, NAN); break;   // bench: injected UV index on a board without the sensor
 #endif
             default: break;   // 'D' has its bits, not a value
         }
@@ -5810,6 +5824,7 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
     // 0.0 C is a reading, NAN = none (boot value, failed read, dropped-out sensor)
     temp = posTempReading(node_temp_ok, temp);
     temp2 = posTempReading(node_temp2_ok, temp2);
+    test_inject_pos_args(&press, &hum, &temp, &temp2, &gasres, &co2, &qfe, &qnh);   // bench: --inject sens (INSTRUMENT only)
 
     // POSFRAME-BUILDER W2a: node_posvals set -> builder frame; its temperatures stay unswapped (posValTag swaps)
     const bool useBuilder = posValsInUse(meshcom_settings.node_posvals);
@@ -5981,7 +5996,7 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
             posTagClearNan(cqnh);
         }
 
-        if(gasres > 0 && bBME680ON)
+        if(gasres > 0 && (bBME680ON || test_inject_sens_has(TI_GAS)))
         {
             snprintf(cversion, sizeof(cversion), "%s", "/V=3");
 
@@ -5989,7 +6004,7 @@ String PositionToAPRS(bool bConvPos, bool bSsendTele, bool bFuss, double plat, c
             posTagClearNan(cgasres);
         }
 
-        if(co2 > 0 && bMCU811ON)
+        if(co2 > 0 && (bMCU811ON || test_inject_sens_has(TI_CO2)))
         {
             snprintf(cversion, sizeof(cversion),  "%s", "/V=2");
 
@@ -7160,7 +7175,7 @@ static bool telemetryBuildFrame(int ID, bool dryRun, char *msg_text, size_t msg_
             // log the window and start the next one
             if(!dryRun)
             {
-                if(bWXDEBUG)
+                if(DBG_WX)
                 {
                     char cwx[96];
                     wxTelemetryDebugLine(&wx_uv_mean, &wx_wind_mean, &wx_wind_gust, cwx, sizeof(cwx));
@@ -7497,8 +7512,8 @@ double cround4(double dvar)
 {
     char cvar[20];
     snprintf(cvar, sizeof(cvar), "%.4lf", dvar);
-    double rvar;
-    sscanf(cvar, "%lf", &rvar);
+    double rvar = 0.0;
+    scanNum(cvar, &rvar);
 
     return rvar;
 }
@@ -7507,8 +7522,8 @@ double cround4abs(double dvar)
 {
     char cvar[20];
     snprintf(cvar, sizeof(cvar), "%.4lf", dvar);
-    double rvar;
-    sscanf(cvar, "%lf", &rvar);
+    double rvar = 0.0;
+    scanNum(cvar, &rvar);
 
     rvar = abs(rvar);
 

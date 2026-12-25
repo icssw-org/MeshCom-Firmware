@@ -1,3 +1,4 @@
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "configuration.h"
 #include "loop_functions_extern.h"
 #include "gps_functions.h"
@@ -38,7 +39,7 @@ static bool fBaseSet680 = false;   // a base altitude was handed in by bme680Bas
 void setupBME680()
 {
 
-	if(bWXDEBUG && bDisplayCont)	
+	if(DBG_WX && bDisplayCont)	
 		Serial.printf("bBME680ON:%i\n", bBME680ON);
 
   // Don't mix BME280 or BMP280 and BME680 they share same addresses
@@ -205,7 +206,7 @@ void getBME680()
   }
   // QFE not ready implemented
 
-  if (Serial && bWXDEBUG)
+  if (Serial && DBG_WX)
   {
     Serial.print("BME680: ");
     Serial.print(F("Temperature = "));

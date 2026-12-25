@@ -1,3 +1,4 @@
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
 
@@ -117,7 +118,7 @@ bool loop_onewire_dht()
     /* defined by mainloop
     delay(delayMS);
     
-    if(bWXDEBUG)
+    if(DBG_WX)
         Serial.printf("delayMS: %u\n", delayMS);
     */
 
@@ -127,7 +128,7 @@ bool loop_onewire_dht()
     // APP-SENS-01: a reading outside the DHT's range (-40..80 C, 0..100 %) is a bad read like a NaN
     if (isnan(event.temperature) || event.temperature < DHT_TEMP_MIN_C || event.temperature > DHT_TEMP_MAX_C)
     {
-        if(bWXDEBUG)
+        if(DBG_WX)
             Serial.println(F("Error reading temperature (DHT)!"));
 
         read_ok = false;
@@ -142,7 +143,7 @@ bool loop_onewire_dht()
         node_temp_ok = true;    // concept B.8
         sensStamp(SENSQ_TEMP, (uint32_t)millis());   // APP-SENS-01
 
-        if(bWXDEBUG)
+        if(DBG_WX)
         {
             Serial.print(F("Temperature (DHT) = "));
             Serial.print(meshcom_settings.node_temp);   // corrected, like the other drivers
@@ -154,7 +155,7 @@ bool loop_onewire_dht()
     dht->humidity().getEvent(&event);
     if (isnan(event.relative_humidity) || event.relative_humidity < 0.0f || event.relative_humidity > 100.0f)
     {
-        if(bWXDEBUG)
+        if(DBG_WX)
             Serial.println(F("Error reading humidity (DHT)!"));
 
         read_ok = false;
@@ -164,7 +165,7 @@ bool loop_onewire_dht()
         meshcom_settings.node_hum = event.relative_humidity;
         sensStamp(SENSQ_HUM, (uint32_t)millis());   // APP-SENS-01
 
-        if(bWXDEBUG)
+        if(DBG_WX)
         {
             Serial.print(F("Humidity (DHT) = "));
             Serial.print(event.relative_humidity);
@@ -267,7 +268,7 @@ bool loop_onewire_ds18()
     {
         if (!ds.search(addr))
         {
-            if(bWXDEBUG && bDisplayCont)
+            if(DBG_WX && bDisplayCont)
             {
                 Serial.println("No more OneWire addresses.");
             }
@@ -277,7 +278,7 @@ bool loop_onewire_ds18()
             return false;
         }
 
-        if(bWXDEBUG && bDisplayCont)
+        if(DBG_WX && bDisplayCont)
         {
             Serial.print("ROM =");
             for( i = 0; i < 8; i++)
@@ -296,7 +297,7 @@ bool loop_onewire_ds18()
             return false;
         }
 
-        if(bWXDEBUG && bDisplayCont)
+        if(DBG_WX && bDisplayCont)
         {
             Serial.println();
         }
@@ -305,22 +306,22 @@ bool loop_onewire_ds18()
         switch (addr[0])
         {
             case 0x10:
-                if(bWXDEBUG && bDisplayCont)
+                if(DBG_WX && bDisplayCont)
                     Serial.println("  Chip = DS18S20");  // or old DS1820
                 //type_s = 1;
                 break;
             case 0x28:
-                if(bWXDEBUG && bDisplayCont)
+                if(DBG_WX && bDisplayCont)
                     Serial.println("  Chip = DS18B20");
                 //type_s = 0;
                 break;
             case 0x22:
-                if(bWXDEBUG && bDisplayCont)
+                if(DBG_WX && bDisplayCont)
                     Serial.println("  Chip = DS1822");
                 //type_s = 0;
                 break;
             default:
-                if(bWXDEBUG && bDisplayCont)
+                if(DBG_WX && bDisplayCont)
                     Serial.println("Device is not a DS18x20 family device.");
                 one_found=false;
                 ds18_found = false;
@@ -343,7 +344,7 @@ bool loop_onewire_ds18()
     ds.select(addr);    
     ds.write(0xBE);         // Read Scratchpad
 
-    if(bWXDEBUG && bDisplayCont)
+    if(DBG_WX && bDisplayCont)
     {
         Serial.print("  Data = ");
         Serial.print(present, HEX);
@@ -354,7 +355,7 @@ bool loop_onewire_ds18()
     {
         // we need 9 bytes
         data[i] = ds.read();
-        if(bWXDEBUG && bDisplayCont)
+        if(DBG_WX && bDisplayCont)
         {
             Serial.print(data[i], HEX);
             Serial.print(" ");
@@ -363,7 +364,7 @@ bool loop_onewire_ds18()
 
     ds.reset_search();
 
-    if(bWXDEBUG && bDisplayCont)
+    if(DBG_WX && bDisplayCont)
     {
         Serial.print(" CRC=");
         Serial.print(OneWire::crc8(data, 8), HEX);
@@ -406,7 +407,7 @@ bool loop_onewire_ds18()
         celsius = TemperatureSum + meshcom_settings.node_tempo_off;
         fahrenheit = celsius * 1.8 + 32.0;
 
-        if(bWXDEBUG)
+        if(DBG_WX)
         {
             Serial.print("Temperature (DS18) = ");
             Serial.print(celsius);
@@ -424,7 +425,7 @@ bool loop_onewire_ds18()
     {
         ds18_found = false;
         ds18Dropout();   // concept B.8: dropout, the old node_temp2 is stale
-        if(bWXDEBUG)
+        if(DBG_WX)
         {
             Serial.println("Temperature (DS18) = CRC ERROR");
         }

@@ -502,12 +502,47 @@ bool test_inject_portrot_take()
     return r;
 }
 
+#if MC_INJECT_SENS
+namespace {
+TiSensState gTiSens = {0, {0}};
+
+void tiSensEmitSerial(void *, const char *line)
+{
+    Serial.println(line);
+}
+} // namespace
+
+bool test_inject_sens_has(int id)
+{
+    return tiSensHas(&gTiSens, id);
+}
+
+float test_inject_sens_or(int id, float real)
+{
+    return tiSensOr(&gTiSens, id, real);
+}
+
+void test_inject_pos_args(float *press, float *hum, float *temp, float *temp2, float *gas, float *co2, int *qfe, float *qnh)
+{
+    tiSensPosArgs(&gTiSens, press, hum, temp, temp2, gas, co2, qfe, qnh);
+}
+
+#endif // MC_INJECT_SENS
+
 bool test_inject_command(const char *args)
 {
     if(args == NULL)
         return false;
     while(*args == ' ')
         args++;
+
+#if MC_INJECT_SENS
+    if(strncmp(args, "sens", 4) == 0 && (args[4] == 0 || args[4] == ' ' || args[4] == '\r' || args[4] == '\n'))
+    {
+        tiSensCommand(&gTiSens, args + 4, tiSensEmitSerial, NULL);
+        return true;
+    }
+#endif
 
     char key[12];
     size_t k = 0;

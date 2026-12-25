@@ -10,7 +10,9 @@
  */
 #ifdef NRF52_SERIES
 
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "WisBlock-API.h"
+#include "ble_adv_ident.h"
 #include "ble_settings_v1.h"
 #include "ble_settings_stage.h"
 #include <loop_functions.h>
@@ -172,15 +174,22 @@ void init_ble(void)
 	g_ble_uart.setRxCallback(bleuart_rx_callback);
 	g_ble_uart.setRxOverflowCallback(bleuart_rx_overflow_callback);   // F10: count truncated writes
 
-	// Secondary Scan Response packet (optional)
-  	// Since there is no room for 'Name' in Advertising packet
-	Bluefruit.ScanResponse.addName();
-
 	// Advertising packet
 	Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE); //
 	// BLE-SET-01: the empty 0xF0A0 GATT service is gone, but its UUID stays in the
 	// advertising packet so scanners that filter on it still find the node.
 	Bluefruit.Advertising.addUuid(BLEUuid(0xF0A0));
+	// BLE-IOS-RAK-01: the scan response names the node a second time as manufacturer data, see ble_adv_ident.h.
+	{
+		char bleName[BLE_ADV_MAX + 1] = {0};
+		uint8_t ident[BLE_ADV_MAX - BLE_ADV_AD_HEAD];
+		Bluefruit.getName(bleName, sizeof(bleName) - 1);
+		const uint8_t identLen = bleAdvIdent(bleName, Bluefruit.Advertising.count(), ident);
+		if(identLen > 0)
+			Bluefruit.ScanResponse.addManufacturerData(ident, identLen);
+		else
+			Bluefruit.ScanResponse.addName();   // too long for the advertising packet: full name here, as before
+	}
 	Bluefruit.Advertising.addName();
 	Bluefruit.Advertising.addTxPower();
 
@@ -325,7 +334,7 @@ void nrf52BleTick(void)
 		// before this tick): its link is up now and its session stays (phone_link.h).
 		if(phoneLinkBleDownEndsSession(&g_phoneLink, g_ble_uart_is_connected))
 			phoneSessionEnded(PL_BLE);   // loop task: release the owner
-		if(bBLEDEBUG)
+		if(DBG_BLE)
 		{
 			char line[64];
 			snprintf(line, sizeof(line), "[BLE ];disconnect;reason;0x%02x;text;%s", (unsigned)reason, bleReasonText((int)reason));
@@ -340,12 +349,12 @@ void nrf52BleTick(void)
 		{
 			Bluefruit.Advertising.start(0);
 			bleStatsOnAdvRestart(g_bleStats);
-			if(bBLEDEBUG)
+			if(DBG_BLE)
 				Serial.println("[BLE ];adv_restart");
 		}
 	}
 
-	if(bBLEDEBUG && (uint32_t)(now - lastStat) >= 900000UL)
+	if(DBG_BLE && (uint32_t)(now - lastStat) >= 900000UL)
 	{
 		lastStat = now;
 		char buf[128];

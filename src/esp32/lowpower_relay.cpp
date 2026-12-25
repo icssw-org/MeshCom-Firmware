@@ -128,7 +128,8 @@ static void lpFillState(LpState &s, uint32_t now)
     s.rxReading = is_receiving;
     s.rxParked = rxParkCount() > 0;
     s.dio1High = digitalRead(LORA_DIO1) == HIGH;
-    s.txRingBusy = txRingDepth() > 0;
+    s.txRingBusy = txRingDepth() > 0
+        ;
     s.csmaGatePending = iReceiveTimeOutTime == 0 && !bEnableInterruptTransmit;
     s.serialInput = Serial.available() > 0;
     s.phoneConnected = deviceConnected;

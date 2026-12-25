@@ -1,3 +1,4 @@
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "configuration.h"
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
@@ -118,12 +119,12 @@ bool loopMCU811()
     
     uint8_t i = ccs.readData();
 
-    if(bWXDEBUG)
+    if(DBG_WX)
         Serial.printf("ftCO2:%f retcod:%i\n", ftCO2, i);
     
     if(i == 0)   // the library returns 0 on success, the chip's error byte otherwise (APP-SENS-01)
     {
-        if(bWXDEBUG)
+        if(DBG_WX)
         {
             Serial.print("CO2temp: ");
             Serial.print(ftCO2);
@@ -132,7 +133,7 @@ bool loopMCU811()
 
         feCO2 = ccs.geteCO2();
 
-        if(bWXDEBUG)
+        if(DBG_WX)
         {
             Serial.print(feCO2);
             Serial.print(" ppm, TVOC: ");      
@@ -140,7 +141,7 @@ bool loopMCU811()
 
         fTVOC = ccs.getTVOC();
         
-        if(bWXDEBUG)
+        if(DBG_WX)
         {
             Serial.println(fTVOC);
         }

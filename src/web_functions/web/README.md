@@ -53,3 +53,4 @@ board is about 8 KB; `tools/tests/test_sym_assets.py` caps it at 10 KB.
   as CC BY-SA 2.0. The full sheets are kept as tool input in `tools/aprs-symbols/`.
 - Names: aprs-symbol-index by OH7LZB, <https://github.com/hessu/aprs-symbol-index>, CC BY-SA 4.0 (`symbols.csv`).
 - The picker shows both credit lines under the symbols.
+- **Nav icons are CSS masks (IMAGE-SLIM-01).** The page prints `<i class="ic ic-NAME"></i>`; `mc.css` holds `.ic-NAME{--i:url("data:image/svg+xml,...")}` (single-quoted attributes, `#` as `%23`, black strokes and fills: the mask only uses alpha) and `.ic` paints the mask in the text colour. A new icon is one more `.ic-NAME` line before the `.rmrow` block (the Remote page takes the tail of the file from there). The logo art is the background of `#mc_logo`; only the version text is printed.

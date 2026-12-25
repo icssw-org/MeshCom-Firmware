@@ -1,3 +1,4 @@
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "mc_text.h"
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 #include "node_position.h"   // nodeSignedLat/Lon: own position as signed degrees (#1279)
@@ -114,6 +115,7 @@
 #define CET_AGE_WITH_CLOCK
 #include "cet_age.h"
 #include "cet_restamp.h"   // CET-RESTAMP-01: TX restamp of {CET} (#1340, Option B)
+#include "net_time.h"      // liveUtcMs()
 #if !(defined(NRF52_SERIES) && !(defined(HAS_NRF_ETH) && HAS_NRF_ETH))
 #include "ntp_async.h"     // CET-RESTAMP-01: timeClient.nowUtcMs() (nRF52 without Ethernet has no NTP client)
 #endif
@@ -567,6 +569,7 @@ static uint32_t gwAckMillis(void)
 {
     return (uint32_t)millis();
 }
+
 
 /**
  * Handle incoming ACK packet (msg_type 0x41).
@@ -1098,10 +1101,6 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
         return;
     }
 #endif
-
-    // A relay hash this node could not resolve leaves the rebuilt path shorter than the real one, so the consumers below that read the
-    // path as "who did I hear directly" or "who heard whom" (neighbour matrix, live MHeard, mailbox presence, relay need, cover,
-    // heard-from message to the phone) skip such a frame. Everything that uses the content (display, ACK, upload, relay) goes on.
 
     if(handleACK(payload, size, rssi, snr))
     {
@@ -1901,7 +1900,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                         case MSG_TYPE_HEY: DEBUG_MSG("RADIO", "Received Hey"); break;
                         default:
                             DEBUG_MSG("RADIO", "Received unknown");
-                            if(bDEBUG)
+                            if(DBG_GEN)
                                 printBuffer(RcvBuffer, size);
                             break;
                     }
@@ -2656,7 +2655,6 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                                 // Ansicht, die nbrRelayNeed() braucht. Nach bSHORTPATH/dem
                                 // Anhaengen des eigenen Rufzeichens waere es bereits die
                                 // eigene Aussendung.
-                                // frame is relayed as without the matrix (nothing is suppressed on a guess)
                                 if(bNBRRELAY)
                                 {
                                     now_min_relay = uptimeMin16();
@@ -2826,7 +2824,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                 else
                 {
                     // print hex of message
-                    if(bDEBUG)
+                    if(DBG_GEN)
                         printBuffer(RcvBuffer, size);
                 }
 
@@ -2877,6 +2875,7 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
             }
         }
     }
+
 
     // Note: Radio.Rx() for RAK4630 is now called at the beginning of OnRxDone
     // to minimize the RX blind window (BUG #2 fix).
@@ -3074,6 +3073,33 @@ static inline void logRadioTx(int len, const char *kind)
 #endif
 }
 
+// The transmit guards of the one place that starts a send (doTX()): TX switched on, no --airgap (INSTRUMENT builds), gateway registration
+// not blocking, firmware not expired. One macro (not a function: the expression stays textually what it was, so the image does not change),
+// so every way to start a send obeys the same switches.
+#if INSTRUMENT_ENABLED
+#define LORA_TX_GUARDS_OPEN (TX_ENABLE == 1 && !bAirgap && !gwRegBlocked() && !fwExpiryActive())
+#else
+#define LORA_TX_GUARDS_OPEN (TX_ENABLE == 1 && !gwRegBlocked() && !fwExpiryActive())
+#endif
+
+
+// The time of a source that is live now (rank TR_NTP, or TR_GPS with a fix): the {CET} restamp uses it.
+bool liveUtcMs(int rank, uint64_t *now_ms)
+{
+    // UTC ms from the sources themselves (NTP reply fraction + rtt/2, GPS time sentence
+    // stamp), never from the whole-second system clock
+    uint64_t cetNtpMs = 0, cetGpsMs = 0;
+    bool cetNtpOk = false, cetGpsOk = false;
+#if !(defined(NRF52_SERIES) && !(defined(HAS_NRF_ETH) && HAS_NRF_ETH))
+    extern NtpAsync timeClient;
+    cetNtpOk = timeClient.nowUtcMs(&cetNtpMs);
+#endif
+#if defined(ENABLE_GPS) || defined(ENABLE_RAK_GPS)
+    cetGpsOk = gpsNowUtcMs(&cetGpsMs);   // declared in cet_restamp.h
+#endif
+    return cetRestampNowMs(rank, cetNtpOk, cetNtpMs, cetGpsOk, cetGpsMs, now_ms);
+}
+
 bool doTX()
 {
     //#if not defined(BOARD_T_DECK_PRO)
@@ -3170,18 +3196,8 @@ bool doTX()
             const int cetRk = bNTPDateTimeValid ? (int)TR_NTP : (posinfo_fix ? (int)TR_GPS : (int)TR_NONE);
             if(cetRestampAllowed(cetRk, posinfo_fix, cetSet))
             {
-                // UTC ms from the sources themselves (NTP reply fraction + rtt/2, GPS time sentence
-                // stamp), never from the whole-second system clock
-                uint64_t cetNtpMs = 0, cetGpsMs = 0, cetNowMs = 0;
-                bool cetNtpOk = false, cetGpsOk = false;
-                #if !(defined(NRF52_SERIES) && !(defined(HAS_NRF_ETH) && HAS_NRF_ETH))
-                extern NtpAsync timeClient;
-                cetNtpOk = timeClient.nowUtcMs(&cetNtpMs);
-                #endif
-                #if defined(ENABLE_GPS) || defined(ENABLE_RAK_GPS)
-                cetGpsOk = gpsNowUtcMs(&cetGpsMs);   // declared in cet_restamp.h
-                #endif
-                if(cetRestampNowMs(cetRk, cetNtpOk, cetNtpMs, cetGpsOk, cetGpsMs, &cetNowMs))
+                uint64_t cetNowMs = 0;
+                if(liveUtcMs(cetRk, &cetNowMs))
                 {
                     const uint32_t cetAir = (uint32_t)lora_time_on_air_ms((int)sendlng);
                     uint32_t cetOld = 0;
@@ -3251,13 +3267,9 @@ bool doTX()
             captureFrame('T', lora_tx_buffer, (uint16_t)sendlng, 0, 0);
 
         // we can now tx the message
-#if INSTRUMENT_ENABLED
         // 0.5 --airgap: treat like TX disabled, same drop semantics (slot
-        // is consumed below -- non-rollback).
-        if (TX_ENABLE == 1 && !bAirgap && !gwRegBlocked() && !fwExpiryActive())
-#else
-        if (TX_ENABLE == 1 && !gwRegBlocked() && !fwExpiryActive())
-#endif
+        // is consumed below -- non-rollback). The guards are LORA_TX_GUARDS_OPEN.
+        if (LORA_TX_GUARDS_OPEN)
         {
             // TX-01 (BACKLOG 3.8k): hard backstop -- an unconfigured node
             // (factory callsign) must not transmit, no matter what made it

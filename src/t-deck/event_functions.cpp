@@ -10,6 +10,7 @@
  */
 
 #include <configuration.h>
+#include "scan_num.h"
 #include "uptime_min.h"   // wrap-safe 16-bit uptime minutes (NBR stamps)
 #include "node_position.h"   // nodeSignedLat/Lon: own position as signed degrees (#1279)
 #include <debugconf.h>
@@ -71,7 +72,7 @@ static bool tdeckFieldDec3(const char *txt, int32_t lo_milli, int32_t hi_milli, 
 static bool tdeckFieldCoord(const char *txt, double lim, double *out)
 {
     double v = 0.0;
-    if(sscanf(txt, "%lf", &v) != 1 || !(v >= -lim && v <= lim))
+    if(scanNum(txt, &v) != 1 || !(v >= -lim && v <= lim))
         return false;
     *out = v;
     return true;

@@ -1,3 +1,4 @@
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
 #include "serial_command.h"
@@ -141,7 +142,7 @@ void checkSerialCommand(void)
     }
     else
     {
-        if(bDEBUG)
+        if(DBG_GEN)
         {
             if(strText[0] != '\n' && strText[0] != '\r')
             {

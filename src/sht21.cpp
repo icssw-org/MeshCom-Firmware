@@ -1,6 +1,7 @@
 /**************************************************************************
    Tests the getTemperature and getHumidity functions of the SHT21 library
  **************************************************************************/
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "configuration.h"
 #include "loop_functions_extern.h"
 #include "meshcom_settings.h"
@@ -82,7 +83,7 @@ bool loopSHT21()
         fSHT21Temp = sht.getTemperature() + meshcom_settings.node_tempo_off;
         fSHT21Hum = sht.getHumidity();
 
-        if(bWXDEBUG)
+        if(DBG_WX)
         {	
             Serial.print("Temperature (SHT21): ");
             Serial.print(fSHT21Temp);

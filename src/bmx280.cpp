@@ -1,3 +1,4 @@
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "configuration.h"
 #include "loop_functions.h"
 #include "loop_functions_extern.h"
@@ -118,7 +119,7 @@ void setupBMX280(bool bNewStart)
 	if(!bBMPON && !bBMEON)
 		return;
 		
-	if(bWXDEBUG && bDisplayCont)	
+	if(DBG_WX && bDisplayCont)	
 		Serial.printf("bBMPON:%i bBMEON:%i\n", bBMPON, bBMEON);
 
 	// Don't mix BME280 or BMP280 and BME680 they share same addresses
@@ -231,13 +232,17 @@ bool loopBMX280(void)
 	//start a measurement
 	if(bmx_start == 0)
 	{
+		static bool measureFailed = false;
 		if (!bmx280.measure())
 		{
-			if(bWXDEBUG)
-				Serial.println("could not start measurement, is a measurement already running?");
+			// the caller keeps the old values, so this line is the only report: once per failure, each time with --wxdebug
+			if(!measureFailed || DBG_WX)
+				Serial.println("[WX]...BMX280 could not start a measurement");
+			measureFailed = true;
 		}
 		else
 		{
+			measureFailed = false;
 			bmx_start++;
 		}
 
@@ -247,14 +252,17 @@ bool loopBMX280(void)
 	//wait for the measurement to finish
 	bmx280.io_ok_ = true;
 	bool bmx_has_value = bmx280.hasValue();
+	static bool readFailed = false;
 	if(!bmx280.io_ok_)
 	{
 		// LIVE-I2C-01: a failed bus access fed no real data; keep the previous values, report no fresh reading
-		if(bWXDEBUG)
-			Serial.println("BMX280 I2C read failed");
+		if(!readFailed || DBG_WX)
+			Serial.println("[WX]...BMX280 I2C read failed");
+		readFailed = true;
 		bmx_start = 0;
 		return false;
 	}
+	readFailed = false;
 
 	if(!bmx_has_value)
 	{
@@ -287,7 +295,7 @@ bool loopBMX280(void)
 	else
 		fPress = bmx280.getPressure() / 100.0;
 
-	if(bWXDEBUG)
+	if(DBG_WX)
 	{
 		Serial.print("Pressure (BMX280): "); Serial.println(fPress);
 		//Serial.print("Pressure (64 bit): "); Serial.println(bmx280.getPressure64());
@@ -301,7 +309,7 @@ bool loopBMX280(void)
 		else
 			fHum = bmx280.getHumidity();
 
-		if(bWXDEBUG)
+		if(DBG_WX)
 		{
 			Serial.print("Humidity (BMX280): "); 
 			Serial.println(fHum);

@@ -1,5 +1,6 @@
 // Above the board guard on purpose: test_command_setters pins this include outside any guard
 // (boards without ENABLE_MSGSTORE once lost the number parser). Header-only, harmless in the HAS_NRF_ETH=0 TU.
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "num_parse.h" // FORMAL-02 7b step 6 (B5): strict whole-input number parse, trim first
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // web GUI is reachable over Ethernet only on nRF52
 /*
@@ -333,7 +334,7 @@ void webSetup_setParam(setupStruct *setupData){
     bool bPhoneReady = (isPhoneReady == 1);
     char message_text[200];
 
-    if(bDEBUG)
+    if(DBG_GEN)
         Serial.println("Processing Param: "+setupData->paramName+" with value: "+(setupData->paramName.equals("aprsispass") ? String("***") : setupData->paramValue));
 
     #if defined(ESP32)

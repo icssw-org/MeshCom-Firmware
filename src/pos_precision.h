@@ -32,7 +32,7 @@ enum PosPrecision
 static const char *const POSPRE_NAMES[POSPRE_COUNT] = { "exact", "0.01", "0.1", "1", "10" };
 
 /* Step in arc minutes; 0 for exact or an out-of-range value. */
-static inline double posPrecisionStepMin(int pre)
+inline double posPrecisionStepMin(int pre)
 {
     switch (pre)
     {
@@ -73,7 +73,7 @@ static inline const char *posPrecisionName(int pre)
  * the sign kept) to the nearest step in arc minutes. Exact or an invalid
  * value returns deg unchanged. A carry to 60' moves to the next degree.
  */
-static inline double posPrecisionRound(double deg, int pre)
+inline double posPrecisionRound(double deg, int pre)
 {
     double step = posPrecisionStepMin(pre);
     if (step <= 0.0)

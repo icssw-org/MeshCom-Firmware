@@ -1,4 +1,5 @@
 #if !defined(NRF52_SERIES) || HAS_NRF_ETH   // Ethernet only; host twins do not define NRF52_SERIES
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include <SPI.h>
 #include <RAK13800_W5100S.h>   // IPAddress for nrf_eth.h, same order as nrf_eth.cpp
 #include <Arduino.h>
@@ -91,7 +92,7 @@ if(bGATEWAY)
         {
             bUDPReceived=true;
 
-            if(bDEBUG)
+            if(DBG_GEN)
                 Serial.println("LOOP GATEWAY actions UDP received");
         }
         bSPI_ETH_Active = false;  // SPI guard: release bus
@@ -163,7 +164,7 @@ if(bGATEWAY)
             // gesetzt und die Warnung erschiene nie wieder.
             hb_warn_logged = false;
 
-            if(bDEBUG)
+            if(DBG_GEN)
                 Serial.println("LOOP GATEWAY last_upd_timer actions");
 
             neth.last_upd_timer = millis();
@@ -177,7 +178,7 @@ if(bGATEWAY)
 
                 if(ethIsStaticConfigured())
                 {
-                    if(bDEBUG)
+                    if(DBG_GEN)
                     {
                         Serial.print(getTimeString());
                         Serial.println(" [MAIN] initethETH fix-IP");

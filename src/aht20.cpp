@@ -1,6 +1,7 @@
 /**************************************************************************
    Tests the getTemperature and getHumidity functions of the aht20 library
  **************************************************************************/
+#include "debug_gate.h"  // DBG_GEN/DBG_BLE/DBG_WX: debug lines compiled out on normal nRF52
 #include "configuration.h"
 #include "loop_functions_extern.h"
 #include "meshcom_settings.h"
@@ -83,7 +84,7 @@ bool loopAHT20()
     fAHT20Temp = temp.temperature + meshcom_settings.node_tempi_off;
     fAHT20Hum = humidity.relative_humidity;
 
-    if(bWXDEBUG)
+    if(DBG_WX)
     {	
         Serial.printf("Temperature (AHT20): %.1f �C\n", fAHT20Temp);        
         Serial.printf("Humidity (AHT20): %.1f %%rH\n", fAHT20Hum);

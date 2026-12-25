@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <time.h>
+#include "date_format.h"   // IMAGE-SLIM-01: fixed formats without strftime()
 
 #if defined(ESP32)
 #include <Preferences.h>
@@ -94,7 +95,7 @@ String convertUNIXtoString(uint32_t timestamp)
     char buffer[22];
     struct tm tmLocal;
     localtime_r(&unix, &tmLocal); // reentrant: localtime() shares one static buffer across tasks
-    strftime(buffer, sizeof(buffer), "%Y.%m.%d %H:%M:%S", &tmLocal);
+    fmtDateTime(buffer, sizeof(buffer), &tmLocal, '.');
 
     String strDateTime=buffer;
 

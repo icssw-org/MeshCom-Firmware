@@ -1304,7 +1304,9 @@ extern "C" uint32_t instrument_heap_lowmark_get(void)
 #define GAP_MIN_BLOCK  4096
 #define GAP_MAX_GAP    2048
 #define GAP_RESERVE    24576   /* stop grabbing while total internal free would drop below this (WiFi/BLE/TLS need it) */
+#ifndef GAP_COPY
 #define GAP_COPY       64   /* per gap; 16 x 64 B of .bss in every INSTRUMENT ESP32 build */
+#endif
 
 typedef struct { uint32_t addr; uint32_t size; } gap_blk_t;
 static gap_blk_t s_gap_blk[GAP_MAX_BLOCKS];
