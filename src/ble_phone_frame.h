@@ -11,7 +11,7 @@
 //   sendComToPhone()  Text-Arm kopiert blelen-1 Bytes  <-- eins zu wenig
 //
 // Der Com-Text-Arm ist unerreichbar: BLEComToPhoneBuff hat genau zwei
-// Erzeuger -- sendBleJsonRegister() (command_functions.cpp:133-140) und der
+// Erzeuger -- sendBleJsonRegister() (commands/cmd_shared.cpp) und der
 // MH-Versand (damals mheard_functions.cpp:758-764, seit MeshCom 5 Welle 4
 // src/mh_phone.cpp) -- und BEIDE setzen
 // buffer[0] = 0x44, nehmen also immer den JSON-Arm. Geschrieben wird der Ring

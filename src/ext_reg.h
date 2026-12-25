@@ -4,7 +4,7 @@
 // EXTUDP register query (read-only): {"type":"reg","q":"SN"} asks for one of
 // the BLE config registers (TM, W, IO, I, ... CONFFIN), {"q":"all"} for all of
 // them. The registers are built by the existing BLE builders
-// (sendBleJsonRegister() in command_functions.cpp); this header holds the
+// (sendBleJsonRegister() in commands/cmd_shared.cpp); this header holds the
 // parts that need no hardware and are tested on the host
 // (test/test_ext_reg):
 //

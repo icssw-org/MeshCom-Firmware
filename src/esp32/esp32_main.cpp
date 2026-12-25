@@ -1494,7 +1494,7 @@ bool loraRxDisarmForScan(void)
 }
 
 // Back to RX after the scan returned the chip from FSK to LoRa (sx126x_spectral_finish_scan()).
-// Also after a radio command, which leaves the chip in standby (rxRestartNow() in command_functions.cpp).
+// Also after a radio command, which leaves the chip in standby (rxRestartNow() in commands/cmd_shared.cpp).
 // The TX-watchdog recovery restricted to what a returning radio needs: no finishTransmit (no TX was
 // active, loraRxDisarmForScan() refused otherwise), same startReceive / setPacketReceivedAction calls.
 // false: startReceive failed (logged); the interrupt is wired anyway so the RX-timeout path retries.
