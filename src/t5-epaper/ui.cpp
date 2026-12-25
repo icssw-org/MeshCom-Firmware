@@ -822,6 +822,13 @@ static scr_lifecycle_t screen2 = {
     .destroy = destroy2,
 };
 #endif
+// T5-TEST-TX-01: leaving a test screen puts the node back on receive, or it stays deaf until the next restart.
+static void lora_test_leave(void)
+{
+    if(ui_lora_get_mode() != LORA_MODE_RECV)
+        ui_lora_set_mode(LORA_MODE_RECV);
+    ui_lora_recv_resume();
+}
 // --------------------- screen 2.1 --------------------- Auto Send
 #if 1
 static lv_obj_t *scr2_1_cont;
@@ -967,6 +974,7 @@ static void exit2_1(void)
         lv_timer_del(scr2_1_timer);
         scr2_1_timer = NULL;
     }
+    lora_test_leave();
 }
 static void destroy2_1(void) { }
 
@@ -1220,6 +1228,7 @@ static void entry2_2(void)
 }
 static void exit2_2(void) 
 {
+    lora_test_leave();
     ui_refresh_set_mode(scr_refresh_mode);
 }
 static void destroy2_2(void) { }

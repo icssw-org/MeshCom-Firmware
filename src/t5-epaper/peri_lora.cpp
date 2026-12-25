@@ -181,11 +181,11 @@ bool lora_sx1262_init(void)
 void lora_set_mode(int mode) 
 {
     if(mode == LORA_MODE_SEND){
+        // T5-TEST-TX-01: only get ready, lora_transmit() sends. Opening the test screen used to send "Hello World!".
+        radio.standby();
         radio.setPacketSentAction(set_transmit_flag);
-        if(!gwRegBlocked() && !fwExpiryActive())
-        {
-            transmissionState = radio.startTransmit("Hello World!");
-        }
+        transmissionState = RADIOLIB_ERR_NONE;
+        transmittedFlag = true;
     } else if(mode == LORA_MODE_RECV){
         radio.setPacketReceivedAction(set_receive_flag);
         receivedState = radio.startReceive();
