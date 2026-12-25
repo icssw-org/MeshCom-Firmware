@@ -1,6 +1,9 @@
 // Console commands: time, restart, power saving, saving, status queries, debug switches. Table and calling rules: cmd_table.h.
 #include "cmd_common.h"
 #include "ble_policy.h"   // bleRadioRunning()
+#if defined(ESP32)
+#include <WiFi.h>
+#endif
 
 static CmdEnd cmdUtcoff(CmdCtx &ctx)
 {

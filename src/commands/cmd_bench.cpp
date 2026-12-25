@@ -1,6 +1,9 @@
 // Console commands: heap and power probes, test injection; most of it only in INSTRUMENT builds. Table and calling rules: cmd_table.h.
 #include "cmd_common.h"
 #include "cmd_net.h"
+#if defined(ESP32)
+#include <WiFi.h>
+#endif
 
 
 #if INSTRUMENT_ENABLED && defined(ESP32)
