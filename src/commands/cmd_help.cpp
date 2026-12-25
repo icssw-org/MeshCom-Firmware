@@ -108,7 +108,7 @@ static CmdEnd cmdHelp(CmdCtx &ctx)
         #endif
         printhelp("--gps autosymbol/fixsymbol  symbol source\n");
         #endif
-        printhelp("--setlat 44.12345\tlatitude\n--setlon 016.12345\tlongitude\n--setalt 999\taltitude m (with GPS: seeds the filter)\n--setublox <cmd>\tu-blox GPS passthrough\n--setl76k <cmd>\tL76K GPS passthrough\n");
+        printhelp("--setlat 44.12345\tlatitude\n--setlon 016.12345\tlongitude\n--setalt 999\taltitude m (with GPS: seeds the filter)\n--setublox on/off\tGPS is a u-blox, no detection\n--setl76k on/off\tGPS is an L76K, no detection\n");
         delay(100);
 
         printhelp("\n== Network ==\n");

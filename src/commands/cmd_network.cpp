@@ -97,25 +97,26 @@ static CmdEnd cmdExtudpip(CmdCtx &ctx)
     // EXT-01: "--extudpip" with no argument used to read past the terminator
     // into stale buffer content ("EXT IP 5 t=219029" seen on the bench);
     // an argument-less call clears the field like "none".
-    snprintf(meshcom_settings.node_extern, sizeof(meshcom_settings.node_extern), "%s", (strlen(ctx.msg) > 11) ? ctx.msg+11 : "none");
+    char target[sizeof(meshcom_settings.node_extern)] = {};
+    snprintf(target, sizeof(target), "%s", (strlen(ctx.msg) > 11) ? ctx.msg+11 : "none");
 
-    if(is_equ(meshcom_settings.node_extern, "none"))
+    if(is_equ(target, "none"))
     {
-        memset(meshcom_settings.node_extern, 0x00, sizeof(meshcom_settings.node_extern));
+        memset(target, 0x00, sizeof(target));
     }
     else
     {
         // EXT-03: no broadcast/multicast target (a 255.255.255.255 was seen in
         // the field: every heard frame went to the whole LAN); own IP as before
-        ExtudpTargetVerdict tv = extudp_target_check(meshcom_settings.node_extern, meshcom_settings.node_ip, meshcom_settings.node_subnet);
+        // EXT-04: checked before it is stored, a refused target leaves the working one alone
+        ExtudpTargetVerdict tv = extudp_target_check(target, meshcom_settings.node_ip, meshcom_settings.node_subnet);
         if(tv != EXTUDP_TARGET_OK)
         {
-            printfdeb("\nEXTERNAL-IP:%s refused - %s\n", meshcom_settings.node_extern, extudp_target_reason(tv));
-            snprintf(meshcom_settings.node_extern, sizeof(meshcom_settings.node_extern), "%s", "");
-            extudpRequestPeerRefresh();   // EXT-PEER-01: the field is empty now, stop sending to the old peer
+            cmdRefuse("EXTERNAL-IP:%s refused - %s\n", target, extudp_target_reason(tv));
             return CMD_DONE;
         }
     }
+    memcpy(meshcom_settings.node_extern, target, sizeof(target));
 
     if(ctx.ble)
     {

@@ -371,41 +371,35 @@ static CmdEnd cmdGpsdebug(CmdCtx &ctx)
     return CMD_DONE;
 }
 
-static CmdEnd cmdSetublox(CmdCtx &ctx)
+// Skip the GPS detection and set the module up as u-blox or L76K. Takes "on" or "off" in any case, everything else is refused.
+static CmdEnd cmdGpsModule(const char *name, const char *arg, bool &flag, int bit)
 {
-    if(memcmp(ctx.msg+11, "on", 2) == 0)
+    const bool on = strcasecmp(arg, "on") == 0;
+    if(!on && strcasecmp(arg, "off") != 0)
     {
-        bGPSUBLOX = true;
-        meshcom_settings.node_sset3 |= 0x2000;
+        cmdRefuse("--%s takes on or off, setting unchanged\n", name);
+        return CMD_DONE;
     }
+
+    flag = on;
+    if(on)
+        meshcom_settings.node_sset3 |= bit;
     else
-    {
-        bGPSUBLOX = false;
-        meshcom_settings.node_sset3 &= ~0x2000;
-    }
-    
+        meshcom_settings.node_sset3 &= ~bit;
 
     save_settings();
 
     return CMD_DONE;
 }
 
+static CmdEnd cmdSetublox(CmdCtx &ctx)
+{
+    return cmdGpsModule("setublox", ctx.msg+11, bGPSUBLOX, 0x2000);
+}
+
 static CmdEnd cmdSetl76k(CmdCtx &ctx)
 {
-    if(memcmp(ctx.msg+10, "on", 2) == 0)
-    {
-        bGPSL76K = true;
-        meshcom_settings.node_sset3 |= 0x4000;
-    }
-    else
-    {
-        bGPSL76K = false;
-        meshcom_settings.node_sset3 &= ~0x4000;
-    }
-
-    save_settings();
-
-    return CMD_DONE;
+    return cmdGpsModule("setl76k", ctx.msg+10, bGPSL76K, 0x4000);
 }
 
 static CmdEnd cmdPos(CmdCtx &ctx)

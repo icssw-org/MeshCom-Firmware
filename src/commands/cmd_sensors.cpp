@@ -271,8 +271,8 @@ static CmdEnd cmdBmxOff(CmdCtx &ctx)
     // "--bmx BME/BMP/680 off". Der BME680 wurde davon aber nie erfasst.
     // Folge: wer der Hilfe folgte und danach "--bme on" gab, bekam
     // "BME680 and BMx280 can't be used together!" und stand ohne Sensor da.
-    // Nur das Sammelkommando raeumt mit auf -- "--bme off" und "--bmp off"
-    // meinen weiterhin genau ihren Chip. Kollateralschaden gibt es keinen:
+    // Nur das Sammelkommando schaltet auch ihn ab; "--bme off" und "--bmp off"
+    // schalten BMx280 und BMP390 ab, wie es die Hilfe sagt. Kollateralschaden gibt es keinen:
     // BME680 und BMx280 teilen sich die Adressen und koennen ohnehin nie
     // gleichzeitig aktiv sein.
     if(commandMatches(ctx.msg+2, "bmx off"))
