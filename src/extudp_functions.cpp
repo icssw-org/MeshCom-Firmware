@@ -976,9 +976,9 @@ void sendExtern(bool bUDP, char *src_type, uint8_t buffer[500], uint16_t buflen,
     else
       escape_group[1] = 0x00;
 
-    // limit lat/long to 4 digits
-    double a_lat = (int)(aprspos.lat_d * 10000) / 10000.0;
-    double a_long = (int)(aprspos.lon_d * 10000) / 10000.0;
+    // lat/long with 4 decimals
+    double a_lat = externPosRound(aprspos.lat_d);
+    double a_long = externPosRound(aprspos.lon_d);
     
     char _lat_c[3] = {0};
     char _long_c[3] = {0};

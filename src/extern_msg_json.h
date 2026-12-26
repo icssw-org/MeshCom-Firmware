@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <math.h>
 #include <ArduinoJson.h>
 #include "ble_json_frame.h"   // jsonDocFits (LIVE-FU-03)
 
@@ -22,6 +23,12 @@
 // Re-Entrance-Begruendung bei sendExtern()), der Puffer kostet also keinen
 // Stack.
 #define EXTERN_MSG_JSON_BUF 700
+
+// EXTUDP-ROUND-01: latitude / longitude of the "pos" datagram, rounded to 4 decimals (about 11 m), half away from zero.
+static inline double externPosRound(double deg)
+{
+    return round(deg * 10000.0) / 10000.0;
+}
 
 // Campaign docs/archive/campaign-extudp-hwid.md: the EXTUDP "msg" (text) datagram,
 // built here rather than inline in sendExtern() (extudp_functions.cpp) so the
