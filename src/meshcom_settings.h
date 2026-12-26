@@ -197,6 +197,8 @@
     M(uint8_t, node_beep_mel_alm, 0)                                                                     \
     /* EXTUDP-STATUS-01: transmit INA226 values in the position frame (--ina226 tx), exported; default off (was on) */          \
     M(bool, node_inatx, false)                                                                           \
+    /* INA226-01: 1 = switched off with --ina226 off; 0 = a chip found at boot is used (auto detection), exported */ \
+    M(int, node_ina226off, 0)                                                                            \
     /* POS-PARM-01: with --parm set the position frame keeps /B= /A= /N (--posparmkeep), exported; default off */ \
     M(bool, node_posparmk, false)                                                                        \
     /* POS-CFG-01 wave 3: UV index tag /S= in the position frame (--uvtag), exported; default off until upstream and the reflector know the tag */ \

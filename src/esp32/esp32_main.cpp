@@ -2051,7 +2051,6 @@ void esp32setup()
 
     bSOFTSERDEBUG = meshcom_settings.node_sset3 & 0x0100;
     bSHT21ON = meshcom_settings.node_sset3 & 0x0400;
-    bINA226ON = meshcom_settings.node_sset3 & 0x0800;
 
     #ifndef DISABLE_KISS_TCP
     bKISS = meshcom_settings.node_sset4 & 0x0010;
@@ -2385,7 +2384,7 @@ void esp32setup()
 
     // INA226
     #if defined(ENABLE_INA226)
-        setupINA226();
+        bootINA226();
     #endif
 
     // RTC

@@ -375,6 +375,8 @@ struct CfgField
     X("node_autime",   CFG_INT,  node_autime,           0.0, 1439.0,        CFG_NOESC)        \
     /* EXTUDP-STATUS-01 / RELAY-ORDER-01: both default true, an older file without the keys keeps the node's value. */ \
     X("node_inatx",    CFG_BOOL, node_inatx,            CFG_NORANGE,        CFG_NOESC)        \
+    /* INA226-01: --ina226 off; an older file without the key keeps the node's value (default 0 = auto detection). */ \
+    X("node_ina226off", CFG_INT, node_ina226off,        0.0, 1.0,           CFG_NOESC)        \
     /* POS-PARM-01: --posparmkeep; an older file without the key keeps the node's value (default off). */ \
     X("node_posparmk", CFG_BOOL, node_posparmk,         CFG_NORANGE,        CFG_NOESC)        \
     /* POS-CFG-01 wave 3: --uvtag; an older file without the key keeps the node's value (default off). */ \
