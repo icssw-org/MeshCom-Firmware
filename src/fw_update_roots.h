@@ -3,8 +3,9 @@
 #include <string.h>
 
 // AU-D12 (#1187): the ONLY trust anchors Auto Update uses -- GitHub is the only
-// supported update source. Chains checked 2026-10-05 with openssl s_client:
-//   api.github.com, github.com  -> Sectigo DV E36 -> Sectigo Root E46 (x-signed USERTrust ECC)
+// supported update source. Chains checked 2026-12-26 with openssl s_client:
+//   github.com      -> Sectigo DV E36 -> Sectigo Root E46 (x-signed USERTrust ECC)
+//   api.github.com  -> LE YE2 -> Root YE (x-signed ISRG X2) since 2026-12-26, Sectigo as above before
 //   release-assets.githubusercontent.com (asset redirect target) -> LE YR1 -> Root YR (x-signed ISRG X1;
 //   the self-signed Root YR is included too)
 // PEMs taken from the macOS system root store; sha256 fingerprints below. If GitHub moves to another
@@ -133,28 +134,29 @@
     "sI1ANRYvqSFC2X1VRZfDg+wD6E21BccmifG4yWc=\n" \
     "-----END CERTIFICATE-----\n"
 
-// Single anchors, selected per host by fwRootForHost() (OTA-LOWHEAP-01 fix B2).
-static const char FW_ROOT_SECTIGO_E46_PEM[] = FWR_PEM_SECTIGO_E46;
-static const char FW_ROOT_ISRG_YR_PEM[]     = FWR_PEM_ISRG_YR;
+// Small anchor sets, selected per host by fwRootForHost() (OTA-LOWHEAP-01 fix B2, AU-CA-01).
+static const char FW_ROOT_GITHUB_PEM[]  = FWR_PEM_SECTIGO_E46 FWR_PEM_ISRG_X2; // two P-384 roots, no RSA
+static const char FW_ROOT_ISRG_YR_PEM[] = FWR_PEM_ISRG_YR;
 
 // The full bundle (all five anchors, same bytes and order as before the split).
 static const char FW_UPDATE_ROOTS_PEM[] =
     FWR_PEM_USERTRUST_ECC FWR_PEM_SECTIGO_E46 FWR_PEM_ISRG_X1 FWR_PEM_ISRG_X2 FWR_PEM_ISRG_YR;
 
-// Host -> the ONE trust anchor that host needs; the full bundle for any other host. Pure (no heap,
+// Host -> the few trust anchors that host needs; the full bundle for any other host. Pure (no heap,
 // no I/O), so it runs on the host. McTlsClient calls it on every connect(), so an HTTP redirect to
 // another host re-selects. Why: parsing the five bundled roots (two 4096-bit RSA) costs ~50 small
-// allocations and ~1.5 KB of long-lived heap at the worst moment; one ECC/RSA root needs a fraction.
+// allocations and ~1.5 KB of long-lived heap at the worst moment; one or two roots need a fraction.
 // Case-insensitive; an optional ":port" and a trailing dot are ignored; a suffix match needs a dot
 // boundary ("evilgithub.com" is NOT github.com).
-//   *.github.com, github.com  (api, codeload, uploads)  -> Sectigo Root E46 (self-signed)
+//   *.github.com, github.com  (api, codeload, uploads)  -> Sectigo Root E46 + ISRG Root X2 (self-signed)
 //   *.githubusercontent.com   (release-assets, objects) -> ISRG Root YR (self-signed)
-// Verified 2026-11-23 with `openssl s_client -showcerts`: github.com sends leaf, Sectigo DV E36 and
-// the USERTrust-cross-signed E46; githubusercontent.com sends leaf, LE YR1 and the X1-cross-signed
-// Root YR. mbedTLS stops at the first trusted issuer, and E46 / Root YR (self-signed) are trusted
-// whether or not the server still sends the cross-signs, so these two anchors suffice. Anything else
-// (a CA move) falls back to the bundle; McTlsClient also retries once with the bundle if the
-// single-anchor verify fails.
+// Verified 2026-12-26 with `openssl s_client -showcerts`: github.com sends leaf, Sectigo DV E36 and
+// the USERTrust-cross-signed E46; api.github.com sends leaf, LE YE2, the X2-cross-signed Root YE and the
+// X1-cross-signed X2; githubusercontent.com sends leaf, LE YR2 and the X1-cross-signed Root YR. mbedTLS
+// stops at the first trusted issuer, so the self-signed anchors here suffice.
+// AU-CA-01: both CAs are tried at once for github.com, because the bundle retry of McTlsClient does not
+// save a board without PSRAM: on a Heltec V3 the move of api.github.com ended in "tls -9984". Any other CA
+// move still depends on that retry.
 static inline bool fwRootHostIs(const char *host, size_t hl, const char *dom)
 {
     const size_t dl = strlen(dom);
@@ -174,7 +176,7 @@ static inline const char *fwRootForHost(const char *host)
     size_t hl = 0;
     while (host[hl] != '\0' && host[hl] != ':') hl++;      // drop ":port"
     if (hl > 0 && host[hl - 1] == '.') hl--;                // drop the trailing root dot
-    if (fwRootHostIs(host, hl, "github.com")) return FW_ROOT_SECTIGO_E46_PEM;
+    if (fwRootHostIs(host, hl, "github.com")) return FW_ROOT_GITHUB_PEM;
     if (fwRootHostIs(host, hl, "githubusercontent.com")) return FW_ROOT_ISRG_YR_PEM;
     return FW_UPDATE_ROOTS_PEM;
 }

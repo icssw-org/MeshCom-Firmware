@@ -92,7 +92,7 @@ int McTlsClient::connect(const char *host, uint16_t port)
     // carry a second session at all (records 2 x 16.7 KB), else it doubles time and heap at the worst moment.
     if (r == 0 && _lastError == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED && _CA_cert == NULL && ca != FW_UPDATE_ROOTS_PEM
         && !_use_insecure && !fwTlsFlagsAreDate(_lastTimeFlags) && heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) >= MC_TLS_RETRY_MIN_BLK) {
-        log_w("single trust anchor did not verify %s, retrying with the full bundle", host);
+        log_w("per-host trust anchors did not verify %s, retrying with the full bundle", host);
         r = connectTo(host, address, port, FW_UPDATE_ROOTS_PEM);
     }
     return r;
