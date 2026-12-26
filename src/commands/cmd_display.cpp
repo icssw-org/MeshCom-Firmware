@@ -3,7 +3,7 @@
 #include "display_sleep.h"
 #include "beep_core.h"   // BEEP_MELODIES
 
-#if defined(WP_DISP) || defined(BOARD_E290)
+#if defined(WP_DISP) || defined(BOARD_E290) || defined(BOARD_TBEAM_V3)
 static CmdEnd cmdRotate(CmdCtx &ctx)
 {
     // --rotate 0/90/180/270 : persistenter Display-Dreh-Offset (Grad), board-uebergreifend
@@ -737,7 +737,7 @@ static CmdEnd cmdChatfontShow(CmdCtx &ctx)
 #endif
 
 extern const CmdRow CMD_ROWS_DISPLAY[] = {
-#if defined(WP_DISP) || defined(BOARD_E290)
+#if defined(WP_DISP) || defined(BOARD_E290) || defined(BOARD_TBEAM_V3)
     {"rotate ", cmdRotate},
 #endif
     {"posshot", cmdPosshot},

@@ -136,7 +136,7 @@ static bool detectEinkPanelIsE0213()
 }
 #endif
 
-#if defined(WP_DISP) or defined(BOARD_E290)
+#if defined(WP_DISP) or defined(BOARD_E290) or defined(BOARD_TBEAM_V3)
 // Persistenter Display-Dreh-Offset (Terminalkommando --rotate 0/90/180/270), in Grad.
 // Wird in initDisplay() aus meshcom_settings.node_disp_rot geladen und von applyDisplayRotation()
 // ADDITIV auf die Werks-Basisrotation aufaddiert. 0 = Werksausrichtung.
@@ -147,17 +147,35 @@ int g_dispRotOffset = 0;
 // GARANTIERT dieselbe Ausrichtung. setRotation() rechnet intern die Fenster-Bounds (setWindow) neu.
 void applyDisplayRotation()
 {
-    #if defined(BOARD_E213) or defined(BOARD_E290)
-    epaper_display.setRotation((90 + g_dispRotOffset) % 360);    // E213-Basis 90° (OE1KBC, ef998aa)
+    #if defined(BOARD_TBEAM_V3)
+    /*
+    Usually the display rotation is set initially, but it could be done later also
+    u8g2_cb can be U8G2_R0..U8G2_R3
+    */
+    if(g_dispRotOffset == 0)
+        u8g2->setDisplayRotation(U8G2_R0);
+    else if(g_dispRotOffset == 90)
+        u8g2->setDisplayRotation(U8G2_R3);
+    else if(g_dispRotOffset == 180)
+        u8g2->setDisplayRotation(U8G2_R2);
+    else if(g_dispRotOffset == 270)
+        u8g2->setDisplayRotation(U8G2_R1);
+    else
+        mlog('W', "disp.rotate: invalid offset %d", g_dispRotOffset);
+
+    #elif defined(BOARD_E213) or defined(BOARD_E290)
+    epaper_display.setRotation((90 + g_dispRotOffset) % 360);    // E213-Basis 90°
+
     #else  // BOARD_WIRELESS_PAPER  (WP_DISP = WP || E213)
     epaper_display.setRotation((270 + g_dispRotOffset) % 360);   // WP-Basis 270°
+
     #endif
 }
 #endif
 
 void initDisplay()
 {
-#if defined(BOARD_E290)
+#if defined(BOARD_E290) || defined(BOARD_TBEAM_V3)
     // Persistenten Display-Dreh-Offset (--rotate) aus den bereits geladenen Settings uebernehmen
     // (init_flash() lief in esp32setup() VOR initDisplay()). Greift in startDisplay() + Live-Handler.
     g_dispRotOffset = meshcom_settings.node_disp_rot;
@@ -340,6 +358,10 @@ void startDisplay(char line1[20], char line2[20], char line3[20])
 
     if(u8g2 == NULL)
         return;
+
+    #if defined(BOARD_TBEAM_V3)
+    applyDisplayRotation();
+    #endif
 
     u8g2->clearDisplay();
     oledInvalidate();
