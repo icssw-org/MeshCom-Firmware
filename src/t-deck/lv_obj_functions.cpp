@@ -44,6 +44,7 @@ LV_IMG_DECLARE(mc_logo_img);
 #include "pos_persist.h"
 #include <errno.h>
 #include <sys/stat.h>
+#include "aprs_sym_menu.h"
 #include "msg_persist_policy.h"
 #include "msg_tab_policy.h"
 #include <esp_heap_caps.h>
@@ -1148,7 +1149,7 @@ void setDisplayLayout(lv_obj_t *parent)
     lv_dropdown_set_text(dropdown_aprs, (char*)"APRS");
     lv_obj_align(dropdown_aprs, LV_ALIGN_TOP_LEFT, 0, 0);
     lv_obj_set_size(dropdown_aprs, 75, 35);
-    lv_dropdown_set_options(dropdown_aprs, (char*)"Runner\nCar\nCycle\nBike\nWX\nPhone\nBulli\nHouse\nNode");
+    lv_dropdown_set_options(dropdown_aprs, APRS_SYM_MENU_OPTIONS);
     lv_obj_add_event_cb(dropdown_aprs, btn_event_handler_aprs, LV_EVENT_ALL, NULL);
     lv_dropdown_close(dropdown_aprs);
 
