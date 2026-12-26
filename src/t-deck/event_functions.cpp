@@ -17,6 +17,7 @@
 #include "event_functions.h"
 #include "tdeck_extern.h"
 #include "tdeck_helpers.h"   // tdeck_sd_bus_take/give (LIVE-FU-03)
+#include "aprs_sym_menu.h"   // APRS symbol menu <-> node_symcd
 #include "ui_common/ui_form.h"   // fields shared by all T-Decks
 #include "lv_obj_functions.h"
 #include "lv_obj_functions_extern.h"
@@ -68,36 +69,7 @@ void btn_event_handler_aprs(lv_event_t * e)
 
             meshcom_settings.node_symid = '/';
 
-            // Runner\nCar\nCycle\nBike\nWX\nPhone\nBulli\nHouse\nNode");
-
-            if (strcmp(buf, "Runner") == 0)
-                meshcom_settings.node_symcd = '[';
-            else
-            if (strcmp(buf, "Car") == 0)
-                meshcom_settings.node_symcd = '>';
-            else
-            if (strcmp(buf, "Cycle") == 0)
-                meshcom_settings.node_symcd = '<';
-            else
-            if (strcmp(buf, "Bike") == 0)
-                meshcom_settings.node_symcd = 'b';
-            else
-            if (strcmp(buf, "WX") == 0)
-                meshcom_settings.node_symcd = '_';
-            else
-            if (strcmp(buf, "Phone") == 0)
-                meshcom_settings.node_symcd = '$';
-            else
-            if (strcmp(buf, "Bulli") == 0)
-                meshcom_settings.node_symcd = 'V';
-            else
-            if (strcmp(buf, "House") == 0)
-                meshcom_settings.node_symcd = '-';
-            else
-            if (strcmp(buf, "Node") == 0)
-                meshcom_settings.node_symcd = 'n';
-            else
-                meshcom_settings.node_symcd = '&';
+            meshcom_settings.node_symcd = aprsSymMenuCode(buf);
 
             lv_dropdown_close(dropdown_aprs);
 
@@ -106,44 +78,7 @@ void btn_event_handler_aprs(lv_event_t * e)
             break;
     
         case LV_EVENT_CLICKED:
-            int isel = 0;
-
-            // Runner\nCar\nCycle\nBike\nWX\nPhone\nBulli\nHouse\nNode");
-
-            switch (meshcom_settings.node_symcd)
-            {
-                case '[':
-                    isel = 0;
-                    break;
-                case '(':
-                    isel = 1;
-                    break;
-                case '<':
-                    isel = 2;
-                    break;
-                case 'b':
-                    isel = 3;
-                    break;
-                case '_':
-                    isel = 4;
-                    break;
-                case '$':
-                    isel = 5;
-                    break;
-                case 'V':
-                    isel = 6;
-                    break;
-                case '-':
-                    isel = 7;
-                    break;
-                case 'n':
-                    isel = 8;
-                    break;
-                default:
-                    break;
-            }
-
-            lv_dropdown_set_selected(dropdown_aprs, isel);
+            lv_dropdown_set_selected(dropdown_aprs, aprsSymMenuIndex(meshcom_settings.node_symcd));
 
             lv_dropdown_open(dropdown_aprs);
             break;

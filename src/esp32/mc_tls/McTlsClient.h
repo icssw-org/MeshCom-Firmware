@@ -24,7 +24,7 @@
   so a redirect to another host re-selects (B2); the parsed CA is freed after the handshake (B3).
   API: a trimmed subset of WiFiClientSecure (no PSK, client certificate, bundle, ALPN, fingerprint).
   Without setCACert() the selector decides; setCACert() pins one explicit PEM; setInsecure() skips
-  verification. If the selector chose a single anchor and the chain does not verify, connect()
+  verification. If the selector chose a per-host set and the chain does not verify, connect()
   retries once with the full bundle (the same trust set the AU always had) before it gives up.
 */
 

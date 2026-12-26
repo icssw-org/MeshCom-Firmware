@@ -14,6 +14,7 @@
 #include "meshcom_settings.h"
 #include "nbr_matrix.h"
 #include "nbr_views.h"         // nbrNcnt()
+#include "node_position.h"     // nodeSignedLat()
 #include "ping_budget.h"       // PING-NRF-01
 #include "posinfo_timer.h"     // POSINFO-LAG-01
 #include "uptime_min.h"
@@ -145,6 +146,11 @@ void loopHeyBeacon(bool firstAllowed)
     {
         nbrsnap_timer = millis();
         nbrLogSnapshot(nbrMatrix, uptimeMin16());
+        const bool has_pos = meshcom_settings.node_lat != 0.0;
+        if(has_pos)
+            nbrLogPos(uptimeMin16(), meshcom_settings.node_call,
+                      (float)nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c),
+                      (float)nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c), bMESH, 0);
     }
 
     // Neighbour matrix minute sweep (nbrSweep(), CONTRACT in nbr_matrix.h): always, independent of --nbrdebug.

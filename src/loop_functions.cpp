@@ -7306,8 +7306,8 @@ void sendTelemetry(int ID)
         // TRACK sends the values as a LoRa-APRS frame instead, where the country has a frequency for it
         const bool bViaAprs = bDisplayTrack && countryHasTrackFreq(meshcom_settings.node_track_freq);
 
-        // if GATEWAY only to Server. A board whose only way is the phone sends over LoRa while the phone is away.
-        const bool bToServer = bGATEWAY && (PGW_HAS_OWN_WAY || gwHasWay());
+        // if GATEWAY only to Server, but only while the server answers (own network or phone): otherwise over LoRa (GW-TELE-01)
+        const bool bToServer = gwLinkServerAlive(bGATEWAY, meshcom_settings.node_hasIPaddress, millis());
         if(bToServer)
         {
             // UDP out

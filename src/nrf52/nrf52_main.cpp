@@ -1165,7 +1165,7 @@ void nrf52setup()
 
     // INA226
     #if defined(ENABLE_INA226)
-        setupINA226();
+        bootINA226();
     #endif
 
     // RTC

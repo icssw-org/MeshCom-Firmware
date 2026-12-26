@@ -16,6 +16,17 @@
 #include <cstring>
 #include <cmath>
 
+// TD-POSDAT-01: may /pos.dat be rewritten from the table after a load? Only when the load left nothing unread.
+//   blank      the load ended at a blank callsign, which savePosPersistence() writes for the free last row
+//   file_size  size of the file when it was opened
+//   consumed   bytes read so far
+// A file that ends inside a row (power lost during a save) has nothing more to lose. A busy bus or a card error leaves
+// consumed < file_size: the next save would replace the file by the shorter table.
+static inline bool tdeck_pos_load_complete(bool blank, size_t file_size, size_t consumed)
+{
+    return blank || consumed >= file_size;
+}
+
 // Copies at most `len` bytes of `src` into `out` (size `outsz`), stopping at the
 // first NUL and dropping leading and trailing blanks. Always NUL-terminates.
 static inline void tdeck_pos_trim(const char *src, size_t len, char *out, size_t outsz)

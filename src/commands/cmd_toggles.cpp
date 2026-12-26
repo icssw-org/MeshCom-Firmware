@@ -260,8 +260,9 @@ extern const ToggleRow COMMAND_TOGGLES[] =
     { "--analog check off",   &bAnalogCheck,         &meshcom_settings.node_sset3,    0xFFFFFFF7,   0x00000000,   nullptr,                       TG_DIRTY_ANALOG, TG_SAVE | TG_BRETURN },
 #endif
 #if defined (ENABLE_INA226)
-    { "--ina226 on",          &bINA226ON,            &meshcom_settings.node_sset3,    0xFFFFFFFF,   0x0800,       tg_post_ina226_on,             TG_DIRTY_SENS,   TG_SAVE | TG_BRETURN | TG_FLAG_TRUE },
-    { "--ina226 off",         &bINA226ON,            &meshcom_settings.node_sset3,    0xFFFFF7FF,   0x00000000,   tg_post_ina226_off,            TG_DIRTY_SENS,   TG_SAVE | TG_BRETURN },
+    // INA226-01: stored as "switched off by the user"; node_sset3 0x0800 (was: on) has no reader any more
+    { "--ina226 on",          &bINA226ON,            &meshcom_settings.node_ina226off, 0x00000000,  0x00000000,   tg_post_ina226_on,             TG_DIRTY_SENS,   TG_SAVE | TG_BRETURN | TG_FLAG_TRUE },
+    { "--ina226 off",         &bINA226ON,            &meshcom_settings.node_ina226off, 0x00000000,  0x0001,       tg_post_ina226_off,            TG_DIRTY_SENS,   TG_SAVE | TG_BRETURN },
 #endif
 #if defined(XPOWERS_CHIP_AXP192) || defined(XPOWERS_CHIP_AXP2101)
     { "--charge led on",      &bCHARGE_LED,          &meshcom_settings.node_sset3,    0xFFFFFFFF,   0x0001,       tg_post_charge_led_on,         TG_DIRTY_NODE,   TG_SAVE | TG_BRETURN | TG_FLAG_TRUE | TG_POST_FIRST },

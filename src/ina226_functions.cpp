@@ -70,6 +70,21 @@ bool setupINA226()
 }
 
 
+// INA226-01: the setup call of the boot. A chip that answers is used without "--ina226 on" (auto detection), except when
+// the user switched it off.
+void bootINA226()
+{
+    if(meshcom_settings.node_ina226off)
+    {
+        bINA226ON = false;
+        ina226_found = false;
+        return;
+    }
+
+    setupINA226();
+}
+
+
 bool loopINA226()
 {
     if(!bINA226ON || !ina226_found)
