@@ -42,6 +42,8 @@ LV_IMG_DECLARE(mc_lock_img);
 LV_IMG_DECLARE(mc_logo_img);
 #include "tdeck_text_cover.h"
 #include "pos_persist.h"
+#include <errno.h>
+#include <sys/stat.h>
 #include "msg_persist_policy.h"
 #include "msg_tab_policy.h"
 #include <esp_heap_caps.h>
@@ -4453,9 +4455,17 @@ void tdeck_add_pos_point(String callsign, double u_dlat, char lat_c, double u_dl
     #endif
 }
 
+#if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+// TD-POSDAT-01: set while /pos.dat holds rows that the last load did not read; no save until a load is complete
+static bool s_pos_load_partial = false;
+#endif
+
 void savePosPersistence()
 {
     #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
+        if(s_pos_load_partial)
+            return;
+
         if (!meshcom_settings.node_persist_to_sd)
         {
             return;
@@ -4554,12 +4564,13 @@ static void tdeck_restore_pos_point(const String &callsign, double lat, char lat
 #if defined(BOARD_T_DECK) || defined(BOARD_T_DECK_PLUS)
 // LIVE-FU-03: one SD read under the SPI2 bus mutex. Returns the byte count, 0 when the bus was busy
 // (the caller treats that like a short read and stops; tdeck_sd_bus_take() logged it).
-static size_t posReadLocked(File &file, unsigned char *dst, size_t n)
+static size_t posReadLocked(File &file, unsigned char *dst, size_t n, size_t &consumed)
 {
     if(!tdeck_sd_bus_take("pos.dat read"))
         return 0;
     size_t got = (size_t)file.read(dst, n);
     tdeck_sd_bus_give();
+    consumed += got;
     return got;
 }
 #endif
@@ -4574,11 +4585,29 @@ void loadPosPersistence()
 
         // LIVE-FU-03: the bus mutex is held per SD call (open, read, close), not across the LVGL
         // table updates between the reads; a failed take ends the load with a log line.
+        s_pos_load_partial = true;   // until the end of the file was seen
         if(!tdeck_sd_bus_take("pos.dat open"))
+        {
+            mlog('W', "sd.fail what=pos_dat why=busy text=\"positions are not saved until the next start\"");
             return;
+        }
         File file = SD.open("/pos.dat", FILE_READ);
+        // SD.exists() says "no" after a card error as well; only ENOENT is a file that is really missing
+        struct stat st;
+        errno = 0;
+        const bool bMissing = !file && stat("/sd/pos.dat", &st) != 0 && errno == ENOENT;
+        const size_t fsize = file ? (size_t)file.size() : 0;
         tdeck_sd_bus_give();
-        if(!file) return;
+        if(!file)
+        {
+            s_pos_load_partial = !bMissing;   // no file yet: nothing to lose
+            if(!bMissing)
+                mlog('W', "sd.fail what=pos_dat why=open text=\"positions are not saved until the next start\"");
+            return;
+        }
+
+        size_t consumed = 0;
+        bool bBlank = false;
 
         unsigned char pos[30] = {0};
         char u_pos[30]={0};
@@ -4587,7 +4616,7 @@ void loadPosPersistence()
 
         while(1)
         {
-           if(posReadLocked(file, pos, 10) != 10)
+           if(posReadLocked(file, pos, 10, consumed) != 10)
                 break;
 
             pos[10]=0x00;
@@ -4596,13 +4625,16 @@ void loadPosPersistence()
             String s_call = s_pos;
 
             if(s_pos.isEmpty())
+            {
+                bBlank = true;
                 break;
+            }
 
             posrow++;
 
             tdeck_tbl_set(position_ta, posrow, 0, s_pos.c_str());
 
-            if(posReadLocked(file, pos, 6) != 6)
+            if(posReadLocked(file, pos, 6, consumed) != 6)
                 break;
 
             pos[6]=0x00;
@@ -4611,7 +4643,7 @@ void loadPosPersistence()
             s_pos.trim();
             tdeck_tbl_set(position_ta, posrow, 1, s_pos.c_str());
 
-            if(posReadLocked(file, pos, 24) != 24)
+            if(posReadLocked(file, pos, 24, consumed) != 24)
                 break;
 
             pos[24]=0x00;
@@ -4628,6 +4660,10 @@ void loadPosPersistence()
             if(tdeck_parse_pos_field(s_pos.c_str(), r_lat, r_lat_c, r_lon, r_lon_c, r_alt))
                 tdeck_restore_pos_point(s_call, r_lat, r_lat_c, r_lon, r_lon_c);
         }
+
+        s_pos_load_partial = !tdeck_pos_load_complete(bBlank, fsize, consumed);
+        if(s_pos_load_partial)
+            mlog('W', "sd.fail what=pos_dat why=short text=\"positions are not saved until the next start\"");
 
         if(tdeck_sd_bus_take("pos.dat close"))
         {
