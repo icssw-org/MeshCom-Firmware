@@ -2041,6 +2041,14 @@ void nbrSweep(NbrMatrix &m, uint16_t now_min)
         for (int i = 1; i < NBR_MAX_ROWS; i++)
             if (nbrIUsed(m, i) && (uint16_t)(now_min - m.row[i].last_min) >= 32768)
                 nbrIRowClear(m, i);
+        // NBR-WRAP-01: ein abgelaufener HN-Bericht wird geloescht, sonst gaelte er nach dem Ueberlauf der
+        // 16-Bit-Minute (45 Tage) wieder als frisch, solange die Zeile durch andere Rahmen lebt.
+        for (int i = 0; i < NBR_MAX_ROWS; i++)
+            if ((uint16_t)(now_min - m.row[i].rpt_min) >= NBR_REPORT_VALID_MIN)
+            {
+                m.row[i].flags &= (uint8_t)~NBR_FLAG_RPT;
+                m.rpt_snr[i] = 0;
+            }
 #if NBR_CNT_HALVE_MIN > 0
         if ((uint16_t)(now_min - m.last_halve) >= NBR_CNT_HALVE_MIN)
         {
