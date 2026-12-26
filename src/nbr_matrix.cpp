@@ -1329,13 +1329,7 @@ static int nbrINoteFrame(NbrMatrix &m, char tokens[][NBR_CALL_LEN], const uint64
     if (type == '@')
     {
         int sender = row_idx[0];
-        if (sender == 0)
-        {
-            // Eigenes Echo: Zeile 0 gehoert dem Aufrufer (bGATEWAY), nur JA setzt wie bisher.
-            if (gw_hint == NBR_GW_YES)
-                m.row[0].flags |= NBR_FLAG_GW;
-        }
-        else if (sender > 0)
+        if (sender > 0)   // own echo: row 0 follows the settings (nbrOwnRow())
             nbrIGwNote(m, sender, gw_hint, now_min, lg);
         nbrIApplyHeyGroups(m, row_idx, ntok, payload);
         // Eine Gruppe kann (nur mit NBR_SNR_AVG_N == 1) den SNR einer Kante
@@ -1951,15 +1945,25 @@ static float nbrIReach(const NbrMatrix &m, int row, uint16_t now_min, int *partn
 // Oeffentliche Schnittstelle
 // ======================================================================================
 
-void nbrInit(NbrMatrix &m, const char *own_call, uint16_t now_min)
+static uint64_t nbrIOwnWord(const char *own_call)
 {
-    uint64_t own = nbrIEncode(own_call);
-    if (own == 0)
-        own = NBR_CALL_OWN_INVALID;
-    NBR_LOCK();
+    const uint64_t own = nbrIEncode(own_call);
+    return own ? own : NBR_CALL_OWN_INVALID;
+}
+
+// Unter der Klammer.
+static void nbrIInitOwn(NbrMatrix &m, uint64_t own, uint16_t now_min)
+{
     nbrIInitAll(m, own, now_min);
     m.row[0].flags = NBR_FLAG_USED;
     m.row[0].last_min = now_min;
+}
+
+void nbrInit(NbrMatrix &m, const char *own_call, uint16_t now_min)
+{
+    const uint64_t own = nbrIOwnWord(own_call);
+    NBR_LOCK();
+    nbrIInitOwn(m, own, now_min);
     NBR_UNLOCK();
 }
 
@@ -2133,6 +2137,37 @@ bool nbrOwnCallIs(const NbrMatrix &m, const char *call)
     if (w == 0)
         return own == NBR_CALL_OWN_INVALID && call && *call; // nicht kodierbares eigenes Rufzeichen
     return w == own;
+}
+
+// Log mit den EINGANGSwerten (5 Nachkommastellen wie bisher), nicht mit
+// der auf 0,01 Grad gerundeten Speicherung.
+void nbrLogPos(uint16_t now_min, const char *call, float lat, float lon, bool mesh, uint8_t hw)
+{
+    mlog('D', "nbr.rec kind=POS up=%u call=%s lat=%.5f lon=%.5f mesh=%X hw=%u",
+         (unsigned)now_min, call, (double)lat, (double)lon, mesh ? 1u : 0u, (unsigned)hw);
+}
+
+void nbrOwnRow(NbrMatrix &m, const char *own_call, bool has_pos, float lat, float lon,
+               bool mesh, bool gateway, uint16_t now_min)
+{
+    const uint64_t own = nbrIOwnWord(own_call);
+    uint8_t flags = (uint8_t)((has_pos ? NBR_FLAG_POS : 0) | (mesh ? NBR_FLAG_MESH : 0) | (gateway ? NBR_FLAG_GW : 0));
+    NBR_LOCK();
+    if (!nbrIReady(m) || m.call[0] != own)
+        nbrIInitOwn(m, own, now_min);
+    NbrRow &r = m.row[0];
+    const NbrRow old = r;
+    if (has_pos)
+    {
+        r.lat16 = nbrIDeg16(lat);
+        r.lon16 = nbrIDeg16(lon);
+    }
+    r.flags = (uint8_t)((r.flags & ~(NBR_FLAG_POS | NBR_FLAG_MESH | NBR_FLAG_GW)) | flags);
+    const bool changed = r.lat16 != old.lat16 || r.lon16 != old.lon16 ||
+                         ((r.flags ^ old.flags) & (NBR_FLAG_POS | NBR_FLAG_MESH)) != 0;
+    NBR_UNLOCK();
+    if (has_pos && changed && nbrLogOn)   // called for every frame: one POS line per change
+        nbrLogPos(now_min, own_call, lat, lon, mesh, 0);
 }
 
 bool nbrRowHasFlag(const NbrMatrix &m, int row, uint8_t flag)
@@ -2360,7 +2395,7 @@ void nbrNotePos(NbrMatrix &m, const char *call, float lat, float lon, bool mesh,
     uint64_t w = nbrIEncode(call);
     NBR_LOCK();
     int idx = nbrIReady(m) ? nbrIFindWord(m, w) : -1;
-    if (idx >= 0)
+    if (idx > 0)   // row 0 is this node: nbrOwnRow()
     {
         NbrRow &r = m.row[idx];
         r.lat16 = nbrIDeg16(lat);
@@ -2374,12 +2409,8 @@ void nbrNotePos(NbrMatrix &m, const char *call, float lat, float lon, bool mesh,
         r.last_min = now_min;
     }
     NBR_UNLOCK();
-    if (idx < 0 || !nbrLogOn)
-        return;
-    // Log mit den EINGANGSwerten (5 Nachkommastellen wie bisher), nicht mit
-    // der auf 0,01 Grad gerundeten Speicherung.
-    mlog('D', "nbr.rec kind=POS up=%u call=%s lat=%.5f lon=%.5f mesh=%X hw=%u",
-         (unsigned)now_min, call, (double)lat, (double)lon, mesh ? 1u : 0u, (unsigned)hw);
+    if (idx > 0 && nbrLogOn)
+        nbrLogPos(now_min, call, lat, lon, mesh, hw);
 }
 
 // --- Stufe 2: Direkt-Slot, NCNT, Echo, Uhr (Welle 3) ------------------------------------

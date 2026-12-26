@@ -87,8 +87,8 @@
 // im nbrSweep() (Minutentakt). 90 = 3 x TRICKLE_IMAX_S (30 min): ein Gateway
 // sendet mindestens alle TRICKLE_IMAX_S ein HG, drei verpasste HG in Folge
 // heissen "nicht mehr da". Ein HEY an "H" loescht das Flag sofort (siehe
-// NbrGwHint). Zeile 0 (ich) verfaellt nie: sie folgt bGATEWAY, der Aufrufer
-// setzt/loescht sie (nbrRowSetFlag()/nbrRowClearFlag()). Der Zeitgeber ist das
+// NbrGwHint). Zeile 0 (ich) verfaellt nie: sie folgt bGATEWAY
+// (nbrOwnRow()). Der Zeitgeber ist das
 // niederwertige Byte der Minute des letzten HG (NbrMatrix::gw_min), darum
 // hoechstens 255; nbrSweep() muss dafuer mindestens alle ~210 min laufen (er
 // laeuft je Minute). 0 schaltet den Verfall ab (Zeilenflags bleiben bis zu
@@ -358,8 +358,7 @@ bool nbrOwnCallIs(const NbrMatrix &m, const char *call);
 bool nbrRowHasFlag(const NbrMatrix &m, int row, uint8_t flag);
 void nbrRowSetFlag(NbrMatrix &m, int row, uint8_t flag);
 // Gegenstueck: loescht die Bits von flag auf der Zeile (Zeile 0 immer gueltig,
-// sonst nur eine belegte Zeile). Der Aufrufer nutzt es fuer Zeile 0, wenn
-// bGATEWAY ausgeschaltet wird (NBR_FLAG_GW); Zeile 0 verfaellt nie von selbst.
+// sonst nur eine belegte Zeile). Die Firmware setzt Zeile 0 ueber nbrOwnRow().
 void nbrRowClearFlag(NbrMatrix &m, int row, uint8_t flag);
 // Zahl belegter Zeilen und lebender Kanten (SNAP-Zeile, Web-Kopf).
 int nbrRowsUsed(const NbrMatrix &m);
@@ -524,9 +523,8 @@ enum NbrGwHint : int8_t
 //     laesst es. Jede Aenderung des Flags einer FREMDEN Zeile (setzen, loeschen,
 //     Verfall im Sweep) erzeugt eine Zeile nbr.rec kind=GW
 //     (docs/nbr-logformat.md); ein erneutes HG bei gesetztem Flag stempelt nur.
-//   - Zeile 0 (eigenes Echo, Absender == ich): JA setzt das Flag wie bisher,
-//     NEIN/UNBEKANNT laesst es -- Zeile 0 gehoert dem Aufrufer (bGATEWAY,
-//     nbrRowSetFlag()/nbrRowClearFlag()), sie verfaellt nie.
+//   - Zeile 0 (eigenes Echo, Absender == ich): der Hinweis aendert nichts --
+//     Zeile 0 folgt den Settings (nbrOwnRow()), sie verfaellt nie.
 //   - Horizont-Eintrag (Absender ab 3 Hops ohne Zeile), Bit G: JA setzt, NEIN
 //     loescht, UNBEKANNT laesst es (ein HN-Bericht loescht G also nicht mehr).
 //     G verfaellt nicht nach NBR_GW_HOLD_MIN, sondern mit dem Eintrag selbst.
@@ -603,11 +601,18 @@ uint32_t nbrBootEpoch(const NbrMatrix &m);
 // nbrNoteFrame() vorbei. Ein Knoten, der nur ueber relayte POS-Frames
 // sichtbar waere, bekommt damit BEWUSST keine Zeile. Ist call nicht
 // gefunden (nbrFind() < 0), kehrt die Funktion folgenlos zurueck. Die
-// eigene Zeile 0 existiert immer und wird darueber weiterhin gefuellt.
+// eigene Zeile 0 bleibt unberuehrt, siehe nbrOwnRow().
 // Setzt bei einem Treffer lat/lon und NBR_FLAG_POS, setzt oder loescht
 // NBR_FLAG_MESH, setzt hw und last_min = now_min (Log: POS).
 void nbrNotePos(NbrMatrix &m, const char *call, float lat, float lon, bool mesh,
                 uint8_t hw, uint16_t now_min);
+
+// Row 0 is this node itself: position, mesh and gateway flag follow the settings, never a frame. The mesh bit of a frame
+// is set by the station that encoded it (encodeStartAPRS()), so the own position relayed back carries the flag of the
+// relay. Call it before each frame is noted; it also starts the matrix (first frame, --setcall).
+// has_pos false: this node has no position, lat and lon are not read.
+void nbrOwnRow(NbrMatrix &m, const char *own_call, bool has_pos, float lat, float lon,
+               bool mesh, bool gateway, uint16_t now_min);
 
 // --- HN-Nachbarschaftsbericht (Report), Abschnitt E -------------------------
 //
@@ -923,6 +928,9 @@ int nbrFormatRow(const NbrMatrix &m, int row, uint16_t now_min, char *out, size_
 // nbrRowMeshNeed() oben fuer die Herleitung; die beiden Felder duerfen
 // nicht miteinander verglichen werden (docs/nbr-logformat.md).
 void nbrLogSnapshot(const NbrMatrix &m, uint16_t now_min);
+// One POS line. The caller writes the own position with every snapshot: nbrOwnRow() logs a change only, and a log that
+// starts later would hold no own position.
+void nbrLogPos(uint16_t now_min, const char *call, float lat, float lon, bool mesh, uint8_t hw);
 
 // Konsistenzpruefung (Konzept 5, Fehlerszenario "Task-Wechsel auf nRF52 mitten
 // in einer Aenderung"; Rollout Schritt 4/6: auf dem RAK 0 Verstoesse). Prueft je

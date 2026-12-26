@@ -153,6 +153,16 @@ static void logRelay(uint32_t msg_id, char type, uint8_t hop, const char *res, i
          (unsigned long)msg_id, type, (unsigned)hop, res, prio, slot);
 }
 
+// Row 0 of the neighbour matrix (this node) from the settings; before every frame that feeds the matrix.
+static void nbrOwnRowFromSettings(uint16_t now_min)
+{
+    const bool has_pos = meshcom_settings.node_lat != 0.0;
+    nbrOwnRow(nbrMatrix, meshcom_settings.node_call, has_pos,
+              (float)nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c),
+              (float)nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c),
+              bMESH, bGATEWAY, now_min);
+}
+
 static void logGwUpload(uint32_t msg_id, char type, uint8_t hop)
 {
     mlog('I', "gw.pkt dir=up msg=%08lX type=%c hop=%02X", (unsigned long)msg_id, type, (unsigned)hop);
@@ -1284,22 +1294,11 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
         {
             uint16_t now_min_hn = uptimeMin16();
 
-            // Gleiches Lazy-Init/Positions-/GW-Flag-Muster wie beim regulaeren
-            // '@'/':'/'!'-Zweig weiter unten (Stufe 1) -- ohne Zeile 0 faende
-            // nbrFind() das eigene Rufzeichen im Pfad nicht und wuerde dafuer
-            // faelschlich eine neue Zeile anlegen, wenn der HN-Bericht der
-            // allererste verarbeitete Frame nach dem Boot ist.
-            if(!nbrOwnCallIs(nbrMatrix, meshcom_settings.node_call))
-                nbrInit(nbrMatrix, meshcom_settings.node_call, now_min_hn);
-
-            if(!nbrRowHasFlag(nbrMatrix, 0, NBR_FLAG_POS) && meshcom_settings.node_lat != 0.0)
-                nbrNotePos(nbrMatrix, meshcom_settings.node_call,
-                           (float)nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c),
-                           (float)nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c), bMESH, 0, now_min_hn);
-            if(bGATEWAY)
-                nbrRowSetFlag(nbrMatrix, 0, NBR_FLAG_GW);
-            else
-                nbrRowClearFlag(nbrMatrix, 0, NBR_FLAG_GW);   // F6: --gateway off
+            // Wie beim regulaeren '@'/':'/'!'-Zweig weiter unten (Stufe 1): ohne
+            // Zeile 0 faende nbrFind() das eigene Rufzeichen im Pfad nicht und
+            // wuerde dafuer faelschlich eine neue Zeile anlegen, wenn der HN-Bericht
+            // der allererste verarbeitete Frame nach dem Boot ist.
+            nbrOwnRowFromSettings(now_min_hn);
 
             // Welle 4: Kantenminute des letzten Hops vor dem Rahmen (Live-MH).
             NbrMhEdgeMark hn_edge_before = nbrMhEdgeBefore(aprsmsg.msg_source_last);
@@ -1560,24 +1559,9 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
                 // die Wanduhr (die steht nach einem Kaltstart auf 1970).
                 uint16_t now_min = uptimeMin16();
 
-                // Lazy Init deckt Boot UND ein Laufzeit-"--setcall" gleich mit
-                // ab -- kein zusaetzlicher Haken in setup() oder im Settings-
-                // Kommando noetig.
-                if(!nbrOwnCallIs(nbrMatrix, meshcom_settings.node_call))
-                    nbrInit(nbrMatrix, meshcom_settings.node_call, now_min);
-
-                // Zeile 0 bekommt nie einen fremden POS-Frame: eigene Position
-                // und eigene Flags (GW, Mesh) kommen aus den Settings, sonst
-                // bleibt die Reichweite der eigenen Zeile immer leer (Bench
-                // 2026-09-20, erste Seite nach dem Flash).
-                if(!nbrRowHasFlag(nbrMatrix, 0, NBR_FLAG_POS) && meshcom_settings.node_lat != 0.0)
-                    nbrNotePos(nbrMatrix, meshcom_settings.node_call,
-                               (float)nodeSignedLat(meshcom_settings.node_lat, meshcom_settings.node_lat_c),
-                               (float)nodeSignedLon(meshcom_settings.node_lon, meshcom_settings.node_lon_c), bMESH, 0, now_min);
-                if(bGATEWAY)
-                    nbrRowSetFlag(nbrMatrix, 0, NBR_FLAG_GW);
-                else
-                    nbrRowClearFlag(nbrMatrix, 0, NBR_FLAG_GW);   // F6: --gateway off
+                // Deckt Boot, ein Laufzeit-"--setcall" und geaenderte Settings ab --
+                // kein zusaetzlicher Haken in setup() oder im Settings-Kommando noetig.
+                nbrOwnRowFromSettings(now_min);
 
                 // Trefferzahl (frueher "[NBR] hits=%d path=%s" hinter bLORADEBUG)
                 // ist im neuen EDGE/ME/CUT/DROP-Format (docs/nbr-logformat.md,
