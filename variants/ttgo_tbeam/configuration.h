@@ -13,6 +13,8 @@ definitions for T-Beam
 #define MODUL_HARDWARE TBEAM
 #define MODUL_FW_TBEAM TBEAM
 
+#define ROTATE_OLED // --rotate command used
+
 // LoRa Chip
 #define SX127X
 #define TX_POWER_MAX 20  // TXP-SX127-02: 2..17 and 20 (high power mode, at most 1 % duty cycle); 18 and 19 are refused, see txPowerAllowed()

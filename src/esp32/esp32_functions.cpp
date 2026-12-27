@@ -136,7 +136,7 @@ static bool detectEinkPanelIsE0213()
 }
 #endif
 
-#if defined(WP_DISP) or defined(BOARD_E290) or defined(BOARD_TBEAM_V3)
+#if defined(WP_DISP) or defined(BOARD_E290) or defined(ROTATE_OLED)
 // Persistenter Display-Dreh-Offset (Terminalkommando --rotate 0/90/180/270), in Grad.
 // Wird in initDisplay() aus meshcom_settings.node_disp_rot geladen und von applyDisplayRotation()
 // ADDITIV auf die Werks-Basisrotation aufaddiert. 0 = Werksausrichtung.
@@ -147,7 +147,7 @@ int g_dispRotOffset = 0;
 // GARANTIERT dieselbe Ausrichtung. setRotation() rechnet intern die Fenster-Bounds (setWindow) neu.
 void applyDisplayRotation()
 {
-    #if defined(BOARD_TBEAM_V3)
+    #if defined(ROTATE_OLED)
     /*
     Usually the display rotation is set initially, but it could be done later also
     u8g2_cb can be U8G2_R0..U8G2_R3
@@ -175,7 +175,7 @@ void applyDisplayRotation()
 
 void initDisplay()
 {
-#if defined(BOARD_E290) || defined(BOARD_TBEAM_V3)
+#if defined(BOARD_E290) || defined(ROTATE_OLED)
     // Persistenten Display-Dreh-Offset (--rotate) aus den bereits geladenen Settings uebernehmen
     // (init_flash() lief in esp32setup() VOR initDisplay()). Greift in startDisplay() + Live-Handler.
     g_dispRotOffset = meshcom_settings.node_disp_rot;
@@ -230,7 +230,7 @@ void initDisplay()
         u8g2->setBusClock(400000);
     #endif
 
-    #if defined(BOARD_TBEAM_V3)
+    #if defined(ROTATE_OLED)
         // OLED auf demselben Wire-Bus wie PMU, RTC und BME280; der Sensorpfad
         // faehrt 100 kHz. u8g2 wuerde fuer den SH1106 sonst vor jedem Transfer
         // 400 kHz setzen (i2c_bus_clock_100kHz = 4). 100 kHz passend zum Rest
@@ -359,7 +359,7 @@ void startDisplay(char line1[20], char line2[20], char line3[20])
     if(u8g2 == NULL)
         return;
 
-    #if defined(BOARD_TBEAM_V3)
+    #if defined(ROTATE_OLED)
     applyDisplayRotation();
     #endif
 

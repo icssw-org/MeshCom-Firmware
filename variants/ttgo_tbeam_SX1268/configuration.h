@@ -11,6 +11,7 @@ definitions for TBEAM 1268
 #define MODUL_HARDWARE TBEAM_1268
 #define MODUL_FW_TBEAM  TBEAM_1268
 
+#define ROTATE_OLED // --rotate command used
 
 //#define ENABLE_SOFTSER    do not enable onj TBEAM !!
 

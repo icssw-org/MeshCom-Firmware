@@ -8,6 +8,8 @@ definitions for LilyGo T3_S3_V1_3
 
 //original LilyGo T-Beam-1W mit MesCom definitions ergänzt und tw. andere Namen
 
+#define ROTATE_OLED // --rotate command used
+
 #define UNUSED_PIN                   (0)
 
 #define BOARD_VARIANT_NAME          "LoRa T3_S3_V1.3"

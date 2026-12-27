@@ -14,6 +14,8 @@ definitions for TBEAM 1262
 
 //#define ENABLE_SOFTSER    do not enable onj TBEAM !!
 
+#define ROTATE_OLED // --rotate command used
+
 #define ANALOG_PIN 36
 #define ANALOG_REFRESH_INTERVAL 30 // sec messure intervall
 

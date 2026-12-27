@@ -50,6 +50,8 @@ definitions for T-Beam-Supreme
 
 #define RESET_OLED RST_OLED
 
+#define ROTATE_OLED // --rotate used
+
 #define VEXT_ENABLE Vext // active low, powers the oled display and the lora antenna boost
 #define BUTTON_PIN 0
 
