@@ -68,6 +68,20 @@ void logRxDropBlocked(const char *path);   // BLK-01
 // can never see bytes of an earlier frame beyond the datagram.
 static uint8_t udpFrameBuf[UDP_TX_BUF_SIZE + 50];
 
+// A server mailbox repeats a PM with our own call in the path (`BEN,MBX>ANNA`, a second
+// call marks the repeat): as Anna's gateway we must still put it on LoRa. A numbered PM
+// with a foreign message id only, so no retry or own-message handling picks it up.
+static bool isMailboxRepeat(const struct aprsMessage &m)
+{
+    return m.payload_type == MSG_TYPE_TEXT && m.msg_last_path_cnt == 2 &&
+           pnPayloadIsPn(m.msg_payload, strlen(m.msg_payload)) &&
+           pnDestIsPersonal(m.msg_destination_call, strlen(m.msg_destination_call)) &&
+           strcasecmp(m.msg_destination_call, meshcom_settings.node_call) != 0 &&
+           !isSpecialTargetCall(m.msg_source_last) && !isUnconfiguredCall(m.msg_source_last) &&
+           strcasecmp(m.msg_source_last, meshcom_settings.node_call) != 0 &&
+           !pnIsOwnNodeId(m.msg_id, _GW_ID);
+}
+
 // Returns 0 when the frame was handled and 1 when it carried more than MAX_ZEROS
 // zero bytes (DR-20): the handler is a parser, not connectivity policy, so the
 // caller resets what its platform resets (ESP32 the UDP socket, nRF52 DHCP).
@@ -631,7 +645,14 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
                     addLoraRxBuffer(aprsmsg.msg_id, true);
                     stat_newid.fetch_add(1); // S2: same slot accounting as the relay path
                 }
-                if(bDisplayLog)
+                // plain server frame: no neighbour need (gwUdpRxEnqueue), no own-message status
+                if(bUDPtoLoraSend && bFitsLora && isMailboxRepeat(aprsmsg))
+                {
+                    addUdpRxRingEntry(udpFrameBuf, (uint16_t)size, aprsmsg.payload_type, false, nullptr, nullptr);
+                    if(bDisplayLog)
+                        mlog('I', "gw.pkt dir=down why=mailbox msg=%08X", aprsmsg.msg_id);
+                }
+                else if(bDisplayLog)
                     mlog('W', "gw.pkt why=own_echo");
               }
               else
