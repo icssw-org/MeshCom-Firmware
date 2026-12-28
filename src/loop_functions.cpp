@@ -6816,7 +6816,7 @@ void sendHey()
 }
 
 // HN-Bericht (Nachbarschaftsmatrix Stufe 3, fest "auto" seit BL-01): periodischer
-// HEY-artiger Bericht "wen ich direkt mit welchem SNR hoere" (Nachbau von
+// HEY-artiger Bericht "wen ich direkt mit welchem RSSI und SNR hoere" (Nachbau von
 // sendHey() oben) an das eigene Ziel "HN", max_hop 0 explizit gesetzt --
 // dieser Bericht wird NIE weiterrelayt (siehe OnRxDone-Abfangpunkt in
 // lora_functions.cpp, der ihn ausschliesslich in die eigene Matrix fuettert
@@ -6838,7 +6838,7 @@ void sendNbrReport()
 
     uint16_t now_min = uptimeMin16();
 
-    char nbr_payload[128];
+    char nbr_payload[NBR_REPORT_BUF];
     // MeshCom 5 (docs/meshcom5-campaign.md Welle 4, Konzept 4.8): R<heard> im
     // HN-Bericht geht auf die Luft -- nbrNcntAir(), auf NBR_NCNT_AIR_MAX gekappt.
     int nbr_plen = nbrBuildReport(nbrMatrix, now_min, nbrNcntAir(nbrMatrix, now_min), nbr_payload, sizeof(nbr_payload));

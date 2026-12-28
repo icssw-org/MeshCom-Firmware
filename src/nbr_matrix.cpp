@@ -2616,8 +2616,21 @@ void nbrPrivXCounts(const NbrMatrix &m, uint16_t now_min, uint8_t *xcnt, NbrMask
 struct NbrReportTop
 {
     int8_t snr;
+    uint8_t rssi;   // dBm of the last direct frame without the minus sign, 0 = unknown
     char   call[NBR_CALL_LEN];
 };
+
+// RSSI of the last frame heard directly from row, without the minus sign (10..159). 0 = unknown: no direct slot (there
+// are fewer slots than rows), nothing measured yet, or louder than -10 dBm (the server refuses the whole report then).
+// Caller holds the lock.
+static uint8_t nbrIDirectRssiAbs(const NbrMatrix &m, int row)
+{
+    int s = nbrISlotOf(m, row);
+    if (s < 0)
+        return 0;
+    uint32_t v = nbrBitsGet(m.ext[s], NBR_XO_RSSI, NBR_XW_RSSI);   // dBm + 160
+    return (v >= 1 && v <= 160 - NBR_REPORT_RSSI_MIN) ? (uint8_t)(160 - v) : 0;
+}
 
 // a vor b: SNR absteigend, bei Gleichstand Rufzeichen aufsteigend.
 static bool nbrIReportBefore(int8_t snr_a, const char *call_a, const NbrReportTop &b)
@@ -2661,7 +2674,8 @@ int nbrBuildReport(const NbrMatrix &m, uint16_t now_min, int heard_count, char *
             int last = (ntop < NBR_REPORT_MAX_ENTRIES) ? ntop : NBR_REPORT_MAX_ENTRIES - 1;
             for (int k = last; k > pos; k--)
                 top[k] = top[k - 1];
-            top[pos].snr = ed.snr;
+            top[pos].snr = (ed.snr > NBR_REPORT_SNR_MAX) ? NBR_REPORT_SNR_MAX : ed.snr;
+            top[pos].rssi = nbrIDirectRssiAbs(m, ed.x);
             memcpy(top[pos].call, call, NBR_CALL_LEN);
             if (ntop < NBR_REPORT_MAX_ENTRIES)
                 ntop++;
@@ -2677,7 +2691,10 @@ int nbrBuildReport(const NbrMatrix &m, uint16_t now_min, int heard_count, char *
     for (int i = 0; i < ntop && strlen(line) < sizeof(line) - 1; i++)
     {
         size_t used = strlen(line);
-        snprintf(line + used, sizeof(line) - used, "%s,%d;", top[i].call, (int)top[i].snr);
+        if (top[i].rssi)   // same order and sign as a HEY group: RSSI positive, then SNR
+            snprintf(line + used, sizeof(line) - used, "%s,%u,%d;", top[i].call, (unsigned)top[i].rssi, (int)top[i].snr);
+        else
+            snprintf(line + used, sizeof(line) - used, "%s,%d;", top[i].call, (int)top[i].snr);
     }
     size_t len = strlen(line);
     if (len + 1 > outlen)
@@ -2744,6 +2761,16 @@ static bool nbrParseReport(const char *payload, long *heard, int *k, bool *trunc
             p++;
         if (*p != ';')
             return false;
+        // "CALL,rssi,snr" or "CALL,snr" (firmware up to 4.41a.12.27, or RSSI unknown). The matrix keeps no RSSI of
+        // foreign links, so the value is only checked.
+        const char *comma = (const char *)memchr(snr_start, ',', (size_t)(p - snr_start));
+        if (comma)
+        {
+            long rssi_v = nbrParseUint(snr_start, (size_t)(comma - snr_start));
+            if (comma - snr_start > 3 || rssi_v < 0 || rssi_v > 255)   // 1 to 3 digits
+                return false;
+            snr_start = comma + 1;
+        }
         long snr_v;
         if (!nbrParseInt(snr_start, (size_t)(p - snr_start), &snr_v))
             return false;
