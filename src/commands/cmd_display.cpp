@@ -737,7 +737,7 @@ static CmdEnd cmdChatfontShow(CmdCtx &ctx)
 #endif
 
 extern const CmdRow CMD_ROWS_DISPLAY[] = {
-#if defined(WP_DISP) || defined(BOARD_E290) || defined(BOARD_TBEAM_V3)
+#if defined(WP_DISP) || defined(BOARD_E290) || defined(ROTATE_OLED)
     {"rotate ", cmdRotate},
 #endif
     {"posshot", cmdPosshot},
