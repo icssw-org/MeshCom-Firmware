@@ -181,6 +181,14 @@ int handleUdpFrame(unsigned char *inc_udp_buffer, int packetSize, IPAddress src_
           if(viaPhone && msg_type_b_lora > 0 && msg_type_b == 0x3A &&
              (memcmp(aprsmsg.msg_payload, "{SET}", 5) == 0 || memcmp(aprsmsg.msg_payload, "{CET}", 5) == 0))
             bBlockedRx = true;
+          // HN-UPLOAD-01: a neighbour report (HN) lists what its sender hears and is never relayed. Sent on by a gateway it
+          // would tell every receiver a wrong direct link, so one out of the server is dropped like a blocked frame.
+          if(msg_type_b_lora > 0 && msg_type_b == 0x40 && strcmp(aprsmsg.msg_destination_call, "HN") == 0)
+          {
+            bBlockedRx = true;
+            if(bDisplayLog)
+              mlog('W', "gw.pkt why=hn_down msg=%08X src=%s", aprsmsg.msg_id, aprsmsg.msg_source_call);
+          }
         }
 
         if (msg_type_b == 0x3A || msg_type_b == 0x21 || msg_type_b == 0x40)

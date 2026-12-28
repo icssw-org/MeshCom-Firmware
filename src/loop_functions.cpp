@@ -6819,8 +6819,9 @@ void sendHey()
 // HEY-artiger Bericht "wen ich direkt mit welchem RSSI und SNR hoere" (Nachbau von
 // sendHey() oben) an das eigene Ziel "HN", max_hop 0 explizit gesetzt --
 // dieser Bericht wird NIE weiterrelayt (siehe OnRxDone-Abfangpunkt in
-// lora_functions.cpp, der ihn ausschliesslich in die eigene Matrix fuettert
-// und aus jedem anderen Pfad heraushaelt). Der Aufrufer (Timer in
+// lora_functions.cpp, der ihn in die eigene Matrix fuettert, auf einem
+// Gateway den empfangenen Bericht zum Server hochlaedt und ihn sonst aus
+// jedem anderen Pfad heraushaelt). Der Aufrufer (Timer in
 // esp32_main.cpp/nrf52_main.cpp) entscheidet Takt und ob ueberhaupt gesendet
 // werden soll (nbrReportTick()); diese Funktion prueft das nicht noch einmal.
 //
@@ -6828,7 +6829,8 @@ void sendHey()
 // LoRa-TX-Seite: finalizeAndSendAPRS() ruft weder addNodeData() (Server-
 // Upload) noch sendExternNotice()/queueExtern() (EXTUDP) noch addBLE*Buffer()
 // (Telefon) auf, und diese Funktion selbst auch nicht -- der eigene HN-
-// Bericht bleibt reines LoRa.
+// Bericht bleibt reines LoRa, auch auf einem Gateway. Hochgeladen wird nur
+// ein EMPFANGENER Bericht (OnRxDone, hn_upload.h).
 void sendNbrReport()
 {
     // Wie sendHey(): im Ping-Testbetrieb (node_pingtime > 0) bleibt der
