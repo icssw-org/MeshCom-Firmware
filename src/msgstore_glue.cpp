@@ -26,6 +26,7 @@
 #if defined(ENABLE_MSGSTORE)
 
 #include "msgstore_api.h"
+#include "msgstore_msgid.h"
 #include "sto_notice.h"
 
 #include "aprs_functions.h"
@@ -103,7 +104,7 @@ static bool glueDeliver(const struct MsgStoreEntry *e)
     struct aprsMessage m;
     initAPRS(m, ':');
 
-    m.msg_id = millis();
+    m.msg_id = msgstoreDeliveryId(millis(), e->nnn);
     mcSet(m.msg_source_call, sizeof(m.msg_source_call), e->src);
     mcSet(m.msg_source_path, sizeof(m.msg_source_path), e->src);
     mcAppend(m.msg_source_path, sizeof(m.msg_source_path), ",");
