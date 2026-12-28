@@ -405,6 +405,15 @@ static void replyInfo(CmdCtx &ctx)
         printfdeb("...BOOT %s\n", loopCrumbBootSummary());
         #endif
 
+        #if defined(BOARD_EORA_S3_400TB)
+        {
+            // EORA-TX-01: the start-up lines are easily lost over native USB
+            char osc[64];
+            radioOscText(osc, sizeof(osc));
+            printfdeb("...LoRa osc: %s\n", osc);
+        }
+        #endif
+
         if(rebootAuto != 0)
             printfdeb("...REBOOT pending in %u s\n", (unsigned)autoRebootSecondsLeft((uint32_t)rebootAuto, (uint32_t)millis()));
         

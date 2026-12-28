@@ -591,6 +591,70 @@ static CmdEnd cmdLora(CmdCtx &ctx)
     return CMD_DONE;
 }
 
+#if defined(BOARD_EORA_S3_400TB)
+// EORA-TX-01: --radioosc prints the detection report, --radioosc <mode> switches until the next restart.
+static CmdEnd cmdRadioOsc(CmdCtx &ctx)
+{
+    static const struct { const char *word; RadioOscReq req; } modes[] = {
+        {"xtal", ROSC_REQ_XTAL}, {"tcxo", ROSC_REQ_TCXO}, {"tcxo22", ROSC_REQ_TCXO22}, {"auto", ROSC_REQ_AUTO}};
+
+    const char *arg = ctx.msg + 2 + strlen("radioosc");
+    while(*arg == ' ')
+        arg++;
+
+    char osc[64];
+
+    if(*arg == '\0')
+    {
+        radioOscReport();
+        radioOscText(osc, sizeof(osc));
+        snprintf(print_buff, sizeof(print_buff), "--radioosc %s", osc);
+    }
+    else
+    {
+        size_t i = 0;
+        const size_t n = sizeof(modes) / sizeof(modes[0]);
+        while(i < n && casecmp(arg, modes[i].word) != 0)
+            i++;
+        if(i == n)
+        {
+            cmdRefuse("radioosc <%.20s> unknown, use xtal, tcxo, tcxo22 or auto\n", arg);
+            return CMD_DONE;
+        }
+
+        const RadioOscRes res = radioOscSet(modes[i].req);
+        if(res == ROSC_SET_BUSY)
+        {
+            cmdRefuse("radio busy, try again\n");
+            return CMD_DONE;
+        }
+        if(res == ROSC_SET_DOWN)
+        {
+            cmdRefuse("radio did not come back completely, restart the node\n");
+            return CMD_DONE;
+        }
+        radioOscText(osc, sizeof(osc));
+        if(res == ROSC_SET_FAILED)
+        {
+            cmdRefuse("mode did not start, radio is back in: %s\n", osc);
+            return CMD_DONE;
+        }
+        snprintf(print_buff, sizeof(print_buff), "--radioosc %s, until the next restart", osc);
+    }
+
+    if(ctx.ble)
+    {
+        addBLECommandBack(print_buff);
+    }
+    else
+    {
+        printfdeb("\n%s\n", print_buff+2);
+    }
+
+    return CMD_DONE;
+}
+#endif
+
 extern const CmdRow CMD_ROWS_RADIO[] = {
     {"spectrum", cmdSpectrum},
     {"loradebug on", cmdLoradebugOn},
@@ -619,5 +683,8 @@ extern const CmdRow CMD_ROWS_RADIO[] = {
     {"specsamples ", cmdSpecsamples},
 #endif
     {"lora", cmdLora},
+#if defined(BOARD_EORA_S3_400TB)
+    {"radioosc", cmdRadioOsc},
+#endif
     {nullptr, nullptr}
 };

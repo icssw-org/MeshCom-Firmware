@@ -41,6 +41,7 @@ extern volatile uint32_t g_csma04_free_t;
 #endif
 #include <RadioLib.h>
 #include "radio_object.h"   // the definitions below are checked against this declaration
+#include "radio_osc.h"      // EORA-TX-01: oscillator detection (empty off BOARD_EORA_S3_400TB)
 
 #include <Wire.h>               
 #include <SPI.h>
@@ -1447,6 +1448,8 @@ int loraChipBegin(void)
         if(state == RADIOLIB_ERR_NONE) state = dio2;
         if(state == RADIOLIB_ERR_NONE) state = tcxo;
         return state;
+    #elif defined(BOARD_EORA_S3_400TB)
+        return radioOscBegin();   // EORA-TX-01: detects crystal or TCXO once per start
     #else
         return radio.begin(433.175);
     #endif
@@ -4172,6 +4175,10 @@ static void loraTxStep(bool fromWait)
                 // RF switch is powered down etc.
                 radio.finishTransmit();  // hat keine Wirkung, ist leere Definition [OE3WAS]
 
+                #if defined(BOARD_EORA_S3_400TB)
+                radioOscTxDone();   // EORA-TX-01: device errors of this send
+                #endif
+
                 #ifdef BOARD_HELTEC_V4
                 disablePATransmit();
                 #endif
@@ -4612,6 +4619,10 @@ void esp32loop()
         BattTimeWait = millis() - 30000;
 
     loopSchedulerRun(millis());
+
+    #if defined(BOARD_EORA_S3_400TB)
+    radioOscService(millis());
+    #endif
 
     // WEB-RX-01: park counters, once per 5 minutes, only if the park was ever used
     {

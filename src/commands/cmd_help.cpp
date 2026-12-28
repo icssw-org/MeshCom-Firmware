@@ -261,6 +261,9 @@ static CmdEnd cmdHelp(CmdCtx &ctx)
         printhelp("--softser on/off\tsoft serial\n--softser send\tsoft serial send\n--softser app/app0\tsoft serial app\n--softser baud 9600\tsoft serial baud\n--softser rxpin 99\tsoft serial RX pin\n--softser txpin 99\tsoft serial TX pin\n--softser fixpegel 9.9\tfixed level\n--softser fixpegel2 9.9 fixed level 2\n--softser fixtemp 9.9\tfixed temperature\n--softserdebug on/off\tsoft serial debug\n--softserread on/off\tshow soft serial RX\n");
         #endif
         printhelp("--pingcall <call>\tping target\n--pingtime 99\tping interval s (fixed in release builds)\n--pingmax 99/max\tping count limit (fixed in release builds)\n--ping start/stop\tstart/stop pinging\n--spectrum\tspectral scan\n");
+        #if defined(BOARD_EORA_S3_400TB)
+        printhelp("--radioosc xtal/tcxo/tcxo22/auto\tradio oscillator until restart (no value: report)\n");
+        #endif
         #ifdef HEAP_TEST
         printhelp("--spiffs reset\tformat SPIFFS\n");
         #endif
