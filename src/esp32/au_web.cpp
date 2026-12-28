@@ -63,6 +63,7 @@ size_t auWebStatusJson(char *buf, size_t cap)
     fwNetHeapNow(&in.ifree, &in.iblk);
 
     size_t n = auStatusJson(in, buf, cap);
+    if (meshcom_settings.node_autoupd == 2) // no plan on notify: the Info page then shows no notice
     { // install schedule: the countdown notice rides outside auStatusJson (its golden strings stay as they are)
         FwSchedView sv;
         fwNetSchedGet(sv);

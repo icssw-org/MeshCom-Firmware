@@ -230,6 +230,7 @@ void sub_page_info()
             AU_BLE_PAUSE ? 1 : 0, // AU-31: forced pause (BLE guard) exists: classic ESP32 only; mcau.js shows the phone hint there
             meshcom_settings.node_autoupd == 2 ? "auto (notify only)" : "notify", auChan,
             MC_ENV_NAME[0] ? MC_ENV_NAME : "(unknown)", MC_BUILD_TAG[0] ? MC_BUILD_TAG : "local");
+        if (meshcom_settings.node_autoupd == 2) // no plan on notify, same rule as the Setup card
         {   // install plan of the Firmware update card: weekday replaces the delay (src/fw_schedule.h)
             static const char *const dayName[] = {"", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
             const int pDay = (meshcom_settings.node_auday >= 1 && meshcom_settings.node_auday <= 7) ? meshcom_settings.node_auday : 0;
