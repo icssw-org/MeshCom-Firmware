@@ -234,7 +234,7 @@
     M(unsigned long, node_pingduration, 0)                                                               \
     /* POSIX TZ string; empty = fixed node_utcoff (TZ-01). Persisted + exported as "node_tz". */          \
     A(char, node_tz, [40], {0})                                                                          \
-    /* SNF-D7 (#1188): 1 = announce the mailbox calls to the server (STOR); default 0 until approved. Persisted. */ \
+    /* Unused since the STOR announcement was removed; stays so that the saved layout does not move. */ \
     M(int, node_stor, 0)                                                                                 \
     /* RM-PORT-01: --gwphone on|off, relay the server link over the phone (src/phone_gw.h). */           \
     M(bool, node_gwphone, false)                                                                         \

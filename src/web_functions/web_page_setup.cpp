@@ -733,6 +733,7 @@ void sub_page_setup()
         web_client.printf("\t<option value=\"auto\" disabled %s>auto (coming soon)</option>\n", (au_mode == 2) ? "selected" : "");
         web_client.println("</select><span></span>");   // WEB-UI-02: field column like every other row (focus ring not clipped at the card edge)
         web_client.println("<p class=\"hint\">auto: coming soon -- for now the node notifies only. Install new firmware from the Info page.</p>");
+        if (au_mode == 2) // the plan only matters for "auto": hidden on notify; the select reloads the page on change
         { // install schedule: shown on the Info page, nothing installs by itself (src/fw_schedule.h)
             static const char *const dayVal[] = {"off", "mon", "tue", "wed", "thu", "fri", "sat", "sun"};
             static const char *const dayTxt[] = {"none (use the delay)", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"};

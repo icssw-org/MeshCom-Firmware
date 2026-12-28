@@ -620,15 +620,19 @@ void nbrOwnRow(NbrMatrix &m, const char *own_call, bool has_pos, float lat, floa
 // max_hop 0 -- ein Knoten meldet, wen er GERADE direkt hoert, mit SNR.
 // Grammatik (strikt, kein Leerzeichen, jedes Feld mit ';' beendet):
 //
-//   R<heard>;N<k>[+];<CALL>,<snr>;...;
+//   R<heard>;N<k>[+];<CALL>,<rssi>,<snr>;...;
+//
+// <rssi> is positive like in a HEY group (109 = -109 dBm) and comes from the
+// last frame heard directly, <snr> is the running mean. An entry without a
+// known RSSI is "<CALL>,<snr>;", the only form of firmware up to
+// 4.41a.12.27. That firmware drops a report with an RSSI in it as a whole.
 //
 // <heard> ist der aufrufer-seitige Zaehler, identisch zum Feld im normalen
 // HEY-Bericht ("R<n>", appendHeySignalReport()/loop_functions.cpp). <k> ist
 // die Zahl der folgenden Eintraege, '+' folgt <k> GENAU DANN, wenn mehr
 // Kandidaten qualifiziert waren als gelistet wurden (Abschneiden am Limit,
 // nicht am Rufzeichen). <k> == 0 ist gueltig ("R3;N0;", eine leere, aber
-// VOLLSTAENDIGE Liste). Jeder Eintrag ist "<CALL>,<snr>;" mit <snr>
-// vorzeichenbehaftet.
+// VOLLSTAENDIGE Liste). <snr> ist vorzeichenbehaftet.
 
 // Baut den Bericht aus den EIGENEN Direktempfaengen: Zeilen X != 0 mit
 // gesetzter cells[X][0] ("ich habe X gehoert"), frisch innerhalb
@@ -641,16 +645,21 @@ void nbrOwnRow(NbrMatrix &m, const char *own_call, bool has_pos, float lat, floa
 //
 // Obergrenze fuer out: bei der Default-Schwelle NBR_SYM_MIN_SNR == -16 hat
 // jeder gelistete SNR-Wert hoechstens 3 Ziffern inkl. Vorzeichen ("-16" oder
-// "127"), ein Eintrag also hoechstens 9 (Rufzeichen) + 1 (',') + 3 (SNR) + 1
-// (';') = 14 Byte; 8 Eintraege = 112 Byte, plus ein kurzes Praefix
-// "R<heard>;N8+;" (<= 9 Byte fuer ein zwei- bis dreistelliges <heard>) --
-// zusammen deutlich unter 128 Byte. Ein Aufrufer, der NBR_SYM_MIN_SNR am Build
+// "127"), ein Eintrag also hoechstens 9 (Rufzeichen) + 1 (',') + 3 (RSSI) + 1
+// (',') + 3 (SNR) + 1 (';') = 18 Byte; 8 Eintraege = 144 Byte, plus ein kurzes
+// Praefix "R<heard>;N8+;" (<= 9 Byte fuer ein zwei- bis dreistelliges <heard>)
+// -- zusammen hoechstens 153 Byte, NBR_REPORT_BUF fasst das. Ein Aufrufer, der NBR_SYM_MIN_SNR am Build
 // ueberschreibt (theoretisch bis -127) oder ein sehr grosses <heard> erwartet,
 // braucht entsprechend mehr; die Funktion selbst erkennt einen zu kleinen
 // Puffer immer (Rueckgabe -1, out[0] = 0, nichts wird geschrieben).
 //
 // Rueckgabe: strlen(out) bei Erfolg, oder -1 wenn outlen nicht reicht (dann
 // out[0] = 0, nichts Teilweises steht im Puffer).
+#define NBR_REPORT_BUF 160
+// Value limits of the server (RSSI -10 to -160 dBm, SNR -30 to 20 dB): one value outside makes it refuse the whole
+// report. Louder than -10 dBm: the entry goes out without RSSI, a higher SNR goes out as 20.
+#define NBR_REPORT_RSSI_MIN 10
+#define NBR_REPORT_SNR_MAX  20
 int nbrBuildReport(const NbrMatrix &m, uint16_t now_min, int heard_count, char *out, size_t outlen);
 
 // Liest einen empfangenen HN-Bericht. Wird NACH nbrNoteFrame() fuer denselben
@@ -662,7 +671,7 @@ int nbrBuildReport(const NbrMatrix &m, uint16_t now_min, int heard_count, char *
 //
 // Strikter Parse ZUERST, bevor irgendetwas an der Matrix angefasst wird:
 // "R"+Ziffern, ";N"+Ziffern+optional '+'+";", dann GENAU k Eintraege
-// "<CALL>,<vorzeichenbehaftete Ziffern>;", <CALL> nichtleer und kuerzer als
+// "<CALL>,[<rssi 0..255, 1 bis 3 Ziffern>,]<vorzeichenbehaftete Ziffern>;", <CALL> nichtleer und kuerzer als
 // NBR_CALL_LEN, k <= NBR_REPORT_MAX_ENTRIES, kein Rest nach dem letzten
 // Eintrag. Jede Abweichung (fehlendes Feld, ueberzaehliger/fehlender
 // Eintrag, nicht-numerisches Feld, ueberlanges Rufzeichen, k > Limit) ist

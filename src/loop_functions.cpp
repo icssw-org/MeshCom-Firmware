@@ -6816,11 +6816,12 @@ void sendHey()
 }
 
 // HN-Bericht (Nachbarschaftsmatrix Stufe 3, fest "auto" seit BL-01): periodischer
-// HEY-artiger Bericht "wen ich direkt mit welchem SNR hoere" (Nachbau von
+// HEY-artiger Bericht "wen ich direkt mit welchem RSSI und SNR hoere" (Nachbau von
 // sendHey() oben) an das eigene Ziel "HN", max_hop 0 explizit gesetzt --
 // dieser Bericht wird NIE weiterrelayt (siehe OnRxDone-Abfangpunkt in
-// lora_functions.cpp, der ihn ausschliesslich in die eigene Matrix fuettert
-// und aus jedem anderen Pfad heraushaelt). Der Aufrufer (Timer in
+// lora_functions.cpp, der ihn in die eigene Matrix fuettert, auf einem
+// Gateway den empfangenen Bericht zum Server hochlaedt und ihn sonst aus
+// jedem anderen Pfad heraushaelt). Der Aufrufer (Timer in
 // esp32_main.cpp/nrf52_main.cpp) entscheidet Takt und ob ueberhaupt gesendet
 // werden soll (nbrReportTick()); diese Funktion prueft das nicht noch einmal.
 //
@@ -6828,7 +6829,8 @@ void sendHey()
 // LoRa-TX-Seite: finalizeAndSendAPRS() ruft weder addNodeData() (Server-
 // Upload) noch sendExternNotice()/queueExtern() (EXTUDP) noch addBLE*Buffer()
 // (Telefon) auf, und diese Funktion selbst auch nicht -- der eigene HN-
-// Bericht bleibt reines LoRa.
+// Bericht bleibt reines LoRa, auch auf einem Gateway. Hochgeladen wird nur
+// ein EMPFANGENER Bericht (OnRxDone, hn_upload.h).
 void sendNbrReport()
 {
     // Wie sendHey(): im Ping-Testbetrieb (node_pingtime > 0) bleibt der
@@ -6838,7 +6840,7 @@ void sendNbrReport()
 
     uint16_t now_min = uptimeMin16();
 
-    char nbr_payload[128];
+    char nbr_payload[NBR_REPORT_BUF];
     // MeshCom 5 (docs/meshcom5-campaign.md Welle 4, Konzept 4.8): R<heard> im
     // HN-Bericht geht auf die Luft -- nbrNcntAir(), auf NBR_NCNT_AIR_MAX gekappt.
     int nbr_plen = nbrBuildReport(nbrMatrix, now_min, nbrNcntAir(nbrMatrix, now_min), nbr_payload, sizeof(nbr_payload));

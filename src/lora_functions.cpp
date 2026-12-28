@@ -35,6 +35,7 @@
 #include "remote_cmd.h"     // RM: rmIsReply() -- replies are shown, never queued as commands
 #include "rm_rx_gate.h"     // RM: the one receive hook, shared with the server ingress
 #include "hey_echo_upload.h"  // gateway upload of own HEY echoes
+#include "hn_upload.h"        // gateway upload of received HN reports
 #include "onrx_stats.h"     // OR-STAT: OnRxDone time histogram for the STAT line
 #include "ack_text.h"       // ackTextParse(): text acknowledgements (every board)
 #if defined(ENABLE_MSGSTORE)
@@ -1276,10 +1277,12 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
         // sendNbrReport() in loop_functions.cpp) ist KEIN normaler Frame -- er
         // darf weder in die Stufe-2-Deckungs-/Abbruchpruefung unten laufen noch
         // in den grossen if/else-Block ab msg_type_b_lora==0x00 (Dedup-Zaehlung,
-        // trickle_consistent_count, Relay, Gateway-/Server-Upload,
-        // EXTUDP, Telefon/BLE, Display). Er fuettert ausschliesslich die eigene
-        // Matrix (nbrNoteFrame fuer die Pfadkanten wie jeder andere Frame,
-        // danach nbrNoteReport fuer den Berichtsinhalt) und verlaesst OnRxDone
+        // trickle_consistent_count, Relay, EXTUDP, Telefon/BLE, Display). Er
+        // fuettert die eigene Matrix (nbrNoteFrame fuer die Pfadkanten wie
+        // jeder andere Frame, danach nbrNoteReport fuer den Berichtsinhalt),
+        // ein Gateway mit lebender Server-Verbindung laedt den empfangenen
+        // Rahmen unveraendert zum Server hoch (hn_upload.h; ohne HEY-
+        // Signalgruppe, ohne eigenes Call im Pfad), und er verlaesst OnRxDone
         // ueber denselben Aufraeum-/Timing-Ausstieg wie handleACK() weiter oben
         // (RX-Neustart lief auf nRF52 schon am Funktionsanfang).
         // is_equ() statt strcmp(): gleiche Wahl wie ueberall sonst in diesem
@@ -1324,6 +1327,16 @@ void OnRxDone(uint8_t *payload, uint16_t size, int16_t rssi, int8_t snr)
             nbrNoteReport(nbrMatrix, aprsmsg.msg_source_call, aprsmsg.msg_payload, now_min_hn);
 
             topoUiChanged(now_min_hn);
+
+            // Upload unabhaengig davon, ob die eigene Matrix den Bericht annimmt.
+            if(hnShouldUpload(gwLinkServerAlive(bGATEWAY, meshcom_settings.node_hasIPaddress, millis()),
+                              isUnconfiguredCall(aprsmsg.msg_source_call), aprsmsg.msg_source_path))
+            {
+                if(bDisplayLog)
+                    logGwUpload(aprsmsg.msg_id, aprsmsg.payload_type, aprsmsg.max_hop & 0x0F);
+
+                addNodeData(RcvBuffer, size, rssi, snr);
+            }
 
 #if defined BOARD_RAK4630
             taskENTER_CRITICAL();

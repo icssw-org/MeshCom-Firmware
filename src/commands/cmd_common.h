@@ -99,6 +99,7 @@
 #include "country_profile.h"   // RF-EU-RETIRE-01: countryCanonical()
 #include "spectral_scan.h"
 #include "spectral_sweep.h"   // SPECTRUM-CONSOLE-01: --spectrum goes through the guarded sweep
+#include "radio_osc.h"        // EORA-TX-01: --radioosc (empty off BOARD_EORA_S3_400TB)
 #include "rtc_functions.h"
 #include "time_functions.h" // W4b: convertUNIXtoString() fuer --mheard
 #include "maxhop.h"

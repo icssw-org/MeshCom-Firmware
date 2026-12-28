@@ -131,10 +131,6 @@ inline const char *prodLockRefuses(const char *cmd, bool instrument)
             return LOCKED[i];
     }
 
-    /* Mailbox announcement: switching it on is the operator-approved bench use only. */
-    if (commandMatches(cmd, "stor ") && prod_lock_detail::argIs(cmd, 4, "on"))
-        return "stor";
-
     return nullptr;
 }
 
@@ -226,7 +222,6 @@ inline int prodLockNormalise(S &s, bool instrument, bool hasAutoUpdate = true, P
     setF("specstep", s.node_specstep, PRODLOCK_SPEC_STEP);
     setI("specsamples", s.node_specsamples, PRODLOCK_SPEC_SAMPLES);
     s.max_hop_pos = PRODLOCK_MAX_HOP_POS;   /* RAM only (boot sets it anyway): not counted, never triggers a save */
-    setI("stor", s.node_stor, 0);
 
     return n;
 }

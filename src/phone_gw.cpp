@@ -18,7 +18,7 @@
 #include "loop_functions.h"
 #include "udp_drain.h"
 #include "udp_frame_platform.h"   // handleUdpFrame()
-#include "udp_functions.h"        // sendKEEP(), storTick()
+#include "udp_functions.h"        // sendKEEP()
 #include "udp_hold.h"
 
 extern bool g_ble_uart_is_connected;
@@ -180,7 +180,6 @@ static void apply(const PgwOutputs &o)
     if (o.sendKeep)
     {
         sendKEEP();
-        storTick();
     }
 }
 

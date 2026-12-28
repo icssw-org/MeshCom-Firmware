@@ -405,6 +405,15 @@ static void replyInfo(CmdCtx &ctx)
         printfdeb("...BOOT %s\n", loopCrumbBootSummary());
         #endif
 
+        #if defined(BOARD_EORA_S3_400TB)
+        {
+            // EORA-TX-01: the start-up lines are easily lost over native USB
+            char osc[64];
+            radioOscText(osc, sizeof(osc));
+            printfdeb("...LoRa osc: %s\n", osc);
+        }
+        #endif
+
         if(rebootAuto != 0)
             printfdeb("...REBOOT pending in %u s\n", (unsigned)autoRebootSecondsLeft((uint32_t)rebootAuto, (uint32_t)millis()));
         
@@ -537,9 +546,9 @@ static void replyInfo(CmdCtx &ctx)
 #if defined(ENABLE_MSGSTORE)
         // Store node (mailbox), stage 3 + stage 4 notice --
         // docs/dm-stage3-wave-plan-20260914.md / dm-stage4-plan-20260914.md.
-        printfdeb("...STORE mode=%s used=%d/%u time=%uh notice=%s stor=%s\n",
+        printfdeb("...STORE mode=%s used=%d/%u time=%uh notice=%s\n",
             msgstoreModeName(msgstoreMode()), msgstoreUsed(), (unsigned)msgstoreSlots(), (unsigned)msgstoreHoldHours(),
-            (msgstoreNotice()?"on":"off"), (meshcom_settings.node_stor?"on":"off"));
+            (msgstoreNotice()?"on":"off"));
 #endif
 
         for(int ig=0;ig<6;ig++)
