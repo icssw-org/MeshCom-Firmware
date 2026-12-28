@@ -537,9 +537,9 @@ static void replyInfo(CmdCtx &ctx)
 #if defined(ENABLE_MSGSTORE)
         // Store node (mailbox), stage 3 + stage 4 notice --
         // docs/dm-stage3-wave-plan-20260914.md / dm-stage4-plan-20260914.md.
-        printfdeb("...STORE mode=%s used=%d/%u time=%uh notice=%s stor=%s\n",
+        printfdeb("...STORE mode=%s used=%d/%u time=%uh notice=%s\n",
             msgstoreModeName(msgstoreMode()), msgstoreUsed(), (unsigned)msgstoreSlots(), (unsigned)msgstoreHoldHours(),
-            (msgstoreNotice()?"on":"off"), (meshcom_settings.node_stor?"on":"off"));
+            (msgstoreNotice()?"on":"off"));
 #endif
 
         for(int ig=0;ig<6;ig++)

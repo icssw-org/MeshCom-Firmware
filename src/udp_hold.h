@@ -8,7 +8,7 @@
 //
 // What is held (isHoldable): a DATA frame whose LoRa part is a text (type 0x3A)
 // "SRC>DEST:payload". Never held, because a late arrival is wrong or harmful:
-//   - positions, HEY, KEEP, STOR (DATA frames carry no timestamp: a replayed
+//   - positions, HEY, KEEP (DATA frames carry no timestamp: a replayed
 //     position would look current)
 //   - telemetry (DEST 100001, "CALL:T#..." and PARM frames)
 //   - RM1 commands and replies (payload "RM1 "): a replay reaches the target
@@ -95,7 +95,7 @@ public:
            EV_REPLAY_DONE = 8, EV_DROP_AGE = 16 };
 
     // text = DATA frame whose raw LoRa message type byte (right behind the
-    // 36-byte header) is ':' . Position '!', HEY '@', ACK 'A', KEEP, STOR and
+    // 36-byte header) is ':' . Position '!', HEY '@', ACK 'A', KEEP and
     // BEAT-style datagrams do not qualify. Type test only; push() and
     // udpHoldCapture() use isHoldable().
     static bool isText(const uint8_t *f, uint16_t len)

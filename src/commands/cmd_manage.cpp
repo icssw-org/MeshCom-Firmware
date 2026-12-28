@@ -493,47 +493,6 @@ static CmdEnd cmdStorenoticeShow(CmdCtx &ctx)
     return CMD_DONE;
 }
 
-// SNF-D7 (#1188): STOR = announce the mailbox calls to the central server.
-// node_stor is an ordinary persisted setting (config_json.h row), default
-// off until the server operator approves. commandMatches() is exact-token:
-// "stor" never matches "store ..." and no --store* rung matches "stor", so
-// the --store family is order-independent. Between the two stor rungs the
-// argument form ("stor ") must stay first: the bare token also matches
-// "stor on" (a space ends the token).
-static CmdEnd cmdStor(CmdCtx &ctx)
-{
-    char _owner_c[300];
-
-    snprintf(_owner_c, sizeof(_owner_c), "%s", ctx.msg+7);
-
-    if(casecmp(_owner_c, (char*)"on") == 0)
-    {
-        meshcom_settings.node_stor = 1;
-    }
-    else if(casecmp(_owner_c, (char*)"off") == 0)
-    {
-        meshcom_settings.node_stor = 0;
-    }
-    else
-    {
-        Serial.printf("[ERR];stor;must be on or off\n");
-
-        return CMD_DONE;
-    }
-
-    save_settings();
-    Serial.printf("[STOR];%s\n", meshcom_settings.node_stor ? "on" : "off");
-
-    return CMD_DONE;
-}
-
-static CmdEnd cmdStorShow(CmdCtx &ctx)
-{
-    Serial.printf("[STOR];%s\n", meshcom_settings.node_stor ? "on" : "off");
-
-    return CMD_DONE;
-}
-
 static CmdEnd cmdMbox(CmdCtx &ctx)
 {
     // F3 (fable-dm-stage4-verdict-20260914.md): 200 bytes,
@@ -1065,8 +1024,6 @@ extern const CmdRow CMD_ROWS_MANAGE[] = {
     {"store heard", cmdStoreHeard},
     {"storenotice ", cmdStorenotice},
     {"storenotice", cmdStorenoticeShow},
-    {"stor ", cmdStor},
-    {"stor", cmdStorShow},
     {"mbox", cmdMbox},
 #endif
     {"store", cmdStore},

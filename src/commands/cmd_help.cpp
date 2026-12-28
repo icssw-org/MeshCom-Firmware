@@ -78,7 +78,7 @@ static CmdEnd cmdHelp(CmdCtx &ctx)
         // boards where the modal --store lines below do not compile.
         printhelp("--store\tmailbox status (no value: show)\n");
         #if defined(ENABLE_MSGSTORE)
-        printhelp("--store off/own/list/heard store-node mode\n--storecall <list>/none store-node call list (list mode)\n--storetime 1-168\tstore-node hold hours (no value: show)\n--storeslots 1-50\tstore-node mailbox slots (no value: show)\n--storenotice on/off\tsender-visible custody notice\n--stor on/off\tannounce mailbox calls to the server (STOR, default off)\n--mbox\tstore-node mailbox contents\n");
+        printhelp("--store off/own/list/heard store-node mode\n--storecall <list>/none store-node call list (list mode)\n--storetime 1-168\tstore-node hold hours (no value: show)\n--storeslots 1-50\tstore-node mailbox slots (no value: show)\n--storenotice on/off\tsender-visible custody notice\n--mbox\tstore-node mailbox contents\n");
         #endif
         printhelp("--mesh on/off\trelay foreign frames\n");
         printhelp("--blockcall <list>/none  blocked calls, dropped and not relayed (CALL = all SSIDs)\n");
