@@ -1,6 +1,6 @@
 # MeshCom Firmware – Benutzerhandbuch
 
-Stand: 29.12.2026 · Firmware 4.41a
+Stand: 29.12.2026 · Firmware 4.41a · [English version](USER_MANUAL.md)
 
 MeshCom überträgt kurze Textnachrichten, Positionen und Messwerte über LoRa-Funkmodule im 70-cm-Amateurfunkband, ohne Mobilfunk und auf Wunsch ohne Internet. Dieses Handbuch gilt für die Firmware 4.41a (Entwicklungszweig `dev`, Stand 28.12.2026). Es richtet sich an Funkamateure, die einen Knoten einrichten und betreiben.
 
