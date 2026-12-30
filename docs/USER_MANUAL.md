@@ -1,6 +1,6 @@
 # MeshCom Firmware – User Manual
 
-As of: 29 Dec 2026 · Firmware 4.41a · [Deutsche Fassung](BENUTZERHANDBUCH.md)
+As of: 30 Dec 2026 · Firmware 4.41a · [Deutsche Fassung](BENUTZERHANDBUCH.md)
 
 MeshCom carries short text messages, positions and measured values over LoRa radio modules in the 70 cm amateur radio band, without a mobile network and, if you wish, without the Internet. This manual applies to firmware 4.41a (development branch `dev`, as of 28 Dec 2026). It is written for radio amateurs who set up and operate a node.
 
@@ -27,19 +27,21 @@ Every node identifies itself with an amateur radio callsign, receives messages a
 | --- | --- | --- |
 | Heltec | WiFi LoRa 32 V2, V3, V4; Wireless Stick V3; Wireless Tracker | `.bin` |
 | Heltec nRF52 | T114 | `.uf2`, `.zip` |
-| Heltec e-paper | Vision Master E290, E213 | `.bin` |
+| Heltec e-paper | Vision Master E290, E213; Wireless Paper | `.bin` |
 | LilyGo T-Beam | T-Beam (SX1278, SX1262, SX1268), Supreme, 1W | `.bin` |
 | LilyGo T-Deck | T-Deck, T-Deck Plus, T-Deck Pro | `.bin` |
 | LilyGo, others | LoRa32 V2.1, T3 S3 V1.3, T-Connect Pro, T-ETH-Elite | `.bin` |
 | LilyGo nRF52 | T-Echo | `.uf2`, `.zip` |
 | RAK WisBlock | RAK4631 | `.uf2`, `.zip` |
-| Self-built | ESP32 or ESP32-S3 with Ebyte E22, ESP32 LoRa-APRS, Faketec V4 | `.bin`; Faketec `.uf2`, `.zip` |
+| Self-built | ESP32 or ESP32-S3 with Ebyte E22, Ebyte EoRa-S3-400TB, ESP32 LoRa-APRS, Faketec V4 | `.bin`; Faketec `.uf2`, `.zip` |
 
 On the **E290**, the marking on the flat cable decides: `15-22243` needs `vision-master-e290.bin`, `FPC-7519revb` needs `vision-master-e290-otp.bin`. The builds `E22_1262-DevKitC` and `E22_1262_S3-DevKitC` are for 868 MHz.
 
 ## 2. Installation
 
 The easiest way is the web flasher in the browser. The command line and OTA updates are alternatives.
+
+> ⚠️ 365 days after its build date a node stops transmitting and receiving. An update resets the period.
 
 ### ESP32: web flasher
 

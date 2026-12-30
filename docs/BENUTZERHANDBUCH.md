@@ -1,8 +1,10 @@
 # MeshCom Firmware – Benutzerhandbuch
 
-Stand: 29.12.2026 · Firmware 4.41a · [English version](USER_MANUAL.md)
+Stand: 30.12.2026 · Firmware 4.41a · [English version](USER_MANUAL.md)
 
 MeshCom überträgt kurze Textnachrichten, Positionen und Messwerte über LoRa-Funkmodule im 70-cm-Amateurfunkband, ohne Mobilfunk und auf Wunsch ohne Internet. Dieses Handbuch gilt für die Firmware 4.41a (Entwicklungszweig `dev`, Stand 28.12.2026). Es richtet sich an Funkamateure, die einen Knoten einrichten und betreiben.
+
+Einzelheiten zu jedem Thema stehen in den [Vertiefungen](handbuch/README.md).
 
 ## 1. Überblick
 
@@ -27,19 +29,21 @@ Jeder Knoten meldet sich mit einem Amateurfunkrufzeichen, empfängt Nachrichten 
 | --- | --- | --- |
 | Heltec | WiFi LoRa 32 V2, V3, V4; Wireless Stick V3; Wireless Tracker | `.bin` |
 | Heltec nRF52 | T114 | `.uf2`, `.zip` |
-| Heltec E-Paper | Vision Master E290, E213 | `.bin` |
+| Heltec E-Paper | Vision Master E290, E213; Wireless Paper | `.bin` |
 | LilyGo T-Beam | T-Beam (SX1278, SX1262, SX1268), Supreme, 1W | `.bin` |
 | LilyGo T-Deck | T-Deck, T-Deck Plus, T-Deck Pro | `.bin` |
 | LilyGo weitere | LoRa32 V2.1, T3 S3 V1.3, T-Connect Pro, T-ETH-Elite | `.bin` |
 | LilyGo nRF52 | T-Echo | `.uf2`, `.zip` |
 | RAK WisBlock | RAK4631 | `.uf2`, `.zip` |
-| Eigenbau | ESP32 oder ESP32-S3 mit Ebyte E22, ESP32 LoRa-APRS, Faketec V4 | `.bin`; Faketec `.uf2`, `.zip` |
+| Eigenbau | ESP32 oder ESP32-S3 mit Ebyte E22, Ebyte EoRa-S3-400TB, ESP32 LoRa-APRS, Faketec V4 | `.bin`; Faketec `.uf2`, `.zip` |
 
 Beim **E290** entscheidet die Beschriftung am Flachbandkabel: `15-22243` braucht `vision-master-e290.bin`, `FPC-7519revb` braucht `vision-master-e290-otp.bin`. Die Builds `E22_1262-DevKitC` und `E22_1262_S3-DevKitC` sind für 868 MHz.
 
 ## 2. Installation
 
 Der einfachste Weg ist der Web-Flasher im Browser. Kommandozeile und OTA-Update sind Alternativen.
+
+> ⚠️ 365 Tage nach dem Build-Datum sendet und empfängt ein Knoten nicht mehr. Ein Update setzt die Frist neu.
 
 ### ESP32: Web-Flasher
 
@@ -103,6 +107,8 @@ esptool.py --port <PORT> erase_flash
 ```
 
 Die erste Zeile löscht nur die Einstellungen, die zweite den gesamten Speicher samt Firmware.
+
+**Mehr dazu:** [Firmware aktuell halten](handbuch/01-firmware-update.md)
 
 ## 3. Erste Inbetriebnahme
 
@@ -175,6 +181,8 @@ Mit `MAN` gelten die Werte aus `--txfreq`, `--txbw`, `--txsf` und `--txcr`. Für
 2. `--mheard` eingeben: Die Liste zeigt gehörte Stationen der letzten 12 Stunden.
 3. Ist ein Gateway in Reichweite, erscheint der Knoten auf der [MeshCom-Karte](https://meshmap.oevsv.at/).
 
+**Mehr dazu:** [Konsole, Uhrzeit und Einstellungen](handbuch/02-konsole-uhr-einstellungen.md)
+
 ## 4. Bedienung
 
 Nachrichten gehen an alle, an eine Gruppe oder direkt an ein Rufzeichen. Das Ziel entscheidet, wer sie sieht und ob der Empfang bestätigt wird.
@@ -243,6 +251,8 @@ Langer Druck bedeutet Tiefschlaf bei Heltec V2, V3, V4, Wireless Tracker, Wirele
 - `--track on` sendet Positionen abhängig von der Bewegung (SmartBeaconing) auf der LoRa-APRS-Frequenz.
 
 > ⚠️ Im Track-Modus empfängt der Knoten MeshCom schlechter, Nachrichten können verloren gehen. Für feste Knoten und Gateways ausgeschaltet lassen.
+
+**Mehr dazu:** [Nachrichten, Zustellung und Store-Knoten](handbuch/03-nachrichten-und-store-knoten.md) · [Funk, Mesh und Nachbarschaft](handbuch/04-funk-und-mesh.md) · [Position, GPS und Track-Modus](handbuch/06-position-gps-track.md)
 
 ## 5. Netzwerk, Gateway und HAMNET
 
@@ -319,6 +329,8 @@ Mit gesetztem `--passwd` erlaubt `--remotemgmt on` die Fernwartung über Funk. B
 
 > ⚠️ Diese Dienste nur im eigenen Netz oder im HAMNET verwenden und nie ins Internet freigeben. Die Verbindungen sind nicht verschlüsselt.
 
+**Mehr dazu:** [Netzwerk, Gateway und Fernwartung](handbuch/05-netzwerk-und-gateway.md)
+
 ## 6. Sensoren und Zusatzfunktionen
 
 Sensoren werden einzeln eingeschaltet; ihre Werte gehen mit der Position oder als Telemetrie hinaus. Welche Sensoren ein Board unterstützt, zeigt dort `--help`.
@@ -367,6 +379,8 @@ Beim **T-Beam 1W** begrenzt die Firmware die Einstellung der Sendeleistung nach 
 ### Signalton
 
 Ein angeschlossener Summer meldet Nachrichten, Direktnachrichten mit dem Rufzeichen in Morse. Auf ESP32-Boards zuerst den Pin setzen: `--beep pin <GPIO>`, dann `--beep on`. T-Deck und T-Deck Plus haben eigene Töne; `--mute on` schaltet sie stumm.
+
+**Mehr dazu:** [Sensoren, Telemetrie und Wetter](handbuch/07-sensoren-telemetrie-wetter.md) · [Geräte, Anzeige und Stromsparen](handbuch/08-geraete-und-stromsparen.md) · [Nachrichten, Zustellung und Store-Knoten](handbuch/03-nachrichten-und-store-knoten.md)
 
 ## 7. Befehlsreferenz
 
