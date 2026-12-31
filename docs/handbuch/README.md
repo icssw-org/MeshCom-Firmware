@@ -1,6 +1,6 @@
 # Vertiefungen zum Benutzerhandbuch
 
-[← Benutzerhandbuch](../BENUTZERHANDBUCH.md) · Stand: 30.12.2026 · Firmware 4.41a (`dev`)
+[← Benutzerhandbuch](../BENUTZERHANDBUCH.md) · Stand: 31.12.2026 · Firmware 4.41a (`dev`)
 
 Das Benutzerhandbuch beschreibt Einrichtung und Alltag. Diese Dokumente ergänzen Einzelheiten aus den gemergten Pull Requests. Die Nummern wie #1453 führen zum jeweiligen PR.
 

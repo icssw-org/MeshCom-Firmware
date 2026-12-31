@@ -1,12 +1,12 @@
 # Konsole, Uhrzeit und Einstellungen
 
-[← Benutzerhandbuch](../BENUTZERHANDBUCH.md) · [Alle Vertiefungen](README.md) · Stand: 30.12.2026 · Firmware 4.41a (`dev`)
+[← Benutzerhandbuch](../BENUTZERHANDBUCH.md) · [Alle Vertiefungen](README.md) · Stand: 31.12.2026 · Firmware 4.41a (`dev`)
 
 Vertiefung zu [Kapitel 3, Erste Inbetriebnahme](../BENUTZERHANDBUCH.md#3-erste-inbetriebnahme).
 
 ## Verhalten der Konsole
 
-- **Automatischer Neustart:** Befehle wie `--setcall` oder `--setssid` planen einen Neustart und nennen die Wartezeit. `--info` zeigt `REBOOT pending in N s`. Wer viele Zeilen nacheinander einfügt, sieht mehrere Neustarts; das ist keine Startschleife ([#1399](https://github.com/icssw-org/MeshCom-Firmware/pull/1399)).
+- **Automatischer Neustart:** Nach `--setcall`, `--setctry` und `--setnet` startet der Knoten nach 5 bis 15 Sekunden von selbst neu. Nach `--setssid` und `--setpwd` tut er das nur, wenn Netzname und Passwort beide gesetzt oder beide leer sind; bei einem offenen WLAN also `--reboot` eingeben. Bei `--setcall` und `--setnet` sagt er das nicht an. T-Deck und T-Deck Plus starten nicht selbst: dort `--reboot` eingeben. `--info` zeigt `REBOOT pending in N s`. Wer viele Zeilen nacheinander einfügt, sieht mehrere Neustarts; das ist keine Startschleife ([#1399](https://github.com/icssw-org/MeshCom-Firmware/pull/1399)).
 - **Verworfene Befehle:** Sendet der Knoten gerade auf LoRa, geht ein Befehl der USB-Konsole verloren. Die Meldung lautet `command dropped while LoRa was transmitting`. Dann den Befehl wiederholen ([#1399](https://github.com/icssw-org/MeshCom-Firmware/pull/1399)).
 - **Ungültige Werte** werden mit Begründung abgelehnt, auch in der App. Der alte Wert bleibt bestehen ([#1404](https://github.com/icssw-org/MeshCom-Firmware/pull/1404), [#1453](https://github.com/icssw-org/MeshCom-Firmware/pull/1453)).
 - **Gedankenstrich statt `--`:** Handytastaturen machen aus zwei Strichen oft einen langen. Am Zeilenanfang erkennt die Firmware das ([#1316](https://github.com/icssw-org/MeshCom-Firmware/pull/1316)).
@@ -15,7 +15,7 @@ Vertiefung zu [Kapitel 3, Erste Inbetriebnahme](../BENUTZERHANDBUCH.md#3-erste-i
 
 ## Rufzeichen
 
-- Das Rufzeichen wird immer mit SSID gespeichert ([#1149](https://github.com/icssw-org/MeshCom-Firmware/pull/1149)).
+- Das Rufzeichen wird so gespeichert, wie es eingegeben wurde. Führende Nullen der SSID entfallen: `-01` wird `-1`, `-0` wird ganz entfernt ([#1149](https://github.com/icssw-org/MeshCom-Firmware/pull/1149)). Jeder Knoten braucht eine eigene SSID, zum Beispiel `-1`.
 - Dasselbe Rufzeichen noch einmal zu setzen, löst keinen Neustart aus ([#1165](https://github.com/icssw-org/MeshCom-Firmware/pull/1165)).
 - Rufzeichen mit Länderpräfix wie `SV/OE0XXX` werden abgelehnt ([#1316](https://github.com/icssw-org/MeshCom-Firmware/pull/1316)).
 

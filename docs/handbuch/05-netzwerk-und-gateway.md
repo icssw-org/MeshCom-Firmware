@@ -1,6 +1,6 @@
 # Netzwerk, Gateway und Fernwartung
 
-[← Benutzerhandbuch](../BENUTZERHANDBUCH.md) · [Alle Vertiefungen](README.md) · Stand: 30.12.2026 · Firmware 4.41a (`dev`)
+[← Benutzerhandbuch](../BENUTZERHANDBUCH.md) · [Alle Vertiefungen](README.md) · Stand: 31.12.2026 · Firmware 4.41a (`dev`)
 
 Vertiefung zu [Kapitel 5, Netzwerk, Gateway und HAMNET](../BENUTZERHANDBUCH.md#5-netzwerk-gateway-und-hamnet).
 
@@ -16,7 +16,7 @@ Fällt der Server aus, geschieht Folgendes:
 | 3 Minuten | Es öffnet die Verbindung mit einem anderen lokalen Port neu, danach in wachsendem Abstand bis 30 Minuten ([#1417](https://github.com/icssw-org/MeshCom-Firmware/pull/1417)). |
 | bis 20 Minuten | Textnachrichten werden gehalten und nach der Rückkehr einmal nachgesendet ([#1328](https://github.com/icssw-org/MeshCom-Firmware/pull/1328)). |
 
-Der Portwechsel hilft gegen Router, die nach einer Störung eine tote NAT-Zuordnung behalten. Ausgehendes UDP zum Server-Port 1990 muss dafür von beliebigen lokalen Ports erlaubt sein. Positionen und Messwerte werden nicht gehalten.
+Der Portwechsel hilft gegen Router, die nach einer Störung eine tote NAT-Zuordnung behalten. Ausgehendes UDP zum Server-Port 1990 muss dafür von beliebigen lokalen Ports erlaubt sein. Positionen, Messwerte, Zustellbestätigungen und Fernwartungsbefehle werden nicht gehalten. Der Speicher ist klein: auf älteren ESP32-Boards rund 10 Nachrichten, auf ESP32-S3 und RAK4631 etwa das Sechsfache. Ist er voll, entfallen die ältesten.
 
 ## Netzmodus
 
@@ -26,11 +26,13 @@ Der Portwechsel hilft gegen Router, die nach einer Störung eine tote NAT-Zuordn
 | `--setnet hamnet` | immer HAMNET |
 | `--setnet inet` | immer Internet |
 
-`--sethamnet` und `--setinet` funktionieren noch, gelten aber als veraltet ([#1213](https://github.com/icssw-org/MeshCom-Firmware/pull/1213)). Bei fester IP-Adresse auf dem RAK4631 wirkt `--setowndns` seit [#1316](https://github.com/icssw-org/MeshCom-Firmware/pull/1316).
+Nach jedem dieser Befehle startet der Knoten neu, außer T-Deck und T-Deck Plus. Hat ein Server im gewählten Netz keine Adresse, nimmt der Knoten eine andere: `IT` und `SP` gehen immer über das Internet, `HC` wird im Internet zu `DL`, `DL` im HAMNET zu `HC`.
+
+`--sethamnet` und `--setinet` sind die alten Namen für `--setnet hamnet` und `--setnet inet` und wirken genauso ([#1213](https://github.com/icssw-org/MeshCom-Firmware/pull/1213)). Im Release `v4.41a.12.24` ist der Server `PA` nur mit `--setnet hamnet` erreichbar; neuere Firmware kennt seine Adresse auch für das Internet. Bei fester IP-Adresse auf dem RAK4631 wirkt `--setowndns` seit [#1316](https://github.com/icssw-org/MeshCom-Firmware/pull/1316).
 
 ## WLAN
 
-- **Offenes WLAN:** `--setpwd none`.
+- **Offenes WLAN:** `--setssid <Name>`, `--setpwd none`, danach `--reboot`.
 - **Überwachung:** Der Knoten prüft alle 30 Sekunden, ob der Router antwortet. Bleibt das aus, verbindet er neu, startet später das Netz und zuletzt sich selbst neu ([#1238](https://github.com/icssw-org/MeshCom-Firmware/pull/1238)).
 - **Name im Router:** Der Knoten meldet sich mit seinem Rufzeichen ([#1157](https://github.com/icssw-org/MeshCom-Firmware/pull/1157)).
 - **MTU:** Standard 1280. `--mtu` nur ändern, wenn Seiten im Tunnel oder HAMNET hängen bleiben ([#1207](https://github.com/icssw-org/MeshCom-Firmware/pull/1207)).
@@ -45,7 +47,7 @@ Der Portwechsel hilft gegen Router, die nach einer Störung eine tote NAT-Zuordn
 
 ## Netzkonsole
 
-Die Konsole auf TCP 2323 verlangt mit gesetztem `--passwd` eine verschlüsselte Anmeldung. Ein einfaches Telnet genügt dann nicht. Das Programm dafür liegt im Repository:
+`--netconsole on` öffnet auf ESP32-Boards die Konsole auf TCP 2323. Zuerst `--passwd` setzen: Ohne dieses Kennwort hat jeder im Netz vollen Zugriff ohne Anmeldung. Mit Kennwort verlangt der Knoten eine Anmeldung, bei der das Kennwort selbst nicht übertragen wird; ein einfaches Telnet genügt dann nicht. Das Programm dafür liegt im Repository:
 
 ```
 python3 tools/hmac_connect.py <IP-Adresse> --ask
@@ -60,13 +62,13 @@ Nur die Anmeldung ist geschützt, der weitere Verkehr läuft im Klartext. Eine n
 --applink on
 ```
 
-Ohne `--passwd` bleibt AppLink gestoppt; `--applink` meldet dann `no password` ([#1404](https://github.com/icssw-org/MeshCom-Firmware/pull/1404)). ESP32-Knoten erscheinen in der LAN-Suche der App von selbst. Bei Anmeldeproblemen zeigt `--applinkdebug on` den Grund auf der USB-Konsole.
+Ohne `--passwd` bleibt AppLink gestoppt; `--applink` meldet dann `no password` ([#1404](https://github.com/icssw-org/MeshCom-Firmware/pull/1404)). ESP32-Knoten erscheinen in der LAN-Suche der App von selbst. Bei Anmeldeproblemen zeigt `--applinkdebug on` den Grund auf der USB-Konsole. Auf dem RAK4631 schließen sich AppLink und externes UDP aus: vor dem Einschalten des einen das andere mit `--extudp off` oder `--applink off` abschalten.
 
 ## Externes UDP
 
 Programme im LAN tauschen über Port 1799 JSON-Nachrichten mit dem Knoten aus. Beispiele:
 
-- Messwerte einspeisen: [ext_udp_telemetry_guide.md](../ext_udp_telemetry_guide.md). Hat der Knoten eigene Sensoren, ignoriert er fremde Werte ([#1063](https://github.com/icssw-org/MeshCom-Firmware/pull/1063)).
+- Messwerte einspeisen: [ext_udp_telemetry_guide.md](../ext_udp_telemetry_guide.md). Hat der Knoten einen eingeschalteten und erkannten BME280, BMP280, BMP390, AHT20 oder SHT21, weist er alle fremden Werte ab. BME680, CCS811, DS18B20 und DHT sperren nicht: Eigene und eingespeiste Werte überschreiben sich dann gegenseitig. Dort nichts einspeisen, was der Sensor selbst misst ([#1063](https://github.com/icssw-org/MeshCom-Firmware/pull/1063)).
 - Nachrichten senden. Sie erscheinen seit [#1244](https://github.com/icssw-org/MeshCom-Firmware/pull/1244) auch im Web-Chat des Knotens.
 - Zustellstatus abfragen: [ack-status-extudp.html](../ack-status-extudp.html).
 
@@ -87,7 +89,6 @@ Voraussetzung am Zielknoten:
 ```
 --passwd <Kennwort>
 --remotemgmt on
---rmstrictsecurity on
 ```
 
 Danach die Seite „Remote“ des eigenen Knotens öffnen, Rufzeichen und Kennwort des Ziels eingeben und Befehl wählen. Bis zu drei Knoten lassen sich merken ([#1238](https://github.com/icssw-org/MeshCom-Firmware/pull/1238)).
@@ -100,7 +101,7 @@ Danach die Seite „Remote“ des eigenen Knotens öffnen, Rufzeichen und Kennwo
 | Lesen | Funk, Sensoren, Warteschlange, Postfach, gehörte Stationen, Netz |
 
 - Befehle sind signiert und gegen Wiederholung geschützt, ihr Inhalt ist aber für alle lesbar. Das passt zu den Regeln des Amateurfunks.
-- `--rmstrictsecurity on` sperrt einen Absender nach drei Fehlversuchen.
+- `--rmstrictsecurity on` ist ein optionaler Zusatzschutz und im Standard aus. Er sperrt einen Absender nach drei abgelehnten Befehlen für 5 Minuten.
 - Wer das Gateway eines entfernten Knotens abschaltet, erreicht ihn danach nur noch über Funk.
 
 ---
