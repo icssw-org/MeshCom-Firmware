@@ -439,7 +439,7 @@ Es gibt drei getrennte Zugangsdaten:
 | --- | --- | --- | --- |
 | Bluetooth | `--btcode` | 6 Ziffern | über USB neu setzen; `000000` schaltet den Schutz ab |
 | Weboberfläche | `--webpwd` | bis 19 Zeichen | über USB oder App neu setzen; `none` löscht |
-| Netzkonsole, AppLink, Fernwartung, KISS (bei `--kiss auth on`) | `--passwd` | bis 14 Zeichen | über USB oder App neu setzen; `none` löscht |
+| Netzkonsole, AppLink, Fernwartung, KISS (bei `--kiss auth on`) | `--passwd` | bis 14 Zeichen | über USB oder App neu setzen; `none` löscht es, dann fragen Netzkonsole und KISS nicht mehr danach |
 
 Die Update-Seite (OTA) fragt kein Passwort ab.
 
@@ -594,7 +594,7 @@ Die meisten Probleme klären `--info`, `--lora` und `--mheard`. Die häufigsten 
 | WLAN ohne IP-Adresse | 2,4 GHz, Name und Passwort, WPA2, siehe [WLAN](#wlan-und-weboberfläche-esp32) |
 | Weboberfläche nicht erreichbar | `--webserver on`, WLAN-Daten, Neustart, IP-Adresse mit `--wifiset` |
 | Gateway erscheint nicht im Dashboard | `--gateway on`, Server und `--setnet`, UDP-Port 1990 in der Firewall, Zeile `Server:` in `--info`, siehe [Gateway](#gateway-einrichten) |
-| GPS findet keine Position | `--pos` zeigt zum Beispiel `SAT: 7 - fix - HDOP 1.4`; `nofix` heißt noch keine brauchbare Position. Sie zählt erst mit mehr als 5 Satelliten und HDOP unter 6 (RAK4631 und Faketec: mehr als 4, unter 3; dort wird HDOP mal 100 angezeigt, 140 heißt also 1,4). Unter freiem Himmel mehrere Minuten warten |
+| GPS findet keine Position | `--pos` zeigt zum Beispiel `SAT: 7 - fix - HDOP 1.4`; `nofix` heißt noch keine brauchbare Position. Sie zählt erst mit mehr als 5 Satelliten und HDOP unter 6 (RAK4631 und Faketec: mehr als 4, unter 3; dort und beim T-Deck Pro wird HDOP mal 100 angezeigt, 140 heißt also 1,4). Unter freiem Himmel mehrere Minuten warten |
 | App koppelt nicht | in der App verbinden, alte Kopplung löschen, Bluetooth-Code, `--ble on`, nur eine App, siehe [App verbinden](#app-verbinden) |
 | Anzeige dunkel oder unleserlich | `--display on`; bei OLED `--contrast 1-255`; Geisterbilder beim E290 heißen meist [falsche Datei](handbuch/08-geraete-und-stromsparen.md#e-paper-boards); Zeichen, die die Schrift nicht kennt (etwa polnische Buchstaben), werden ersetzt |
 | Befehl wird abgelehnt oder bleibt ohne Wirkung | mit zwei Bindestrichen `--` ohne Leerzeichen dazwischen beginnen und mit Eingabetaste enden; während des Sendens verworfene Befehle wiederholen; `--help` listet die Befehle des Boards |
@@ -636,6 +636,6 @@ Vorher Passwörter, den Bluetooth-Code (Zeile `BTCODE`), fremde Rufzeichen und P
 - [ICSSW: MeshCom-4.0-Anleitungen](https://icssw.org/en/meshcom-4-0-anleitungen/)
 - [ICSSW: Gruppen](https://icssw.org/en/grc-gruppen-call)
 - [ICSSW: Fernverwaltung](https://icssw.org/en/remote-fernverwaltung/)
-- [Anleitung zur MeshCom-App (PDF)](https://icssw.org/wp-content/uploads/2025/03/MeshCom-App-Manual-German.pdf)
+- [MeshCom-App](https://icssw.org/en/meshcom-app)
 
 Die Angaben zu Befehlen stammen aus dem Quellcode und wurden nicht an einem Knoten erprobt.

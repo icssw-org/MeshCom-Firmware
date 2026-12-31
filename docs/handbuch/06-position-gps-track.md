@@ -16,7 +16,7 @@ Vertiefung zum Abschnitt [Position und Track-Modus](../BENUTZERHANDBUCH.md#posit
 
 `--pos` zeigt den Zustand, zum Beispiel `SAT: 7 - fix - HDOP 1.4`: Zahl der Satelliten, Empfang (`fix` oder `nofix`, also noch keine brauchbare Position) und Genauigkeit (HDOP, kleiner ist besser).
 
-- Eine Position gilt erst mit mindestens 6 Satelliten und HDOP unter 6. RAK4631 und Faketec verlangen mindestens 5 Satelliten und HDOP unter 3; `--pos` zeigt HDOP dort mal 100, 140 heißt also 1,4.
+- Eine Position gilt erst mit mindestens 6 Satelliten und HDOP unter 6. RAK4631 und Faketec verlangen mindestens 5 Satelliten und HDOP unter 3. Der T-Deck Pro hat diese Grenzen nicht und nimmt jeden gültigen Fix. Diese drei zeigen HDOP mal 100, 140 heißt also 1,4.
 - Den ersten Empfang im Freien abwarten, das kann einige Minuten dauern.
 - Ohne GPS-Empfänger: `--gps off` und die Position mit `--setlat`, `--setlon` und `--setalt` eintragen. EoRa-S3, Wireless Paper und T5 E-Paper haben kein GPS in der Firmware.
 - Zur Fehlersuche `--gpsdebug on`, danach wieder `--gpsdebug off`.
@@ -69,7 +69,7 @@ Kommentar, Name und alle Werte teilen sich 100 Byte. Was nicht passt, entfällt.
 
 ## Track-Modus
 
-Im Track-Modus sendet der Knoten je nach Bewegung und Kurven auf der LoRa-APRS-Frequenz 433,775 MHz. Mit Land `PL` nutzen ESP32-Boards 434,855 MHz; RAK4631, T114, T-Echo und Faketec bleiben auf 433,775 MHz. Mit Land `868` und auf dem T-LoRa V2.1 gibt es kein LoRa-APRS, die Position geht dann nur ins MeshCom-Netz.
+Im Track-Modus sendet der Knoten je nach Bewegung und Kurven auf der LoRa-APRS-Frequenz 433,775 MHz. Mit Land `PL` nutzen ESP32-Boards 434,855 MHz; RAK4631, T114, T-Echo und Faketec bleiben auf 433,775 MHz. Mit Land `868` und auf dem LoRa32 V2.1 gibt es kein LoRa-APRS, die Position geht dann nur ins MeshCom-Netz.
 
 - LoRa-APRS-iGates auf dieser Frequenz empfangen die Bake, MeshCom-Knoten nicht.
 - Die Bake trägt den Pfad `WIDE1-1`. Übliche LoRa-APRS-Digipeater geben sie dadurch weiter ([#1179](https://github.com/icssw-org/MeshCom-Firmware/pull/1179)).

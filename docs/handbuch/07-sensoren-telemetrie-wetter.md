@@ -124,7 +124,7 @@ Bis zu fünf Werte gehen als APRS-Telemetrie hinaus. Namen, Einheiten und Werte 
 - `--ptime` nimmt 5 bis 120 Minuten an.
 - Auf ESP32-Boards kommen die ersten Werte erst nach etwa vier Intervallen, bei `--ptime 15` also nach rund einer Stunde. Vorher sendet der Knoten Namen, Einheiten und Umrechnung. Nach je 20 Werten wiederholt sich das.
 - Ein Gateway schickt seine Telemetrie an den Server und nicht über LoRa. Nur wenn der Server nicht antwortet, geht sie über LoRa. Mit v4.41a.12.24 geht sie bei einem Gateway mit eigenem Netzanschluss nie über LoRa.
-- Beide Listen und die Vorschau gibt es auch in der Weboberfläche unter „Telemetry over LoRa“ ([#1417](https://github.com/icssw-org/MeshCom-Firmware/pull/1417)).
+- Alle drei Listen und die Vorschau gibt es auch in der Weboberfläche unter „Telemetry over LoRa“ ([#1417](https://github.com/icssw-org/MeshCom-Firmware/pull/1417)).
 - Mit gesetztem `--parm` sendet die Position keine Messwerte mehr: Akku, Höhe, Nachbarzahl, Wetter- und INA226-Werte entfallen. `--posparmkeep on` behält Akku, Höhe und Nachbarzahl ([#1417](https://github.com/icssw-org/MeshCom-Firmware/pull/1417)). Wer die Werte der Position mit `--posvalues` selbst auswählt, ist davon nicht betroffen.
 - Vor [#1251](https://github.com/icssw-org/MeshCom-Firmware/pull/1251) sendeten viele Knoten ihre eingestellte Telemetrie gar nicht. Nach dem Update belegt sie Sendezeit; das Intervall daher nicht zu kurz wählen.
 

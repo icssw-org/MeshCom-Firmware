@@ -4,7 +4,7 @@ As of: 31 Dec 2026 · Firmware 4.41a · [Deutsche Fassung](BENUTZERHANDBUCH.md)
 
 MeshCom carries short text messages, positions and measured values over LoRa radio modules in the 70 cm amateur radio band, without a mobile network and, if you wish, without the Internet. This manual applies to firmware 4.41a (development branch `dev`, as of 28 Dec 2026). It is written for radio amateurs who set up and operate a node.
 
-In-depth chapters on each topic are available in German only: [handbuch/README.md](handbuch/README.md).
+In-depth chapters on each topic: [handbook/README.md](handbook/README.md).
 
 ## 1. Overview
 
@@ -397,7 +397,7 @@ What others call an "iGate" is a gateway in MeshCom. Relaying over radio (repeat
 
 In the app, tap the green check mark after choosing the server, otherwise the app sends `OE` whatever the list shows (app 4.31, as of 12/2026).
 
-**Is the server down?** `--info` shows in the `Server:` line whether it has answered in the last 65 seconds. If not, check your own Internet or HAMNET connection first, then the server's dashboard. Radio operation goes on; the node retries by itself and does not switch to another server, see [When does a gateway count as connected?](handbuch/05-netzwerk-und-gateway.md#wann-gilt-ein-gateway-als-verbunden) (German).
+**Is the server down?** `--info` shows in the `Server:` line whether it has answered in the last 65 seconds. If not, check your own Internet or HAMNET connection first, then the server's dashboard. Radio operation goes on; the node retries by itself and does not switch to another server, see [When does a gateway count as connected?](handbook/05-network-and-gateway.md#when-does-a-gateway-count-as-connected).
 
 The node talks to the server over UDP port 1990. With `--gateway nopos` the gateway does not forward positions; `--gateway pos` reverses this.
 
@@ -433,7 +433,7 @@ There are three separate credentials:
 | --- | --- | --- | --- |
 | Bluetooth | `--btcode` | 6 digits | set a new one over USB; `000000` switches protection off |
 | Web interface | `--webpwd` | up to 19 characters | set a new one over USB or the app; `none` removes it |
-| Net console, AppLink, remote management, KISS (with `--kiss auth on`) | `--passwd` | up to 14 characters | set a new one over USB or the app; `none` removes it |
+| Net console, AppLink, remote management, KISS (with `--kiss auth on`) | `--passwd` | up to 14 characters | set a new one over USB or the app; `none` removes it, then the net console and KISS no longer ask for one |
 
 The update page (OTA) asks for no password.
 
@@ -464,7 +464,7 @@ Sensors are switched on individually; their values are sent with the position or
 
 **Wiring (I²C).** Power the sensor from 3.3 V and connect it to SDA and SCL of the board.
 
-The SDA and SCL pins of every board, and which sensors its firmware lacks: [pin table](handbuch/07-sensoren-telemetrie-wetter.md#sensor-anschließen) (German).
+The SDA and SCL pins of every board, and which sensors its firmware lacks: [pin table](handbook/07-sensors-telemetry-weather.md#connecting-a-sensor).
 
 **Sensor not found:**
 
@@ -584,9 +584,9 @@ Some protocol values are fixed in release versions and cannot be changed, for ex
 | WiFi without IP address | 2.4 GHz, name and password, WPA2, see [WiFi](#wifi-and-web-interface-esp32) |
 | Web interface not reachable | `--webserver on`, WiFi credentials, restart, IP address with `--wifiset` |
 | Gateway not in the dashboard | `--gateway on`, server and `--setnet`, UDP port 1990 in the firewall, `Server:` line in `--info`, see [gateway](#setting-up-a-gateway) |
-| GPS finds no position | `--pos` shows for example `SAT: 7 - fix - HDOP 1.4`; `nofix` means no usable position yet. It counts only with more than 5 satellites and HDOP below 6 (RAK4631 and Faketec: more than 4, below 3; there HDOP is shown times 100, so 140 means 1.4). Wait several minutes under open sky |
+| GPS finds no position | `--pos` shows for example `SAT: 7 - fix - HDOP 1.4`; `nofix` means no usable position yet. It counts only with more than 5 satellites and HDOP below 6 (RAK4631 and Faketec: more than 4, below 3; there and on the T-Deck Pro HDOP is shown times 100, so 140 means 1.4). Wait several minutes under open sky |
 | App does not pair | connect inside the app, delete the old pairing, Bluetooth code, `--ble on`, only one app, see [Connecting the app](#connecting-the-app) |
-| Display dark or unreadable | `--display on`; on OLED `--contrast 1-255`; ghosting on the E290 usually means the [wrong file](handbuch/08-geraete-und-stromsparen.md#e-paper-boards) (German); characters the font lacks (such as Polish letters) are replaced |
+| Display dark or unreadable | `--display on`; on OLED `--contrast 1-255`; ghosting on the E290 usually means the [wrong file](handbook/08-devices-and-power-saving.md#e-paper-boards); characters the font lacks (such as Polish letters) are replaced |
 | Command is refused or has no effect | start with two hyphens `--` without a space between them and end with Enter; repeat commands dropped during transmission; `--help` lists the commands of the board |
 | Callsign is refused | at most 9 characters including SSID, written like `OE0XXX-1` |
 | Message is not sent | start with `::` on the console; not to your own callsign |
@@ -604,7 +604,7 @@ Some protocol values are fixed in release versions and cannot be changed, for ex
 
 ### I hear nobody, nobody hears me
 
-1. **Does the node receive?** `--mheard` and the `RXSIL` line in `--info`, see [checking reception](handbuch/04-funk-und-mesh.md#empfang-prüfen) (German).
+1. **Does the node receive?** `--mheard` and the `RXSIL` line in `--info`, see [checking reception](handbook/04-radio-and-mesh.md#checking-reception).
 2. **Does it transmit?** `--sendpos`, or send a message to group 9. A ✓ in the web interface means that another node has heard it.
 3. **Is anyone in range?** Look at the [MeshCom map](https://meshmap.oevsv.at/). Then improve the antenna: right band, vertical, outdoors and high, short cable. This does more than transmit power.
 
@@ -626,6 +626,6 @@ Remove passwords, the Bluetooth code (line `BTCODE`), callsigns of others and po
 - [ICSSW: MeshCom 4.0 instructions](https://icssw.org/en/meshcom-4-0-anleitungen/)
 - [ICSSW: groups](https://icssw.org/en/grc-gruppen-call)
 - [ICSSW: remote management](https://icssw.org/en/remote-fernverwaltung/)
-- [MeshCom app manual (PDF, German)](https://icssw.org/wp-content/uploads/2025/03/MeshCom-App-Manual-German.pdf)
+- [MeshCom app](https://icssw.org/en/meshcom-app)
 
 The information on commands comes from the source code and has not been tried out on a node.

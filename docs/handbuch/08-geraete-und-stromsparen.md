@@ -18,7 +18,7 @@ Seit [#1453](https://github.com/icssw-org/MeshCom-Firmware/pull/1453) hat jeder 
 | `--lowpower on` | Prozessor mit 80 MHz (ESP32, nicht T-Deck und T-Deck Plus) |
 
 - Bliebe kein Zugang übrig, verlangt der Knoten eine Bestätigung, zum Beispiel `--ble off confirm`.
-- Heltec V3, Wireless Stick V3, Wireless Paper, T-Beam (nicht Supreme, nicht 1W), T-LoRa V2.1 und E22-S3 schlafen mit `--lowpower on` zusätzlich zwischen den Paketen. Dafür müssen WLAN und GPS aus sein, auf älteren ESP32 auch Bluetooth. Auch eine verbundene App, der Windmesser oder ein SoftSer-Gerät verhindern den Schlaf. `--lowpower` zeigt, was ihn gerade verhindert.
+- Heltec V3, Wireless Stick V3, Wireless Paper, T-Beam (nicht Supreme, nicht 1W), LoRa32 V2.1 und E22-S3 schlafen mit `--lowpower on` zusätzlich zwischen den Paketen. Dafür müssen WLAN und GPS aus sein, auf älteren ESP32 auch Bluetooth. Auch eine verbundene App, der Windmesser oder ein SoftSer-Gerät verhindern den Schlaf. `--lowpower` zeigt, was ihn gerade verhindert.
 - RAK4631, T114, T-Echo und Faketec schlafen von sich aus; `--lowpower` hat dort keine Funktion.
 
 Relais am Akku, zum Beispiel mit Heltec V3:
@@ -86,6 +86,8 @@ Akku am Akkuanschluss und USB-Kabel zugleich sind in Ordnung, so lädt der Akku.
 | SYM+L | Dauerlicht ein oder aus |
 | SYM+I, SYM+O | Karte vergrößern, verkleinern |
 
+Die Tasten wirken in allen Reitern außer beim Schreiben einer Nachricht und im Setup-Reiter. Der T-Deck Pro nutzt ALT+K für die Tastensperre und ALT+L für das Licht.
+
 - **Antworten:** Der Pfeil ↵ neben einer Nachricht setzt den Absender als Ziel ein ([#1214](https://github.com/icssw-org/MeshCom-Firmware/pull/1214)). Das gilt auch für Direktnachrichten; ebenso reicht ein Tipp auf den Absender in der Kopfzeile der Nachricht.
 - **SD-Karte:** vor dem Einschalten einstecken; sie wird nur beim Start erkannt, die Startmeldungen zeigen `SDCard: OK` oder `ERROR`. Die Taste „to SD“ im Setup-Reiter sichert die Positionsliste auf die Karte, nicht die Nachrichten.
 - **Eigene Töne:** MP3-Dateien auf die SD-Karte legen und im Setup-Reiter bei „Starttone“ und „Msg.Tone“ den Pfad eintragen (führendes `/` und `.mp3` ergänzt der Knoten). Fehlt die Datei oder die Karte, ertönt ein Morsezeichen.
@@ -102,7 +104,7 @@ Die Karten bestehen aus Kacheln im OpenStreetMap-Schema (PNG, 256 × 256 Pixel, 
 /maps/Europe/8/133/86.png
 ```
 
-Getestet wurde mit `atlas.zip` aus dem Projekt [meshtastic/device-ui](https://github.com/meshtastic/device-ui). Dessen Ordner `/map/atlas/` in `/maps/<Name>/` umbenennen. Die Karte öffnet sich um die eigene Position ([#1440](https://github.com/icssw-org/MeshCom-Firmware/pull/1440)).
+Fertige Kacheln enthält `atlas.zip` aus dem Projekt [meshtastic/device-ui](https://github.com/meshtastic/device-ui) (Weltkarte, Zoom 4 bis 6): entpacken und den Ordner `maps` auf die oberste Ebene der Karte kopieren, sodass `/maps/atlas/` entsteht. Die Karte öffnet sich um die eigene Position ([#1440](https://github.com/icssw-org/MeshCom-Firmware/pull/1440)).
 
 ## E-Paper-Boards
 

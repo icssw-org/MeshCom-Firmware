@@ -51,7 +51,7 @@ Die Seiten MHeard und Path der Weboberfläche nennen auch den Firmware-Stand jed
 | die meisten, etwa Heltec V3 und V4 | 22 | 1 bis 22 |
 | RAK4631, Faketec, E213, Wireless Paper | 22 | 2 bis 22 |
 | T-Deck Pro | 21 | 1 bis 22 |
-| T-Beam mit SX127x, T-LoRa V2.1 | 20 | 2 bis 17 und 20 |
+| T-Beam mit SX127x, LoRa32 V2.1 | 20 | 2 bis 17 und 20 |
 | ESP32 LoRa-APRS mit RA-01 | 10 | 2 bis 17 und 20 |
 | ESP32 LoRa-APRS mit E22 | 10 | 1 bis 22 |
 | Heltec V2 | 15 | 2 bis 15 |

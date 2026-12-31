@@ -83,7 +83,7 @@ Einstellungen bleiben bei allen hier genannten Versionen erhalten. Ausnahmen, je
 
 | Betrifft | Nach dem Update | Grund |
 | --- | --- | --- |
-| T-Beam mit SX127x, T-LoRa V2.1, auf denen der erste Build von `v4.41a.12.24` vom 25.12.2026 lief (das Release wurde am selben Tag unter gleicher Nummer neu gebaut) | bei Bedarf `--txpower 20` (siehe [Sendeleistung](04-funk-und-mesh.md)) | dieser Build begrenzte auf 17 dBm und speicherte den Wert; der aktuelle Build erlaubt wieder 20 dBm ([#1454](https://github.com/icssw-org/MeshCom-Firmware/pull/1454)) |
+| T-Beam mit SX127x, LoRa32 V2.1, auf denen der erste Build von `v4.41a.12.24` vom 25.12.2026 lief (das Release wurde am selben Tag unter gleicher Nummer neu gebaut) | bei Bedarf `--txpower 20` (siehe [Sendeleistung](04-funk-und-mesh.md)) | dieser Build begrenzte auf 17 dBm und speicherte den Wert; der aktuelle Build erlaubt wieder 20 dBm ([#1454](https://github.com/icssw-org/MeshCom-Firmware/pull/1454)) |
 | INA226 bewusst abgeschaltet | `--ina226 off` einmal neu setzen | wird erst jetzt dauerhaft gespeichert ([#1460](https://github.com/icssw-org/MeshCom-Firmware/pull/1460)) |
 | INA226-Werte in der Position | `--ina226 tx on` | Standard ist jetzt aus ([#1417](https://github.com/icssw-org/MeshCom-Firmware/pull/1417)) |
 | Station ohne GPS auf Meereshöhe | `--setalt 0` | eine gespeicherte 0 gilt als „nicht gesetzt“ ([#1417](https://github.com/icssw-org/MeshCom-Firmware/pull/1417)) |
