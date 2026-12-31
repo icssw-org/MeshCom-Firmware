@@ -465,6 +465,6 @@ Please report errors as an [issue on GitHub](https://github.com/icssw-org/MeshCo
 - [ICSSW: MeshCom 4.0 instructions](https://icssw.org/en/meshcom-4-0-anleitungen/)
 - [ICSSW: groups](https://icssw.org/en/grc-gruppen-call)
 - [ICSSW: remote management](https://icssw.org/en/remote-fernverwaltung/)
-- [MeshCom app manual (PDF, German)](https://icssw.org/wp-content/uploads/2025/03/MeshCom-App-Manual-German.pdf)
+- [ICSSW: MeshCom app manual HTML File](https://icssw.org/en/meshcom-app/)
 
 The information on commands comes from the source code and has not been tried out on a node.

@@ -477,6 +477,6 @@ Fehler bitte als [Issue auf GitHub](https://github.com/icssw-org/MeshCom-Firmwar
 - [ICSSW: MeshCom-4.0-Anleitungen](https://icssw.org/en/meshcom-4-0-anleitungen/)
 - [ICSSW: Gruppen](https://icssw.org/en/grc-gruppen-call)
 - [ICSSW: Fernverwaltung](https://icssw.org/en/remote-fernverwaltung/)
-- [Anleitung zur MeshCom-App (PDF)](https://icssw.org/wp-content/uploads/2025/03/MeshCom-App-Manual-German.pdf)
+- [ICSSW: Anleitung zur MeshCom-App HTML File](https://icssw.org/meshcom-app/)
 
 Die Angaben zu Befehlen stammen aus dem Quellcode und wurden nicht an einem Knoten erprobt.
