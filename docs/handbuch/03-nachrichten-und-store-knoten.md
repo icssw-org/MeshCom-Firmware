@@ -15,6 +15,8 @@ Seit [#1168](https://github.com/icssw-org/MeshCom-Firmware/pull/1168) trägt jed
 
 Nachrichten an alle und an Gruppen haben keine Bestätigung vom Empfänger.
 
+Auf einem Gateway kann in der App eine Zeile wie `OE0XXX-1 :ack358` erscheinen. Das ist keine neue Nachricht, sondern die Empfangsbestätigung für deine Direktnachricht. Sie kam über den Server.
+
 ## Textlänge
 
 - App-, Web- und T-Deck-Eingabe rechnen in Byte: 149 Byte, bei Direkt- und Gruppennachrichten abzüglich Ziel. Ein Umlaut belegt 2 Byte, ein Emoji meist 4 ([#1249](https://github.com/icssw-org/MeshCom-Firmware/pull/1249)).
@@ -62,7 +64,7 @@ So liefert er aus:
 - höchstens 20 Aktionen pro Stunde und keine bei mehr als 25 % Kanalauslastung
 - Schluss, sobald das Ziel bestätigt oder ein anderer Knoten dieselbe Nachricht ausliefert
 
-> ℹ️ Das Postfach liegt nur im Arbeitsspeicher. Ein Neustart löscht alle gehaltenen Nachrichten.
+> ℹ️ Das Postfach liegt nur im Arbeitsspeicher. Ein Neustart löscht alle gehaltenen Nachrichten. Es ist auch kein Archiv zum Nachlesen: Alte Nachrichten lassen sich daraus nicht abrufen.
 
 Ein Gateway mit Postfach nimmt auch Direktnachrichten vom Server an ([#1238](https://github.com/icssw-org/MeshCom-Firmware/pull/1238)). Bei Firmware vor [#1257](https://github.com/icssw-org/MeshCom-Firmware/pull/1257) konnte ein Store-Knoten dieselbe Nachricht stundenlang wiederholen; solche Knoten bitte aktualisieren.
 

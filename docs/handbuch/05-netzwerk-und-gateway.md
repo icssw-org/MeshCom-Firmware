@@ -6,17 +6,27 @@ Vertiefung zu [Kapitel 5, Netzwerk, Gateway und HAMNET](../BENUTZERHANDBUCH.md#5
 
 ## Wann gilt ein Gateway als verbunden?
 
-Nur wenn in den letzten 65 Sekunden eine Antwort vom Server kam. Eine IP-Adresse allein genügt nicht ([#1329](https://github.com/icssw-org/MeshCom-Firmware/pull/1329)). `--info` und die Info-Seite zeigen in der Zeile `Server:` den Weg (Internet oder HAMNET) und ob der Server antwortet.
+Was anderswo iGate heißt, ist in MeshCom das Gateway. Als verbunden gilt es nur, wenn in den letzten 65 Sekunden eine Antwort vom Server kam. Eine IP-Adresse allein genügt nicht ([#1329](https://github.com/icssw-org/MeshCom-Firmware/pull/1329)). `--info` und die Info-Seite zeigen in der Zeile `Server:` den Weg (Internet oder HAMNET) und ob der Server antwortet.
 
 Fällt der Server aus, geschieht Folgendes:
 
 | Nach | Reaktion |
 | --- | --- |
 | 65 s | Das Gateway meldet sich bei den Nachbarn ab und arbeitet als normaler Knoten weiter ([#1417](https://github.com/icssw-org/MeshCom-Firmware/pull/1417)). |
-| 3 Minuten | Es öffnet die Verbindung mit einem anderen lokalen Port neu, danach in wachsendem Abstand bis 30 Minuten ([#1417](https://github.com/icssw-org/MeshCom-Firmware/pull/1417)). |
+| 3 Minuten | Es öffnet die Verbindung mit einem anderen lokalen Port neu, danach nach weiteren 6, 12 und 24 Minuten, dann alle 30 Minuten ([#1417](https://github.com/icssw-org/MeshCom-Firmware/pull/1417)). |
 | bis 20 Minuten | Textnachrichten werden gehalten und nach der Rückkehr einmal nachgesendet ([#1328](https://github.com/icssw-org/MeshCom-Firmware/pull/1328)). |
 
 Der Portwechsel hilft gegen Router, die nach einer Störung eine tote NAT-Zuordnung behalten. Ausgehendes UDP zum Server-Port 1990 muss dafür von beliebigen lokalen Ports erlaubt sein. Positionen, Messwerte, Zustellbestätigungen und Fernwartungsbefehle werden nicht gehalten. Der Speicher ist klein: auf älteren ESP32-Boards rund 10 Nachrichten, auf ESP32-S3 und RAK4631 etwa das Sechsfache. Ist er voll, entfallen die ältesten.
+
+## Server antwortet nicht
+
+**Zeigt die Zeile `Server:` länger als 65 Sekunden keine Antwort (`no response`), ist die Verbindung zum Server unterbrochen.** Funk und Mesh laufen weiter.
+
+1. Zeigt die Zeile `no IP address`, zuerst [WLAN](#wlan-verbindet-nicht) oder Ethernet prüfen.
+2. Das eigene Internet oder HAMNET prüfen, zum Beispiel mit einem anderen Gerät im selben Netz.
+3. Im [MeshCom-Dashboard](https://meshcom.oevsv.at) nachsehen, ob andere Gateways am selben Server noch erscheinen. Fehlen auch sie, liegt es vermutlich am Server.
+
+Der Knoten versucht es selbst weiter, wechselt aber nie von sich aus auf einen anderen Server.
 
 ## Netzmodus
 
@@ -37,6 +47,17 @@ Nach jedem dieser Befehle startet der Knoten neu, außer T-Deck und T-Deck Plus.
 - **Name im Router:** Der Knoten meldet sich mit seinem Rufzeichen ([#1157](https://github.com/icssw-org/MeshCom-Firmware/pull/1157)).
 - **MTU:** Standard 1280. `--mtu` nur ändern, wenn Seiten im Tunnel oder HAMNET hängen bleiben ([#1207](https://github.com/icssw-org/MeshCom-Firmware/pull/1207)).
 - **WLAN-Sendeleistung:** `--wifitxpower 2-20`, Standard 15 dBm ([#1355](https://github.com/icssw-org/MeshCom-Firmware/pull/1355)).
+
+### WLAN verbindet nicht
+
+**Meist stimmen Netzname oder Kennwort nicht, oder der Router passt nicht zum Knoten.**
+
+- Die ESP32-Boards können nur 2,4 GHz, kein 5 GHz.
+- Ein Router auf „nur WPA3“ oder mit vorgeschriebenem PMF (geschützte Verwaltungsrahmen) lässt den Knoten nicht hinein. WPA2 oder den gemischten Modus WPA2/WPA3 einstellen.
+- `--setssid` und `--setpwd` beide neu setzen und den [Neustart](02-konsole-uhr-einstellungen.md#verhalten-der-konsole) abwarten. Groß- und Kleinschreibung zählt.
+- Ohne Rufzeichen oder nach `--wifiap on` öffnet der Knoten sein eigenes WLAN, statt sich im Router anzumelden. `--wifiap off` beendet das, `--wifi on` schaltet ein abgeschaltetes WLAN wieder ein.
+- IP-Adresse, aber keine Webseite: `--webserver on` setzen; die Adresse zeigt `--wifiset`.
+- Aufruf über einen DNS-Namen meldet „403“: Die Versionen 4.40a.10.28 bis 4.40a.12.02 lehnen manche Namen ab. Aktualisieren.
 
 ## Weboberfläche
 
@@ -66,7 +87,19 @@ Ohne `--passwd` bleibt AppLink gestoppt; `--applink` meldet dann `no password` (
 
 ## Externes UDP
 
-Programme im LAN tauschen über Port 1799 JSON-Nachrichten mit dem Knoten aus. Beispiele:
+Programme im LAN tauschen über Port 1799 JSON-Nachrichten mit dem Knoten aus. Eingerichtet wird das auf ESP32-Boards und auf dem RAK4631 mit Ethernet in zwei Schritten:
+
+```
+--extudpip <IP-Adresse des Rechners mit dem Programm>
+--extudp on
+```
+
+- Einzutragen ist die Adresse des Rechners, auf dem zum Beispiel MeshDash oder WebDesk läuft, nicht die des Knotens.
+- Es gibt genau ein Ziel.
+- Eine gesendete Nachricht darf höchstens 150 Bytes lang sein, das Ziel (Rufzeichen oder Gruppe) höchstens 9 Zeichen.
+- Hören sich zwei eigene Knoten per Funk, reicht meist das Ziel auf einem: Er gibt auch weiter, was er vom anderen hört.
+
+Beispiele:
 
 - Messwerte einspeisen: [ext_udp_telemetry_guide.md](../ext_udp_telemetry_guide.md). Hat der Knoten einen eingeschalteten und erkannten BME280, BMP280, BMP390, AHT20 oder SHT21, weist er alle fremden Werte ab. BME680, CCS811, DS18B20 und DHT sperren nicht: Eigene und eingespeiste Werte überschreiben sich dann gegenseitig. Dort nichts einspeisen, was der Sensor selbst misst ([#1063](https://github.com/icssw-org/MeshCom-Firmware/pull/1063)).
 - Nachrichten senden. Sie erscheinen seit [#1244](https://github.com/icssw-org/MeshCom-Firmware/pull/1244) auch im Web-Chat des Knotens.
@@ -84,14 +117,21 @@ KISS über TCP 8001 bindet APRS- und Packet-Programme an ([#1151](https://github
 
 ## Fernwartung über Funk
 
-Voraussetzung am Zielknoten:
+**Zuerst den Zielknoten vorbereiten, solange er noch greifbar ist, dann von der Weboberfläche des eigenen Knotens aus steuern.** Das Ziel braucht dafür kein WLAN und kann auch ein nRF52-Board wie der T114 sein.
+
+1. Am Zielknoten über USB oder App eingeben:
 
 ```
 --passwd <Kennwort>
 --remotemgmt on
 ```
 
-Danach die Seite „Remote“ des eigenen Knotens öffnen, Rufzeichen und Kennwort des Ziels eingeben und Befehl wählen. Bis zu drei Knoten lassen sich merken ([#1238](https://github.com/icssw-org/MeshCom-Firmware/pull/1238)).
+2. Am eigenen Knoten (ESP32 oder RAK4631 mit Ethernet) die Seite „Remote“ öffnen.
+3. Unter „Choose a node“ das Rufzeichen und das Kennwort des Ziels eingeben. „Remember“ merkt sich beides, für bis zu drei Knoten ([#1238](https://github.com/icssw-org/MeshCom-Firmware/pull/1238)).
+4. Zuerst „Refresh status“ drücken. Kommt eine Antwort, stimmen Kennwort und Funkweg. Meldet das Ziel, die Zähler passten nicht zusammen, hilft „Re-sync counter“.
+5. Befehl wählen und auf die Antwort warten. Zwischen zwei Befehlen mindestens 10 Sekunden lassen.
+
+Kennwort ändern geht nicht über Funk, ein Firmware-Update bei nRF52-Boards auch nicht. Ein ESP32-Ziel kann sich nur dann selbst aktualisieren, wenn es eigenen Internetzugang hat.
 
 | Gruppe | Möglich |
 | --- | --- |

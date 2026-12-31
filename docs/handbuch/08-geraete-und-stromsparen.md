@@ -33,6 +33,8 @@ Relais am Akku, zum Beispiel mit Heltec V3:
 
 ## Akku
 
+- **Anzeige falsch:** Stimmt die Spannung nicht, hilft `--batt factor`; stimmt nur der Prozentwert nicht, `--maxv`.
+- `--batt factor` wirkt auf E22, ESP32 LoRa-APRS mit E22, EoRa-S3, T3 S3, LoRa32 V2.1, E213, Wireless Paper, T-Beam 1W, T-Deck und T-Deck Plus, auf anderen Boards nicht. Neuer Faktor = alter Faktor × mit dem Messgerät gemessene Spannung ÷ angezeigte Spannung; den alten zeigt `--info` in der Zeile `BATTERY PIN`. Beim T-Beam 1W hängen auch der Schutz vor Tiefentladung und die Leistungsgrenze davon ab: Den Faktor dort nur nach einer Messung ändern.
 - `--maxv` ist die Spannung bei 100 %. Beim T-Beam 1W mit zwei Zellen sind das 8,1 V. Zeigt er dauerhaft „USB“ statt Akku, `--maxv 8.1` setzen ([#1152](https://github.com/icssw-org/MeshCom-Firmware/pull/1152)).
 - T-Beam und T-Beam Supreme (nicht 1W) zeigen, ob der Akku lädt, voll ist oder entladen wird. Der T-Beam v1.1 misst auch den Strom ([#1250](https://github.com/icssw-org/MeshCom-Firmware/pull/1250)).
 - Ohne erkannten Akku sendet der Knoten keinen Ladestand ([#1115](https://github.com/icssw-org/MeshCom-Firmware/pull/1115)).
@@ -41,6 +43,24 @@ Relais am Akku, zum Beispiel mit Heltec V3:
 ## Tiefschlaf
 
 `--deepsleep` schaltet Funk, Display und Bluetooth aus. Auf einigen Boards geht das auch mit einem langen Tastendruck, siehe [Taste am Gerät](../BENUTZERHANDBUCH.md#taste-am-gerät). Der Knoten wacht nicht von selbst auf: Taste drücken oder Reset. Der T-Beam geht nach 3 Sekunden Druck in den Tiefschlaf ([#1316](https://github.com/icssw-org/MeshCom-Firmware/pull/1316)).
+
+## Solarbetrieb
+
+Für einen Solarknoten ist ein RAK4631 ohne Display, GPS und Ethernet-Modul die erste Wahl: Er schläft ohne jede Einstellung zwischen den Paketen (ebenso T114, T-Echo und Faketec).
+
+- Bei ESP32-Boards eines nehmen, das [zwischen den Paketen schlafen](#stromsparen) kann.
+- Der T-Beam 1W eignet sich nicht: Er zog rund 250 mA bei 7,2 V allein im Empfang (Stand 12/2026).
+- Akku und Panel für mehrere dunkle Tage auslegen, nicht für einen sonnigen. Für ganze Knoten mit dieser Firmware ist der Strombedarf nicht durchgemessen.
+- Lithium-Zellen dürfen unter 0 °C nicht geladen werden; einen Laderegler nehmen, der das Laden bei Frost sperrt, oder eine Zelle, deren Datenblatt das Laden unter 0 °C ausdrücklich erlaubt.
+- Vor dem Aufstellen bedenken: Ein nRF52-Board lässt sich nur vor Ort per USB oder Bluetooth aktualisieren, siehe auch [Fernwartung über Funk](05-netzwerk-und-gateway.md#fernwartung-über-funk).
+
+## Stromversorgung
+
+Akku am Akkuanschluss und USB-Kabel zugleich sind in Ordnung, so lädt der Akku. Sonst immer nur eine Stromquelle anschließen.
+
+- **5V-Pin** (zum Beispiel LoRa32 V2.1 oder Heltec V3): 5 V sind möglich, aber nie zusammen mit dem USB-Kabel. Beim LoRa32 V2.1 (T3 V1.6) vorher auch den Akku abziehen, sonst können die 5 V ungeregelt an der Zelle liegen. Der 3V3-Pin ist ein Ausgang für Sensoren.
+- **Neustarts nur im Akkubetrieb** deuten auf die Versorgung: anderen Akku, Stecker und Kabel prüfen und probeweise die Sendeleistung senken, etwa mit `--txpower 10`. Auf ESP32-Boards nennt `--info` den Grund des letzten Neustarts (`RESET_REASON`); `BROWNOUT` heißt Unterspannung. Am Akku geht das über die [Netzkonsole](05-netzwerk-und-gateway.md#netzkonsole).
+- Die Einstellungen bleiben ohne Strom erhalten. War der Strom ganz weg, startet der Knoten bei seiner Rückkehr von selbst.
 
 ## Heltec T114
 
@@ -66,7 +86,10 @@ Relais am Akku, zum Beispiel mit Heltec V3:
 | SYM+L | Dauerlicht ein oder aus |
 | SYM+I, SYM+O | Karte vergrößern, verkleinern |
 
-- **Antworten:** Der Pfeil ↵ neben einer Nachricht setzt den Absender als Ziel ein ([#1214](https://github.com/icssw-org/MeshCom-Firmware/pull/1214)).
+- **Antworten:** Der Pfeil ↵ neben einer Nachricht setzt den Absender als Ziel ein ([#1214](https://github.com/icssw-org/MeshCom-Firmware/pull/1214)). Das gilt auch für Direktnachrichten; ebenso reicht ein Tipp auf den Absender in der Kopfzeile der Nachricht.
+- **SD-Karte:** vor dem Einschalten einstecken; sie wird nur beim Start erkannt, die Startmeldungen zeigen `SDCard: OK` oder `ERROR`. Die Taste „to SD“ im Setup-Reiter sichert die Positionsliste auf die Karte, nicht die Nachrichten.
+- **Eigene Töne:** MP3-Dateien auf die SD-Karte legen und im Setup-Reiter bei „Starttone“ und „Msg.Tone“ den Pfad eintragen (führendes `/` und `.mp3` ergänzt der Knoten). Fehlt die Datei oder die Karte, ertönt ein Morsezeichen.
+- **Einstellungen speichern:** Schalter wirken sofort, ausgefüllte Textfelder erst mit „Save Setting“. Nach Rufzeichen, Land oder Netz selbst neu starten (`--reboot`).
 - **Darstellung:** `--theme auto|dark|light`, `--chatfont s|m|l` und die Helligkeit stehen auch im Setup-Reiter ([#1277](https://github.com/icssw-org/MeshCom-Firmware/pull/1277)). `--bl auto on` wechselt nach dem Sonnenstand.
 - **Symbole für WLAN und Bluetooth:** weiß = verbunden, gelb = eingeschaltet ohne Verbindung, grau = aus ([#1277](https://github.com/icssw-org/MeshCom-Firmware/pull/1277)).
 - **Zustellung:** Die Nachrichtenblase zeigt ✓ für gehört, ✓✓ für bestätigt ([Weboberfläche](../BENUTZERHANDBUCH.md#zustellstatus-in-der-weboberfläche): ☑), ✗ für nicht bestätigt und einen Briefumschlag, wenn ein Store-Knoten die Nachricht aufbewahrt ([#1208](https://github.com/icssw-org/MeshCom-Firmware/pull/1208)).
@@ -90,6 +113,9 @@ Getestet wurde mit `atlas.zip` aus dem Projekt [meshtastic/device-ui](https://gi
 ## OLED-Boards
 
 Nach dem Senden zeigt das Display Empfänger, Text und Zustand der eigenen Nachricht: `sent`, `held`, `heard`, `ACK` oder `failed`. Der RAK4631 hat diese Anzeige nicht ([#1454](https://github.com/icssw-org/MeshCom-Firmware/pull/1454)).
+
+- `--contrast 1` bis `255` stellt den Kontrast ein.
+- Zeichen, die die Schrift eines Displays nicht kennt, werden ersetzt; polnische Buchstaben erscheinen zum Beispiel je nach Display ohne Akzent. Das gilt auch für andere Display-Arten.
 
 ## Signalton und Alarm
 

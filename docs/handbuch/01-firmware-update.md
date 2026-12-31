@@ -19,6 +19,30 @@ Ab 30 Tagen vorher weisen Display, Weboberfläche und `--info` darauf hin. So bl
 | OTA-Seite (Safeboot) | ESP32 | eigene Firmware-Datei, Netz ohne Internet |
 | UF2-Datei über USB | RAK4631, T114, T-Echo, Faketec | alle Updates |
 
+RAK4631, T114, T-Echo und Faketec lassen sich nur vor Ort aktualisieren, über USB oder per Bluetooth mit der App Nordic DFU. Über das Mesh geht es nicht.
+
+## Update ohne Löschen
+
+**Beim Update im Web-Flasher nicht löschen (Erase). Nur dann bleiben die Einstellungen erhalten.** Auto Update und OTA-Seite löschen nichts.
+
+Löschen ist nur nötig, wenn vorher eine andere Firmware auf dem Board war, der Knoten noch eine sehr alte Speicheraufteilung ohne Safeboot hat oder die Einstellungen unbrauchbar geworden sind. Danach den Knoten neu einrichten.
+
+## Zurück zur vorherigen Version
+
+Das geht: die ältere Datei von der [Releases-Seite](https://github.com/icssw-org/MeshCom-Firmware/releases) mit dem Web-Flasher, der OTA-Seite oder als UF2-Datei einspielen. Das Auto Update bietet nur neuere Versionen an. Vorher die [Einstellungen sichern](02-konsole-uhr-einstellungen.md#einstellungen-sichern-und-übertragen), denn eine ältere Version übernimmt sie nicht immer.
+
+## Knoten bleibt nach dem Flashen dunkel oder stumm
+
+Meist hilft erneutes Flashen mit der richtigen Datei. Der Reihe nach:
+
+1. **ESP32, einige Minuten warten.** Der Knoten steht vielleicht im Safeboot. Ist die Firmware intakt, startet er sie nach 3 Minuten ohne Upload wieder. Sonst über die [OTA-Seite](../BENUTZERHANDBUCH.md#update-über-das-netz-esp32) erneut hochladen.
+2. **Nach dem Flashen über USB** einmal die Reset-Taste drücken, ohne die BOOT-Taste zu halten.
+3. **Datei prüfen:** Stimmen Board und Funkchip? Beim T-Beam gibt es eigene Dateien für SX1278, SX1262 und SX1268, beim E290 für [zwei Displays](../BENUTZERHANDBUCH.md#unterstützte-hardware). Danach mit dem Web-Flasher über USB neu flashen, ohne Erase.
+4. **T-Beam 1W,** der nach einem Update nur noch den Access Point des Updaters zeigt (er heißt wie das Rufzeichen, ohne Rufzeichen `MeshCom-OTA`): einmal mit dem Web-Flasher flashen, siehe `bootloader_dio` unter [Fehlermeldungen](#fehlermeldungen).
+5. **RAK4631:** die Taste am Modul doppelt drücken und die UF2-Datei [neu kopieren](../BENUTZERHANDBUCH.md#rak4631-t114-t-echo-faketec-uf2-datei).
+
+Hilft das nicht, das Protokoll der USB-Konsole (115200 Baud) als Textdatei speichern und den [Fehler melden](../BENUTZERHANDBUCH.md#8-fehlersuche).
+
 ## Auto Update (ESP32)
 
 Der Knoten fragt etwa einmal am Tag das neueste Release auf GitHub ab und meldet es. Installiert wird erst auf Befehl ([#1238](https://github.com/icssw-org/MeshCom-Firmware/pull/1238)). Auf der Info-Seite führt ein Knopf durch Prüfen, Herunterladen und Neustart; die Konsolenbefehle stehen im [Benutzerhandbuch](../BENUTZERHANDBUCH.md#update-aus-dem-release-kanal-esp32).
@@ -66,7 +90,7 @@ Einstellungen bleiben bei allen hier genannten Versionen erhalten. Ausnahmen, je
 | Heltec V3 und RAK4631 mit `--lowpower on` | WLAN, GPS und Display bei Bedarf einzeln abschalten | `--lowpower` schaltet sie nicht mehr mit ab ([#1453](https://github.com/icssw-org/MeshCom-Firmware/pull/1453)) |
 | DHT11, DHT22, LPS22 mit Offset | `--tempoff in` prüfen | der gespeicherte Offset wirkt jetzt ([#1419](https://github.com/icssw-org/MeshCom-Firmware/pull/1419)) |
 
-Vor größeren Updates die Konfiguration in der Weboberfläche exportieren. Die Datei enthält Kennwörter im Klartext, also sicher aufbewahren.
+Vor größeren Updates die [Einstellungen sichern](02-konsole-uhr-einstellungen.md#einstellungen-sichern-und-übertragen).
 
 ---
 
