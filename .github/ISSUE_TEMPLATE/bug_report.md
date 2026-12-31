@@ -20,12 +20,8 @@ A clear and concise description of what you expected to happen.
 
 
 **Serial Log**
-If possible provide a serial log of the command --info as well if needed the output of the debug.
-You can find the commands for enabling debugging on this page:
-https://icssw.org/en/meshcom-kommandos-cl-gw/
-
-
-If no serial Log is available, provide at least the firmware version you are running:
+Paste the output of `--info`. If that is not possible, state the exact board model, the firmware version and the country setting. Remove passwords and the Bluetooth code (`BTCODE`) before posting.
+If needed, add the debug output; the commands are on this page: https://icssw.org/en/meshcom-kommandos-cl-gw/
 
 
 **Screenshots**
@@ -33,7 +29,7 @@ If applicable, add screenshots to help explain your problem.
 
 
 
-**Smartphone (please complete the following information):**
+**Smartphone (only for problems with the app):**
  - Device: [e.g. iPhone6]
  - OS: [e.g. iOS8.1]
  - App Version [e.g. 22]

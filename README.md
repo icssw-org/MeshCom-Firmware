@@ -1,12 +1,14 @@
 # MeshCom
 MeshCom is indeed an exciting project of the Institute of Citizen Science for Space & Wireless communication (www.icssw.org)  aimed at creating a resilient, text-based communication tool for amateur radio operators. It utilizes LORA™ modulation technology and the APRS protocol to establish a mesh network in the 70cm band. The main objectives of MeshCom are to realize a connected off-grid messaging system with low energy consumption and cost-effective hardware. The technical implementation is based on LORA™  radio modules, which can transmit messages, positions, measurements, and more over long distances with low transmit power. MeshCom modules can be connected to form a mesh network or establish a messaging network via MeshCom gateways, ideally connected through HAMNET.
 
+**User manual:** [English](docs/USER_MANUAL.md) · [Deutsch](docs/BENUTZERHANDBUCH.md)
+
 ## Basic functions:
 -	Each Node is identified by a Amateur Radio Callsign (with optional SSID)
--	Short test messages can be sent to ALL (everybody), with ACK from Server/Gateway
+-	Short text messages can be sent to ALL (everybody), with ACK from Server/Gateway
 -	Short text messages can be sent DIRECTLY to other Callsign, with End-toEnd Aknowledgement
 -	Some Nodes can als be to configured to act as GATEWAY to HAMNET or INTERNET (wifi)
--	Each Node should act as a repeater for all other MESHCOM messages on air
+-	Each node relays the messages of other nodes; this can be switched off with `--mesh off`
 -	Servers and Gateways might have some functionalities to avoid the transmission of redundant trafic
 -	Nodes will automatically send STATUS and POSITION messages
 -	NODES with optional Sensors will send WX-Data or TELEMETRY Data periodically
@@ -18,18 +20,8 @@ In all usecases terms  and rules of Amateur Radio Service (strictly non commerci
 This is an open Citizen Science project that should help to promote Amateur Radio Service within academic and society.<br/><br/>
 For more information visit: https://icssw.org/en/meshcom/
 
-## Frequency in Region: 
-EU: 433.175<br/>
-UK: 439.9125 BW:125k SF:10<br/>
-Norwegen: 433.925 BW:125k SF:10<br/>
-USA: 433.175<br/>
-Afrika: 433.175<br/>
-Asia/Pacific: tbd<br/>
-
-## Lora parameter:
-SF: 11
-Bandwith: 250kHz
-CR: 4/6
+## Frequency and LoRa parameters
+They are set by the country code (`--setctry`), for example `EU8`: 433.175 MHz, 250 kHz, SF 11, CR 4/6. All codes: [Radio parameters by country](docs/USER_MANUAL.md#radio-parameters-by-country).
 
 ## APRS-Protokoll: 
 Document: http://www.aprs.org/doc/APRS101.PDF
@@ -53,9 +45,11 @@ MeshCom 4.0 verwendet für die Payload-Daten das AX.25 Protokoll, wie es für AP
 ### Terms:
 - Identifier — APRS data type identifier
 - Message ID – 32-bit LSB->MSB unique value
-- MAX-HOP – max. 7 (mask 0x07) default 5 is used which allows another 4 transfers.
-  - 0x80 – ID as to whether this message has already been sent via the MQTT server
-  - 0x40 – Identification that this message should be supplemented for each MeshClient with the call sign of the transmitting station. For measurement and control purposes.
+- MAX-HOP – lower 4 bits (mask 0x0F), at most 7; default 4 for text messages (`--maxhop` 1 to 6) and 2 for positions
+  - 0x80 – the message has passed through the server
+  - 0x40 – position sent outside the regular 30-minute interval (track mode, `--sendpos`, a different `--postime`)
+  - 0x20 – no app connected
+  - 0x10 – the sending node relays messages (`--mesh on`)
 - Source Address — This field contains the callsign and SSID of the transmitting station
 - Destination Address — This field can contain an APRS destination call sign or
   - “*” for transmissions to ALL.
@@ -67,32 +61,33 @@ MeshCom 4.0 verwendet für die Payload-Daten das AX.25 Protokoll, wie es für AP
 
 ### Messages:
 - Text messages:
-   - :|!MMMMMMMM|!HH|OE0XXX-99|>*|:|Text message|!00|!HW|!MOD|FCS#
+   - :|!MMMMMMMM|!HH|OE0XXX-99|>*|:|Text message|!00|!HW|!MOD|FCS#|FW|LH|SUB|0x7E
 - Text messages with Path from Mesh:
-    - :|!MMMMMMMM|!HH|OE0XXX-99,OE3XXX-12,OE3YYY-12|>*|:|Text message|!00|!HW|!MOD|FCS#
+    - :|!MMMMMMMM|!HH|OE0XXX-99,OE3XXX-12,OE3YYY-12|>*|:|Text message|!00|!HW|!MOD|FCS#|FW|LH|SUB|0x7E
 - Position reports:
-    - !|!MMMMMMMM|!HH|OE0XXX-99|>*|!|4800.00|N|/|01600.00|E|#| BBB /A=HHHH|!00|!HW|!MOD|FCS#
+    - !|!MMMMMMMM|!HH|OE0XXX-99|>*|!|4800.00|N|/|01600.00|E|#|/B=BBB/A=HHHHHH|!00|!HW|!MOD|FCS#|FW|LH|SUB|0x7E
 - Legend:
    - | ... only serves to show the separations here in the text
 
 #### Message elements
 - Medlution ID: ! @ ... text, position, weather message
 - MMMMMMMM Message ID 32-bit LSB->MSB
-- HH MAX-HOP 8-bit bit mask 0x07
-- Message via MQTT server bit mask 0x80
-- Insert path into mesh (with comma as separation) bit mask 0x40
+- HH MAX-HOP bit mask 0x0F
+- Message via server bit mask 0x80
+- Position outside the regular 30-minute interval (for example track mode) bit mask 0x40
 - 4800.00 latitude degrees/decimal x 100
 - 01600.00 Longidude degrees/decimal x 100
 - N north / south char
 - / APRS SYMBOL group (/ or \) char
 - E E ast / West char
 - \# APRS SYMBOL char
-- BBB battery status in % int 0 - 100
-- /A=HHHH GPS sea level (m) int 0 - 9999
+- /B=BBB battery status in %, three digits 000 - 100
+- /A=HHHHHH altitude in feet, six digits; negative values as `-` and five digits; left out if unknown
 - Message completion closes the APRS message range from 0x00
 - HW ... Hardware Type ID
 - MOD ... LoRa modulation ID
 - FCS# checksum including identifier and 0x00 from message completion unsigned int 16-bit
+- FW firmware version, LH hardware ID of the last relaying node, SUB firmware sub-version letter (`#` if none), 0x7E end mark; these four bytes are not part of the checksum
 - Extra information to form MHEARD
   - GGGGGGGG Gateway ID (only for MeshCom 2.0 compatibility) 32-bit LSB->MSB
   - HW hardware ID 8-bit (see table)
@@ -109,7 +104,7 @@ MeshCom 4.0 verwendet für die Payload-Daten das AX.25 Protokoll, wie es für AP
 - 7 T-Echo LoRa SX1262 nRF SX1262 T-ECHO
 - 8 T-Deck ESP32-S3 SX1262 T-DECK
 - 9 Wisblock RAK4631 nRF52840
-- 10 WiFi LoRa 32 v2 ESP32 SX1262 HELTEC-V2-1 V2
+- 10 WiFi LoRa 32 v2 ESP32 SX127x HELTEC-V2-1 V2
 - 11 WiFi LoRa 32 v1 ESP32 SX1276 HELTEC-V1 V1
 - 12 TTGO T-Beam ESP32 SX1278 TBEAM-AXP2101
 - 39 Ebyte Lora E22 ESP32 SX1268 EBYTE-E22
@@ -117,7 +112,7 @@ MeshCom 4.0 verwendet für die Payload-Daten das AX.25 Protokoll, wie es für AP
 - 42 Heltec Stick v3
 - 43 WiFi LoRa 32 v3 ESP32-S3 SX1262 HELTEC-V3 V3
 - 44 Heltec E290
-- 45 TTGO T-Beam ESP32 SX1268 T-BEAM-1268 1.2 SX1262
+- 45 TTGO T-Beam ESP32 SX1262 T-BEAM-1262 1.2
 - 46 T-DECK-PLUS
 - 47 TBEAM SUPREME L76K GPS
 - 48 Ebyte Lora E22 ESP32-S3
@@ -130,6 +125,11 @@ MeshCom 4.0 verwendet für die Payload-Daten das AX.25 Protokoll, wie es für AP
 - 55 Lilygo T3 S3 V1.3
 - 56 Lilygo T-Connect Pro
 - 57 Heltec Wireless Paper
+- 58 Heltec Vision Master E213
+- 59 ESP32 LoRa-APRS with E22
+- 60 ESP32 LoRa-APRS with RA-01
+- 62 FakeTec V4 nRF52840
+- 63 Ebyte EoRa-S3-400TB ESP32-S3 SX1268
 
 
 ## Preparations for platform.io VSCode plugin
@@ -140,9 +140,9 @@ MeshCom 4.0 verwendet für die Payload-Daten das AX.25 Protokoll, wie es für AP
 ## Flashing Firmware
 Usually it is done via the upload button in VSCode directly. 
 ### ESP32 Via Command Line:
-- For this task the esptool is needed. You can either use the one from platform.io which is located at the `.platformio/tool-esptoolpy/esptool.py` in addition with the python venv, which is at: `.platformio/penv/bin/python`. The hidden `.platformio` directory is located in your User-Directory.<br/>
+- For this task the esptool is needed. You can either use the one from platform.io which is located at the `.platformio/packages/tool-esptoolpy/esptool.py` in addition with the python venv, which is at: `.platformio/penv/bin/python`. The hidden `.platformio` directory is located in your User-Directory.<br/>
 Otherwise if not already installed, install a recent python version. Then you need to get the esptool via Pip: `pip install esptool` <br/>
-- The firmware.bin, bootloader.bin and partition.bin file is written after compiling to the hidden `.pio/build` directory of the MeshCom-Firmware repo directory.<br/>
+- The firmware.bin, bootloader.bin and partitions.bin files are written after compiling to the hidden `.pio/build` directory of the MeshCom-Firmware repo directory. Files downloaded from the releases are named after the board, for example `heltec_wifi_lora_32_V3.bin`; use that file wherever `firmware.bin` appears below.<br/>
 
 If you only update the firmware, you only want the corresponding file to flash.<br> Adresses where to flash each one of the files on an ESP32:<br/>
 
@@ -166,17 +166,19 @@ For an ESP-S3 like the Heltec V3, E290, etc:
 | 0x10000 | safeboot-s3.bin |
 | 0xC0000 | firmware.bin |
 
-`esptool.py -p <SERIAL_PORT> write_flash 0x0000 <PATH-TO-BIN-FILE>/bootloader.bin 0xE000 otadata.bin 0x8000 <PATH-TO-BIN-FILE>/partitions.bin 0x10000 <PATH-TO-BIN-FILE>/safeboot-s3.bin 0xC0000 <PATH-TO-BIN-FILE>/firmware.bin `<br/>
+Exceptions, for files from the releases: T-Deck, T-Deck Plus, T-Deck Pro, T-Connect Pro and T-ETH-Elite need `bootloader-s3-16.bin` and `partitions-16MB.bin`; T3 S3 V1.3 and EoRa-S3-400TB need `bootloader-s3-4.bin`. In a local build folder the files are always called `bootloader.bin` and `partitions.bin` and already fit the board.
+
+`esptool.py -p <SERIAL_PORT> write_flash 0x0000 <PATH-TO-BIN-FILE>/bootloader-s3.bin 0xE000 otadata.bin 0x8000 <PATH-TO-BIN-FILE>/partitions.bin 0x10000 <PATH-TO-BIN-FILE>/safeboot-s3.bin 0xC0000 <PATH-TO-BIN-FILE>/firmware.bin `<br/>
 
 Ready build firmware can also be flashed via the online tool (Chrome, Edge, Opera):<br/>
 https://esptool.oevsv.at/<br/>
 
 ### OTA-Update:
-The safeboot.bin or safeboot-s3.bin contains the factory image which holds the OTA-Update firmware. To update via OTA after you have initially flashed the board, you can either enter the command `--ota-update` on the serial console or hit the OTA-Update Button in the webserver or in the phone app. The node then boots into the ota-firmware. If you had already configured your wifi credentials and had a connection to your wifi router, the node will try to connect again to that. Open the website via `<YOUR-NodeCALLSIGN>.local` or via its IP address. If there was no wifi configured upfront, the node then activates the AP mode and you can find a WiFi AP named `MeshCom-OTA` and the website of the OTA can either be accessed via the IP address: `192.168.4.1` or via `MeshCom-OTA.local`<br>
-If the upload fails it will always fall back to the OTA firmware.
+The safeboot.bin or safeboot-s3.bin contains the factory image which holds the OTA-Update firmware. To update via OTA after you have initially flashed the board, you can either enter the command `--ota-update` on the serial console or hit the OTA-Update Button in the webserver or in the phone app. The node then boots into the ota-firmware. If you had already configured your wifi credentials and had a connection to your wifi router, the node will try to connect again to that. Open the website via `<YOUR-NodeCALLSIGN>.local` or via its IP address. If no WiFi is configured, if the node runs as its own access point, or if the WiFi cannot be reached within 25 seconds, the node opens an open WiFi access point named after the callsign (`MeshCom-OTA` if no callsign is set). The update page is then at `192.168.4.1`.<br>
+Without an upload the node returns to the previous firmware after about 3 minutes. If an upload breaks off partway, it stays in the OTA firmware and you can try again.
 
 #### Erasing the Firmware: 
-If you want to wipe the firmware on the node:<br/>
+If you want to wipe the whole node, use the command below. This erases everything, including the bootloader, callsign and WiFi settings; afterwards all files must be flashed again:<br/>
 `python esptool.py --port <SERIAL-PORT> erase_flash`
 #### Erasing the NVS: 
 If you want to wipe the settings stored on the node:<br/>
