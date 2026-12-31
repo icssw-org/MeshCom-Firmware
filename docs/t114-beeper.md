@@ -6,7 +6,7 @@ positions, direct messages (the sender's callsign in Morse code), and for power-
 - Board: Heltec T114 only (`BOARD_HELTEC_T114`). Other boards are not affected.
 - Switch: `--beep on` / `--beep off`. **Default: off.** Saved permanently (`node_beep`).
 - Test: `--beeptest <Hz> [ms]` plays one tone, independent of the switch.
-- Status: tested by the author on one T114 with the part below; not part of upstream `dev` yet.
+- Status: tested by the author on one T114 with the part below; included in the official firmware since v4.41a.12.24 at the latest.
 
 ## 1. The part
 

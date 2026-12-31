@@ -1,6 +1,6 @@
 # Vertiefungen zum Benutzerhandbuch
 
-[← Benutzerhandbuch](../BENUTZERHANDBUCH.md) · Stand: 30.12.2026 · Firmware 4.41a (`dev`)
+[← Benutzerhandbuch](../BENUTZERHANDBUCH.md) · Stand: 31.12.2026 · Firmware 4.41a (`dev`)
 
 Das Benutzerhandbuch beschreibt Einrichtung und Alltag. Diese Dokumente ergänzen Einzelheiten aus den gemergten Pull Requests. Die Nummern wie #1453 führen zum jeweiligen PR.
 
@@ -15,4 +15,4 @@ Das Benutzerhandbuch beschreibt Einrichtung und Alltag. Diese Dokumente ergänze
 | [Sensoren, Telemetrie und Wetter](07-sensoren-telemetrie-wetter.md) | Einzelne Sensoren, Pins, Telemetrie, APRS-IS | [6](../BENUTZERHANDBUCH.md#6-sensoren-und-zusatzfunktionen) |
 | [Geräte, Anzeige und Stromsparen](08-geraete-und-stromsparen.md) | Verbrauch, Akku, T114, T-Deck, Karten, Signalton, LEDs | [4 und 6](../BENUTZERHANDBUCH.md#akku-und-stromsparen) |
 
-Ausgewertet wurden die geschlossenen PRs bis [#1464](https://github.com/icssw-org/MeshCom-Firmware/pull/1464). Viele ältere PRs haben keine Beschreibung und konnten nichts beitragen. Bei Widersprüchen zwischen PRs gilt der Code im Zweig `dev`, Commit `afe23cc`. Nichts davon wurde für diese Dokumente am Gerät erprobt.
+Ausgewertet wurden die geschlossenen PRs bis [#1464](https://github.com/icssw-org/MeshCom-Firmware/pull/1464). Viele ältere PRs haben keine Beschreibung und konnten nichts beitragen. Bei Widersprüchen zwischen PRs gilt der Code im Zweig `dev`, Commit `c009a43`. Nichts davon wurde für diese Dokumente am Gerät erprobt.

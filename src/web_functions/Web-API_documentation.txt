@@ -90,10 +90,10 @@ To set a parameter to the node, use:
 	/setparam/?gwphone=on|off			Gateway over the phone, needs a Bluetooth code; --gwphone
 	/setparam/?rm=on|off				Enables the authenticated RM1 remote management by DM (same as --remotemgmt; stays inactive while no --passwd is set; read-back is the stored switch)
 	/setparam/?rmstrict=on|off			RM brute-force protection (same as --rmstrictsecurity; default off): per-sender lockout, receiver rate limits and the sender budget only with on; read-back is the stored switch)
-	/setparam/?aumode=off|prod|dev		(ESP32 only) Firmware auto update, one setting (off = --autoupdate off; prod|dev = --updchan prod|dev then --autoupdate auto, automatic install at 03:00-05:00 local; read-back is off|notify|prod|dev: "notify" while the console set notify mode, prod/dev only in automatic mode; any other value fails)
+	/setparam/?aumode=prod		(ESP32 only) Firmware update check, one setting (same as --autoupdate notify plus --updchan prod): the node reports new releases and installs nothing by itself; read-back is prod; off and any other value are refused with 422
 	/setparam/?mtu=1280..1500		Sets the MTU of the node's IP interface (same as --mtu; the web server advertises MSS = MTU - 40; default 1280 for HAMNET / VPN, 1500 for a plain LAN; all boards; read-back is the stored MTU, an out-of-range value fails)
-	/setparam/?autoupdate=off|notify|auto	(ESP32 only) kept for compatibility, the setup page uses aumode: Firmware auto update mode (same as --autoupdate; auto installs at 03:00-05:00 local; read-back is the stored mode)
-	/setparam/?updchan=prod|dev		(ESP32 only) kept for compatibility, the setup page uses aumode: Firmware update channel (same as --updchan; prod = icssw-org releases, dev = DK5EN releases; read-back is the stored channel)
+	/setparam/?autoupdate=notify	(ESP32 only) kept for compatibility, the setup page uses aumode: Firmware auto update mode (same as --autoupdate notify); off and auto are refused with 422; read-back is the stored mode
+	/setparam/?updchan=prod		(ESP32 only) kept for compatibility, the setup page uses aumode: Firmware update channel (same as --updchan prod; prod = icssw-org releases); read-back is the stored channel
 	/setparam/?ethmtu=1280..1500		kept for compatibility, the setup page uses mtu: same as mtu
 	/setparam/?setlat=XX.xxxxxx			Sets the latitude in decimal degrees (D.D°)
 	/setparam/?setlon=XX.xxxxxx			Sets the longitude in decimal degrees (D.D°)
@@ -220,7 +220,7 @@ Functions available so far:
 	/callfunction/?updcheck			(ESP32 only) Check for a newer release now (same as --update check; 200 if the job started, 422 if busy or WiFi is down; read the result on the info page)
 	/callfunction/?updinstall		(ESP32 only) Download and stage the newest release (same as --update install; 200 if the job started or the image is already staged, 422 otherwise)
 	/callfunction/?updapply			(ESP32 only) Apply the staged image now (same as --update apply): the node reboots into Safeboot; 422 if nothing is staged
-	/callfunction/?spectrumscan	(ESP32 SX126x boards only) Run one spectrum sweep now (the Spectrum page button "Scan now"). The call blocks for the whole sweep (a few seconds) and takes LoRa off the air meanwhile; afterwards the radio is restored exactly as at boot and RX re-armed. 200 {"spectrumscan":"ok"}: the sweep finished and the result is stored; 422: failed (a packet or a TX in flight, no radio, init or step timeout, no memory, unsupported board, or the radio could not be restored: then see the serial log line "spectrum re-init failed" and reboot). The page shows the reason of the last run; opening the page never starts a scan.
+	/callfunction/?spectrumscan	(ESP32 SX126x boards only) Run one spectrum sweep now (the Spectrum page button "Scan now"). The call blocks for the whole sweep (a few seconds) and takes LoRa off the air meanwhile; afterwards the radio is restored exactly as at boot and RX re-armed. 200 {"spectrumscan":"ok"}: the sweep finished and the result is stored; 422: failed (a packet or a TX in flight, no radio, init or step timeout, no memory, unsupported board, or the radio could not be restored: then see the serial log line "spectrum re-init failed" and reboot). The page shows the reason of the last run; a GET of the page alone starts no scan; in a browser the page script starts up to 10 scans by itself.
 	/callfunction/?mboxpurge=<slot> and ?mboxdeliver=<slot>	(mailbox builds) the slot is a whole number 0..49 (strict, see Setting Parameters); mboxpurge also takes "all"; anything else answers 422.
 
 
