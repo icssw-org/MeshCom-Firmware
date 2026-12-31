@@ -1,8 +1,10 @@
 # MeshCom Firmware – User Manual
 
-As of: 30 Dec 2026 · Firmware 4.41a · [Deutsche Fassung](BENUTZERHANDBUCH.md)
+As of: 31 Dec 2026 · Firmware 4.41a · [Deutsche Fassung](BENUTZERHANDBUCH.md)
 
 MeshCom carries short text messages, positions and measured values over LoRa radio modules in the 70 cm amateur radio band, without a mobile network and, if you wish, without the Internet. This manual applies to firmware 4.41a (development branch `dev`, as of 28 Dec 2026). It is written for radio amateurs who set up and operate a node.
+
+In-depth chapters on each topic are available in German only: [handbuch/README.md](handbuch/README.md).
 
 ## 1. Overview
 
@@ -35,7 +37,7 @@ Every node identifies itself with an amateur radio callsign, receives messages a
 | RAK WisBlock | RAK4631 | `.uf2`, `.zip` |
 | Self-built | ESP32 or ESP32-S3 with Ebyte E22, Ebyte EoRa-S3-400TB, ESP32 LoRa-APRS, Faketec V4 | `.bin`; Faketec `.uf2`, `.zip` |
 
-On the **E290**, the marking on the flat cable decides: `15-22243` needs `vision-master-e290.bin`, `FPC-7519revb` needs `vision-master-e290-otp.bin`. The builds `E22_1262-DevKitC` and `E22_1262_S3-DevKitC` are for 868 MHz.
+On the **E290**, the marking on the flat cable decides: `15-22243` needs `vision-master-e290.bin`, `FPC-7519revb` needs `vision-master-e290-otp.bin`. The files `E22_1262-DevKitC.bin` and `E22_1262_S3-DevKitC-1-N16R8.bin` are for 868 MHz.
 
 ## 2. Installation
 
@@ -53,34 +55,43 @@ The easiest way is the web flasher in the browser. The command line and OTA upda
 ### RAK4631, T114, T-Echo, Faketec: UF2 file
 
 1. Download the `.uf2` file for the board from the [GitHub releases](https://github.com/icssw-org/MeshCom-Firmware/releases).
-2. Start the bootloader: on the RAK4631, double-click the button on the module. If MeshCom is already running, the command `--dfu` works too.
+2. Start the bootloader: if MeshCom is already running, the command `--dfu` is enough on all four boards. Otherwise double-click the button on the RAK4631 module.
 3. Copy the file to the USB drive that appears. The module then restarts.
 
 The [RAK WisBlock instructions](https://icssw.org/en/rak-wisblock-anleitung/) describe how to update the bootloader and erase the flash on the RAK.
 
 ### ESP32: command line
 
-You need `esptool` (`pip install esptool`). For a plain update, `firmware.bin` at address `0xC0000` is enough.
+You need `esptool` (`pip install esptool`). For an update, the firmware file of your board from the GitHub releases at address `0xC0000` is enough, for example `heltec_wifi_lora_32_V3.bin`. This requires that the node has been installed with the web flasher once and already has the current memory layout with Safeboot. The settings are kept.
+
+```
+esptool.py -p <PORT> write_flash 0xC0000 heltec_wifi_lora_32_V3.bin
+```
+
+A full installation writes all five files:
 
 | File | ESP32 | ESP32-S3 |
 | --- | --- | --- |
-| Bootloader | `0x1000` | `0x0000` |
-| `partitions.bin` | `0x8000` | `0x8000` |
+| Bootloader | `0x1000`: `bootloader.bin` | `0x0000`: `bootloader-s3.bin` |
+| Partition table | `0x8000`: `partitions.bin` | `0x8000`: `partitions.bin` |
 | `otadata.bin` | `0xE000` | `0xE000` |
-| `safeboot.bin` or `safeboot-s3.bin` | `0x10000` | `0x10000` |
-| `firmware.bin` | `0xC0000` | `0xC0000` |
+| Safeboot | `0x10000`: `safeboot.bin` | `0x10000`: `safeboot-s3.bin` |
+| Firmware of the board | `0xC0000` | `0xC0000` |
 
-```
-esptool.py -p <PORT> write_flash 0xC0000 firmware.bin
-```
+Exceptions on the ESP32-S3:
+
+- T-Deck, T-Deck Plus, T-Deck Pro, T-Connect Pro, T-ETH-Elite: `bootloader-s3-16.bin` and `partitions-16MB.bin`
+- T3 S3 V1.3, EoRa-S3-400TB: `bootloader-s3-4.bin`
 
 ### Update over the network (ESP32)
 
 1. Enter `--ota-update`, or press the OTA button in the web interface or the app. The node starts the update firmware (Safeboot).
-2. Open the update page: `http://<CALLSIGN>.local` or the IP address of the node. If no WiFi is configured, the node opens the access point `MeshCom-OTA`; the page is then at `http://192.168.4.1`.
+2. Open the update page: `http://<CALLSIGN>.local` or the IP address of the node. If no WiFi is configured, with `--wifiap on`, or if the WiFi cannot be reached within 25 seconds, the node opens an access point without a password. It is named after the callsign, or `MeshCom-OTA` if no callsign is set; the page is then at `http://192.168.4.1`. No user name or password is asked for.
 3. Upload the firmware file for the board.
 
-If the upload fails, the node stays in the update firmware and you can try again.
+Without an upload, the node returns to the previous firmware after about 3 minutes; then enter `--ota-update` again. If an upload breaks off partway, the node stays in the update firmware and you can try again.
+
+The update page works over WiFi only. The T-ETH-Elite and T-Connect Pro cannot be reached over Ethernet during this time.
 
 ### Update from the release channel (ESP32)
 
@@ -94,6 +105,8 @@ With Internet access, the node can query the official releases itself. It report
 | `--update apply` | apply the downloaded version |
 
 If the node reports `safeboot_too_old` or `bootloader_dio`, it must be flashed once with the web flasher.
+
+If it reports `No connection to GitHub [tls -9984]`, update once by hand, with the web flasher or on the OTA page.
 
 ### Reset (ESP32)
 
@@ -191,7 +204,7 @@ In the app and the web interface, the destination goes into the field for the di
 | Group 232 | `::{232}Hello OE` |
 | Direct message | `::{OE0XXX-1}Hello` |
 
-The text field of the web interface takes 149 characters. Accented letters and emojis take more space than plain letters.
+The text field of the web interface takes 149 bytes, slightly less for direct and group messages. An accented letter counts 2 bytes, an emoji usually 4.
 
 ### Delivery status in the web interface
 
@@ -203,7 +216,7 @@ The text field of the web interface takes 149 characters. Accented letters and e
 | ✗ | direct message not acknowledged after all repeats |
 | ✉ | a store node is holding the direct message for the destination |
 
-A group does not acknowledge reception. There, acceptance by a gateway is the last feedback you get.
+A group does not acknowledge reception. For messages to everyone and to groups, ☑ only means that a gateway has accepted the message, not that anyone has read it. For direct messages, ☑ comes from the recipient.
 
 ### Groups
 
@@ -213,7 +226,7 @@ You can subscribe to up to six groups, separated by semicolons:
 --setgrc 232;2321;20;9
 ```
 
-Without an entry, the node shows all groups. Messages to everyone and direct messages are always shown.
+Without an entry, the node shows all groups. Messages to everyone and direct messages are shown regardless of the group list; `--nomsgall on` hides messages to everyone. `--setgrc` without a value deletes the list; `--info` shows it.
 
 | Group | Area |
 | --- | --- |
@@ -229,6 +242,8 @@ The full list is on the [ICSSW group page](https://icssw.org/en/grc-gruppen-call
 
 ### Button on the device
 
+By default the button is active only on the T-Beam (SX1278, SX1262, SX1268, Supreme) and the Heltec V3. On all other boards, including the T-Beam 1W, enter `--button on` first.
+
 | Action | Most boards | T114 and T-Echo |
 | --- | --- | --- |
 | 1 × short | next message or status page | next page |
@@ -236,19 +251,19 @@ The full list is on the [ICSSW group page](https://icssw.org/en/grc-gruppen-call
 | 3 × short | track mode on or off | track mode on or off |
 | Long | display on/off or deep sleep, depending on the board | T114: deep sleep; T-Echo: power off |
 
-A long press means deep sleep on the Heltec V2, V3, V4, Wireless Tracker, Wireless Paper, E213 and LoRa32 V2.1. On the T-Beam it switches the display; after 3 seconds deep sleep follows. If the button does not respond, set `--button on`.
+A long press means deep sleep on the Heltec V3, V4, Wireless Tracker, Wireless Paper, E213 and LoRa32 V2.1. On the E290 it only redraws the display. On the T-Beam it switches the display; after 3 seconds deep sleep follows.
 
 ### Position and track mode
 
-- `--postime 1800` sends the position every 1800 seconds. 300 to 86400 is allowed; `0` restores the default of 30 minutes.
+- `--postime 1800` sends the position every 1800 seconds. 300 to 86400 is allowed; `0` restores the default of 30 minutes. This applies only while GPS is off (`--gps off`); with GPS on the node sends every 30 minutes. On the RAK4631, T114, T-Echo and Faketec, enter `--postime` only after `--gps off` or `--track off`, or restart the node afterwards.
 - `--posprec 1` rounds your own position to one arc minute, `--posprec exact` sends it exactly.
-- `--track on` sends positions depending on movement (SmartBeaconing) on the LoRa APRS frequency.
+- `--track on` sends positions depending on movement (SmartBeaconing) on the LoRa APRS frequency. In addition, a position goes into the MeshCom network at most every 5 minutes. Without a GPS fix, with country code `868` and on the LoRa32 V2.1 the node sends only in the MeshCom network.
 
 > ⚠️ In track mode the node receives MeshCom less well and messages can be lost. Leave it off on fixed nodes and gateways.
 
 ## 5. Network, gateway and HAMNET
 
-A network connection is needed only for the web interface, the gateway and network services. Pure radio operation does not need one. ESP32 boards use WiFi, the T-ETH-Elite and T-Connect Pro also Ethernet, and the RAK4631 an Ethernet module (RAK13800).
+A network connection is needed only for the web interface, the gateway and network services. Pure radio operation does not need one. ESP32 boards use WiFi, the T-ETH-Elite and T-Connect Pro also Ethernet (switch it on with `--netmode eth`), and the RAK4631 an Ethernet module (RAK13800).
 
 ### WiFi and web interface (ESP32)
 
@@ -268,9 +283,9 @@ Among other things, the web interface contains info, messages, weather, position
 
 ### Setting up a gateway
 
-1. Set up WiFi or Ethernet.
+1. Set up WiFi or Ethernet. T-ETH-Elite and T-Connect Pro use WiFi by default; `--netmode eth` switches to Ethernet, `--netmode wifi` switches back. The node restarts each time.
 2. Choose the server: `--gateway srv OE`. If the gateway is already on, the node then restarts.
-3. Choose the network: `--setnet auto`. If its own address is 44.x.x.x the node uses HAMNET, otherwise the Internet. `hamnet` or `inet` sets the network permanently.
+3. Choose the network: `--setnet auto`. If its own address is 44.x.x.x the node uses HAMNET, otherwise the Internet. `hamnet` or `inet` sets the network permanently. The node then restarts (not the T-Deck and T-Deck Plus); wait for that before the next command.
 4. Switch the gateway on: `--gateway on`, then `--reboot`.
 5. Check in the [MeshCom dashboard](https://meshcom.oevsv.at) that the node appears.
 
@@ -284,6 +299,8 @@ Among other things, the web interface contains info, messages, weather, position
 | `SP` | Poland | sp.meshcom.pl | none |
 | `PA` | Netherlands | 44.137.42.40 | 44.137.42.40 |
 | `TT` | test server | 89.185.97.35 | 44.143.8.141 |
+
+**PA with v4.41a.12.24:** this version knows only the HAMNET address for PA. On a normal home network also set `--setnet hamnet`, otherwise the node shows the server address 0.0.0.0. Enter `--setnet auto` before you change to another server.
 
 The node talks to the server over UDP port 1990. With `--gateway nopos` the gateway does not forward positions; `--gateway pos` reverses this.
 
@@ -304,10 +321,12 @@ These are example values for a home network. In HAMNET, use the addresses assign
 | --- | --- | --- | --- |
 | Net console | TCP 2323 | `--netconsole on` | console over the network (ESP32) |
 | KISS | TCP 8001 | `--kiss on` | connecting APRS programs (ESP32) |
-| AppLink | TCP 8002 | `--applink on` | app over the LAN instead of Bluetooth |
+| AppLink | TCP 8002 | first `--passwd <password>`, then `--applink on` | app over the LAN instead of Bluetooth |
 | External UDP | UDP 1799 | `--extudpip <IP>`, then `--extudp on` | messages and measured values as JSON |
 
-Not every board has all services. On the RAK4631, AppLink and external UDP exclude each other.
+Not every board has all services. On the RAK4631, AppLink and external UDP exclude each other. Without `--passwd` the net console is open to anyone, and AppLink cannot be switched on.
+
+Once `--passwd` is set, a plain telnet program cannot log in to the net console; use `python3 tools/hmac_connect.py <IP address> --ask` from the firmware repository.
 
 ### Passwords and remote management
 
@@ -317,7 +336,7 @@ There are three separate credentials:
 - `--webpwd` protects the web interface.
 - `--passwd` (at most 14 characters) protects the net console, AppLink and remote management, and also KISS with `--kiss auth on`.
 
-Once `--passwd` is set, `--remotemgmt on` allows remote management over radio. You enter commands on the "Remote" page of your own node, together with the password of the target node. They are signed, not encrypted, and only a fixed selection is allowed, for example restart, transmit power and gateway on or off. `--rmstrictsecurity on` locks out senders after failed attempts.
+Once `--passwd` is set, `--remotemgmt on` allows remote management over radio. You enter commands on the "Remote" page of your own node, together with the password of the target node. They are signed, not encrypted, and only a fixed selection is allowed, for example restart, transmit power and gateway on or off. `--rmstrictsecurity on` (optional, off by default) locks out senders after failed attempts.
 
 > ⚠️ Use these services only on your own network or in HAMNET, and never expose them to the Internet. The connections are not encrypted.
 
@@ -337,8 +356,8 @@ Sensors are switched on individually; their values are sent with the position or
 | AHT20, SHT21 | temperature, humidity | `--aht20 on`, `--sht21 on` |
 | DS18B20, DHT11, DHT22 | temperature, DHT also humidity | `--onewire on`, for DHT also `--dht 11` or `--dht 22` |
 | INA226 | voltage, current | `--ina226 on` |
-| LTR390 | UV index | `--uv on` |
-| Anemometer | wind speed | `--wind on` |
+| LTR390 (ESP32 only, not on e-paper boards or T-Deck Pro) | UV index | `--uv on` |
+| Anemometer (ESP32 only, not on e-paper boards or T-Deck Pro) | wind speed | `--wind on` |
 
 `--showI2C` lists connected I²C devices, `--weather` shows the current values. Correct deviations with `--tempoff in 1.5` (indoor) or `--tempoff out 1.5` (outdoor).
 
@@ -355,12 +374,12 @@ With WiFi and Internet, the node reports its weather values directly to APRS-IS.
 
 ### Store node
 
-A store node keeps direct messages for stations that cannot be reached at the moment. `--store own`, `list` or `heard` determines for whom; `--storetime` sets 1 to 168 hours, `--mbox` shows the contents.
+A store node keeps direct messages for stations that cannot be reached at the moment. `--store own`, `list` or `heard` determines for whom; `--storetime` sets 1 to 168 hours, `--mbox` shows the contents. `list` uses the callsigns from `--storecall`. The mailbox exists only on ESP32-S3 boards and on the RAK4631, T114, T-Echo and Faketec, not on boards with the classic ESP32 such as the T-Beam (SX1278, SX1262, SX1268), LoRa32 V2.1 and Heltec V2.
 
 ### Battery and power saving
 
-- `--lowpower on` lowers the CPU clock (ESP32), on older boards after a restart.
-- `--ble off` and `--wifi off` switch off radio parts. Bluetooth still runs for 5 minutes after every restart and so remains available as a way in.
+- `--lowpower on` lowers the CPU clock to 80 MHz (ESP32, not T-Deck and T-Deck Plus), on older boards after a restart. Heltec V3, Wireless Stick V3, Wireless Paper, E22 with ESP32-S3, LoRa32 V2.1 and T-Beam (SX1278, SX1262, SX1268) also sleep between packets while WiFi and GPS are off; LoRa32 and T-Beam only if Bluetooth is off too.
+- `--ble off` and `--wifi off` switch off radio parts. Bluetooth still runs for 5 minutes after every restart and so remains available as a way in. If no other way in would remain, the node refuses; `--ble off confirm` or `--wifi off confirm` switches off anyway.
 - `--display off` switches the display off. Incoming messages wake it, unless `--msgwake off` is set.
 - `--maxv 4.12` sets the voltage that counts as 100 %.
 
@@ -409,10 +428,10 @@ This selection covers normal operation. `--help` on the console prints the full 
 | `--txpower <dBm>` | transmit power, range depends on the board |
 | `--mesh on/off` | relay messages from others |
 | `--maxhop 1-6` | reach of your own texts in hops, default 4 |
-| `--blockcall <list>` | block callsigns, `none` clears the list |
+| `--blockcall <list>` | block callsigns, replaces the whole list; `none` clears it |
 | `--sendpos` | send position immediately |
 | `--sendhey` | send HEY beacon immediately |
-| `--spectrum` | scan the spectrum |
+| `--spectrum` | scan the spectrum (most ESP32 boards with SX126x; not Heltec V4, EoRa-S3-400TB, E22 with ESP32-S3, T-Deck Pro, T5 E-Paper) |
 
 ### APRS and position
 
@@ -456,8 +475,9 @@ Some protocol values are fixed in release versions and cannot be changed, for ex
 | Gateway not in the dashboard | `--gateway on`, server and `--setnet`, UDP port 1990 in the firewall |
 | Wrong time | set `--settz`; the time comes from GPS, network or radio |
 | Update is refused | charge the battery; for `safeboot_too_old` or `bootloader_dio` use the web flasher |
+| `No connection to GitHub` with `tls -9984` | version v4.41a.12.24 and older do not know GitHub's new certificate, mainly on boards without PSRAM such as the Heltec V3. Update once with the web flasher or `--ota-update` to a version newer than v4.41a.12.24; a restart does not help |
 
-Please report errors as an [issue on GitHub](https://github.com/icssw-org/MeshCom-Firmware/issues), with the board, firmware version and the output of `--info`. Remove passwords first.
+Please report errors as an [issue on GitHub](https://github.com/icssw-org/MeshCom-Firmware/issues), with the board, firmware version and the output of `--info`. Remove passwords and the Bluetooth code (line `BTCODE`) first.
 
 ## Sources
 

@@ -1,6 +1,6 @@
 # MeshCom Firmware – Benutzerhandbuch
 
-Stand: 30.12.2026 · Firmware 4.41a · [English version](USER_MANUAL.md)
+Stand: 31.12.2026 · Firmware 4.41a · [English version](USER_MANUAL.md)
 
 MeshCom überträgt kurze Textnachrichten, Positionen und Messwerte über LoRa-Funkmodule im 70-cm-Amateurfunkband, ohne Mobilfunk und auf Wunsch ohne Internet. Dieses Handbuch gilt für die Firmware 4.41a (Entwicklungszweig `dev`, Stand 28.12.2026). Es richtet sich an Funkamateure, die einen Knoten einrichten und betreiben.
 
@@ -37,7 +37,7 @@ Jeder Knoten meldet sich mit einem Amateurfunkrufzeichen, empfängt Nachrichten 
 | RAK WisBlock | RAK4631 | `.uf2`, `.zip` |
 | Eigenbau | ESP32 oder ESP32-S3 mit Ebyte E22, Ebyte EoRa-S3-400TB, ESP32 LoRa-APRS, Faketec V4 | `.bin`; Faketec `.uf2`, `.zip` |
 
-Beim **E290** entscheidet die Beschriftung am Flachbandkabel: `15-22243` braucht `vision-master-e290.bin`, `FPC-7519revb` braucht `vision-master-e290-otp.bin`. Die Builds `E22_1262-DevKitC` und `E22_1262_S3-DevKitC` sind für 868 MHz.
+Beim **E290** entscheidet die Beschriftung am Flachbandkabel: `15-22243` braucht `vision-master-e290.bin`, `FPC-7519revb` braucht `vision-master-e290-otp.bin`. Die Dateien `E22_1262-DevKitC.bin` und `E22_1262_S3-DevKitC-1-N16R8.bin` sind für 868 MHz.
 
 ## 2. Installation
 
@@ -55,34 +55,43 @@ Der einfachste Weg ist der Web-Flasher im Browser. Kommandozeile und OTA-Update 
 ### RAK4631, T114, T-Echo, Faketec: UF2-Datei
 
 1. Die `.uf2`-Datei für das Board von den [GitHub-Releases](https://github.com/icssw-org/MeshCom-Firmware/releases) laden.
-2. Den Bootloader starten: beim RAK4631 die Taste am Modul doppelt drücken. Läuft bereits MeshCom, geht auch der Befehl `--dfu`.
+2. Den Bootloader starten: Läuft bereits MeshCom, genügt auf allen vier Boards der Befehl `--dfu`. Sonst beim RAK4631 die Taste am Modul doppelt drücken.
 3. Die Datei auf das neu erscheinende USB-Laufwerk kopieren. Das Modul startet danach neu.
 
 Bootloader-Update und Löschen des Flash beim RAK beschreibt die [RAK-WisBlock-Anleitung](https://icssw.org/en/rak-wisblock-anleitung/).
 
 ### ESP32: Kommandozeile
 
-Benötigt wird `esptool` (`pip install esptool`). Für ein reines Update reicht `firmware.bin` an Adresse `0xC0000`.
+Benötigt wird `esptool` (`pip install esptool`). Für ein Update reicht die Firmware-Datei des Boards aus den GitHub-Releases an Adresse `0xC0000`, zum Beispiel `heltec_wifi_lora_32_V3.bin`. Das setzt voraus, dass der Knoten schon einmal mit dem Web-Flasher auf die heutige Speicheraufteilung mit Safeboot gebracht wurde. Die Einstellungen bleiben erhalten.
+
+```
+esptool.py -p <PORT> write_flash 0xC0000 heltec_wifi_lora_32_V3.bin
+```
+
+Für eine vollständige Installation werden alle fünf Dateien geschrieben:
 
 | Datei | ESP32 | ESP32-S3 |
 | --- | --- | --- |
-| Bootloader | `0x1000` | `0x0000` |
-| `partitions.bin` | `0x8000` | `0x8000` |
+| Bootloader | `0x1000`: `bootloader.bin` | `0x0000`: `bootloader-s3.bin` |
+| Partitionstabelle | `0x8000`: `partitions.bin` | `0x8000`: `partitions.bin` |
 | `otadata.bin` | `0xE000` | `0xE000` |
-| `safeboot.bin` oder `safeboot-s3.bin` | `0x10000` | `0x10000` |
-| `firmware.bin` | `0xC0000` | `0xC0000` |
+| Safeboot | `0x10000`: `safeboot.bin` | `0x10000`: `safeboot-s3.bin` |
+| Firmware des Boards | `0xC0000` | `0xC0000` |
 
-```
-esptool.py -p <PORT> write_flash 0xC0000 firmware.bin
-```
+Ausnahmen beim ESP32-S3:
+
+- T-Deck, T-Deck Plus, T-Deck Pro, T-Connect Pro, T-ETH-Elite: `bootloader-s3-16.bin` und `partitions-16MB.bin`
+- T3 S3 V1.3, EoRa-S3-400TB: `bootloader-s3-4.bin`
 
 ### Update über das Netz (ESP32)
 
 1. `--ota-update` eingeben oder in Weboberfläche oder App den OTA-Knopf drücken. Der Knoten startet in die Update-Firmware (Safeboot).
-2. Die Update-Seite öffnen: `http://<RUFZEICHEN>.local` oder die IP-Adresse des Knotens. Ohne eingerichtetes WLAN öffnet der Knoten den Access Point `MeshCom-OTA`; die Seite liegt dann unter `http://192.168.4.1`.
+2. Die Update-Seite öffnen: `http://<RUFZEICHEN>.local` oder die IP-Adresse des Knotens. Ohne eingerichtetes WLAN, bei `--wifiap on` oder wenn das WLAN nach 25 Sekunden nicht erreichbar ist, öffnet der Knoten einen Access Point ohne Passwort. Er heißt wie das Rufzeichen, ohne gesetztes Rufzeichen `MeshCom-OTA`; die Seite liegt dann unter `http://192.168.4.1`. Benutzername und Passwort werden nicht abgefragt.
 3. Die Firmware-Datei für das Board hochladen.
 
-Schlägt das Hochladen fehl, bleibt der Knoten in der Update-Firmware und der Vorgang lässt sich wiederholen.
+Ohne Upload startet der Knoten nach etwa 3 Minuten wieder mit der bisherigen Firmware; dann `--ota-update` erneut aufrufen. Bricht ein Upload mittendrin ab, bleibt er in der Update-Firmware und der Vorgang lässt sich wiederholen.
+
+Die Update-Seite läuft nur über WLAN. T-ETH-Elite und T-Connect Pro sind währenddessen nicht über Ethernet erreichbar.
 
 ### Update aus dem Release-Kanal (ESP32)
 
@@ -96,6 +105,8 @@ Mit Internetzugang kann der Knoten die offiziellen Releases selbst abfragen. Er 
 | `--update apply` | heruntergeladene Version einspielen |
 
 Meldet der Knoten `safeboot_too_old` oder `bootloader_dio`, muss er einmal per Web-Flasher neu bespielt werden.
+
+Meldet er `No connection to GitHub [tls -9984]`, einmal von Hand aktualisieren, mit dem Web-Flasher oder über die OTA-Seite, siehe [Fehlermeldungen](handbuch/01-firmware-update.md#fehlermeldungen).
 
 ### Zurücksetzen (ESP32)
 
@@ -197,7 +208,7 @@ In App und Weboberfläche kommt das Ziel in das Feld für die Direktnachricht (D
 | Gruppe 232 | `::{232}Hallo OE` |
 | Direktnachricht | `::{OE0XXX-1}Hallo` |
 
-Das Textfeld der Weboberfläche nimmt 149 Zeichen auf. Umlaute und Emojis belegen mehr Platz als einfache Buchstaben.
+Das Textfeld der Weboberfläche nimmt 149 Byte auf, bei Direkt- und Gruppennachrichten etwas weniger. Ein Umlaut zählt 2 Byte, ein Emoji meist 4.
 
 ### Zustellstatus in der Weboberfläche
 
@@ -209,7 +220,7 @@ Das Textfeld der Weboberfläche nimmt 149 Zeichen auf. Umlaute und Emojis belege
 | ✗ | Direktnachricht nach allen Wiederholungen nicht bestätigt |
 | ✉ | ein Store-Knoten bewahrt die Direktnachricht für das Ziel auf |
 
-Eine Gruppe bestätigt den Empfang nicht. Dort ist die Übernahme durch ein Gateway die letzte Rückmeldung.
+Eine Gruppe bestätigt den Empfang nicht. Bei Nachrichten an alle und an Gruppen heißt ☑ nur, dass ein Gateway die Nachricht übernommen hat, nicht, dass sie jemand gelesen hat. Bei Direktnachrichten kommt ☑ vom Empfänger.
 
 ### Gruppen
 
@@ -219,7 +230,7 @@ Bis zu sechs Gruppen lassen sich abonnieren, getrennt durch Strichpunkte:
 --setgrc 232;2321;20;9
 ```
 
-Ohne Eintrag zeigt der Knoten alle Gruppen. Nachrichten an alle und Direktnachrichten erscheinen immer.
+Ohne Eintrag zeigt der Knoten alle Gruppen. Nachrichten an alle und Direktnachrichten erscheinen unabhängig von der Gruppenliste; `--nomsgall on` blendet Nachrichten an alle aus. `--setgrc` ohne Wert löscht die Liste; `--info` zeigt sie an.
 
 | Gruppe | Bereich |
 | --- | --- |
@@ -235,6 +246,8 @@ Die vollständige Liste steht auf der [Gruppenseite des ICSSW](https://icssw.org
 
 ### Taste am Gerät
 
+Ab Werk ist die Taste nur beim T-Beam (SX1278, SX1262, SX1268, Supreme) und beim Heltec V3 aktiv. Auf allen anderen Boards, auch beim T-Beam 1W, zuerst `--button on` eingeben.
+
 | Betätigung | Die meisten Boards | T114 und T-Echo |
 | --- | --- | --- |
 | 1 × kurz | nächste Nachricht oder Statusseite | nächste Seite |
@@ -242,13 +255,13 @@ Die vollständige Liste steht auf der [Gruppenseite des ICSSW](https://icssw.org
 | 3 × kurz | Track-Modus ein oder aus | Track-Modus ein oder aus |
 | Lang | je nach Board Display ein/aus oder Tiefschlaf | T114: Tiefschlaf; T-Echo: ausschalten |
 
-Langer Druck bedeutet Tiefschlaf bei Heltec V2, V3, V4, Wireless Tracker, Wireless Paper, E213 und LoRa32 V2.1. Beim T-Beam schaltet er das Display, nach 3 Sekunden folgt der Tiefschlaf. Reagiert die Taste nicht, `--button on` setzen.
+Langer Druck bedeutet Tiefschlaf bei Heltec V3, V4, Wireless Tracker, Wireless Paper, E213 und LoRa32 V2.1. Beim E290 zeichnet er nur die Anzeige neu. Beim T-Beam schaltet er das Display, nach 3 Sekunden folgt der Tiefschlaf.
 
 ### Position und Track-Modus
 
-- `--postime 1800` sendet die Position alle 1800 Sekunden. Erlaubt sind 300 bis 86400; `0` stellt den Standard von 30 Minuten ein.
+- `--postime 1800` sendet die Position alle 1800 Sekunden. Erlaubt sind 300 bis 86400; `0` stellt den Standard von 30 Minuten ein. Das gilt nur bei ausgeschaltetem GPS (`--gps off`); mit GPS sendet der Knoten alle 30 Minuten. Auf RAK4631, T114, T-Echo und Faketec `--postime` erst nach `--gps off` oder `--track off` eingeben, oder den Knoten danach neu starten.
 - `--posprec 1` rundet die eigene Position auf eine Bogenminute, `--posprec exact` sendet sie genau.
-- `--track on` sendet Positionen abhängig von der Bewegung (SmartBeaconing) auf der LoRa-APRS-Frequenz.
+- `--track on` sendet Positionen abhängig von der Bewegung (SmartBeaconing) auf der LoRa-APRS-Frequenz. Zusätzlich geht höchstens alle 5 Minuten eine Position ins MeshCom-Netz. Ohne GPS-Empfang, mit Ländercode `868` und auf dem LoRa32 V2.1 sendet der Knoten nur im MeshCom-Netz.
 
 > ⚠️ Im Track-Modus empfängt der Knoten MeshCom schlechter, Nachrichten können verloren gehen. Für feste Knoten und Gateways ausgeschaltet lassen.
 
@@ -256,7 +269,7 @@ Langer Druck bedeutet Tiefschlaf bei Heltec V2, V3, V4, Wireless Tracker, Wirele
 
 ## 5. Netzwerk, Gateway und HAMNET
 
-Ein Netzanschluss ist nur für Weboberfläche, Gateway und Netzdienste nötig. Reiner Funkbetrieb braucht ihn nicht. ESP32-Boards nutzen WLAN, T-ETH-Elite und T-Connect Pro auch Ethernet, der RAK4631 ein Ethernet-Modul (RAK13800).
+Ein Netzanschluss ist nur für Weboberfläche, Gateway und Netzdienste nötig. Reiner Funkbetrieb braucht ihn nicht. ESP32-Boards nutzen WLAN, T-ETH-Elite und T-Connect Pro auch Ethernet (mit `--netmode eth` einschalten), der RAK4631 ein Ethernet-Modul (RAK13800).
 
 ### WLAN und Weboberfläche (ESP32)
 
@@ -276,9 +289,9 @@ Die Weboberfläche enthält unter anderem Info, Nachrichten, Wetter, Position, g
 
 ### Gateway einrichten
 
-1. WLAN oder Ethernet einrichten.
+1. WLAN oder Ethernet einrichten. T-ETH-Elite und T-Connect Pro nutzen ab Werk WLAN; `--netmode eth` schaltet auf Ethernet um, `--netmode wifi` zurück. Der Knoten startet jeweils neu.
 2. Server wählen: `--gateway srv OE`. Bei eingeschaltetem Gateway startet der Knoten danach neu.
-3. Netz wählen: `--setnet auto`. Bei einer eigenen Adresse 44.x.x.x nimmt der Knoten HAMNET, sonst Internet. Mit `hamnet` oder `inet` wird das Netz fest vorgegeben.
+3. Netz wählen: `--setnet auto`. Bei einer eigenen Adresse 44.x.x.x nimmt der Knoten HAMNET, sonst Internet. Mit `hamnet` oder `inet` wird das Netz fest vorgegeben. Der Knoten startet danach neu (T-Deck und T-Deck Plus nicht); erst dann den nächsten Befehl eingeben.
 4. Gateway einschalten: `--gateway on`, danach `--reboot`.
 5. Im [MeshCom-Dashboard](https://meshcom.oevsv.at) prüfen, ob der Knoten erscheint.
 
@@ -292,6 +305,8 @@ Die Weboberfläche enthält unter anderem Info, Nachrichten, Wetter, Position, g
 | `SP` | Polen | sp.meshcom.pl | keiner |
 | `PA` | Niederlande | 44.137.42.40 | 44.137.42.40 |
 | `TT` | Testserver | 89.185.97.35 | 44.143.8.141 |
+
+**PA mit v4.41a.12.24:** Diese Version kennt für PA nur die HAMNET-Adresse. Im normalen Heimnetz zusätzlich `--setnet hamnet` setzen, sonst zeigt der Knoten die Serveradresse 0.0.0.0. Vor dem Wechsel auf einen anderen Server `--setnet auto` eingeben.
 
 Der Knoten spricht mit dem Server über UDP-Port 1990. Mit `--gateway nopos` gibt das Gateway keine Positionen weiter, `--gateway pos` hebt das auf.
 
@@ -312,10 +327,12 @@ Das sind Beispielwerte für ein Heimnetz. Im HAMNET gelten die Adressen des zust
 | --- | --- | --- | --- |
 | Netzkonsole | TCP 2323 | `--netconsole on` | Konsole über das Netz (ESP32) |
 | KISS | TCP 8001 | `--kiss on` | Anbindung von APRS-Programmen (ESP32) |
-| AppLink | TCP 8002 | `--applink on` | App über das LAN statt Bluetooth |
+| AppLink | TCP 8002 | zuerst `--passwd <Passwort>`, dann `--applink on` | App über das LAN statt Bluetooth |
 | Externes UDP | UDP 1799 | `--extudpip <IP>`, dann `--extudp on` | Nachrichten und Messwerte als JSON |
 
-Nicht jedes Board enthält alle Dienste. Auf dem RAK4631 schließen sich AppLink und externes UDP aus.
+Nicht jedes Board enthält alle Dienste. Auf dem RAK4631 schließen sich AppLink und externes UDP aus. Ohne `--passwd` ist die Netzkonsole ohne Anmeldung offen, und AppLink lässt sich nicht einschalten.
+
+Mit gesetztem `--passwd` klappt die Anmeldung an der Netzkonsole nicht mit einem einfachen Telnet-Programm, sondern mit `python3 tools/hmac_connect.py <IP-Adresse> --ask` aus dem Firmware-Repository.
 
 ### Passwörter und Fernwartung
 
@@ -325,7 +342,7 @@ Es gibt drei getrennte Zugangsdaten:
 - `--webpwd` schützt die Weboberfläche.
 - `--passwd` (höchstens 14 Zeichen) schützt Netzkonsole, AppLink und Fernwartung, bei `--kiss auth on` auch KISS.
 
-Mit gesetztem `--passwd` erlaubt `--remotemgmt on` die Fernwartung über Funk. Befehle gibt man auf der Seite „Remote“ des eigenen Knotens ein, zusammen mit dem Passwort des Zielknotens. Sie sind signiert, nicht verschlüsselt, und nur eine feste Auswahl ist zugelassen, zum Beispiel Neustart, Sendeleistung und Gateway ein oder aus. `--rmstrictsecurity on` sperrt Absender nach Fehlversuchen.
+Mit gesetztem `--passwd` erlaubt `--remotemgmt on` die Fernwartung über Funk. Befehle gibt man auf der Seite „Remote“ des eigenen Knotens ein, zusammen mit dem Passwort des Zielknotens. Sie sind signiert, nicht verschlüsselt, und nur eine feste Auswahl ist zugelassen, zum Beispiel Neustart, Sendeleistung und Gateway ein oder aus. `--rmstrictsecurity on` (optional, Standard aus) sperrt Absender nach Fehlversuchen.
 
 > ⚠️ Diese Dienste nur im eigenen Netz oder im HAMNET verwenden und nie ins Internet freigeben. Die Verbindungen sind nicht verschlüsselt.
 
@@ -347,8 +364,8 @@ Sensoren werden einzeln eingeschaltet; ihre Werte gehen mit der Position oder al
 | AHT20, SHT21 | Temperatur, Feuchte | `--aht20 on`, `--sht21 on` |
 | DS18B20, DHT11, DHT22 | Temperatur, DHT auch Feuchte | `--onewire on`, bei DHT zusätzlich `--dht 11` oder `--dht 22` |
 | INA226 | Spannung, Strom | `--ina226 on` |
-| LTR390 | UV-Index | `--uv on` |
-| Windmesser | Windgeschwindigkeit | `--wind on` |
+| LTR390 (nur ESP32, nicht E-Paper-Boards und T-Deck Pro) | UV-Index | `--uv on` |
+| Windmesser (nur ESP32, nicht E-Paper-Boards und T-Deck Pro) | Windgeschwindigkeit | `--wind on` |
 
 `--showI2C` listet angeschlossene I²C-Geräte, `--weather` zeigt die aktuellen Werte. Abweichungen korrigiert `--tempoff in 1.5` (innen) oder `--tempoff out 1.5` (außen).
 
@@ -365,12 +382,12 @@ Mit WLAN und Internet meldet der Knoten seine Wetterwerte direkt an APRS-IS. Die
 
 ### Store-Knoten
 
-Ein Store-Knoten bewahrt Direktnachrichten für Stationen auf, die gerade nicht erreichbar sind. `--store own`, `list` oder `heard` bestimmt, für wen; `--storetime` legt 1 bis 168 Stunden fest, `--mbox` zeigt den Inhalt.
+Ein Store-Knoten bewahrt Direktnachrichten für Stationen auf, die gerade nicht erreichbar sind. `--store own`, `list` oder `heard` bestimmt, für wen; `--storetime` legt 1 bis 168 Stunden fest, `--mbox` zeigt den Inhalt. `list` nutzt die Rufzeichen aus `--storecall`. Das Postfach gibt es nur auf Boards mit ESP32-S3 sowie auf RAK4631, T114, T-Echo und Faketec, nicht auf Boards mit klassischem ESP32 wie T-Beam (SX1278, SX1262, SX1268), LoRa32 V2.1 und Heltec V2.
 
 ### Akku und Stromsparen
 
-- `--lowpower on` senkt den CPU-Takt (ESP32), auf älteren Boards nach einem Neustart.
-- `--ble off` und `--wifi off` schalten Funkteile ab. Bluetooth läuft nach jedem Neustart noch 5 Minuten und bleibt so als Zugang erhalten.
+- `--lowpower on` senkt den CPU-Takt auf 80 MHz (ESP32, nicht T-Deck und T-Deck Plus), auf älteren Boards nach einem Neustart. Heltec V3, Wireless Stick V3, Wireless Paper, E22 mit ESP32-S3, LoRa32 V2.1 und T-Beam (SX1278, SX1262, SX1268) schlafen zusätzlich zwischen den Paketen, wenn WLAN und GPS aus sind; LoRa32 und T-Beam nur, wenn auch Bluetooth aus ist.
+- `--ble off` und `--wifi off` schalten Funkteile ab. Bluetooth läuft nach jedem Neustart noch 5 Minuten und bleibt so als Zugang erhalten. Bliebe danach kein anderer Zugang übrig, lehnt der Knoten ab; `--ble off confirm` oder `--wifi off confirm` schaltet trotzdem ab.
 - `--display off` schaltet das Display ab. Eingehende Nachrichten wecken es, außer bei `--msgwake off`.
 - `--maxv 4.12` setzt die Spannung, die als 100 % gilt.
 
@@ -421,10 +438,10 @@ Diese Auswahl deckt den normalen Betrieb ab. Die vollständige Liste für das ei
 | `--txpower <dBm>` | Sendeleistung, Bereich je nach Board |
 | `--mesh on/off` | fremde Nachrichten weitergeben |
 | `--maxhop 1-6` | Reichweite eigener Texte in Hops, Standard 4 |
-| `--blockcall <Liste>` | Rufzeichen sperren, `none` löscht die Liste |
+| `--blockcall <Liste>` | Rufzeichen sperren, ersetzt die ganze Liste; `none` löscht sie |
 | `--sendpos` | Position sofort senden |
 | `--sendhey` | HEY-Bake sofort senden |
-| `--spectrum` | Spektrum abtasten |
+| `--spectrum` | Spektrum abtasten (nicht auf allen Boards, siehe [Spektrum](handbuch/04-funk-und-mesh.md#spektrum)) |
 
 ### APRS und Position
 
@@ -468,8 +485,9 @@ Die meisten Probleme klären `--info`, `--lora` und `--mheard`.
 | Gateway erscheint nicht im Dashboard | `--gateway on`, Server und `--setnet`, UDP-Port 1990 in der Firewall |
 | Uhrzeit falsch | `--settz` setzen; Zeit kommt über GPS, Netz oder Funk |
 | Update wird verweigert | Akku laden; bei `safeboot_too_old` oder `bootloader_dio` Web-Flasher verwenden |
+| `No connection to GitHub` mit `tls -9984` | Version v4.41a.12.24 und älter kennt das neue Zertifikat von GitHub nicht, vor allem auf Boards ohne PSRAM wie dem Heltec V3. Einmal per Web-Flasher oder `--ota-update` auf eine neuere Version als v4.41a.12.24 aktualisieren; ein Neustart hilft nicht |
 
-Fehler bitte als [Issue auf GitHub](https://github.com/icssw-org/MeshCom-Firmware/issues) melden, mit Board, Firmware-Version und der Ausgabe von `--info`. Passwörter vorher entfernen.
+Fehler bitte als [Issue auf GitHub](https://github.com/icssw-org/MeshCom-Firmware/issues) melden, mit Board, Firmware-Version und der Ausgabe von `--info`. Passwörter und den Bluetooth-Code (Zeile `BTCODE`) vorher entfernen.
 
 ## Quellen
 
