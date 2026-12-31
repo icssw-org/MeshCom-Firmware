@@ -77,14 +77,16 @@ remain unchanged (no value in the JSON = no change to that variable).
 - **Protects real sensor hardware.** If the node detects physically installed
   sensor hardware (`bmx_found`/`bmp3_found`/`aht20_found`/`sht21_found` —
   BME280/BMP3xx/AHT20/SHT21), the external message is **completely ignored**
-  and logged (`"tele ignored: real sensor hardware detected on this node"`).
+  and logged (`ext.fail what=tele why=real_sensor`).
   This prevents an injection from colliding with the values of real, onboard
   sensor hardware — on a node with no sensor hardware at all (the intended
-  use case for this extension), this guard does not trigger.
+  use case for this extension), this guard does not trigger. A BME680, CCS811,
+  DS18B20 or DHT does not trigger this check: its readings and the external
+  values overwrite each other.
 - **No acknowledgement over UDP.** The protocol is "fire and forget" — there
   is no response/ACK on port 1799. Success or rejection is only visible in
-  the node's serial log (`[EXT] tele accepted: ...` resp.
-  `[EXT] tele ignored: ...` / `[EXT] tele missing recognized fields ...`).
+  the node's serial log (`ext.tele temp=23.3 hum=60.0 …` resp.
+  `ext.fail what=tele why=real_sensor` / `ext.fail what=tele why=no_field`).
 - **No sender validation.** Like the existing `dst`/`msg` message, this
   channel is reachable by any device on the same LAN (no IP allowlist). No
   new security risk compared to the status quo, but no additional protection
@@ -98,10 +100,10 @@ remain unchanged (no value in the JSON = no change to that variable).
 
 ## 4. Error cases (log messages on the node)
 
-| Log message                                                                  | Cause                                                              |
-|-------------------------------------------------------------------------------|---------------------------------------------------------------------|
-| `[EXT] tele ignored: real sensor hardware detected on this node`             | Node detected real sensor hardware — external values are rejected |
-| `[EXT] tele missing recognized fields (temp/hum/press/temp2/qnh/gasres/co2)` | None of the known fields were present in the JSON                 |
+| Log message                          | Cause                                                             |
+|--------------------------------------|-------------------------------------------------------------------|
+| `ext.fail what=tele why=real_sensor` | Node detected real sensor hardware — external values are rejected |
+| `ext.fail what=tele why=no_field`    | None of the known fields were present in the JSON                 |
 
 ---
 

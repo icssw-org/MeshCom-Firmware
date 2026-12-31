@@ -22,7 +22,9 @@ sensor data** to any monitor/dashboard.
 - UDP port `1799` is not blocked by a firewall between the two.
 - The node has **no real sensor hardware installed** (BME280/BMP3xx/AHT20/
   SHT21) — if it does, the node deliberately ignores the external values to
-  avoid disturbing the real sensor hardware.
+  avoid disturbing the real sensor hardware. A BME680, CCS811,
+  DS18B20 or DHT does not trigger this check: its readings and the external
+  values overwrite each other.
 
 ---
 
@@ -122,7 +124,7 @@ client.Send(bytes, bytes.Length, nodeIpAddress, 1799);
 On the node (watching the serial console):
 
 ```
-[EXT] tele accepted: temp=23.3 hum=60.0 press=1018.5 temp2=0.0 qnh=0.0 gasres=0.0 co2=0.0
+ext.tele temp=23.3 hum=60.0 press=1018.5 temp2=0.0 qnh=0.0 gasres=0.0 co2=0.0
 ```
 
 Right after that, the node triggers an immediate position beacon. Shortly
@@ -134,8 +136,8 @@ If instead this message appears in the log, see
 [`ext_udp_telemetry.md`, section 4](ext_udp_telemetry.md#4-error-cases-log-messages-on-the-node)
 for the exact cause:
 
-- `[EXT] tele ignored: real sensor hardware detected on this node`
-- `[EXT] tele missing recognized fields (temp/hum/press/temp2/qnh/gasres/co2)`
+- `ext.fail what=tele why=real_sensor`
+- `ext.fail what=tele why=no_field`
 
 ---
 
@@ -145,11 +147,11 @@ for the exact cause:
 2. From the client: send a UDP packet with the `"type":"tele"` JSON to
    `<node-IP>:1799` (only the 7 known fields: `temp`, `hum`, `press`, `temp2`,
    `qnh`, `gasres`, `co2`, as JSON numbers, not strings).
-3. The node logs `[EXT] tele accepted: ...`, sets the sensor variables, and
+3. The node logs `ext.tele temp=23.3 hum=60.0 …`, sets the sensor variables, and
    immediately sends a position beacon with the new values.
 4. The values stay set permanently (not just once) and flow into every
    subsequent beacon until overwritten or the node restarts.
-5. Only works as long as the node has **no** real sensor hardware installed.
+5. Does not work while a BME280, BMP280, BMP390, AHT20 or SHT21 is switched on and detected on the node.
 
 ---
 
