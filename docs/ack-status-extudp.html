@@ -763,6 +763,7 @@ td code, li code, p code { white-space: nowrap; }
     <tr><td><code>dst</code></td><td>ja</td><td>1 bis 9 Zeichen: Gruppe wie <code>9999</code>, Rufzeichen mit SSID für eine Direktnachricht, <code>*</code> für alle</td></tr>
     <tr><td><code>msg</code></td><td>ja</td><td>1 bis 150 Zeichen, kein NUL</td></tr>
     <tr><td><code>ref</code></td><td>nein, neu</td><td>Eigene Kennung des Clients. Nur <code>A-Z a-z 0-9 _ -</code>, 1 bis 16 Zeichen. Sonst fehlt sie in der Antwort, ohne Fehlermeldung. Ältere Firmware ignoriert das Feld.</td></tr>
+    <tr><td><code>rssi</code></td><td>weglassen</td><td>Steht in der Ausgabe eines Knotens. Ein Text mit einem Wert ungleich <code>null</code> in diesem Feld wird ohne Antwort verworfen, im Log steht <code>ext.fail why=node_output</code>.</td></tr>
   </tbody>
 </table>
 </div>

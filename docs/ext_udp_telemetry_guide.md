@@ -138,6 +138,7 @@ for the exact cause:
 
 - `ext.fail what=tele why=real_sensor`
 - `ext.fail what=tele why=no_field`
+- `ext.fail what=tele why=node_output`
 
 ---
 

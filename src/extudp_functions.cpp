@@ -628,6 +628,12 @@ void getExtern(unsigned char incoming[], int len)
   const char* msg_type = inputJson["type"];
   if(msg_type != nullptr && strcmp(msg_type, "tele") == 0)
   {
+    // "src_type": values that a node has handed out (extern_tele_json.h), not readings for this one
+    if(!inputJson["src_type"].isNull())
+    {
+      mlog('W', "ext.fail what=tele why=node_output");
+      return;
+    }
     handleExternTelemetry(inputJson);
     return;
   }
@@ -667,6 +673,11 @@ void getExtern(unsigned char incoming[], int len)
   }
   if(strlen(dst) < 1 || strlen(dst) > 9 || strlen(msg) < 1 || strlen(msg) > 150) {
     mlog('W', "ext.fail why=bad_len dst_len=%i len=%i", (int)strlen(dst), (int)strlen(msg));
+    return;
+  }
+  // "rssi": a text that a node has handed out (extern_msg_json.h) and that comes back. Not sent again under this call.
+  if(!inputJson["rssi"].isNull()) {
+    mlog('W', "ext.fail why=node_output");
     return;
   }
   mcSet(aprsmsg.msg_destination_path, sizeof(aprsmsg.msg_destination_path), dst);

@@ -104,13 +104,14 @@ remain unchanged (no value in the JSON = no change to that variable).
 |--------------------------------------|-------------------------------------------------------------------|
 | `ext.fail what=tele why=real_sensor` | Node detected real sensor hardware — external values are rejected |
 | `ext.fail what=tele why=no_field`    | None of the known fields were present in the JSON                 |
+| `ext.fail what=tele why=node_output` | `src_type` has a non-null value: this is the output of a node     |
 
 ---
 
 ## 5. Unchanged behavior
 
 - The existing `{"type":"msg","dst":"...","msg":"..."}` message keeps working
-  unchanged (separate code path, untouched).
+  when a program sends it without `rssi`.
 - The outgoing `sendExtern()` telemetry (`"type":"tele"` from the node to the
   client, on received position packets) is a separate, unchanged mechanism.
   After a successful injection it will automatically reflect the new values
