@@ -1,10 +1,10 @@
-# MeshCom hardware IDs 62 to 64: what server, app and McApp need to learn
+# MeshCom hardware IDs 62 to 66: what server, app and McApp need to learn
 
-**The firmware gets three new hardware IDs: 62 FakeTec v4, 63 Ebyte EoRa-S3, 64 KFR-LR2012-V1. Every program
-that turns a hardware ID into a board name needs the three new rows; until then these nodes show as
+**The firmware gets five new hardware IDs: 62 FakeTec v4, 63 Ebyte EoRa-S3, 64 KFR-LR2012-V1, 65 DJ0CHE-SoftNode,
+66 DK5EN-SoftNode. Every program that turns a hardware ID into a board name needs the new rows; until then these nodes show as
 "unknown" or "no info".**
 
-- Status: 2026-12-06. Assigned by the MeshCom maintainers on 2026-12-06.
+- Status: 2027-01-02. 62 to 64 assigned by the MeshCom maintainers on 2026-12-06, 65 and 66 agreed with them on 2027-01-02.
 - Firmware: `src/configuration_global.h` (defines), `src/nbr_views.cpp` (`nbrHardwareName()`, name tables).
   The firmware change goes upstream as a PR against `icssw-org/MeshCom-Firmware` `dev`; until it is merged,
   nodes with these IDs exist only as test builds.
@@ -12,11 +12,13 @@ that turns a hardware ID into a board name needs the three new rows; until then 
 
 ## The new IDs
 
-| ID  | Board                                        | Firmware define    | Name            | Short name (T-Deck) | Status                                        |
-| --- | -------------------------------------------- | ------------------ | --------------- | ------------------- | --------------------------------------------- |
-| 62  | FakeTec v4 (nRF52840 Pro Micro + HT-RA62)    | `FAKETEC_V4_HW`    | `FAKETEC_V4`    | `FAKETEC_V4`        | Board PR #1351 open, ready to merge           |
-| 63  | Ebyte EoRa-S3-400TB (ESP32-S3 + SX1268, 433) | `EBYTE_EORA_S3_HW` | `EBYTE_EORA_S3` | `EORA_S3`           | ID requested in issue #1387; board PR to come |
-| 64  | KFR-LR2012-V1 (Semtech LR2012)               | `KFR_LR2012_V1_HW` | `KFR_LR2012_V1` | `KFR_LR2012`        | Board in development                          |
+| ID  | Board                                            | Firmware define      | Name              | Short name (T-Deck) | Status                                        |
+| --- | ------------------------------------------------ | -------------------- | ----------------- | ------------------- | --------------------------------------------- |
+| 62  | FakeTec v4 (nRF52840 Pro Micro + HT-RA62)        | `FAKETEC_V4_HW`      | `FAKETEC_V4`      | `FAKETEC_V4`        | Board PR #1351 open, ready to merge           |
+| 63  | Ebyte EoRa-S3-400TB (ESP32-S3 + SX1268, 433)     | `EBYTE_EORA_S3_HW`   | `EBYTE_EORA_S3`   | `EORA_S3`           | ID requested in issue #1387; board PR to come |
+| 64  | KFR-LR2012-V1 (Semtech LR2012)                   | `KFR_LR2012_V1_HW`   | `KFR_LR2012_V1`   | `KFR_LR2012`        | Board in development                          |
+| 65  | DJ0CHE-SoftNode (MeshCom as a program, no board) | `DJ0CHE_SOFTNODE_HW` | `DJ0CHE-SoftNode` | `DJ0CHE-SoftNode`   | Assigned 2027-01-02                           |
+| 66  | DK5EN-SoftNode (MeshCom as a program, no board)  | `DK5EN_SOFTNODE_HW`  | `DK5EN-SoftNode`  | `DK5EN-SoftNode`    | Assigned 2027-01-02                           |
 
 "EoRa" is Ebyte's product name (EoRa-S3-400TB), not a typo of "LoRa".
 
@@ -30,10 +32,9 @@ that turns a hardware ID into a board name needs the three new rows; until then 
 | BLE / AppLink `I` frame | `"HWID"` (own node)                                             | MeshCom app                |
 | Config export JSON      | `"hw"` (informational)                                          | tools                      |
 
-
 ## What each program should do
 
-- **Server (reflector):** add the three rows to its ID-to-name table, wherever it labels gateways, nodes or
+- **Server (reflector):** add the new rows to its ID-to-name table, wherever it labels gateways, nodes or
   statistics by hardware. Treat an unknown ID as "unknown", never as an error.
 - **MeshCom app:** add the rows to its hardware name list (node list, info page). Keep showing an unknown
   ID as its number.
@@ -86,6 +87,8 @@ T-Deck display. IDs not listed are unassigned.
 | 62 **new** | `FAKETEC_V4_HW`         | `FAKETEC_V4`                 | `FAKETEC_V4`         |
 | 63 **new** | `EBYTE_EORA_S3_HW`      | `EBYTE_EORA_S3`              | `EORA_S3`            |
 | 64 **new** | `KFR_LR2012_V1_HW`      | `KFR_LR2012_V1`              | `KFR_LR2012`         |
+| 65 **new** | `DJ0CHE_SOFTNODE_HW`    | `DJ0CHE-SoftNode`            | `DJ0CHE-SoftNode`    |
+| 66 **new** | `DK5EN_SOFTNODE_HW`     | `DK5EN-SoftNode`             | `DK5EN-SoftNode`     |
 
 ## Not checked
 
